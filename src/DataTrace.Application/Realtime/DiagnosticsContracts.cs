@@ -67,10 +67,39 @@ public sealed record CollectorLoopView(
 }
 
 /// <summary>站级近期端到端采集耗时分位数。</summary>
-public sealed record StationLatencyView(string StationCode, int SampleCount, double P95Ms, double P99Ms, DateTime LastSampleAt);
+public sealed record StationLatencyView(
+    string StationCode,
+    int SampleCount,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms,
+    DateTime LastSampleAt);
 
 /// <summary>当前正在执行的站级采集任务。</summary>
 public sealed record ActiveCollectionView(string StationCode, DateTime StartedAt, long ElapsedMs);
+
+/// <summary>
+/// 运行指标快照：诊断页“运行指标”一节的数据源。
+/// 分位数基于近期样本（站级 15 分钟窗口，PLC/库写为进程内环形缓冲）。
+/// </summary>
+public sealed record RuntimeMetricSnapshot(
+    IReadOnlyList<StationLatencyView> StationLatencies,
+    double? PlcReadP50Ms,
+    double? PlcReadP95Ms,
+    double? PlcReadP99Ms,
+    double? DbWriteP50Ms,
+    double? DbWriteP95Ms,
+    double? DbWriteP99Ms,
+    int InFlightTasks,
+    TimeSpan? OldestTaskAge,
+    int BackfillBacklog,
+    double CollectFailureRate,
+    TimeSpan? AvgAlarmRecovery,
+    double? MesSendP95Ms)
+{
+    public static RuntimeMetricSnapshot Empty { get; } = new(
+        [], null, null, null, null, null, null, 0, null, 0, 0, null, null);
+}
 
 /// <summary>
 /// 诊断页要的运行时观测数据。
@@ -96,6 +125,27 @@ public interface ICollectorDiagnostics
     IReadOnlyList<PlcTrafficView> PlcTraffic { get; }
 
     CollectorLoopView Loop { get; }
+
+    /// <summary>运行指标快照（分位数、在途、积压、失败率、MES 延迟）。</summary>
+    RuntimeMetricSnapshot Metrics { get; }
+
+    /// <summary>登记一次 PLC 读耗时样本（毫秒）。</summary>
+    void RecordPlcReadMs(double milliseconds);
+
+    /// <summary>登记一次数据库写耗时样本（毫秒）。</summary>
+    void RecordDbWriteMs(double milliseconds);
+
+    /// <summary>登记一次 MES 发送耗时样本（毫秒）。</summary>
+    void RecordMesSendMs(double milliseconds);
+
+    /// <summary>登记一次采集成败结果，用于失败率。</summary>
+    void RecordCollectOutcome(bool succeeded);
+
+    /// <summary>登记一次报警恢复耗时（从发生到恢复）。</summary>
+    void RecordAlarmRecovery(TimeSpan duration);
+
+    /// <summary>设置补传积压条数（由补传服务按节拍上报）。</summary>
+    void SetBackfillBacklog(int count);
 
     /// <summary>登记一台 PLC 的流水快照。采集侧每轮调用一次。</summary>
     void PublishPlcTraffic(PlcTrafficView traffic);

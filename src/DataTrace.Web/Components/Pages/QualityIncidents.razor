@@ -5,7 +5,7 @@
 @using DataTrace.Application.Quality
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Enums
-@using DataTrace.Shared
+@using DataTrace.Globalization
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IQualityIncidentService Incidents
 @inject IQualityIncidentActorProvider Actors
@@ -16,7 +16,7 @@
 @inject IJSRuntime Js
 @inject NavigationManager Nav
 
-<PageHeader Title="异常处置台" Description="从异常证据到复核关闭的处置记录。" HelpRoute="quality/incidents">
+<PageHeader Title="@PageTitles.QualityIncidents" Description="@PageDescriptions.QualityIncidents" HelpRoute="quality/incidents">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_total 张</MudChip>
     </ChildContent>
@@ -43,21 +43,57 @@
     <MudPaper Class="dt-queue-panel mb-3" Elevation="0">
         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap dt-view-toggle"
                   role="group" aria-label="质量异常工作队列">
-            <MudText Typo="Typo.subtitle2">工作队列</MudText>
+            <MudText Typo="Typo.subtitle2">工作台</MudText>
             <InfoHint Topic="HelpTexts.IncidentQueue" />
             <MudButton Size="Size.Small" Variant="@QueueVariant("all")" aria-pressed="@(_queue == "all" ? "true" : "false")"
                        OnClick="@(() => SelectQueueAsync("all"))">全部异常</MudButton>
             <MudButton Size="Size.Small" Variant="@QueueVariant("mine")" aria-pressed="@(_queue == "mine" ? "true" : "false")"
-                       OnClick="@(() => SelectQueueAsync("mine"))">我的待办</MudButton>
+                       OnClick="@(() => SelectQueueAsync("mine"))">我的待办 @(_workbench?.Counts.MyTodo ?? 0)</MudButton>
             <MudButton Size="Size.Small" Variant="@QueueVariant("unassigned")" aria-pressed="@(_queue == "unassigned" ? "true" : "false")"
-                       OnClick="@(() => SelectQueueAsync("unassigned"))">未接手</MudButton>
+                       OnClick="@(() => SelectQueueAsync("unassigned"))">待接手 @(_workbench?.Counts.Unassigned ?? 0)</MudButton>
             @if (_canManage)
             {
                 <MudButton Size="Size.Small" Variant="@QueueVariant("review")" aria-pressed="@(_queue == "review" ? "true" : "false")"
-                           OnClick="@(() => SelectQueueAsync("review"))">待复核</MudButton>
+                           OnClick="@(() => SelectQueueAsync("review"))">待复核 @(_workbench?.Counts.PendingReview ?? 0)</MudButton>
             }
         </MudStack>
-        <MudText Typo="Typo.caption" Class="dt-muted mt-1">“我的待办”显示当前负责人待处理单据；“未接手”只显示没有负责人的待处理单据。</MudText>
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap dt-view-toggle mt-2"
+                  role="group" aria-label="质量异常风险视图">
+            <MudText Typo="Typo.subtitle2">风险视图</MudText>
+            <MudButton Size="Size.Small" Variant="@QueueVariant("timeout")" aria-pressed="@(_queue == "timeout" ? "true" : "false")"
+                       OnClick="@(() => SelectQueueAsync("timeout"))">即将超时 @(_workbench?.Counts.NearTimeout ?? 0)</MudButton>
+            <MudButton Size="Size.Small" Variant="@QueueVariant("duplicate")" aria-pressed="@(_queue == "duplicate" ? "true" : "false")"
+                       OnClick="@(() => SelectQueueAsync("duplicate"))">重复发生 @(_workbench?.Counts.Duplicate ?? 0)</MudButton>
+            <MudButton Size="Size.Small" Variant="@QueueVariant("station-hot")" aria-pressed="@(_queue == "station-hot" ? "true" : "false")"
+                       OnClick="@(() => SelectQueueAsync("station-hot"))">同一工站高频异常 @(_workbench?.Counts.HighFrequencyStation ?? 0)</MudButton>
+            <MudButton Size="Size.Small" Variant="@QueueVariant("recipe-hot")" aria-pressed="@(_queue == "recipe-hot" ? "true" : "false")"
+                       OnClick="@(() => SelectQueueAsync("recipe-hot"))">同一配方高频异常 @(_workbench?.Counts.HighFrequencyRecipe ?? 0)</MudButton>
+        </MudStack>
+        @if (_workbench is { Stations.Count: > 0 } || _workbench is { Recipes.Count: > 0 })
+        {
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mt-2">
+                <MudText Typo="Typo.caption" Class="dt-muted">近 30 天高频：</MudText>
+                @if (_workbench is { Stations: { Count: > 0 } stations })
+                {
+                    @foreach (var group in stations.Take(3))
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                            工站 @group.Label · @group.Total 张
+                        </MudChip>
+                    }
+                }
+                @if (_workbench is { Recipes: { Count: > 0 } recipes })
+                {
+                    @foreach (var group in recipes.Take(3))
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">
+                            型号 @group.Label · @group.Total 张
+                        </MudChip>
+                    }
+                }
+            </MudStack>
+        }
+        <MudText Typo="Typo.caption" Class="dt-muted mt-1">“我的待办”显示当前负责人待处理单据；“待接手”只显示没有负责人的待处理单据；即将超时按严重度时限提前 2 小时提示；高频口径为近 30 天不少于 3 张。</MudText>
     </MudPaper>
 }
 
@@ -135,6 +171,8 @@ else
             <MudTh>工站 / 型号</MudTh>
             <MudTh>负责人</MudTh>
             <MudTh>处置状态</MudTh>
+            <MudTh>当前步骤</MudTh>
+            <MudTh>时限</MudTh>
             <MudTh>证据 <InfoHint Topic="HelpTexts.IncidentEvidence" /></MudTh>
             <MudTh>最近更新</MudTh>
         </HeaderContent>
@@ -153,6 +191,25 @@ else
             </MudTd>
             <MudTd DataLabel="负责人">@(string.IsNullOrWhiteSpace(context.Owner) ? "待接手" : context.Owner)</MudTd>
             <MudTd DataLabel="处置状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context.Status)">@StatusText(context.Status)</MudChip></MudTd>
+            <MudTd DataLabel="当前步骤">@WorkflowStepText(context.WorkflowStep)</MudTd>
+            <MudTd DataLabel="时限">
+                @if (context.IsOverdue)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">已超时 · @context.DueAt?.ToString("MM-dd HH:mm")</MudChip>
+                }
+                else if (context.IsNearTimeout)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">即将超时 · @context.DueAt?.ToString("MM-dd HH:mm")</MudChip>
+                }
+                else if (context.DueAt is { } due)
+                {
+                    <span class="dt-muted">@due.ToString("MM-dd HH:mm")</span>
+                }
+                else
+                {
+                    <span class="dt-muted">—</span>
+                }
+            </MudTd>
             <MudTd DataLabel="证据">@context.EvidenceCount 条</MudTd>
             <MudTd DataLabel="最近更新" Class="dt-nowrap">@context.UpdatedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
         </RowTemplate>
@@ -205,6 +262,7 @@ else
     private string? _keyword;
     private QualityIncidentActor? _actor;
     private string _queue = "all";
+    private QualityIncidentWorkbenchResult? _workbench;
     private IReadOnlyList<QualityIncidentListItem>? _queueCache;
     private int _page = 1;
     private int _pageSize = 25;
@@ -249,8 +307,12 @@ else
             var queue = _queue switch
             {
                 "mine" => "我的待办",
-                "unassigned" => "未接手",
+                "unassigned" => "待接手",
                 "review" => "待复核",
+                "timeout" => "即将超时",
+                "duplicate" => "重复发生",
+                "station-hot" => "同一工站高频异常",
+                "recipe-hot" => "同一配方高频异常",
                 _ => "全部异常"
             };
             var status = _status is null ? "" : $"、处置状态为“{StatusText(_status.Value)}”";
@@ -266,7 +328,7 @@ else
     protected override async Task OnInitializedAsync()
     {
         // 列表状态写回地址栏后，刷新、后退和转发链接都还能停在同一批单据上。
-        _queue = QueueQuery is "mine" or "unassigned" or "review" ? QueueQuery : "all";
+        _queue = QueueQuery is "mine" or "unassigned" or "review" or "timeout" or "duplicate" or "station-hot" or "recipe-hot" ? QueueQuery : "all";
         if (Enum.TryParse<QualityIncidentStatus>(StatusQuery, ignoreCase: true, out var status))
         {
             _status = status;
@@ -373,7 +435,7 @@ else
             parts.Add($"queue={Uri.EscapeDataString(_queue)}");
         }
 
-        if (_queue is not ("review" or "unassigned") && _status is { } status)
+        if (_queue == "all" && _status is { } status)
         {
             parts.Add($"status={status}");
         }
@@ -475,7 +537,29 @@ else
         _loading = true;
         try
         {
-            if (_queue is "mine" or "unassigned")
+            if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
+            {
+                var view = _queue switch
+                {
+                    "timeout" => QualityIncidentWorkbenchView.NearTimeout,
+                    "duplicate" => QualityIncidentWorkbenchView.Duplicate,
+                    "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
+                    _ => QualityIncidentWorkbenchView.HighFrequencyRecipe
+                };
+                var workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                {
+                    View = view,
+                    Viewer = _actor?.UserName,
+                    StationId = _stationId,
+                    Keyword = _keyword,
+                    Skip = (_page - 1) * _pageSize,
+                    Take = _pageSize
+                });
+                _workbench = workbench;
+                _items = workbench?.Items.Items ?? [];
+                _total = workbench?.Items.Total ?? 0;
+            }
+            else if (_queue is "mine" or "unassigned")
             {
                 _queueCache ??= await LoadQueueItemsAsync();
                 var resultItems = _queueCache;
@@ -503,12 +587,31 @@ else
             }
             _hasAnyIncidents = _total > 0
                                || (await Incidents.ListAsync(new QualityIncidentQuery { Skip = 0, Take = 1 })).Total > 0;
+            if (_queue is not ("timeout" or "duplicate" or "station-hot" or "recipe-hot"))
+            {
+                try
+                {
+                    _workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                    {
+                        Viewer = _actor?.UserName,
+                        StationId = _stationId,
+                        Keyword = _keyword,
+                        Take = 1
+                    });
+                }
+                catch
+                {
+                    _workbench = null;
+                }
+            }
+
             _error = null;
             _diagnosticDetails = null;
         }
         catch (Exception ex)
         {
             _error = "质量异常单暂时无法加载。请重试；若问题持续，请联系工程师或管理员。";
+            // 管理员/工程师诊断折叠区保留技术详情；普通用户只看到上面的中文摘要。
             _diagnosticDetails = $"{ex.GetType().Name}: {ex.Message}";
         }
         finally
@@ -594,7 +697,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport(""), Severity.Warning);
             return;
         }
 
@@ -606,6 +709,44 @@ else
             {
                 _queueCache ??= await LoadQueueItemsAsync();
                 items = _queueCache;
+            }
+            else if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
+            {
+                var view = _queue switch
+                {
+                    "timeout" => QualityIncidentWorkbenchView.NearTimeout,
+                    "duplicate" => QualityIncidentWorkbenchView.Duplicate,
+                    "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
+                    _ => QualityIncidentWorkbenchView.HighFrequencyRecipe
+                };
+                var collected = new List<QualityIncidentListItem>();
+                var wbSkip = 0;
+                const int wbTake = 100;
+                while (collected.Count < SystemDefaults.ExportRowLimit)
+                {
+                    var page = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                    {
+                        View = view,
+                        Viewer = _actor?.UserName,
+                        StationId = _stationId,
+                        Keyword = _keyword,
+                        Skip = wbSkip,
+                        Take = wbTake
+                    });
+                    if (page is null || page.Items.Items.Count == 0)
+                    {
+                        break;
+                    }
+
+                    collected.AddRange(page.Items.Items);
+                    wbSkip += page.Items.Items.Count;
+                    if (collected.Count >= page.Items.Total)
+                    {
+                        break;
+                    }
+                }
+
+                items = collected;
             }
             else
             {
@@ -641,7 +782,38 @@ else
                 return;
             }
 
-            var csv = CsvExporter.Build(
+            var exportedAt = DateTime.Now;
+            var queueText = _queue switch
+            {
+                "mine" => "我的待办",
+                "unassigned" => "待接手",
+                "review" => "待复核",
+                "timeout" => "即将超时",
+                "duplicate" => "重复发生",
+                "station-hot" => "同一工站高频异常",
+                "recipe-hot" => "同一配方高频异常",
+                _ => "全部"
+            };
+            var filterText = $"队列={queueText}; 状态={(_status is { } status ? StatusText(status) : "全部")}; " +
+                             $"工站={(_stationId?.ToString() ?? "全部")}; 负责人={(_owner ?? "全部")}; 关键词={(_keyword ?? "全部")}";
+            var recipes = items.Select(item => item.RecipeCode)
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Select(code => code!.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(code => code, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                Config,
+                exportedAt,
+                "全部时间",
+                filterText,
+                "最近更新 降序",
+                recipes.Count == 0 ? "不适用" : string.Join(",", recipes.Take(20)),
+                _total,
+                items.Count,
+                items.Count < _total);
+            var csv = CsvExporter.BuildWithMetadata(
+                metadata,
                 ["单号", "标题", "等级", "状态", "工站", "型号", "负责人", "证据数", "创建时间", "最近更新"],
                 items.Select(item => (IEnumerable<string?>)[
                     item.IncidentNumber,
@@ -669,7 +841,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -680,23 +852,14 @@ else
     private Variant QueueVariant(string queue)
         => string.Equals(_queue, queue, StringComparison.Ordinal) ? Variant.Filled : Variant.Outlined;
 
-    private static string StatusText(QualityIncidentStatus status) => status switch
-    {
-        QualityIncidentStatus.Open => "待处理",
-        QualityIncidentStatus.InProgress => "处理中",
-        QualityIncidentStatus.PendingReview => "待复核",
-        QualityIncidentStatus.Closed => "已关闭",
-        _ => "未知"
-    };
+    private static string StatusText(QualityIncidentStatus status)
+        => DisplayLabels.QualityIncidentStatusText(status);
 
-    private static string SeverityText(QualityIncidentSeverity severity) => severity switch
-    {
-        QualityIncidentSeverity.Low => "低",
-        QualityIncidentSeverity.Medium => "中",
-        QualityIncidentSeverity.High => "高",
-        QualityIncidentSeverity.Critical => "紧急",
-        _ => "未知"
-    };
+    private static string WorkflowStepText(QualityWorkflowStep step)
+        => DisplayLabels.QualityWorkflowStepText(step);
+
+    private static string SeverityText(QualityIncidentSeverity severity)
+        => DisplayLabels.QualityIncidentSeverityText(severity);
 
     private static Color StatusColor(QualityIncidentStatus status) => status switch
     {

@@ -31,7 +31,7 @@ public sealed class SimulatorAddressParser : IAddressParser
         if (match.Success
             && int.TryParse(match.Groups["offset"].Value, out var offset))
         {
-            address = new PlcAddress("MW", offset, -1, AddressKind.Word, raw);
+            address = new PlcAddress("MW", offset, -1, AddressKind.Word, raw) with { RawInput = text };
             return true;
         }
 
@@ -40,10 +40,16 @@ public sealed class SimulatorAddressParser : IAddressParser
             && int.TryParse(match.Groups["offset"].Value, out offset)
             && offset <= int.MaxValue / 2)
         {
-            address = new PlcAddress("MD", offset * 2, -1, AddressKind.Word, raw);
+            address = new PlcAddress("MD", offset * 2, -1, AddressKind.Word, raw) with { RawInput = text };
             return true;
         }
 
-        return _mitsubishi.TryParse(raw, out address);
+        if (!_mitsubishi.TryParse(raw, out address))
+        {
+            return false;
+        }
+
+        address = address with { RawInput = text };
+        return true;
     }
 }

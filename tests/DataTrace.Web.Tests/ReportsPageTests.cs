@@ -10,7 +10,11 @@ using DataTrace.Domain.Evaluation;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Components.Reports;
 using DataTrace.Web.Components.Shared;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
@@ -789,6 +793,138 @@ public class ReportsPageTests : WebTestBase
         Assert.Contains("已导出 1 个趋势点", Toast.LastMessage);
         Assert.Contains("审计记录写入失败", Toast.LastMessage);
         Assert.Equal(Severity.Warning, Toast.LastSeverity);
+    }
+
+    [Fact]
+    public void Kpi_section_renders_metric_cards_with_caliber_counts_and_statistics_version()
+    {
+        _reports
+            .Setup(r => r.GetPieceYieldAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PieceYieldReport
+            {
+                ByShift =
+                [
+                    new DailyThroughput
+                    {
+                        Day = new DateTime(2026, 9, 19, 8, 0, 0), ShiftLabel = "白班",
+                        Total = 43, Ok = 38, Ng = 2, None = 3, QualityNg = 1, CollectNg = 1
+                    }
+                ],
+                ByRecipe = [new RecipeThroughput { RecipeCode = "A100", Total = 43, Ok = 38, Ng = 2, Pending = 3 }]
+            });
+
+        var cut = Render();
+
+        Assert.Contains("aria-label=\"KPI 区\"", cut.Markup);
+        Assert.Contains("平均直通率", cut.Markup);
+        Assert.Contains("95 %", cut.Markup);
+        Assert.Contains("样本 40", cut.Markup);
+        Assert.Contains("排除 3", cut.Markup);
+        Assert.Contains("缺失 1", cut.Markup);
+        Assert.Contains("异常 1", cut.Markup);
+        Assert.Contains("yield-fpy-v1", cut.Markup);
+        Assert.Contains("piece-yield-v1", cut.Markup);
+        Assert.Contains("OK ÷ (OK + NG)", cut.Markup);
+        Assert.Contains("data-metric-key=\"yield.fpy\"", cut.Markup);
+    }
+
+    [Fact]
+    public void Defect_panel_renders_pareto_chart_and_defect_metric()
+    {
+        _reports
+            .Setup(r => r.GetDefectTopAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int?>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new IssueTopReport
+            {
+                Items = [new IssueTopItem { Name = "ST010 压力", Count = 4 }, new IssueTopItem { Name = "ST010 位移", Count = 1 }],
+                Total = 10
+            });
+
+        var cut = Render();
+
+        Assert.Contains("aria-label=\"不良帕累托图\"", cut.Markup);
+        Assert.Contains("data-metric-key=\"issue.defect.total\"", cut.Markup);
+        Assert.Contains("不良 Top N 次数", cut.Markup);
+        Assert.Contains("占 40.0%", cut.Markup);
+    }
+
+    [Fact]
+    public void Continuous_trend_renders_histogram_box_plot_and_caliber_details()
+    {
+        var cut = Render();
+        OpenTrendTab(cut);
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("aria-label=\"直方图\"", cut.Markup);
+            Assert.Contains("aria-label=\"箱线图\"", cut.Markup);
+            Assert.Contains("本页指标口径", cut.Markup);
+            Assert.Contains("trend-summary-v1", cut.Markup);
+            Assert.Contains("trend-moments-v1", cut.Markup);
+        });
+        Assert.DoesNotContain("_trendAverage", cut.Markup);
+    }
+
+    [Fact]
+    public void Discrete_trend_keeps_event_timeline_and_does_not_invent_continuous_stats()
+    {
+        Config.Snapshot = new AppConfigurationSnapshot
+        {
+            Stations =
+            [
+                new Station
+                {
+                    Id = 10,
+                    Code = "ST010",
+                    Name = "压装",
+                    Tags =
+                    [
+                        new TagDefinition
+                        {
+                            Id = 1, StationId = 10, Name = "压力", DataType = PlcDataType.Float,
+                            Purpose = TagPurpose.QualityMeasurement
+                        },
+                        new TagDefinition
+                        {
+                            Id = 2, StationId = 10, Name = "压装结果", DataType = PlcDataType.Int16,
+                            Purpose = TagPurpose.DiscreteResult
+                        }
+                    ]
+                }
+            ]
+        };
+
+        var cut = Render("2026-09-19", "2026-09-19", tag: 2);
+        OpenTrendTab(cut);
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("aria-label=\"离散事件时间线\"", cut.Markup);
+            Assert.Contains("结果类别 1", cut.Markup);
+            Assert.Contains("事件数 1", cut.Markup);
+            Assert.DoesNotContain("aria-label=\"直方图\"", cut.Markup);
+            Assert.DoesNotContain("均值 12.5", cut.Markup);
+        });
+    }
+
+    [Fact]
+    public void Branding_settings_feed_the_report_template_header()
+    {
+        try
+        {
+            Branding.SaveBranding("华东一厂", null, "压装线", "内部资料");
+            var cut = Render();
+
+            Assert.Contains("KPI 区", cut.Markup);
+            Assert.Contains("华东一厂", cut.Markup);
+            Assert.Contains("压装线", cut.Markup);
+        }
+        finally
+        {
+            if (File.Exists(Branding.CustomerJsonPath))
+            {
+                File.Delete(Branding.CustomerJsonPath);
+            }
+        }
     }
 
     /// <summary>按角色发身份：页面只读 Name 与角色声明。</summary>

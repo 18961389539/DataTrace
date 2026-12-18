@@ -6,7 +6,7 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@(IsNew ? "新增点位" : $"编辑点位 · {Tag.Name}")</MudText>
+        <h2 class="dt-section-title">@(IsNew ? "新增点位" : $"编辑点位 · {Tag.Name}")</h2>
     </TitleContent>
     <DialogContent>
         <MudText Typo="Typo.caption" Class="dt-muted mb-3">
@@ -19,11 +19,12 @@
         <MudGrid>
             <MudItem xs="12">
                 <MudTextField @bind-Value="Tag.Name" @bind-Value:after="Validate" Label="名称"
-                              Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError" />
+                              Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError"
+                              aria-label="点位名称" />
             </MudItem>
             <MudItem xs="12">
                 <MudSelect T="TagPurpose" @bind-Value="Tag.Purpose" Label="字段用途"
-                           HelperText="@PurposeHelperText">
+                           HelperText="@PurposeHelperText" aria-label="字段用途">
                     @foreach (var purpose in Enum.GetValues<TagPurpose>())
                     {
                         <MudSelectItem Value="purpose">@DisplayLabels.TagPurposeText(purpose)</MudSelectItem>
@@ -38,7 +39,7 @@
                     <MudItem xs="12" sm="6">
                         @* 来源按点位选：一个工站同时有"PLC 报的保压时间"和"传感器导出的力值"是常态。 *@
                         <MudSelect T="TagDataSource" @bind-Value="Tag.Source" @bind-Value:after="OnSourceChanged"
-                                   Label="取值来源" HelperText="PLC 寄存器，或本工站的数据文件">
+                                   Label="取值来源" HelperText="PLC 寄存器，或本工站的数据文件" aria-label="取值来源">
                             <MudSelectItem T="TagDataSource" Value="TagDataSource.Plc">PLC 寄存器</MudSelectItem>
                             <MudSelectItem T="TagDataSource" Value="TagDataSource.JsonFile">数据文件</MudSelectItem>
                         </MudSelect>
@@ -48,7 +49,8 @@
                         <MudTextField @bind-Value="Tag.Address" @bind-Value:after="Validate"
                                       Label="@(IsCsv ? "CSV 列" : IsFileSource ? "JSON 字段" : "地址")" Immediate="true"
                                       HelperText="@(IsCsv ? "表头里的列名" : IsFileSource ? "文件里的字段名，支持 a.b.c 嵌套" : null)"
-                                      Error="@(_addressError is not null)" ErrorText="@_addressError" />
+                                      Error="@(_addressError is not null)" ErrorText="@_addressError"
+                                      aria-label="点位地址或字段名" />
                         @if (!IsFileSource)
                         {
                             <InfoHint Topic="HelpTexts.BoolAddress" />
@@ -67,14 +69,15 @@
                         @if (IsFileSource)
                         {
                             <MudSelect T="bool" @bind-Value="TagIsText" @bind-Value:after="OnDataTypeChanged" Label="类型"
-                                       HelperText="数值参与限值判定，文本只做必填校验">
+                                       HelperText="数值参与限值判定，文本只做必填校验" aria-label="点位数据类型">
                                 <MudSelectItem T="bool" Value="false">数值</MudSelectItem>
                                 <MudSelectItem T="bool" Value="true">文本</MudSelectItem>
                             </MudSelect>
                         }
                         else
                         {
-                            <MudSelect T="PlcDataType" @bind-Value="Tag.DataType" @bind-Value:after="OnDataTypeChanged" Label="类型">
+                            <MudSelect T="PlcDataType" @bind-Value="Tag.DataType" @bind-Value:after="OnDataTypeChanged" Label="类型"
+                                       aria-label="点位数据类型">
                                 @foreach (var t in Enum.GetValues<PlcDataType>())
                                 {
                                     <MudSelectItem Value="t">@DisplayLabels.DataType(t)</MudSelectItem>
@@ -86,29 +89,30 @@
                     {
                         <MudItem xs="12" sm="6">
                             <MudNumericField @bind-Value="Tag.Length" @bind-Value:after="Validate" Label="长度" Min="1" Max="256"
-                                             HelperText="字节数" Error="@(_lengthError is not null)" ErrorText="@_lengthError" />
+                                             HelperText="字节数" Error="@(_lengthError is not null)" ErrorText="@_lengthError"
+                                             aria-label="字符串长度" />
                         </MudItem>
                     }
                     @if (TagShowsUnit)
                     {
                         <MudItem xs="12" sm="6">
-                            <MudTextField @bind-Value="Tag.Unit" Label="单位" />
+                            <MudTextField @bind-Value="Tag.Unit" Label="@Units.Label" aria-label="单位" />
                         </MudItem>
                     }
                     @if (TagUsesNumericLimits && !IsFileSource)
                     {
                         <MudItem xs="12" sm="3">
-                            <MudNumericField @bind-Value="Tag.Scale" Label="倍率" HelperText="默认 1" />
+                            <MudNumericField @bind-Value="Tag.Scale" Label="倍率" HelperText="默认 1" aria-label="倍率" />
                         </MudItem>
                         <MudItem xs="12" sm="3">
-                            <MudNumericField @bind-Value="Tag.Offset" Label="偏移" HelperText="默认 0" />
+                            <MudNumericField @bind-Value="Tag.Offset" Label="偏移" HelperText="默认 0" aria-label="偏移" />
                         </MudItem>
                     }
                     <MudItem xs="6" sm="3" Class="d-flex align-center">
-                        <MudSwitch @bind-Value="Tag.IsRequired" Label="必填" Color="Color.Primary" />
+                        <MudSwitch @bind-Value="Tag.IsRequired" Label="必填" Color="Color.Primary" aria-label="必填" />
                     </MudItem>
                     <MudItem xs="6" sm="3" Class="d-flex align-center">
-                        <MudSwitch @bind-Value="Tag.Enabled" Label="启用" Color="Color.Primary" />
+                        <MudSwitch @bind-Value="Tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
                     </MudItem>
                 </MudGrid>
             </MudItem>
@@ -124,19 +128,19 @@
                 {
                     <MudGrid>
                         <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.LowerLimit" @bind-Value:after="Validate" Label="规格下限" HelperText="留空不判定" />
+                            <MudNumericField @bind-Value="Tag.LowerLimit" @bind-Value:after="Validate" Label="规格下限" HelperText="留空不判定" aria-label="规格下限" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.UpperLimit" @bind-Value:after="Validate" Label="规格上限" HelperText="留空不判定" />
+                            <MudNumericField @bind-Value="Tag.UpperLimit" @bind-Value:after="Validate" Label="规格上限" HelperText="留空不判定" aria-label="规格上限" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.WarningLowerLimit" @bind-Value:after="Validate" Label="预警下限" HelperText="不判废" />
+                            <MudNumericField @bind-Value="Tag.WarningLowerLimit" @bind-Value:after="Validate" Label="预警下限" HelperText="不判废" aria-label="预警下限" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.WarningUpperLimit" @bind-Value:after="Validate" Label="预警上限" HelperText="不判废" />
+                            <MudNumericField @bind-Value="Tag.WarningUpperLimit" @bind-Value:after="Validate" Label="预警上限" HelperText="不判废" aria-label="预警上限" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.TargetValue" @bind-Value:after="Validate" Label="目标值" HelperText="仅统计" />
+                            <MudNumericField @bind-Value="Tag.TargetValue" @bind-Value:after="Validate" Label="目标值" HelperText="仅统计" aria-label="目标值" />
                         </MudItem>
                     </MudGrid>
                     <MudText Typo="Typo.caption" Class="dt-muted">
@@ -165,12 +169,16 @@
                             <MudCheckBox T="bool" Dense="true" Color="Color.Primary"
                                          Value="@SpcRuleMask.IsEnabled(Tag.SpcRuleMask, captured)"
                                          ValueChanged="@(on => ToggleRule(captured, on))"
-                                         Label="@DisplayLabels.SpcRuleText(captured)" />
+                                         Label="@DisplayLabels.SpcRuleText(captured)"
+                                         aria-label="@($"判异规则 {DisplayLabels.SpcRuleText(captured)}")" />
                         }
                     </MudStack>
                 </MudItem>
             }
         </MudGrid>
+        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+            修改地址、取值来源、数据类型或增删点位需要先停止采集；限值、单位与字段用途可热更新。
+        </MudAlert>
     </DialogContent>
     <DialogActions>
         <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">保存后立即下发采集器</MudText>

@@ -1,0 +1,104 @@
+@using System.Globalization
+@using DataTrace.Application.Reporting
+
+@if (Points.Count == 0)
+{
+    <MudText Typo="Typo.body2" Class="dt-muted py-2">所选区间内没有离散事件。</MudText>
+}
+else
+{
+    <MudPaper Class="pa-3 mt-2" Elevation="0" Outlined="true">
+        <MudText Typo="Typo.subtitle2" Class="mb-1">离散事件时间线</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            枚举/状态值按事件点标记，不连接成普通趋势折线；纵轴只区分不同类别，不代表数值大小。
+        </MudText>
+        <svg class="dt-report-chart" viewBox="0 0 560 150" role="img" aria-label="离散事件时间线">
+            <title>@($"离散事件时间线：共 {Points.Count} 个事件，{_categories.Count} 个类别")</title>
+            <line x1="24" y1="128" x2="540" y2="128" stroke="currentColor" stroke-opacity="0.35" />
+            @for (var i = 0; i < _categories.Count; i++)
+            {
+                var y = BandY(i);
+                <line x1="24" y1="@F(y)" x2="540" y2="@F(y)" stroke="currentColor" stroke-opacity="0.12" stroke-dasharray="2 4" />
+                <g><text x="26" y="@F(y - 5)" font-size="9" fill="currentColor">@CategoryLabel(_categories[i])</text></g>
+            }
+            @for (var i = 0; i < Points.Count; i++)
+            {
+                var point = Points[i];
+                var index = CategoryIndex(point.Value);
+                var x = EventX(i);
+                var y = BandY(index);
+                <circle cx="@F(x)" cy="@F(y)" r="4.5" fill="@CategoryColor(index)" stroke="#ffffff" stroke-width="1">
+                    <title>@($"{point.Time:yyyy-MM-dd HH:mm:ss} · {CategoryLabel(point.Value)} · {point.PalletCode}")</title>
+                </circle>
+            }
+            <text x="24" y="143" font-size="9" fill="currentColor" fill-opacity="0.75">@_fromText</text>
+            <text x="540" y="143" text-anchor="end" font-size="9" fill="currentColor" fill-opacity="0.75">@_toText</text>
+        </svg>
+        <div class="dt-report-timeline-legend" aria-label="事件类别图例">
+            @for (var i = 0; i < _categories.Count; i++)
+            {
+                <span class="dt-report-timeline-key">
+                    <span class="dt-report-swatch" style="@($"background:{CategoryColor(i)}")"></span>
+                    @CategoryLabel(_categories[i]) · @_categoryCounts[i] 次
+                </span>
+            }
+        </div>
+    </MudPaper>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<TrendPoint> Points { get; set; } = [];
+    [Parameter] public string? Unit { get; set; }
+
+    private static readonly string[] Palette = ["#2563eb", "#dc2626", "#15803d", "#b45309", "#7c3aed", "#0891b2", "#be185d", "#4d7c0f"];
+
+    private List<double> _categories = [];
+    private int[] _categoryCounts = [];
+    private string _fromText = "";
+    private string _toText = "";
+
+    protected override void OnParametersSet()
+    {
+        _categories = Points.Select(point => point.Value).Distinct().OrderBy(value => value).ToList();
+        _categoryCounts = _categories.Select(category => Points.Count(point => point.Value == category)).ToArray();
+        if (Points.Count > 0)
+        {
+            _fromText = Points.Min(point => point.Time).ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+            _toText = Points.Max(point => point.Time).ToString("MM-dd HH:mm:ss", CultureInfo.InvariantCulture);
+        }
+    }
+
+    private int CategoryIndex(double value) => Math.Max(0, _categories.IndexOf(value));
+
+    private string CategoryLabel(double value)
+    {
+        var label = value.ToString("0.###", CultureInfo.InvariantCulture);
+        return string.IsNullOrWhiteSpace(Unit) ? label : $"{label} {Unit}";
+    }
+
+    private string CategoryColor(int index) => Palette[index % Palette.Length];
+
+    private double BandY(int index)
+    {
+        var count = Math.Max(1, _categories.Count);
+        var top = 16d;
+        var bottom = 118d;
+        return count == 1 ? (top + bottom) / 2 : top + (bottom - top) * index / (count - 1);
+    }
+
+    private double EventX(int index)
+    {
+        if (Points.Count == 1)
+        {
+            return 282;
+        }
+
+        var first = Points.Min(point => point.Time);
+        var last = Points.Max(point => point.Time);
+        var span = Math.Max((last - first).TotalMilliseconds, 1);
+        var ratio = (Points[index].Time - first).TotalMilliseconds / span;
+        return 34 + 496 * ratio;
+    }
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+}

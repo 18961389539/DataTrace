@@ -7,6 +7,8 @@ using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.StateMachines;
+using DataTrace.Domain.ValueObjects;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -16,12 +18,37 @@ public sealed class QualityIncidentStore : IQualityIncidentService
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly ICollectQuery _collectQuery;
     private readonly IUserAdministration _users;
+    private readonly IIdentitySessionValidator? _validator;
 
-    public QualityIncidentStore(IDbContextFactory<ConfigDbContext> factory, ICollectQuery collectQuery, IUserAdministration users)
+    public QualityIncidentStore(
+        IDbContextFactory<ConfigDbContext> factory,
+        ICollectQuery collectQuery,
+        IUserAdministration users,
+        IIdentitySessionValidator? validator = null)
     {
         _factory = factory;
         _collectQuery = collectQuery;
         _users = users;
+        _validator = validator;
+    }
+
+    /// <summary>
+    /// 业务服务自身按统一授权矩阵与当前 Identity 账号状态复核操作人，
+    /// 不信任页面或长连接上缓存的角色声明；撤销角色/禁用后旧操作立即被拒绝。
+    /// </summary>
+    private async Task AuthorizeAsync(QualityIncidentActor actor, AppPermission permission, CancellationToken cancellationToken)
+    {
+        if (_validator is null)
+        {
+            return;
+        }
+
+        var result = await _validator.ValidateActorAsync(actor.UserName, permission, cancellationToken).ConfigureAwait(false);
+        if (!result.IsValid)
+        {
+            throw new QualityIncidentOperationException(
+                result.FailureReason ?? "当前账号已无执行该质量异常操作的权限，操作已拒绝。");
+        }
     }
 
     public async Task<QualityIncidentListResult> ListAsync(QualityIncidentQuery query, CancellationToken cancellationToken = default)
@@ -83,12 +110,13 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                 CreatedAt = item.CreatedAt,
                 UpdatedAt = item.UpdatedAt,
                 Version = item.Version,
-                EvidenceCount = item.Evidence.Count
+                EvidenceCount = item.Evidence.Count,
+                WorkflowStep = item.WorkflowStep
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
-        return new QualityIncidentListResult { Items = items, Total = total };
+        return new QualityIncidentListResult { Items = DecorateItems(items, DateTime.Now), Total = total };
     }
 
     public async Task<QualityIncidentDetails?> GetAsync(long id, CancellationToken cancellationToken = default)
@@ -389,6 +417,7 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
     public async Task<long> CreateAsync(CreateQualityIncidentRequest request, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
         if (request.RequestId == Guid.Empty)
         {
             throw new QualityIncidentOperationException("建单请求标识无效，请重新提交。");
@@ -411,7 +440,8 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         AlarmIncident? sourceAlarm = null;
         if (request.SourceAlarmId is { } alarmId)
         {
-            sourceAlarm = await db.AlarmIncidents.AsNoTracking()
+            // 跟踪查询：建单后回填 AlarmIncident.QualityIncidentId，报警页即可看到后续质量处置。
+            sourceAlarm = await db.AlarmIncidents
                 .FirstOrDefaultAsync(item => item.Id == alarmId, cancellationToken)
                 .ConfigureAwait(false);
             if (sourceAlarm is null || (LineAlarmKind)sourceAlarm.Kind != LineAlarmKind.ConsecutiveNg)
@@ -448,12 +478,19 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
             SourceAlarmId = request.SourceAlarmId,
             CreatedBy = RequiredActor(actor),
             CreatedAt = now,
-            UpdatedAt = now
+            UpdatedAt = now,
+            // 发现异常 + 选择源证据在建单时一次完成，接下来待接手。
+            WorkflowStep = QualityWorkflowStep.Taken,
+            StepUpdatedAt = now
         };
         db.QualityIncidents.Add(incident);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         incident.IncidentNumber = $"QI-{now:yyyyMMdd}-{incident.Id:D6}";
+        if (sourceAlarm is not null)
+        {
+            sourceAlarm.QualityIncidentId = incident.Id;
+        }
         db.QualityIncidentEvidence.Add(ToEvidence(incident.Id, request.MonthKey, source, QualityEvidencePurpose.Source));
         db.QualityIncidentActivities.Add(new QualityIncidentActivity
         {
@@ -473,13 +510,13 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         return incident.Id;
     }
 
-    public Task TakeAsync(long id, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
+    public async Task TakeAsync(long id, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
         var owner = RequiredActor(actor);
-        return MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.Open, QualityIncidentStatus.InProgress);
             if (!string.IsNullOrWhiteSpace(incident.Owner)
                 && !string.Equals(incident.Owner, owner, StringComparison.OrdinalIgnoreCase)
                 && !CanManage(actor))
@@ -493,17 +530,19 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
                 return null;
             }
 
-            var from = incident.Status;
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerTake, actor, now,
+                reason: "接手处理");
             incident.Owner = owner;
-            incident.Status = QualityIncidentStatus.InProgress;
+            AdvanceStepAtLeast(incident, QualityWorkflowStep.TemporaryMeasures, now);
             return Activity(incident, QualityIncidentActivityKind.Assigned, actor, now,
-                from, incident.Status, comment: "接手处理");
-        }, cancellationToken);
+                transition.From, transition.To, comment: "接手处理");
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task AssignAsync(long id, string owner, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanManage(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentClose, cancellationToken).ConfigureAwait(false);
         var assignedTo = QualityIncidentRules.RequiredText(owner, "负责人", 100);
         var target = (await _users.ListAssignableAsync(actor.UserName, cancellationToken).ConfigureAwait(false))
             .FirstOrDefault(user => string.Equals(user.UserName, assignedTo, StringComparison.OrdinalIgnoreCase));
@@ -515,18 +554,21 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
 
         await MutateAsync(id, expectedVersion, actor, (db, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.Open, QualityIncidentStatus.InProgress);
             var previousOwner = incident.Owner;
+            var comment = previousOwner is null ? $"指派给 {assignedTo}" : $"负责人由 {previousOwner} 改为 {assignedTo}";
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerAssign, actor, now,
+                reason: comment);
             incident.Owner = assignedTo;
+            AdvanceStepAtLeast(incident, QualityWorkflowStep.TemporaryMeasures, now);
             return Activity(incident, QualityIncidentActivityKind.Assigned, actor, now,
-                from: incident.Status, to: incident.Status,
-                comment: previousOwner is null ? $"指派给 {assignedTo}" : $"负责人由 {previousOwner} 改为 {assignedTo}");
-            }, cancellationToken).ConfigureAwait(false);
+                transition.From, transition.To, comment: comment);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task LinkEvidenceAsync(long id, string monthKey, long recordId, QualityEvidencePurpose purpose, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
         if (purpose != QualityEvidencePurpose.Affected)
         {
             throw new QualityIncidentOperationException("此入口只用于登记潜在受影响记录；源记录和验证记录由对应流程添加。");
@@ -536,14 +578,7 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         var record = await RequireRecordAsync(monthKey, recordId, cancellationToken).ConfigureAwait(false);
         await MutateAsync(id, expectedVersion, actor, (db, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.Open, QualityIncidentStatus.InProgress);
-            var from = incident.Status;
             EnsureWorkOwner(incident, actor);
-            if (incident.Status == QualityIncidentStatus.Open)
-            {
-                incident.Status = QualityIncidentStatus.InProgress;
-            }
-
             var existing = db.QualityIncidentEvidence.Local.FirstOrDefault(item => item.IncidentId == id
                                                                                     && item.MonthKey == monthKey
                                                                                     && item.RecordId == recordId)
@@ -561,32 +596,68 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
                 return null;
             }
 
+            var comment = $"登记潜在受影响记录 {record.SerialNo} · {record.StationCode}";
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerLinkEvidence, actor, now,
+                reason: comment, monthKey: monthKey, recordId: recordId);
             db.QualityIncidentEvidence.Add(ToEvidence(id, monthKey, record, purpose));
             return Activity(incident, QualityIncidentActivityKind.EvidenceLinked, actor, now,
-                from, incident.Status,
-                comment: $"登记潜在受影响记录 {record.SerialNo} · {record.StationCode}");
+                transition.From, transition.To,
+                comment: comment);
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task AddWorkNoteAsync(long id, QualityIncidentActionCommand command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
+    public async Task AddWorkNoteAsync(long id, QualityIncidentActionCommand command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
         var action = QualityIncidentRules.RequiredText(command.ActionTaken, "处置措施");
         var comment = OptionalText(command.Comment, 2000);
-        return MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.Open, QualityIncidentStatus.InProgress);
             EnsureWorkOwner(incident, actor);
-            var from = incident.Status;
-            incident.Status = QualityIncidentStatus.InProgress;
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerAddWorkNote, actor, now,
+                reason: action);
+            // 兼容入口：按当前步骤落到对应字段，避免旧入口写入不推进工作流。
+            var current = QualityIncidentWorkflow.ResolveStep(incident);
+            switch (current)
+            {
+                case QualityWorkflowStep.Discovered:
+                case QualityWorkflowStep.EvidenceSelected:
+                case QualityWorkflowStep.Taken:
+                case QualityWorkflowStep.TemporaryMeasures:
+                    incident.TemporaryMeasures = action;
+                    incident.TemporaryMeasuresAt = now;
+                    incident.TemporaryMeasuresBy = RequiredActor(actor);
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.RootCauseAnalysis, now);
+                    break;
+                case QualityWorkflowStep.RootCauseAnalysis:
+                    incident.RootCauseAnalysis = action;
+                    incident.RootCauseAnalyzedAt = now;
+                    incident.RootCauseAnalyzedBy = RequiredActor(actor);
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.CorrectiveActions, now);
+                    break;
+                case QualityWorkflowStep.CorrectiveActions:
+                    incident.CorrectiveActions = action;
+                    incident.CorrectiveActionsAt = now;
+                    incident.CorrectiveActionsBy = RequiredActor(actor);
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.EffectivenessVerification, now);
+                    break;
+                case QualityWorkflowStep.EffectivenessVerification:
+                    incident.VerificationResult = action;
+                    incident.VerifiedAt = now;
+                    incident.VerifiedBy = RequiredActor(actor);
+                    break;
+            }
+
             return Activity(incident, QualityIncidentActivityKind.ActionRecorded, actor, now,
-                from, incident.Status, action: action, comment: comment);
-        }, cancellationToken);
+                transition.From, transition.To, action: action, comment: comment);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SubmitForReviewAsync(long id, QualityIncidentReviewSubmission command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
         var cause = QualityIncidentRules.RequiredText(command.CauseCategory, "原因分类", 100);
         var action = QualityIncidentRules.RequiredText(command.ActionTaken, "处置措施");
         var verification = QualityIncidentRules.RequiredText(command.VerificationResult, "验证结论");
@@ -595,7 +666,6 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
 
         await MutateAsync(id, expectedVersion, actor, (db, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.InProgress);
             EnsureWorkOwner(incident, actor);
             var existing = db.QualityIncidentEvidence.Local.FirstOrDefault(item => item.IncidentId == id
                                                                                     && item.MonthKey == command.MonthKey
@@ -608,54 +678,605 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
                 throw new QualityIncidentOperationException("验证记录必须是尚未关联到此异常单的独立采集记录。");
             }
 
+            var evidenceKey = $"{command.MonthKey}:{command.RecordId}";
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerSubmitForReview, actor, now,
+                reason: cause, evidence: evidenceKey, monthKey: command.MonthKey, recordId: command.RecordId);
             if (existing is null)
             {
                 db.QualityIncidentEvidence.Add(ToEvidence(id, command.MonthKey, verificationRecord,
                     QualityEvidencePurpose.Verification));
             }
 
-            var from = incident.Status;
-            incident.Status = QualityIncidentStatus.PendingReview;
+            var who = RequiredActor(actor);
+            incident.RootCauseCategory ??= cause;
+            incident.RootCauseAnalyzedAt ??= now;
+            incident.RootCauseAnalyzedBy ??= who;
+            incident.CorrectiveActions ??= action;
+            incident.CorrectiveActionsAt ??= now;
+            incident.CorrectiveActionsBy ??= who;
+            incident.VerificationResult = verification;
+            incident.VerifiedAt ??= now;
+            incident.VerifiedBy ??= who;
+            if (incident.WorkflowStep < QualityWorkflowStep.Review)
+            {
+                incident.WorkflowStep = QualityWorkflowStep.Review;
+                incident.StepUpdatedAt = now;
+            }
+
             return Activity(incident, QualityIncidentActivityKind.SubmittedForReview, actor, now,
-                from, incident.Status, cause, action, verification);
+                transition.From, transition.To, cause, action, verification);
         }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task ReviewAsync(long id, QualityIncidentReviewCommand command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
+    public async Task ReviewAsync(long id, QualityIncidentReviewCommand command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanManage(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentClose, cancellationToken).ConfigureAwait(false);
         var comment = QualityIncidentRules.RequiredText(command.Comment, command.Approved ? "复核结论" : "退回原因");
-        return MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        string? verification = null;
+        if (command.Approved)
         {
-            EnsureStatus(incident, QualityIncidentStatus.PendingReview);
-            var from = incident.Status;
-            if (command.Approved)
+            if (!string.IsNullOrWhiteSpace(command.VerificationResult))
             {
-                incident.Status = QualityIncidentStatus.Closed;
+                verification = QualityIncidentRules.RequiredText(command.VerificationResult, "验证结论");
             }
             else
             {
-                incident.Status = QualityIncidentStatus.InProgress;
+                await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+                verification = await db.QualityIncidentActivities.AsNoTracking()
+                    .Where(item => item.IncidentId == id && item.Kind == QualityIncidentActivityKind.SubmittedForReview)
+                    .OrderByDescending(item => item.Id)
+                    .Select(item => item.VerificationResult)
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (string.IsNullOrWhiteSpace(verification))
+                {
+                    throw new QualityIncidentOperationException("关闭质量异常必须填写验证结论。");
+                }
+            }
+        }
+
+        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        {
+            var transition = ApplyTransition(incident,
+                command.Approved ? QualityIncidentTransitions.TriggerApprove : QualityIncidentTransitions.TriggerReject,
+                actor, now, reason: comment);
+            incident.ReviewedAt = now;
+            incident.ReviewedBy = RequiredActor(actor);
+            incident.StepUpdatedAt = now;
+            if (command.Approved)
+            {
+                if (verification is not null)
+                {
+                    incident.VerificationResult = verification;
+                }
+
+                incident.ClosedAt = now;
+                incident.ClosedBy = RequiredActor(actor);
+                incident.CloseReason = comment;
+                incident.WorkflowStep = QualityWorkflowStep.Closed;
+            }
+            else
+            {
+                incident.WorkflowStep = QualityWorkflowStep.CorrectiveActions;
             }
 
             return Activity(incident,
                 command.Approved ? QualityIncidentActivityKind.Closed : QualityIncidentActivityKind.ReviewRejected,
-                actor, now, from, incident.Status, comment: comment);
-        }, cancellationToken);
+                actor, now, transition.From, transition.To, verification: verification, comment: comment);
+        }, cancellationToken).ConfigureAwait(false);
     }
 
-    public Task ReopenAsync(long id, string reason, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
+    public async Task ReopenAsync(long id, string reason, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
     {
         QualityIncidentRules.RequireCanManage(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentClose, cancellationToken).ConfigureAwait(false);
         var explanation = QualityIncidentRules.RequiredText(reason, "重新打开原因");
-        return MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
         {
-            EnsureStatus(incident, QualityIncidentStatus.Closed);
-            var from = incident.Status;
-            incident.Status = QualityIncidentStatus.InProgress;
+            var transition = ApplyTransition(incident, QualityIncidentTransitions.TriggerReopen, actor, now,
+                reason: explanation);
+            incident.WorkflowStep = QualityWorkflowStep.CorrectiveActions;
+            incident.StepUpdatedAt = now;
+            incident.ClosedAt = null;
+            incident.ClosedBy = null;
+            incident.CloseReason = null;
             return Activity(incident, QualityIncidentActivityKind.Reopened, actor, now,
-                from, incident.Status, comment: explanation);
-        }, cancellationToken);
+                transition.From, transition.To, comment: explanation);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<QualityIncidentStepResult> CompleteStepAsync(
+        long id,
+        QualityIncidentStepCommand command,
+        int expectedVersion,
+        QualityIncidentActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        var incident = await db.QualityIncidents
+            .Include(item => item.Evidence)
+            .FirstOrDefaultAsync(item => item.Id == id, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new QualityIncidentOperationException("质量异常单不存在。");
+        if (incident.Version != expectedVersion)
+        {
+            throw new QualityIncidentConflictException("异常单已被其他人修改，请刷新后重试。");
+        }
+
+        var current = QualityIncidentWorkflow.ResolveStep(incident);
+        if (command.Step != current)
+        {
+            throw new QualityIncidentOperationException(
+                $"当前步骤是「{QualityIncidentWorkflow.Title(current)}」，不能直接完成「{QualityIncidentWorkflow.Title(command.Step)}」。");
+        }
+
+        if (current == QualityWorkflowStep.Closed)
+        {
+            throw new QualityIncidentOperationException("异常单已关闭；如需继续处理请先重新打开。");
+        }
+
+        if (current == QualityWorkflowStep.Review)
+        {
+            QualityIncidentRules.RequireCanManage(actor);
+            await AuthorizeAsync(actor, AppPermission.QualityIncidentClose, cancellationToken).ConfigureAwait(false);
+        }
+        else if (current is not (QualityWorkflowStep.Taken or QualityWorkflowStep.Discovered or QualityWorkflowStep.EvidenceSelected))
+        {
+            EnsureWorkOwner(incident, actor);
+        }
+
+        var now = DateTime.Now;
+        var actorName = RequiredActor(actor);
+
+        // 验证记录：既可以是本次提交带入的独立采集记录，也可以已在异常单上登记过。
+        CollectRecord? verificationRecord = null;
+        var hasVerificationEvidence = incident.Evidence.Any(item => item.Purpose == QualityEvidencePurpose.Verification);
+        if (current == QualityWorkflowStep.EffectivenessVerification
+            && command.VerificationMonthKey is { Length: > 0 } monthKey
+            && command.VerificationRecordId is > 0)
+        {
+            ValidateMonthKey(monthKey);
+            var recordId = command.VerificationRecordId.Value;
+            var existingVerification = incident.Evidence.FirstOrDefault(item => item.MonthKey == monthKey && item.RecordId == recordId);
+            if (existingVerification is not null && existingVerification.Purpose != QualityEvidencePurpose.Verification)
+            {
+                throw new QualityIncidentOperationException("验证记录必须是尚未关联到此异常单的独立采集记录。");
+            }
+
+            if (existingVerification is null)
+            {
+                verificationRecord = await RequireRecordAsync(monthKey, recordId, cancellationToken).ConfigureAwait(false);
+                hasVerificationEvidence = true;
+            }
+        }
+
+        var missing = QualityIncidentWorkflow.MissingFields(current, command, incident, incident.Evidence.Count, hasVerificationEvidence);
+        if (missing.Count > 0)
+        {
+            throw new QualityIncidentOperationException(
+                $"「{QualityIncidentWorkflow.Title(current)}」缺少必填项：{string.Join("、", missing)}。");
+        }
+
+        var fromStatus = incident.Status;
+        QualityIncidentActivity activity;
+        switch (current)
+        {
+            case QualityWorkflowStep.Discovered:
+            {
+                if (!string.IsNullOrWhiteSpace(command.Title))
+                {
+                    incident.Title = QualityIncidentWorkflow.RequireText(command.Title, "异常标题", 120);
+                }
+
+                if (!string.IsNullOrWhiteSpace(command.Description))
+                {
+                    incident.Description = QualityIncidentWorkflow.RequireText(command.Description, "异常描述");
+                }
+
+                if (command.Severity is { } severity)
+                {
+                    incident.Severity = severity;
+                }
+
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.EvidenceSelected, now);
+                activity = Activity(incident, QualityIncidentActivityKind.ActionRecorded, actor, now, fromStatus, incident.Status,
+                    comment: "确认发现异常信息");
+                break;
+            }
+            case QualityWorkflowStep.EvidenceSelected:
+            {
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.Taken, now);
+                activity = Activity(incident, QualityIncidentActivityKind.EvidenceLinked, actor, now, fromStatus, incident.Status,
+                    comment: "确认证据清单");
+                break;
+            }
+            case QualityWorkflowStep.Taken:
+            {
+                var targetOwner = string.IsNullOrWhiteSpace(command.Owner)
+                    ? (string.IsNullOrWhiteSpace(incident.Owner) ? actorName : incident.Owner!)
+                    : command.Owner.Trim();
+                if (!string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) && !CanManage(actor))
+                {
+                    throw new QualityIncidentOperationException("只有工程师或管理员可以把异常单指派给其他负责人。");
+                }
+
+                if (incident.Status == QualityIncidentStatus.Open)
+                {
+                    ApplyTransition(incident, QualityIncidentTransitions.TriggerTake, actor, now, reason: "接手处理");
+                }
+
+                incident.Owner = targetOwner;
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.TemporaryMeasures, now);
+                activity = Activity(incident, QualityIncidentActivityKind.Assigned, actor, now, fromStatus, incident.Status,
+                    comment: string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) ? "接手处理" : $"指派给 {targetOwner}");
+                break;
+            }
+            case QualityWorkflowStep.TemporaryMeasures:
+            {
+                var text = QualityIncidentWorkflow.RequireText(command.TemporaryMeasures, "临时措施");
+                incident.TemporaryMeasures = text;
+                incident.TemporaryMeasuresAt = now;
+                incident.TemporaryMeasuresBy = actorName;
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.RootCauseAnalysis, now);
+                activity = Activity(incident, QualityIncidentActivityKind.TemporaryMeasuresRecorded, actor, now, fromStatus, incident.Status,
+                    action: text, comment: QualityIncidentWorkflow.OptionalText(command.Reason, "补充说明"));
+                break;
+            }
+            case QualityWorkflowStep.RootCauseAnalysis:
+            {
+                var category = QualityIncidentWorkflow.RequireText(command.RootCauseCategory, "原因分类", 100);
+                var analysis = QualityIncidentWorkflow.RequireText(command.RootCauseAnalysis, "根因分析", 4000);
+                incident.RootCauseCategory = category;
+                incident.RootCauseAnalysis = analysis;
+                incident.RootCauseAnalyzedAt = now;
+                incident.RootCauseAnalyzedBy = actorName;
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.CorrectiveActions, now);
+                activity = Activity(incident, QualityIncidentActivityKind.RootCauseAnalyzed, actor, now, fromStatus, incident.Status,
+                    cause: category, comment: analysis);
+                break;
+            }
+            case QualityWorkflowStep.CorrectiveActions:
+            {
+                var actions = QualityIncidentWorkflow.RequireText(command.CorrectiveActions, "纠正措施", 4000);
+                var due = command.CorrectiveActionDueAt ?? incident.CorrectiveActionDueAt!.Value;
+                incident.CorrectiveActions = actions;
+                incident.CorrectiveActionDueAt = due;
+                incident.CorrectiveActionsAt = now;
+                incident.CorrectiveActionsBy = actorName;
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.EffectivenessVerification, now);
+                activity = Activity(incident, QualityIncidentActivityKind.CorrectiveActionsDefined, actor, now, fromStatus, incident.Status,
+                    action: actions, comment: $"计划完成：{due:yyyy-MM-dd HH:mm}");
+                break;
+            }
+            case QualityWorkflowStep.EffectivenessVerification:
+            {
+                var verification = QualityIncidentWorkflow.RequireText(command.VerificationResult, "验证结论");
+                incident.VerificationResult = verification;
+                incident.VerifiedAt = now;
+                incident.VerifiedBy = actorName;
+                if (verificationRecord is not null)
+                {
+                    var verifyMonthKey = command.VerificationMonthKey!.Trim();
+                    var verifyRecordId = command.VerificationRecordId!.Value;
+                    db.QualityIncidentEvidence.Add(ToEvidence(id, verifyMonthKey, verificationRecord, QualityEvidencePurpose.Verification));
+                }
+
+                var evidenceMonth = command.VerificationMonthKey?.Trim()
+                                    ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.MonthKey
+                                    ?? "";
+                var evidenceRecord = command.VerificationRecordId
+                                     ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.RecordId
+                                     ?? 0;
+                var evidenceKey = $"{evidenceMonth}:{evidenceRecord}";
+                ApplyTransition(incident, QualityIncidentTransitions.TriggerSubmitForReview, actor, now,
+                    reason: incident.RootCauseCategory ?? "效果验证完成",
+                    evidence: evidenceKey,
+                    monthKey: evidenceMonth,
+                    recordId: evidenceRecord);
+                AdvanceStepAtLeast(incident, QualityWorkflowStep.Review, now);
+                activity = Activity(incident, QualityIncidentActivityKind.EffectivenessVerified, actor, now, fromStatus, incident.Status,
+                    verification: verification, comment: command.Reason);
+                break;
+            }
+            case QualityWorkflowStep.Review:
+            {
+                var approved = command.ReviewApproved == true;
+                var comment = QualityIncidentWorkflow.RequireText(command.ReviewComment, approved ? "复核结论" : "退回原因");
+                var verification = command.VerificationResult ?? incident.VerificationResult;
+                ApplyTransition(incident,
+                    approved ? QualityIncidentTransitions.TriggerApprove : QualityIncidentTransitions.TriggerReject,
+                    actor, now, reason: comment);
+                incident.ReviewedAt = now;
+                incident.ReviewedBy = actorName;
+                if (approved)
+                {
+                    incident.VerificationResult = verification;
+                    incident.ClosedAt = now;
+                    incident.ClosedBy = actorName;
+                    incident.CloseReason = comment;
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.Closed, now);
+                }
+                else
+                {
+                    incident.WorkflowStep = QualityWorkflowStep.CorrectiveActions;
+                    incident.ClosedAt = null;
+                    incident.ClosedBy = null;
+                    incident.CloseReason = null;
+                }
+
+                activity = Activity(incident,
+                    approved ? QualityIncidentActivityKind.Closed : QualityIncidentActivityKind.ReviewRejected,
+                    actor, now, fromStatus, incident.Status, verification: verification, comment: comment);
+                break;
+            }
+            default:
+                throw new QualityIncidentOperationException("当前步骤不支持此操作。");
+        }
+
+        incident.Version++;
+        incident.UpdatedAt = now;
+        incident.StepUpdatedAt = now;
+        db.QualityIncidentActivities.Add(activity);
+        db.AuditLogs.Add(ToAuditLog(incident, activity, fromStatus));
+        try
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (DbUpdateConcurrencyException)
+        {
+            throw new QualityIncidentConflictException("异常单已被其他人修改，请刷新后重试。");
+        }
+
+        return new QualityIncidentStepResult
+        {
+            Id = incident.Id,
+            Version = incident.Version,
+            Status = incident.Status,
+            CompletedStep = current,
+            CurrentStep = QualityIncidentWorkflow.ResolveStep(incident),
+            Message = current == QualityWorkflowStep.Review && command.ReviewApproved == false
+                ? "已退回纠正措施"
+                : $"已完成「{QualityIncidentWorkflow.Title(current)}」"
+        };
+    }
+
+    public async Task<IReadOnlyList<QualityIncidentRelatedAlarm>> GetRelatedAlarmsAsync(
+        long id,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var incident = await db.QualityIncidents.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.Id == id, cancellationToken)
+            .ConfigureAwait(false);
+        if (incident is null)
+        {
+            return [];
+        }
+
+        // 质量类报警：连续 NG、连续采集失败、连续预警与过程漂移。
+        var qualityKinds = new[]
+        {
+            (int)LineAlarmKind.ConsecutiveNg,
+            (int)LineAlarmKind.ConsecutiveProcess,
+            (int)LineAlarmKind.ConsecutiveWarning,
+            (int)LineAlarmKind.ProcessDrift
+        };
+        var from = (incident.ScopeFrom ?? incident.CreatedAt.AddHours(-24)).AddHours(-24);
+        var to = (incident.ScopeTo ?? incident.CreatedAt).AddHours(24);
+        var stationId = incident.StationId;
+        var sourceAlarmId = incident.SourceAlarmId;
+        var rows = await db.AlarmIncidents.AsNoTracking()
+            .Where(item => item.Id == sourceAlarmId
+                           || item.QualityIncidentId == incident.Id
+                           || (qualityKinds.Contains(item.Kind)
+                               && stationId != null
+                               && item.StationId == stationId
+                               && item.RaisedAt >= from
+                               && item.RaisedAt <= to))
+            .OrderByDescending(item => item.RaisedAt)
+            .ThenByDescending(item => item.Id)
+            .Take(50)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return rows.Select(item => new QualityIncidentRelatedAlarm
+        {
+            Id = item.Id,
+            Kind = ((LineAlarmKind)item.Kind).ToString(),
+            Message = item.Message,
+            Status = AlarmIncidentTransitions.StateOf(item).ToString(),
+            RaisedAt = item.RaisedAt,
+            IsSource = sourceAlarmId == item.Id
+        }).ToList();
+    }
+
+    public async Task<QualityIncidentWorkbenchResult> GetWorkbenchAsync(
+        QualityIncidentWorkbenchQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        if (query.Skip < 0 || query.Take is < 1 or > 100)
+        {
+            throw new ArgumentOutOfRangeException(nameof(query), "分页范围无效。");
+        }
+
+        var now = query.Now ?? DateTime.Now;
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var incidents = db.QualityIncidents.AsNoTracking()
+            .Where(item => item.Status != QualityIncidentStatus.Closed);
+        if (query.StationId is { } stationId)
+        {
+            incidents = incidents.Where(item => item.StationId == stationId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Keyword))
+        {
+            var keyword = query.Keyword.Trim();
+            incidents = incidents.Where(item => item.IncidentNumber.Contains(keyword)
+                                                 || item.Title.Contains(keyword)
+                                                 || item.StationCode.Contains(keyword)
+                                                 || item.RecipeCode.Contains(keyword)
+                                                 || (item.Owner != null && item.Owner.Contains(keyword)));
+        }
+
+        var raw = await incidents
+            .OrderByDescending(item => item.UpdatedAt)
+            .ThenByDescending(item => item.Id)
+            .Select(item => new QualityIncidentListItem
+            {
+                Id = item.Id,
+                IncidentNumber = item.IncidentNumber,
+                Title = item.Title,
+                StationCode = item.StationCode,
+                RecipeCode = item.RecipeCode,
+                Severity = item.Severity,
+                Status = item.Status,
+                Owner = item.Owner,
+                CreatedAt = item.CreatedAt,
+                UpdatedAt = item.UpdatedAt,
+                Version = item.Version,
+                EvidenceCount = item.Evidence.Count,
+                WorkflowStep = item.WorkflowStep
+            })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var all = DecorateItems(raw, now);
+
+        var cutoff = now - QualityIncidentWorkbenchRules.FrequencyWindow;
+        var recent = all.Where(item => item.CreatedAt >= cutoff).ToList();
+
+        var duplicateKeys = recent
+            .GroupBy(item => (item.StationCode, item.RecipeCode))
+            .Where(group => group.Count() >= 2)
+            .Select(group => group.Key)
+            .ToHashSet();
+
+        var stationGroups = recent
+            .Where(item => !string.IsNullOrWhiteSpace(item.StationCode))
+            .GroupBy(item => item.StationCode, StringComparer.Ordinal)
+            .Select(group => new QualityIncidentFrequencyGroup
+            {
+                Key = group.Key,
+                Label = group.Key,
+                Total = group.Count(),
+                OpenCount = group.Count(item => item.Status != QualityIncidentStatus.Closed),
+                LatestAt = group.Max(item => item.UpdatedAt)
+            })
+            .Where(group => group.Total >= QualityIncidentWorkbenchRules.HighFrequencyThreshold)
+            .OrderByDescending(group => group.Total)
+            .ThenBy(group => group.Key, StringComparer.Ordinal)
+            .ToList();
+
+        var recipeGroups = recent
+            .Where(item => !string.IsNullOrWhiteSpace(item.RecipeCode))
+            .GroupBy(item => item.RecipeCode, StringComparer.Ordinal)
+            .Select(group => new QualityIncidentFrequencyGroup
+            {
+                Key = group.Key,
+                Label = group.Key,
+                Total = group.Count(),
+                OpenCount = group.Count(item => item.Status != QualityIncidentStatus.Closed),
+                LatestAt = group.Max(item => item.UpdatedAt)
+            })
+            .Where(group => group.Total >= QualityIncidentWorkbenchRules.HighFrequencyThreshold)
+            .OrderByDescending(group => group.Total)
+            .ThenBy(group => group.Key, StringComparer.Ordinal)
+            .ToList();
+
+        var highStations = stationGroups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var highRecipes = recipeGroups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
+        var viewer = string.IsNullOrWhiteSpace(query.Viewer) ? null : query.Viewer.Trim();
+
+        var counts = new QualityIncidentWorkbenchCounts
+        {
+            MyTodo = viewer is null
+                ? 0
+                : all.Count(item => string.Equals(item.Owner, viewer, StringComparison.OrdinalIgnoreCase)),
+            Unassigned = all.Count(item => string.IsNullOrWhiteSpace(item.Owner)),
+            PendingReview = all.Count(item => item.Status == QualityIncidentStatus.PendingReview),
+            NearTimeout = all.Count(item => item.IsNearTimeout),
+            Overdue = all.Count(item => item.IsOverdue),
+            Duplicate = all.Count(item => duplicateKeys.Contains((item.StationCode, item.RecipeCode))),
+            HighFrequencyStation = all.Count(item => highStations.Contains(item.StationCode)),
+            HighFrequencyRecipe = all.Count(item => highRecipes.Contains(item.RecipeCode))
+        };
+
+        IEnumerable<QualityIncidentListItem> selected = query.View switch
+        {
+            QualityIncidentWorkbenchView.Mine => viewer is null
+                ? []
+                : all.Where(item => string.Equals(item.Owner, viewer, StringComparison.OrdinalIgnoreCase)),
+            QualityIncidentWorkbenchView.Unassigned => all.Where(item => string.IsNullOrWhiteSpace(item.Owner)),
+            QualityIncidentWorkbenchView.PendingReview => all.Where(item => item.Status == QualityIncidentStatus.PendingReview),
+            QualityIncidentWorkbenchView.NearTimeout => all.Where(item => item.IsNearTimeout),
+            QualityIncidentWorkbenchView.Duplicate => all.Where(item => duplicateKeys.Contains((item.StationCode, item.RecipeCode))),
+            QualityIncidentWorkbenchView.HighFrequencyStation => all.Where(item => highStations.Contains(item.StationCode)),
+            QualityIncidentWorkbenchView.HighFrequencyRecipe => all.Where(item => highRecipes.Contains(item.RecipeCode)),
+            _ => all
+        };
+
+        var ordered = selected.ToList();
+        if (query.View == QualityIncidentWorkbenchView.NearTimeout)
+        {
+            ordered = ordered.OrderBy(item => item.DueAt ?? DateTime.MaxValue)
+                .ThenByDescending(item => item.UpdatedAt)
+                .ToList();
+        }
+
+        return new QualityIncidentWorkbenchResult
+        {
+            Counts = counts,
+            Stations = stationGroups,
+            Recipes = recipeGroups,
+            Items = new QualityIncidentListResult
+            {
+                Items = ordered.Skip(query.Skip).Take(query.Take).ToList(),
+                Total = ordered.Count
+            }
+        };
+    }
+
+    private static List<QualityIncidentListItem> DecorateItems(IEnumerable<QualityIncidentListItem> items, DateTime now)
+        => items.Select(item => DecorateItem(item, now)).ToList();
+
+    private static QualityIncidentListItem DecorateItem(QualityIncidentListItem item, DateTime now)
+    {
+        var step = QualityIncidentWorkflow.ResolveStep(item.Status, item.WorkflowStep);
+        var closed = item.Status == QualityIncidentStatus.Closed;
+        var due = closed ? (DateTime?)null : QualityIncidentWorkbenchRules.DueAt(item.CreatedAt, item.Severity);
+        return new QualityIncidentListItem
+        {
+            Id = item.Id,
+            IncidentNumber = item.IncidentNumber,
+            Title = item.Title,
+            StationCode = item.StationCode,
+            RecipeCode = item.RecipeCode,
+            Severity = item.Severity,
+            Status = item.Status,
+            Owner = item.Owner,
+            CreatedAt = item.CreatedAt,
+            UpdatedAt = item.UpdatedAt,
+            Version = item.Version,
+            EvidenceCount = item.EvidenceCount,
+            WorkflowStep = step,
+            DueAt = due,
+            IsOverdue = !closed && due is { } overdueAt && now > overdueAt,
+            IsNearTimeout = !closed && due is { } nearAt
+                            && now >= nearAt - QualityIncidentWorkbenchRules.NearTimeoutWindow
+        };
+    }
+
+    private static void AdvanceStepAtLeast(QualityIncident incident, QualityWorkflowStep target, DateTime now)
+    {
+        if (incident.WorkflowStep < target)
+        {
+            incident.WorkflowStep = target;
+            incident.StepUpdatedAt = now;
+        }
     }
 
     private async Task MutateAsync(
@@ -830,11 +1451,33 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         incident.Owner ??= actorName;
     }
 
-    private static void EnsureStatus(QualityIncident incident, params QualityIncidentStatus[] allowed)
+    private static StateTransitionRecord<QualityIncidentStatus> ApplyTransition(
+        QualityIncident incident,
+        string trigger,
+        QualityIncidentActor actor,
+        DateTime now,
+        string? reason = null,
+        string? evidence = null,
+        string? monthKey = null,
+        long? recordId = null)
     {
-        if (!allowed.Contains(incident.Status))
+        var occurredAt = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Local)).ToUniversalTime();
+        var context = new StateTransitionContext
         {
-            throw new QualityIncidentOperationException("当前状态不允许此操作，请刷新后重试。");
-        }
+            Actor = RequiredActor(actor),
+            OccurredAtUtc = occurredAt,
+            Roles = actor.Roles,
+            Reason = reason,
+            Evidence = evidence,
+            CollectRecordMonthKey = monthKey,
+            CollectRecordId = recordId,
+            Source = "QualityIncidentService",
+            Trace = TraceId.New()
+        };
+        var transition = QualityIncidentTransitions.Transition(
+            incident.Status, trigger, context,
+            incident.Id > 0 ? incident.Id.ToString(CultureInfo.InvariantCulture) : incident.IncidentNumber);
+        incident.Status = transition.To;
+        return transition;
     }
 }

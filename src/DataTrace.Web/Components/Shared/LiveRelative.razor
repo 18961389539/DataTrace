@@ -29,7 +29,7 @@
 
     private static string Format(DateTime? time, DateTime now)
     {
-        if (time is null) return "尚无节拍";
+        if (time is null) return "尚无完成记录";
         var span = now - time.Value;
         if (span.TotalSeconds < 0) return "刚刚";
         if (span.TotalSeconds < 5) return "刚刚";

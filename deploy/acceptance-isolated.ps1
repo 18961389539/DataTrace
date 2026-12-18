@@ -96,7 +96,7 @@ try {
     if ($LASTEXITCODE -ne 0) { throw 'Initial verify failed.' }
 
     $meta = Read-CustomerMeta -InstallDir $installDir
-    $dataRoot = Resolve-DtDataRoot -InstallDir $installDir -DataRoot ([string]$meta.DataRoot)
+    $dataRoot = Resolve-DtDataRoot -InstallDir $installDir -CustomerMeta $meta
     $marker = Join-Path $dataRoot 'archive\ci-acceptance-marker.bin'
     New-Item -ItemType Directory -Path (Split-Path -Parent $marker) -Force | Out-Null
     $payload = [byte[]]::new(8MB)

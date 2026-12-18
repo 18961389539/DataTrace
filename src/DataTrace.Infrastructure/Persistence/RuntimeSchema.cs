@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 12;
+    public const int CurrentVersion = 14;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -117,6 +117,64 @@ public static class RuntimeSchema
                 """ALTER TABLE "TagValues" ADD COLUMN "PurposeSnapshot" INTEGER NULL""");
             WriteVersion(ctx, 12);
         }
+
+        if (version < 13)
+        {
+            // 与正式迁移 20261218090000_AddRuntimeQueryIndexes 保持同一组索引；
+            // legacy bootstrap 库（无迁移历史）经 EnsureCreated 可能没有新索引，需要补建。
+            ApplyVersion13(ctx);
+            WriteVersion(ctx, 13);
+        }
+
+        if (version < 14)
+        {
+            // 与正式迁移 20261219020000_AddPalletSessionStateIdentity 保持同一组列：
+            // 托盘身份/事件身份/触发值/确认值/设备目标指纹/关闭原因/最后确认时间 + 记录事件身份。
+            foreach (var (table, column, type) in new[]
+                     {
+                         ("PalletSessions", "PalletIdentity", "TEXT NULL"),
+                         ("PalletSessions", "EventIdentity", "TEXT NULL"),
+                         ("PalletSessions", "TriggerValue", "INTEGER NULL"),
+                         ("PalletSessions", "AckValue", "INTEGER NULL"),
+                         ("PalletSessions", "DeviceTargetFingerprint", "TEXT NULL"),
+                         ("PalletSessions", "CloseReason", "TEXT NULL"),
+                         ("PalletSessions", "LastConfirmedAt", "TEXT NULL"),
+                         ("CollectRecords", "EventIdentity", "TEXT NULL")
+                     })
+            {
+                SqliteSchema.AddColumnIfMissing(
+                    ctx,
+                    table,
+                    column,
+                    $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {type}");
+            }
+
+            WriteVersion(ctx, 14);
+        }
+    }
+
+    private static void ApplyVersion13(RuntimeDbContext ctx)
+    {
+        var statements = new[]
+        {
+            """CREATE INDEX IF NOT EXISTS "IX_PalletSessions_StartTime_Id" ON "PalletSessions" ("StartTime", "Id")""",
+            """CREATE INDEX IF NOT EXISTS "IX_PalletSessions_Status_EndTime" ON "PalletSessions" ("Status", "EndTime")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CollectRecords_CompleteTime" ON "CollectRecords" ("CompleteTime")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CollectRecords_TriggerTime_Id" ON "CollectRecords" ("TriggerTime", "Id")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CollectRecords_RecipeCode_TriggerTime" ON "CollectRecords" ("RecipeCode", "TriggerTime")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_CompleteTime" ON "CollectRecords" ("StationId", "CompleteTime")""",
+            """CREATE INDEX IF NOT EXISTS "IX_TagValues_CollectRecordId_TagName_IsOutOfLimit_IsWarning" ON "TagValues" ("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning")""",
+            """CREATE INDEX IF NOT EXISTS "IX_TagValues_IsOutOfLimit_CollectRecordId" ON "TagValues" ("IsOutOfLimit", "CollectRecordId")""",
+            """CREATE INDEX IF NOT EXISTS "IX_TagValues_IsWarning_CollectRecordId" ON "TagValues" ("IsWarning", "CollectRecordId")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CurveRecords_CurveDefinitionId" ON "CurveRecords" ("CurveDefinitionId")""",
+            """CREATE INDEX IF NOT EXISTS "IX_CurveFeatures_SeriesName_CurveRecordId" ON "CurveFeatures" ("SeriesName", "CurveRecordId")""",
+            """CREATE INDEX IF NOT EXISTS "IX_PendingWriteBacks_ConfirmedAt_CreatedAt" ON "PendingWriteBacks" ("ConfirmedAt", "CreatedAt")""",
+            """CREATE INDEX IF NOT EXISTS "IX_PendingWriteBacks_ManualReviewRequired_ConfirmedAt" ON "PendingWriteBacks" ("ManualReviewRequired", "ConfirmedAt")"""
+        };
+        foreach (var sql in statements)
+        {
+            ctx.Database.ExecuteSqlRaw(sql);
+        }
     }
 
     private static void EnsureVersionTable(RuntimeDbContext ctx)
@@ -127,6 +185,13 @@ public static class RuntimeSchema
                 "Version" INTEGER NOT NULL
             );
             """);
+    }
+
+    /// <summary>读取月库当前结构版本（不执行升级）。</summary>
+    public static int GetVersion(RuntimeDbContext ctx)
+    {
+        EnsureVersionTable(ctx);
+        return ReadVersion(ctx);
     }
 
     private static int ReadVersion(RuntimeDbContext ctx)

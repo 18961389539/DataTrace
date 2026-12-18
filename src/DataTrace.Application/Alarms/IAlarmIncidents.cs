@@ -1,12 +1,14 @@
+using DataTrace.Domain.Entities;
+
 namespace DataTrace.Application.Alarms;
 
-/// <summary>报警的出现、解除和接手。页面与后台轮询共用这一份。</summary>
+/// <summary>报警的出现、接手、处理、恢复、关闭、抑制、升级与审计查询。页面与后台轮询共用这一份。</summary>
 public interface IAlarmIncidents
 {
-    /// <summary>还没人接手，或者异常还没解除的记录。</summary>
+    /// <summary>还没关闭，仍需要关注（待接手、已接手未恢复、已恢复待关闭、已抑制等）的记录。</summary>
     Task<IReadOnlyList<AlarmIncidentDraft>> ListAttentionAsync(CancellationToken cancellationToken = default);
 
-    /// <summary>已经接手并且异常已经解除的记录，最近的在前。</summary>
+    /// <summary>已经关闭的记录，最近的在前。</summary>
     Task<IReadOnlyList<AlarmIncidentDraft>> ListRecentClosedAsync(int take, CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -21,9 +23,61 @@ public interface IAlarmIncidents
         DateTime now,
         CancellationToken cancellationToken = default);
 
-    /// <summary>记下是谁接手。已经接手的不再写第二次。</summary>
+    /// <summary>记下是谁接手。已经接手的不再写第二次；接手不等于恢复或关闭。</summary>
     Task<AlarmAckResult> AcknowledgeAsync(long id, string userName, CancellationToken cancellationToken = default);
 
     /// <summary>按给出的 id 列表批量接手。已接手的跳过；写入一条批量审计。</summary>
     Task<AlarmBatchAckResult> AcknowledgeManyAsync(IReadOnlyList<long> ids, string userName, CancellationToken cancellationToken = default);
+
+    /// <summary>已接手后开始处理（Investigating）。必须已接手。</summary>
+    Task<AlarmTransitionResult> InvestigateAsync(long id, string userName, string? reason = null, CancellationToken cancellationToken = default);
+
+    /// <summary>关闭已恢复或被抑制的报警（Closed）。必须提供原因，权限按统一矩阵判定。</summary>
+    Task<AlarmTransitionResult> CloseAsync(
+        long id,
+        string userName,
+        string reason,
+        string? deviceState = null,
+        string? collectRecordMonthKey = null,
+        long? collectRecordId = null,
+        long? qualityIncidentId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>抑制报警（Suppressed）。必须提供原因；工程师受限为最长 24 小时。</summary>
+    Task<AlarmTransitionResult> SuppressAsync(
+        long id,
+        string userName,
+        string reason,
+        TimeSpan? suppressFor = null,
+        string? deviceState = null,
+        string? collectRecordMonthKey = null,
+        long? collectRecordId = null,
+        long? qualityIncidentId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>升级报警（Escalated）。必须提供原因。</summary>
+    Task<AlarmTransitionResult> EscalateAsync(
+        long id,
+        string userName,
+        string reason,
+        string? deviceState = null,
+        string? collectRecordMonthKey = null,
+        long? collectRecordId = null,
+        long? qualityIncidentId = null,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>读取某条报警的生命周期审计记录，按发生顺序返回。</summary>
+    Task<IReadOnlyList<AlarmIncidentTransition>> ListTransitionsAsync(long incidentId, CancellationToken cancellationToken = default);
+
+    /// <summary>读取某条报警保留的每次原始发生证据，按发生顺序返回。</summary>
+    Task<IReadOnlyList<AlarmOccurrenceEvidence>> ListEvidencesAsync(long incidentId, CancellationToken cancellationToken = default);
 }
+
+/// <summary>按登录名解析当前角色，供报警模块后端授权按统一矩阵复核。</summary>
+public interface IAlarmActorDirectory
+{
+    Task<IReadOnlyList<string>> GetRolesAsync(string userName, CancellationToken cancellationToken = default);
+}
+
+/// <summary>报警操作被权限矩阵或受限条件拒绝。</summary>
+public sealed class AlarmPermissionDeniedException(string message) : InvalidOperationException(message);

@@ -1,7 +1,7 @@
 @* 页头统一结构：h1 标题 + 标题后状态标签 + 右侧统计/操作 + 可选说明。
    app.css 控制视觉字号，标题层级保持语义一致。
    浏览器标签页标题也在这里统一设置，避免各页漏写导致一直停在 App.razor 的 "DataTrace"。 *@
-<PageTitle>@(string.IsNullOrWhiteSpace(Title) ? "DataTrace" : $"{Title} · DataTrace")</PageTitle>
+<PageTitle>@PageTitles.DocumentTitle(Title)</PageTitle>
 <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2"
          Class="@($"mb-{(string.IsNullOrWhiteSpace(Description) ? 3 : 2)} flex-wrap")">
     <h1 class="dt-page-title" tabindex="-1">@Title</h1>
@@ -10,7 +10,7 @@
     @if (Busy)
     {
         <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary"
-                             aria-label="正在刷新" />
+                             aria-label="@AccessibilityLabels.Refreshing" />
     }
     @* 刷新期间右端的统计（"共 N 条"）还是上一轮的数字：整块压淡并标 aria-busy，
        免得用户把过期数字当成刚查出来的结果。 *@

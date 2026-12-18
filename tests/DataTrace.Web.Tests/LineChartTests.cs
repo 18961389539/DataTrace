@@ -1,5 +1,9 @@
 using DataTrace.Web.Components.Shared;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor.Services;
 
@@ -7,7 +11,7 @@ namespace DataTrace.Web.Tests;
 
 /// <summary>
 /// 折线图组件的接线。抽稀算法本身在 <see cref="ChartUtil.SampleEnvelope"/> 有直接单测
-/// （ChartUtil 在 DataTrace.Shared，DataTrace.Tests 直接引用该工程），这里只守住一件事：
+/// （ChartUtil 在 DataTrace.Presentation，DataTrace.Tests 直接引用该工程），这里只守住一件事：
 /// 组件确实把真实极值显示出来了，而不是抽稀之后的近似值。
 /// </summary>
 public class LineChartTests
@@ -133,6 +137,121 @@ public class LineChartTests
 
         Assert.Single(cut.FindAll("div.dt-chart"));
         Assert.Empty(cut.FindAll(".dt-legend"));
+        Assert.Empty(cut.FindAll("button[aria-controls]"));
+    }
+
+    [Fact]
+    public void Loading_state_shows_progress_without_empty_placeholder()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, Array.Empty<LineSeries>())
+            .Add(p => p.Loading, true));
+
+        var state = cut.Find(".dt-chart-state--loading");
+        Assert.Contains("加载中", state.TextContent);
+        Assert.DoesNotContain("暂无曲线数据", cut.Markup);
+        Assert.Equal("true", cut.Find(".dt-chart-box").GetAttribute("aria-busy"));
+        Assert.Contains("加载中", cut.Find("div.dt-chart").GetAttribute("aria-label"));
+    }
+
+    [Fact]
+    public void Stale_state_keeps_chart_but_marks_it_as_stale()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, new[] { new LineSeries { Name = "压力", Values = new[] { 1f, 2f, 3f } } })
+            .Add(p => p.Stale, true));
+
+        var state = cut.Find(".dt-chart-state--stale");
+        Assert.Contains("数据已过期", state.TextContent);
+        Assert.Contains("dt-chart--stale", cut.Find("div.dt-chart").GetAttribute("class"));
+        Assert.Contains("数据已过期", cut.Find("div.dt-chart").GetAttribute("aria-label"));
+    }
+
+    [Fact]
+    public void Abnormal_values_are_flagged_and_skipped_in_table_and_tooltip()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, new[]
+            {
+                new LineSeries { Name = "压力", Values = new[] { 1f, float.NaN, 3f } }
+            })
+            .Add(p => p.MaxPoints, 20));
+
+        var alert = cut.Find(".dt-chart-state--abnormal");
+        Assert.Contains("数据异常", alert.TextContent);
+        Assert.Contains("1 个数据点异常", alert.TextContent);
+        Assert.Contains("1.0 ~ 3.0", cut.Find(".dt-legend").TextContent);
+        Assert.Contains("dt-chart--abnormal", cut.Find("div.dt-chart").GetAttribute("class"));
+
+        cut.Find("button[aria-controls]").Click();
+        var table = cut.Find("table[aria-label='图表采样点数值表']");
+        Assert.Contains("数据异常（非有限数值）", table.TextContent);
+    }
+
+    [Fact]
+    public void Explicit_data_issue_is_surfaced_in_abnormal_state()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, new[] { new LineSeries { Name = "压力", Values = new[] { 1f, 2f } } })
+            .Add(p => p.DataIssue, "曲线文件解析失败"));
+
+        Assert.Contains("曲线文件解析失败", cut.Find(".dt-chart-state--abnormal").TextContent);
+    }
+
+    [Fact]
+    public void Unit_is_shown_in_legend_aria_label_and_data_table()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, new[]
+            {
+                new LineSeries { Name = "压力", Unit = "MPa", Values = new[] { 1f, 2f } }
+            }));
+
+        Assert.Contains("压力（MPa）", cut.Find(".dt-legend").TextContent);
+        Assert.Contains("单位：MPa", cut.Find("div.dt-chart").GetAttribute("aria-label"));
+
+        cut.Find("button[aria-controls]").Click();
+        Assert.Contains("1.0 MPa", cut.Find("table[aria-label='图表采样点数值表']").TextContent);
+    }
+
+    [Fact]
+    public void Guidance_and_keyboard_shortcuts_cover_touch_drag_and_extended_keys()
+    {
+        var cut = Render(new[] { 1f, 2f, 3f }, 20);
+
+        var chart = cut.Find("div.dt-chart");
+        Assert.Contains("Home", chart.GetAttribute("aria-keyshortcuts"));
+        Assert.Contains("End", chart.GetAttribute("aria-keyshortcuts"));
+        Assert.NotNull(chart.GetAttribute("aria-describedby"));
+        Assert.Contains("触屏", cut.Markup);
+        Assert.Contains("+ / -", cut.Markup);
+    }
+
+    [Fact]
+    public void ShowDataTable_false_hides_the_table_toggle()
+    {
+        var ctx = new TestContext();
+        ctx.Services.AddMudServices();
+        SetupJs(ctx);
+        var cut = ctx.Render<LineChart>(parameters => parameters
+            .Add(p => p.Series, new[] { new LineSeries { Name = "压力", Values = new[] { 1f, 2f } } })
+            .Add(p => p.ShowDataTable, false));
+
         Assert.Empty(cut.FindAll("button[aria-controls]"));
     }
 }

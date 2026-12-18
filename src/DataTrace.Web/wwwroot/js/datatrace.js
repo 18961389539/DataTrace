@@ -202,6 +202,21 @@ window.dtQueryPresets = {
     }
 };
 
+window.dtIncidentDraft = {
+    get: function (key) {
+        try { return localStorage.getItem('dt-incident-draft:' + key); } catch (e) { return null; }
+    },
+    set: function (key, payload) {
+        try {
+            localStorage.setItem('dt-incident-draft:' + key, payload);
+            return true;
+        } catch (e) { return false; }
+    },
+    remove: function (key) {
+        try { localStorage.removeItem('dt-incident-draft:' + key); return true; } catch (e) { return false; }
+    }
+};
+
 window.dtRecentOpen = {
     key: 'dt-recent-open',
     get: function () {
@@ -481,3 +496,20 @@ window.dtVisibility = (function () {
         }
     };
 })();
+
+// 8.5 配置页：列出本机配置草稿的 key（去掉存储前缀），用于页面状态栏提示是否存在未发布草稿。
+window.dtConfigDraftKeys = function () {
+    var prefix = 'datatrace.config-draft.';
+    var keys = [];
+    try {
+        for (var i = 0; i < localStorage.length; i++) {
+            var key = localStorage.key(i);
+            if (key && key.indexOf(prefix) === 0) {
+                keys.push(key.substring(prefix.length));
+            }
+        }
+    } catch (e) {
+        return [];
+    }
+    return keys;
+};

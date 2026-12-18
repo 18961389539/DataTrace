@@ -52,6 +52,7 @@ public class CollectionHostedServiceTests
                 ctx.Provider.GetRequiredService<ICurveBaselineCache>(),
                 ctx.Provider.GetRequiredService<ICollectArchiveStore>(),
                 ctx.Provider.GetRequiredService<IPendingWriteBackStore>(),
+                new CollectFailureEvidenceStore(ctx.ScopeFactory, ctx.Logger<CollectFailureEvidenceStore>()),
                 ctx.Logger<StationCollectPipeline>()),
             ctx.Provider.GetRequiredService<IPendingWriteBackStore>(),
             ctx.Provider.GetRequiredService<ISpoolStore>(),

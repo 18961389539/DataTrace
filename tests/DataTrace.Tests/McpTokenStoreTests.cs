@@ -103,6 +103,51 @@ public sealed class McpTokenStoreTests : IDisposable
     }
 
     [Fact]
+    public async Task Rotate_revokes_old_token_and_issues_new_one_with_audit()
+    {
+        await using var provider = await CreateProviderAsync();
+        using var scope = provider.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IMcpTokenStore>();
+
+        var created = await store.CreateAsync("admin", "轮换测试", [McpScopes.Read], 30, "admin");
+        var rotated = await store.RotateAsync(created.Summary.Id, "admin");
+
+        Assert.NotNull(rotated);
+        Assert.NotEqual(created.Plaintext, rotated!.Plaintext);
+        Assert.Equal(created.Summary.Id + 1, rotated.Summary.Id);
+        Assert.Null(await store.ValidateAsync(created.Plaintext));
+        Assert.NotNull(await store.ValidateAsync(rotated.Plaintext));
+
+        await using var db = await scope.ServiceProvider.GetRequiredService<IDbContextFactory<ConfigDbContext>>()
+            .CreateDbContextAsync();
+        var actions = await db.AuditLogs.AsNoTracking()
+            .Where(x => x.EntityType == "McpAccessToken")
+            .Select(x => x.Action)
+            .ToListAsync();
+        Assert.Contains("mcp.token.rotate", actions);
+    }
+
+    [Fact]
+    public async Task RevokeAll_revokes_every_active_token_and_records_last_used_ip()
+    {
+        await using var provider = await CreateProviderAsync();
+        using var scope = provider.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IMcpTokenStore>();
+
+        var first = await store.CreateAsync("admin", "令牌一", [McpScopes.Read], 30, "admin");
+        var second = await store.CreateAsync("admin", "令牌二", [McpScopes.Read], 30, "admin");
+
+        Assert.NotNull(await store.ValidateAsync(first.Plaintext, "10.1.2.3"));
+        var rows = await store.ListAsync();
+        Assert.Equal("10.1.2.3", rows.Single(x => x.Id == first.Summary.Id).LastUsedIp);
+
+        var revoked = await store.RevokeAllAsync("admin");
+        Assert.Equal(2, revoked);
+        Assert.Null(await store.ValidateAsync(first.Plaintext));
+        Assert.Null(await store.ValidateAsync(second.Plaintext));
+    }
+
+    [Fact]
     public async Task Create_rejects_unknown_scopes_and_missing_user()
     {
         await using var provider = await CreateProviderAsync();

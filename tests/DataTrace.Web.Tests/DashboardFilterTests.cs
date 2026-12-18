@@ -17,7 +17,8 @@ public class DashboardFilterTests : WebTestBase
         IReadOnlyList<StationRuntimeStatus>? stations = null,
         Action<Mock<IReportService>>? configureReports = null,
         DateTime? collectorAt = null,
-        string activeRecipeCode = "")
+        string activeRecipeCode = "",
+        CollectionReadinessStatus? readiness = null)
     {
         var hub = new Mock<IRuntimeStatusHub>();
         hub.SetupGet(status => status.Stations).Returns(stations ??
@@ -33,6 +34,10 @@ public class DashboardFilterTests : WebTestBase
         hub.SetupGet(status => status.InProcessRecipes).Returns([]);
         hub.SetupGet(status => status.LastCollectorAt).Returns(collectorAt ?? DateTime.Now);
         hub.SetupGet(status => status.ActiveRecipeCode).Returns(activeRecipeCode);
+        if (readiness is not null)
+        {
+            hub.SetupGet(status => status.CollectionReadiness).Returns(readiness);
+        }
 
         var reports = new Mock<IReportService>();
         reports.Setup(service => service.GetPieceYieldAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), null, null, It.IsAny<CancellationToken>()))
@@ -189,9 +194,13 @@ public class DashboardFilterTests : WebTestBase
 
         Assert.Equal(["ST001 工站 1", "ST002 工站 2", "ST003 工站 3", "ST004 工站 4"], Titles());
 
-        cut.FindAll(".dt-station-filter").Single(button => button.TextContent.Contains("异常置顶")).Click();
+        cut.FindAll(".dt-station-filter").Single(button => button.TextContent.Contains("异常优先")).Click();
         Assert.Equal(["ST003 工站 3", "ST004 工站 4", "ST001 工站 1", "ST002 工站 2"], Titles());
 
+        cut.FindAll(".dt-station-filter").Single(button => button.TextContent.Contains("默认顺序")).Click();
+        Assert.Equal(["ST001 工站 1", "ST002 工站 2", "ST003 工站 3", "ST004 工站 4"], Titles());
+
+        cut.FindAll(".dt-station-filter").Single(button => button.TextContent.Contains("异常优先")).Click();
         cut.FindAll(".dt-station-filters .dt-station-filter").Single(button => button.TextContent.Contains("需关注")).Click();
         Assert.Equal(["ST003 工站 3", "ST004 工站 4"], Titles());
     }
@@ -214,14 +223,18 @@ public class DashboardFilterTests : WebTestBase
                 .Returns(Task.FromException<PieceYieldReport>(new InvalidOperationException("report unavailable"))));
 
         Assert.Contains("心跳正常", cut.Markup);
-        Assert.Contains("统计更新失败，统计暂不可用。", cut.Markup);
+        Assert.Contains("统计更新失败，数据暂不可用。", cut.Markup);
         Assert.All(cut.FindAll(".dt-kpi-card").Take(2),
-            card => Assert.Equal("不可用", card.QuerySelector(".dt-kpi-value")?.TextContent.Trim()));
+            card => Assert.Equal("数据暂不可用", card.QuerySelector(".dt-kpi-value")?.TextContent.Trim()));
+        Assert.All(cut.FindAll(".dt-kpi-card").Where(card => card.TextContent.Contains("本班 NG")),
+            card => Assert.Equal("数据暂不可用", card.QuerySelector(".dt-kpi-value")?.TextContent.Trim()));
         // 工单卡不依赖班次统计，报表失败时它仍显示档案状态。
         Assert.Equal("无", cut.FindAll(".dt-kpi-card")[2].QuerySelector(".dt-kpi-value")?.TextContent.Trim());
         Assert.All(cut.FindAll(".dt-kpi-updated").Take(2),
             updated => Assert.Contains("暂无成功记录", updated.TextContent));
         Assert.Contains("工单更新于", cut.FindAll(".dt-kpi-updated")[2].TextContent);
+        Assert.Contains("数据暂不可用", cut.Find(".dt-line-summary").TextContent);
+        Assert.Contains("数据最后更新", cut.Find(".dt-line-summary").TextContent);
     }
 
     [Fact]
@@ -330,7 +343,7 @@ public class DashboardFilterTests : WebTestBase
     }
 
     [Fact]
-    public void LaterKpiFailureKeepsLastSuccessfulNumbersAndTimestampWithRetry()
+    public void LaterKpiFailureReplacesOldNumbersWithUnavailableAndKeepsLastSuccessTime()
     {
         var calls = 0;
         var cut = Render(configureReports: reports => reports
@@ -349,21 +362,57 @@ public class DashboardFilterTests : WebTestBase
 
         Assert.Equal("10 件", cut.Find(".dt-kpi-card .dt-kpi-value").TextContent.Trim());
         Assert.Contains("总数 12 件", cut.Find(".dt-kpi-card .dt-kpi-hint").TextContent);
-        var updatedAt = cut.Find(".dt-kpi-updated").TextContent;
 
         cut.Find(".dt-kpi-refresh button").Click();
 
         cut.WaitForAssertion(() =>
         {
-            Assert.Contains("统计更新失败，以下为", cut.Markup);
+            Assert.Contains("统计更新失败，数据暂不可用。", cut.Markup);
             Assert.Contains("直通率", cut.Markup);
-            Assert.Contains("83.3%", cut.Markup);
-            Assert.Equal("10 件", cut.Find(".dt-kpi-card .dt-kpi-value").TextContent.Trim());
-            Assert.Contains("总数 12 件", cut.Find(".dt-kpi-card .dt-kpi-hint").TextContent);
-            Assert.Equal(updatedAt, cut.Find(".dt-kpi-updated").TextContent);
+            Assert.Equal("数据暂不可用", cut.Find(".dt-kpi-card .dt-kpi-value").TextContent.Trim());
+            Assert.Equal("数据暂不可用", cut.FindAll(".dt-kpi-card")[1].QuerySelector(".dt-kpi-value")?.TextContent.Trim());
+            Assert.Equal("数据暂不可用", cut.FindAll(".dt-kpi-card")[3].QuerySelector(".dt-kpi-value")?.TextContent.Trim());
+            Assert.DoesNotContain("10 件", cut.Find(".dt-kpi-card").TextContent);
+            Assert.DoesNotContain("83.3%", cut.Markup);
+            Assert.Contains("上次成功", cut.Find(".dt-kpi-updated").TextContent);
             Assert.Contains("重试统计", cut.Markup);
             Assert.Contains("心跳正常", cut.Markup);
         });
+    }
+
+    [Fact]
+    public void Line_summary_and_each_kpi_show_caliber_sample_and_last_update()
+    {
+        var cut = Render(configureReports: reports => reports
+            .Setup(service => service.GetPieceYieldAsync(
+                It.IsAny<DateTime>(), It.IsAny<DateTime>(), null, null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new PieceYieldReport
+            {
+                ByShift = [new DailyThroughput { Total = 12, Ok = 10, Ng = 2, QualityNg = 2 }]
+            }));
+
+        var summary = cut.Find(".dt-line-summary");
+        Assert.Contains("整线汇总", summary.TextContent);
+        Assert.Contains("总产量", summary.TextContent);
+        Assert.Contains("合格数", summary.TextContent);
+        Assert.Contains("不良数", summary.TextContent);
+        Assert.Contains("直通率", summary.TextContent);
+        Assert.Contains("当前运行工站数", summary.TextContent);
+        Assert.Contains("报警工站数", summary.TextContent);
+        Assert.Contains("停线工站数", summary.TextContent);
+        Assert.Contains("12", summary.TextContent);
+        Assert.Contains("83.3%", summary.TextContent);
+        Assert.Contains("数据最后更新于", cut.Find(".dt-line-updated").TextContent);
+
+        var cards = cut.FindAll(".dt-kpi-card");
+        Assert.Equal(4, cards.Count);
+        Assert.All(cards, card =>
+        {
+            Assert.False(string.IsNullOrWhiteSpace(card.QuerySelector(".dt-kpi-caliber")?.TextContent));
+            Assert.False(string.IsNullOrWhiteSpace(card.QuerySelector(".dt-kpi-sample")?.TextContent));
+        });
+        Assert.Contains("样本数量：本班完成总数 12 件", cards[0].TextContent);
+        Assert.Contains("统计口径", cards[0].TextContent);
     }
 
     private static StationLiveTag Tag(string name, bool warning = false, bool outOfLimit = false, bool noData = false)
@@ -405,4 +454,38 @@ public class DashboardFilterTests : WebTestBase
         Assert.DoesNotContain("ST009", cut.Markup);
     }
 
+
+    [Fact]
+    public void Startup_recovery_shows_recovering_instead_of_running_heartbeat()
+    {
+        var cut = Render(
+            collectorAt: DateTime.Now,
+            readiness: new CollectionReadinessStatus(
+                false,
+                "恢复尚未完成：确认 PLC 当前状态",
+                DateTime.Now,
+                RecoveryPhase.InProgress,
+                RecoveryStep.ConfirmPlcState));
+
+        Assert.Contains("恢复中 · 确认 PLC 当前状态", cut.Markup);
+        Assert.DoesNotContain("心跳正常", cut.Markup);
+        Assert.Contains("启动恢复尚未完成", cut.Markup);
+    }
+
+    [Fact]
+    public void Blocked_recovery_shows_reconciliation_failure_instead_of_running_heartbeat()
+    {
+        var cut = Render(
+            collectorAt: DateTime.Now,
+            readiness: new CollectionReadinessStatus(
+                false,
+                "SessionIndex 日志存在未对账项",
+                DateTime.Now,
+                RecoveryPhase.Blocked,
+                RecoveryStep.ReconcileIndexes));
+
+        Assert.Contains("启动核对未完成", cut.Markup);
+        Assert.Contains("SessionIndex 日志存在未对账项", cut.Markup);
+        Assert.DoesNotContain("心跳正常", cut.Markup);
+    }
 }

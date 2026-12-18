@@ -18,28 +18,73 @@ public sealed class CollectAssessment
     public string? ValidationMessage { get; init; }
 }
 
-/// <summary>把已经读到的字和文件值判成点位、产品位和曲线特征。不做 IO。</summary>
-public static class CollectEvaluator
+/// <summary>字段解码阶段的产物：空位占用、点位原值、曲线原始序列。尚未应用限值或判据。</summary>
+public sealed class DecodedStationSample
 {
-    public static CollectAssessment Evaluate(
+    /// <summary>按工站位索引 0..PositionCount；0 恒为占用，其余来自 occ_i 字。</summary>
+    public required bool[] Occupied { get; init; }
+
+    public required IReadOnlyDictionary<int, DecodedTagSample> Tags { get; init; }
+
+    public required IReadOnlyDictionary<(int CurveId, int SeriesId), DecodedCurveSeries> Curves { get; init; }
+}
+
+/// <summary>单个点位的解码结果。</summary>
+/// <param name="Numeric">数值型点位解码值（字符串/文件文本点位为 null）。</param>
+/// <param name="Text">字符串点位或文件文本字段。</param>
+/// <param name="HasWords">PLC 来源点位是否读到了字（必填校验口径与改造前一致）。</param>
+/// <param name="FromFile">是否来自文件源。</param>
+public sealed record DecodedTagSample(double? Numeric, string? Text, bool HasWords, bool FromFile);
+
+/// <summary>单条曲线序列的解码结果。</summary>
+/// <param name="Values">点值数组；长度不足时未解出的尾部保持 0（与改造前一致）。</param>
+/// <param name="Truncated">读取字长不足，由曲线处理阶段记入校验错误。</param>
+public sealed record DecodedCurveSeries(float[] Values, bool Truncated);
+
+/// <summary>质量判定阶段产出的可继续累加状态，供曲线处理阶段追加判定并最终组装成 <see cref="CollectAssessment"/>。</summary>
+public sealed class QualityEvaluationState
+{
+    internal QualityEvaluationState(int positionCount)
+    {
+        Positions = new PositionSlot[positionCount + 1];
+    }
+
+    public List<TagValue> TagValues { get; } = [];
+
+    public List<CurvePayloadWrite> Curves { get; } = [];
+
+    public bool ValidationError { get; set; }
+
+    public bool QualityRejected { get; set; }
+
+    public string? ValidationMessage { get; set; }
+
+    internal PositionSlot[] Positions { get; }
+
+    internal sealed class PositionSlot(int index, bool occupied)
+    {
+        public int PositionIndex { get; } = index;
+
+        public bool Occupied { get; } = occupied;
+
+        public List<Judgement> Judgements { get; } = [];
+
+        public string? NgReason { get; set; }
+    }
+}
+
+/// <summary>阶段 5：字段解码（纯计算，不做限值与判据）。</summary>
+public static class StationFieldDecoder
+{
+    public static DecodedStationSample Decode(
         Station station,
         PlcConnection connection,
         ReadPlan plan,
         ushort[][] buffers,
-        FileSourceRead? source,
-        ICurveBaselineCache baselines,
-        Recipe? recipe,
-        IReadOnlyDictionary<int, TagLimits>? frozenLimits = null,
-        CurveBaselineSnapshot? frozenBaseline = null,
-        bool baselineIsFrozen = false)
+        FileSourceRead? source)
     {
-        var baselineSnapshot = frozenBaseline;
-        if (!baselineIsFrozen && baselineSnapshot is null && frozenLimits is null)
-        {
-            var current = baselines.Current;
-            if (current?.IsFresh(DateTime.Now) == true) baselineSnapshot = current;
-        }
-        var occupied = new Dictionary<int, bool>();
+        var occupied = new bool[station.PositionCount + 1];
+        occupied[0] = true;
         for (var i = 1; i <= station.PositionCount; i++)
         {
             var key = $"occ_{i}";
@@ -54,56 +99,118 @@ public static class CollectEvaluator
             }
         }
 
-        var tagValues = new List<TagValue>();
-        var products = new List<ProductRecord>();
-        var curveWrites = new List<CurvePayloadWrite>();
-        var validationError = false;
-        var qualityRejected = false;
-        string? validationMessage = null;
-
+        var tags = new Dictionary<int, DecodedTagSample>();
+        var curves = new Dictionary<(int CurveId, int SeriesId), DecodedCurveSeries>();
         for (var pos = 0; pos <= station.PositionCount; pos++)
         {
-            if (pos > 0 && occupied.TryGetValue(pos, out var isOcc) && !isOcc)
+            if (pos > 0 && !occupied[pos])
             {
-                products.Add(new ProductRecord { PositionIndex = pos, Occupied = false, Judgement = Judgement.None });
                 continue;
             }
 
-            var posTags = station.Tags.Where(t => t.Enabled && t.PositionIndex == pos).ToList();
-            var posJudgements = new List<Judgement>();
-            string? ngReason = null;
-
-            foreach (var tag in posTags)
+            foreach (var tag in station.Tags.Where(t => t.Enabled && t.PositionIndex == pos))
             {
                 var fromFile = tag.Source == TagDataSource.JsonFile;
-                var words = fromFile ? [] : plan.GetWords($"tag_{tag.Id}", buffers);
                 double? numeric = null;
                 string? text = null;
+                var hasWords = false;
                 if (fromFile)
                 {
-                    var read = source!.Values.GetValueOrDefault(tag.Id);
+                    var read = source?.Values.GetValueOrDefault(tag.Id);
                     text = read?.Text;
                     numeric = read?.Numeric;
                 }
-                else if (tag.DataType == PlcDataType.String)
-                {
-                    text = ValueCodec.DecodeAscii(words, tag.Length, connection.StringHighByteFirst);
-                }
                 else
                 {
-                    numeric = ValueCodec.DecodeNumeric(words, tag.DataType, connection.FloatWordOrder, tag.Scale, tag.Offset);
+                    var words = plan.GetWords($"tag_{tag.Id}", buffers);
+                    hasWords = words.Length > 0;
+                    if (tag.DataType == PlcDataType.String)
+                    {
+                        text = ValueCodec.DecodeAscii(words, tag.Length, connection.StringHighByteFirst);
+                    }
+                    else
+                    {
+                        numeric = ValueCodec.DecodeNumeric(words, tag.DataType, connection.FloatWordOrder, tag.Scale, tag.Offset);
+                    }
                 }
 
-                if (tag.DataType == PlcDataType.String && tag.IsRequired && string.IsNullOrWhiteSpace(text))
+                tags[tag.Id] = new DecodedTagSample(numeric, text, hasWords, fromFile);
+            }
+
+            foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0 && c.PositionIndex == pos))
+            {
+                foreach (var series in curve.Series)
                 {
-                    validationError = true;
+                    var words = plan.GetWords($"curve_{curve.Id}_{series.Id}", buffers);
+                    var typeWords = ValueCodec.WordCountOf(series.DataType);
+                    var stride = Math.Max(typeWords, series.StrideWords);
+                    var values = new float[curve.PointCount];
+                    var truncated = false;
+                    for (var i = 0; i < curve.PointCount; i++)
+                    {
+                        var offset = i * stride;
+                        if (offset + typeWords > words.Length)
+                        {
+                            truncated = true;
+                            break;
+                        }
+
+                        values[i] = (float)ValueCodec.DecodeNumeric(
+                            words.AsSpan(offset, typeWords).ToArray(),
+                            series.DataType,
+                            connection.FloatWordOrder,
+                            series.Scale,
+                            series.Offset);
+                    }
+
+                    curves[(curve.Id, series.Id)] = new DecodedCurveSeries(values, truncated);
+                }
+            }
+        }
+
+        return new DecodedStationSample
+        {
+            Occupied = occupied,
+            Tags = tags,
+            Curves = curves
+        };
+    }
+}
+
+/// <summary>阶段 6：质量判定（纯计算：点位限值、预警、必填校验与产品位初判）。</summary>
+public static class QualityEvaluator
+{
+    public static QualityEvaluationState Evaluate(
+        Station station,
+        DecodedStationSample decoded,
+        Recipe? recipe,
+        IReadOnlyDictionary<int, TagLimits>? frozenLimits = null)
+    {
+        var state = new QualityEvaluationState(station.PositionCount);
+        for (var pos = 0; pos <= station.PositionCount; pos++)
+        {
+            var occupied = pos == 0 || decoded.Occupied[pos];
+            var slot = new QualityEvaluationState.PositionSlot(pos, occupied);
+            state.Positions[pos] = slot;
+            if (pos > 0 && !occupied)
+            {
+                continue;
+            }
+
+            foreach (var tag in station.Tags.Where(t => t.Enabled && t.PositionIndex == pos))
+            {
+                var sample = decoded.Tags[tag.Id];
+                var fromFile = sample.FromFile;
+                if (tag.DataType == PlcDataType.String && tag.IsRequired && string.IsNullOrWhiteSpace(sample.Text))
+                {
+                    state.ValidationError = true;
                 }
 
                 if (tag.IsRequired
                     && tag.DataType != PlcDataType.String
-                    && (fromFile ? numeric is null : words.Length == 0))
+                    && (fromFile ? sample.Numeric is null : !sample.HasWords))
                 {
-                    validationError = true;
+                    state.ValidationError = true;
                 }
 
                 // 冻结的生效限值优先：后续工站用首站固化的那套判旧件，配置怎么改都不影响；
@@ -116,29 +223,29 @@ public static class CollectEvaluator
                         : RecipeLimitResolver.Resolve(tag, recipe);
                 var status = tag.DataType == PlcDataType.String || !canJudgeLimits
                     ? LimitStatus.None
-                    : LimitEvaluator.Evaluate(limits, numeric, tag.IsRequired);
+                    : LimitEvaluator.Evaluate(limits, sample.Numeric, tag.IsRequired);
                 var outOfLimit = status == LimitStatus.OutOfSpec;
                 if (outOfLimit)
                 {
                     // 没读到数是采集失败；读到了、但越过规格，才是质量不合格。
-                    if (numeric is null)
+                    if (sample.Numeric is null)
                     {
-                        validationError = true;
+                        state.ValidationError = true;
                     }
                     else
                     {
-                        qualityRejected = true;
+                        state.QualityRejected = true;
                     }
 
-                    posJudgements.Add(Judgement.Ng);
-                    ngReason ??= $"{tag.Name}超限";
+                    slot.Judgements.Add(Judgement.Ng);
+                    slot.NgReason ??= $"{tag.Name}超限";
                 }
                 else if (limits.HasAny)
                 {
-                    posJudgements.Add(Judgement.Ok);
+                    slot.Judgements.Add(Judgement.Ok);
                 }
 
-                tagValues.Add(new TagValue
+                state.TagValues.Add(new TagValue
                 {
                     TagId = tag.Id,
                     TagName = tag.Name,
@@ -146,8 +253,8 @@ public static class CollectEvaluator
                     PurposeSnapshot = tag.Purpose,
                     PositionIndex = pos,
                     DataType = tag.DataType,
-                    NumericValue = numeric,
-                    TextValue = text,
+                    NumericValue = sample.Numeric,
+                    TextValue = sample.Text,
                     IsOutOfLimit = outOfLimit,
                     IsWarning = status == LimitStatus.Warning,
                     LowerLimit = limits.Lower,
@@ -155,6 +262,30 @@ public static class CollectEvaluator
                     WarningLowerLimit = limits.WarningLower,
                     WarningUpperLimit = limits.WarningUpper
                 });
+            }
+        }
+
+        return state;
+    }
+}
+
+/// <summary>阶段 7：曲线处理（纯计算：特征提取、基线偏差、曲线判据、载荷组装与产品位收口）。</summary>
+public static class CurveProcessor
+{
+    public static CollectAssessment Process(
+        Station station,
+        PlcConnection connection,
+        DecodedStationSample decoded,
+        Recipe? recipe,
+        CurveBaselineSnapshot? baseline,
+        QualityEvaluationState state)
+    {
+        for (var pos = 0; pos <= station.PositionCount; pos++)
+        {
+            var slot = state.Positions[pos];
+            if (pos > 0 && !slot.Occupied)
+            {
+                continue;
             }
 
             foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0 && c.PositionIndex == pos))
@@ -167,39 +298,25 @@ public static class CollectEvaluator
                 string? curveNgReason = null;
                 foreach (var series in curve.Series)
                 {
-                    var words = plan.GetWords($"curve_{curve.Id}_{series.Id}", buffers);
-                    var typeWords = ValueCodec.WordCountOf(series.DataType);
-                    var stride = Math.Max(typeWords, series.StrideWords);
-                    var values = new float[curve.PointCount];
-                    for (var i = 0; i < curve.PointCount; i++)
+                    var sample = decoded.Curves[(curve.Id, series.Id)];
+                    var values = sample.Values;
+                    if (sample.Truncated)
                     {
-                        var offset = i * stride;
-                        if (offset + typeWords > words.Length)
-                        {
-                            validationError = true;
-                            curveNgReason ??= $"{series.Name} 波形数据长度不足";
-                            break;
-                        }
-
-                        values[i] = (float)ValueCodec.DecodeNumeric(
-                            words.AsSpan(offset, typeWords).ToArray(),
-                            series.DataType,
-                            connection.FloatWordOrder,
-                            series.Scale,
-                            series.Offset);
+                        state.ValidationError = true;
+                        curveNgReason ??= $"{series.Name} 波形数据长度不足";
                     }
 
                     var features = CurveFeatureExtractor.Extract(values);
                     if (!features.IsValid)
                     {
-                        validationError = true;
-                        validationMessage ??= $"{curve.Name}波形序列 {series.Name} 包含 NaN 或 Infinity；已保留原始曲线，跳过特征与曲线判据";
+                        state.ValidationError = true;
+                        state.ValidationMessage ??= $"{curve.Name}波形序列 {series.Name} 包含 NaN 或 Infinity；已保留原始曲线，跳过特征与曲线判据";
                         curveNgReason ??= $"{series.Name} 序列包含无效值，无法判定";
                     }
                     else
                     {
                         var featureRow = CurveFeatureExtractor.ToEntity(series.Name, series.Role, features);
-                        ApplyBaselineDeviation(featureRow, curve.Id, recipe, baselineSnapshot);
+                        ApplyBaselineDeviation(featureRow, curve.Id, recipe, baseline);
                         featureRows.Add(featureRow);
 
                         foreach (var criterion in curve.Criteria)
@@ -215,10 +332,10 @@ public static class CollectEvaluator
                                 continue;
                             }
 
-                            qualityRejected = true;
-                            posJudgements.Add(Judgement.Ng);
+                            state.QualityRejected = true;
+                            slot.Judgements.Add(Judgement.Ng);
                             var reason = $"{curve.Name}波形异常：{reasons[0]}";
-                            ngReason ??= reason;
+                            slot.NgReason ??= reason;
                             curveNgReason ??= reason;
                         }
                     }
@@ -235,7 +352,7 @@ public static class CollectEvaluator
                     });
                 }
 
-                curveWrites.Add(new CurvePayloadWrite
+                state.Curves.Add(new CurvePayloadWrite
                 {
                     Record = new CurveRecord
                     {
@@ -253,6 +370,17 @@ public static class CollectEvaluator
                     JudgementReason = curveNgReason
                 });
             }
+        }
+
+        var products = new List<ProductRecord>();
+        for (var pos = 0; pos <= station.PositionCount; pos++)
+        {
+            var slot = state.Positions[pos];
+            if (pos > 0 && !slot.Occupied)
+            {
+                products.Add(new ProductRecord { PositionIndex = pos, Occupied = false, Judgement = Judgement.None });
+                continue;
+            }
 
             if (pos > 0)
             {
@@ -260,20 +388,20 @@ public static class CollectEvaluator
                 {
                     PositionIndex = pos,
                     Occupied = true,
-                    Judgement = LimitEvaluator.Combine(posJudgements),
-                    NgReason = ngReason
+                    Judgement = LimitEvaluator.Combine(slot.Judgements),
+                    NgReason = slot.NgReason
                 });
             }
         }
 
         return new CollectAssessment
         {
-            TagValues = tagValues,
+            TagValues = state.TagValues,
             Products = products,
-            Curves = curveWrites,
-            ValidationError = validationError,
-            QualityRejected = qualityRejected,
-            ValidationMessage = validationMessage
+            Curves = state.Curves,
+            ValidationError = state.ValidationError,
+            QualityRejected = state.QualityRejected,
+            ValidationMessage = state.ValidationMessage
         };
     }
 
@@ -305,5 +433,52 @@ public static class CollectEvaluator
         row.DeviationVerdict = score.Verdict;
         row.DeviationWorstDimension = score.WorstDimension;
         row.BaselineSampleCount = template.SampleCount;
+    }
+}
+
+/// <summary>把已经读到的字和文件值判成点位、产品位和曲线特征。不做 IO。</summary>
+/// <remarks>
+/// 保留原门面供既有调用方（试读外的单元测试等）使用；采集流水线改为分别经
+/// <see cref="StationFieldDecoder"/>、<see cref="QualityEvaluator"/>、<see cref="CurveProcessor"/>
+/// 三个显式阶段执行，便于按阶段治理超时/阻塞与定位失败。
+/// </remarks>
+public static class CollectEvaluator
+{
+    public static CollectAssessment Evaluate(
+        Station station,
+        PlcConnection connection,
+        ReadPlan plan,
+        ushort[][] buffers,
+        FileSourceRead? source,
+        ICurveBaselineCache baselines,
+        Recipe? recipe,
+        IReadOnlyDictionary<int, TagLimits>? frozenLimits = null,
+        CurveBaselineSnapshot? frozenBaseline = null,
+        bool baselineIsFrozen = false)
+    {
+        var decoded = StationFieldDecoder.Decode(station, connection, plan, buffers, source);
+        var state = QualityEvaluator.Evaluate(station, decoded, recipe, frozenLimits);
+        var baseline = ResolveBaseline(baselines, frozenBaseline, frozenLimits, baselineIsFrozen);
+        return CurveProcessor.Process(station, connection, decoded, recipe, baseline, state);
+    }
+
+    /// <summary>与改造前 Evaluate 开头一致的基线选择口径：非冻结且限值未冻结时才采用当前基线缓存。</summary>
+    internal static CurveBaselineSnapshot? ResolveBaseline(
+        ICurveBaselineCache baselines,
+        CurveBaselineSnapshot? frozenBaseline,
+        IReadOnlyDictionary<int, TagLimits>? frozenLimits,
+        bool baselineIsFrozen)
+    {
+        var baselineSnapshot = frozenBaseline;
+        if (!baselineIsFrozen && baselineSnapshot is null && frozenLimits is null)
+        {
+            var current = baselines.Current;
+            if (current?.IsFresh(DateTime.Now) == true)
+            {
+                baselineSnapshot = current;
+            }
+        }
+
+        return baselineSnapshot;
     }
 }

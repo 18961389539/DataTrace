@@ -95,6 +95,7 @@ public sealed class CurveBaselineFactory
         {
             RecipeCode = recipeCode,
             RefreshedAt = to,
+            ConfigVersion = snapshot.Version,
             Templates = templates
         };
     }

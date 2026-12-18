@@ -19,7 +19,8 @@ public sealed class ToolAudit(IAuditLogger audit, McpCallContext call, ILogger<T
             var summary = JsonSerializer.Serialize(new
             {
                 rows,
-                elapsedMs = (long?)null,
+                elapsedMs = call.ElapsedMs,
+                tokenId = call.TokenId,
                 detail
             });
             if (summary.Length > 2000)

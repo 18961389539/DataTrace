@@ -7,8 +7,8 @@
                                 @Trial.At.ToString("HH:mm:ss") · @Trial.ElapsedMs ms@(Trial.Ok ? $" · {Trial.BlockCount} 块 {Trial.WordCount} 字" : "")
                             </MudText>
                             <MudSpacer />
-                            <MudButton Size="Size.Small" Variant="Variant.Text" aria-label="关闭试读结果"
-                                       OnClick="Close">关闭</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" aria-label="@AccessibilityLabels.CloseTrialResults"
+                                       OnClick="Close">@AccessibilityLabels.Close</MudButton>
                         </MudStack>
 
                         @if (Stale)

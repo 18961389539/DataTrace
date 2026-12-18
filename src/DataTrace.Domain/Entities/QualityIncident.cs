@@ -22,6 +22,46 @@ public sealed class QualityIncident
     public DateTime CreatedAt { get; set; }
     public DateTime UpdatedAt { get; set; }
     public int Version { get; set; }
+
+    // ── 标准工作流（九步）────────────────────────────────────────────
+    /// <summary>当前待完成的步骤；已完成的步骤在前。旧行由状态推导（见 QualityIncidentWorkflow.ResolveStep）。</summary>
+    public QualityWorkflowStep WorkflowStep { get; set; } = QualityWorkflowStep.Discovered;
+
+    /// <summary>最近一次步骤推进时间。</summary>
+    public DateTime? StepUpdatedAt { get; set; }
+
+    /// <summary>临时措施（隔离、挑选、返工、停机等）。</summary>
+    public string? TemporaryMeasures { get; set; }
+    public DateTime? TemporaryMeasuresAt { get; set; }
+    public string? TemporaryMeasuresBy { get; set; }
+
+    /// <summary>根因分类（与结案报表口径一致）。</summary>
+    public string? RootCauseCategory { get; set; }
+    /// <summary>根因分析说明（原因链、证据、发生机制）。</summary>
+    public string? RootCauseAnalysis { get; set; }
+    public DateTime? RootCauseAnalyzedAt { get; set; }
+    public string? RootCauseAnalyzedBy { get; set; }
+
+    /// <summary>纠正措施（永久性措施）。</summary>
+    public string? CorrectiveActions { get; set; }
+    /// <summary>纠正措施计划完成时间。</summary>
+    public DateTime? CorrectiveActionDueAt { get; set; }
+    public DateTime? CorrectiveActionsAt { get; set; }
+    public string? CorrectiveActionsBy { get; set; }
+
+    /// <summary>效果验证结论。</summary>
+    public string? VerificationResult { get; set; }
+    public DateTime? VerifiedAt { get; set; }
+    public string? VerifiedBy { get; set; }
+
+    /// <summary>复核时间与复核人（通过或退回都会记录）。</summary>
+    public DateTime? ReviewedAt { get; set; }
+    public string? ReviewedBy { get; set; }
+
+    public DateTime? ClosedAt { get; set; }
+    public string? ClosedBy { get; set; }
+    public string? CloseReason { get; set; }
+
     public ICollection<QualityIncidentEvidence> Evidence { get; set; } = new List<QualityIncidentEvidence>();
     public ICollection<QualityIncidentActivity> Activities { get; set; } = new List<QualityIncidentActivity>();
 }

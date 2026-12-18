@@ -2,6 +2,9 @@ using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
+using DataTrace.Domain.Constants;
+using DataTrace.Domain.Operations;
 using DataTrace.Infrastructure.Persistence;
 
 namespace DataTrace.Infrastructure.Storage;
@@ -15,6 +18,8 @@ public sealed class FileSpoolStore : ISpoolStore
 
     private readonly string _root;
     private readonly long _maxBacklogBytes;
+    private readonly long _maxEntryBytes;
+    private readonly StorageManifestStore _manifest;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     // 工位→待处理位置的轻量索引（性能审查 P1）：HasPendingForStation / HasMonthEntries
@@ -33,59 +38,119 @@ public sealed class FileSpoolStore : ISpoolStore
         WriteIndented = false
     };
 
-    public FileSpoolStore(string root, long maxBacklogBytes = DefaultMaxBacklogBytes)
+    public FileSpoolStore(
+        string root,
+        long maxBacklogBytes = DefaultMaxBacklogBytes,
+        long maxEntryBytes = MaxPayloadBytes)
     {
         if (maxBacklogBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBacklogBytes));
+        if (maxEntryBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxEntryBytes));
         _root = root;
         _maxBacklogBytes = maxBacklogBytes;
+        _maxEntryBytes = maxEntryBytes;
         Directory.CreateDirectory(_root);
+        _manifest = new StorageManifestStore(_root, StorageFileKind.Spool);
+        // 容量守卫（改进项 5）：补传队列按字节计量，上限就是磁盘配额；
+        // 条数超 SystemDefaults.SpoolQueueCapacity 时同样进 Warn，让"条数涨得快"在打满磁盘前先可见。
+        Capacity = new QueueCapacityGuard(
+            QueueCapacityKeys.Spool,
+            "补传队列",
+            maxBacklogBytes,
+            warnThreshold: Math.Max(1, maxBacklogBytes - maxBacklogBytes / 5));
     }
+
+    /// <summary>补传队列容量守卫：深度按字节，与磁盘配额同口径。</summary>
+    public QueueCapacityGuard Capacity { get; }
 
     public async Task<string> SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
     {
         Directory.CreateDirectory(_root);
-        var name = $"{DateTime.Now:yyyyMMddHHmmssfff}_{Guid.NewGuid():N}{PayloadSuffix}";
+        var now = DateTime.Now;
+        var serialPart = Truncate(Sanitize(request.Record.SerialNo), 48);
+        if (serialPart.Length == 0)
+        {
+            serialPart = "nosn";
+        }
+
+        var name = $"{now:yyyyMMddHHmmssfff}_{serialPart}_{request.Record.StationId}_{Guid.NewGuid():N}{PayloadSuffix}";
         var path = Path.Combine(_root, name);
-        var temporaryPath = path + ".tmp";
+        var temporaryPath = StorageIo.TempPathFor(path);
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
         {
-            await using (var stream = new FileStream(temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, useAsync: true))
+            await using (var stream = new FileStream(
+                temporaryPath, FileMode.CreateNew, FileAccess.Write, FileShare.None, 81920, FileOptions.Asynchronous | FileOptions.WriteThrough))
             {
-                using var bounded = new BoundedWriteStream(stream, MaxPayloadBytes);
+                using var bounded = new BoundedWriteStream(stream, _maxEntryBytes);
                 await JsonSerializer.SerializeAsync(bounded, request, JsonOptions, cancellationToken).ConfigureAwait(false);
                 await bounded.FlushAsync(cancellationToken).ConfigureAwait(false);
                 stream.Flush(flushToDisk: true);
             }
 
             var payloadLength = new FileInfo(temporaryPath).Length;
-            if (payloadLength > MaxPayloadBytes)
+            if (payloadLength > _maxEntryBytes)
             {
-                throw new IOException($"Spool request exceeds the {MaxPayloadBytes} byte per-entry limit");
+                throw new IOException($"Spool request exceeds the {_maxEntryBytes} byte per-entry limit");
             }
 
             var currentBytes = GetBacklogBytes();
             if (payloadLength > _maxBacklogBytes - currentBytes)
             {
+                Capacity.ReportRejected(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
+                Capacity.SetBacklogReason($"补传队列字节配额已满（{currentBytes} + {payloadLength} > {_maxBacklogBytes}）");
+                Capacity.ReportDepth(currentBytes);
                 throw new IOException($"Spool backlog quota exceeded ({currentBytes} + {payloadLength} > {_maxBacklogBytes} bytes)");
             }
 
-            File.Move(temporaryPath, path);
+            // 背压闸门：饱和后暂停接收新的补传缓存，避免磁盘配额被持续打满。
+            if (!Capacity.TryAdmit())
+            {
+                Capacity.ReportRejected(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
+                Capacity.SetBacklogReason("补传队列饱和，已暂停接收新的缓存写入，等待补传消化");
+                Capacity.ReportDepth(currentBytes);
+                throw new IOException($"Spool backlog saturated, intake paused (depth {currentBytes} bytes)");
+            }
+
+            var hash = await StorageIo.ComputeHashAsync(temporaryPath, cancellationToken).ConfigureAwait(false);
+            File.Move(temporaryPath, path, overwrite: false);
+            await RecordManifestAsync(
+                name,
+                $"{request.Record.SerialNo}|{request.Record.StationId}",
+                request.Record.TriggerTime,
+                hash).ConfigureAwait(false);
             NoteIndexAdd(name, request);
+            Capacity.OnEnqueued(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
+            Capacity.ReportDepth(GetBacklogBytes());
             return name;
         }
         catch
         {
-            if (File.Exists(temporaryPath))
-            {
-                File.Delete(temporaryPath);
-            }
-
+            StorageIo.TryDelete(temporaryPath);
             throw;
         }
         finally
         {
             _writeGate.Release();
+        }
+    }
+
+    private async Task RecordManifestAsync(string fileName, string businessKey, DateTime timestamp, StorageHash hash)
+    {
+        try
+        {
+            await _manifest.RecordWrittenAsync(new StorageFileManifestEntry(
+                fileName,
+                StorageFileKind.Spool,
+                businessKey,
+                timestamp,
+                hash.SizeBytes,
+                hash.Crc32,
+                hash.Sha256,
+                StorageConsistencyState.Pending,
+                DateTime.Now)).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
         }
     }
 
@@ -168,6 +233,15 @@ public sealed class FileSpoolStore : ISpoolStore
     /// <summary>按文件名读一条：手动补传单条用它，不给整队做无谓的反序列化。</summary>
     public async Task<CollectSaveRequest?> ReadOneAsync(string fileName, CancellationToken cancellationToken = default)
     {
+        try
+        {
+            StorageIo.EnsureSafeFileName(fileName);
+        }
+        catch (InvalidDataException)
+        {
+            return null;
+        }
+
         var path = Path.Combine(_root, fileName);
         return File.Exists(path)
             ? await ReadPayloadAsync(path, cancellationToken).ConfigureAwait(false)
@@ -238,11 +312,28 @@ public sealed class FileSpoolStore : ISpoolStore
             }
         }
 
+        // 同步容量守卫：深度按字节，最老任务信息跟着 Describe 一起刷新，诊断页与报警同源。
+        var bytes = GetBacklogBytes();
+        Capacity.ReportDepth(bytes);
+        if (oldest is { } oldestAt)
+        {
+            Capacity.OnEnqueued(oldestAt, $"最早补传文件（共 {count} 件）");
+            if (count >= SystemDefaults.SpoolQueueCapacity)
+            {
+                Capacity.SetBacklogReason($"补传条数已达 {count} 件（预警 {SystemDefaults.SpoolQueueCapacity}），写库持续失败或补传停摆");
+            }
+        }
+        else
+        {
+            Capacity.ResetOldestIfIdle();
+        }
+
         return new SpoolBacklog(count, oldest);
     }
 
     public async Task NoteFailureAsync(string fileName, string error, CancellationToken cancellationToken = default)
     {
+        StorageIo.EnsureSafeFileName(fileName);
         Directory.CreateDirectory(_root);
         var previous = await ReadFailureAsync(fileName, cancellationToken).ConfigureAwait(false);
         var next = new SpoolFailure(
@@ -251,12 +342,23 @@ public sealed class FileSpoolStore : ISpoolStore
             Truncate(error));
 
         var path = Path.Combine(_root, fileName + ".err.json");
-        await using var stream = File.Create(path);
-        await JsonSerializer.SerializeAsync(stream, next, JsonOptions, cancellationToken).ConfigureAwait(false);
+        await StorageIo.WriteAtomicAsync(
+            path,
+            async stream => await JsonSerializer.SerializeAsync(stream, next, JsonOptions, cancellationToken).ConfigureAwait(false),
+            cancellationToken).ConfigureAwait(false);
     }
 
-    public Task DeleteAsync(string fileName, CancellationToken cancellationToken = default)
+    public async Task DeleteAsync(string fileName, CancellationToken cancellationToken = default)
     {
+        try
+        {
+            StorageIo.EnsureSafeFileName(fileName);
+        }
+        catch (InvalidDataException)
+        {
+            return;
+        }
+
         var path = Path.Combine(_root, fileName);
         if (File.Exists(path))
         {
@@ -271,8 +373,15 @@ public sealed class FileSpoolStore : ISpoolStore
             File.Delete(sidecar);
         }
 
+        try
+        {
+            await _manifest.RemoveAsync(fileName).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
         NoteIndexRemove(fileName);
-        return Task.CompletedTask;
     }
 
     // ---------- 工位/月库积压索引 ----------
@@ -410,14 +519,8 @@ public sealed class FileSpoolStore : ISpoolStore
     {
         try
         {
-            Directory.CreateDirectory(Path.GetDirectoryName(IndexPath)!);
-            var temporary = IndexPath + ".tmp";
-            using (var stream = File.Create(temporary))
-            {
-                JsonSerializer.Serialize(stream, new SpoolIndexFile(index), JsonOptions);
-            }
-
-            File.Move(temporary, IndexPath, overwrite: true);
+            var bytes = JsonSerializer.SerializeToUtf8Bytes(new SpoolIndexFile(index), JsonOptions);
+            StorageIo.WriteAtomicBytes(IndexPath, bytes);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -616,13 +719,13 @@ public sealed class FileSpoolStore : ISpoolStore
         }
     }
 
-    private static async Task<CollectSaveRequest?> ReadPayloadAsync(string path, CancellationToken cancellationToken)
+    private async Task<CollectSaveRequest?> ReadPayloadAsync(string path, CancellationToken cancellationToken)
     {
         try
         {
-            if (new FileInfo(path).Length > MaxPayloadBytes) return null;
+            if (new FileInfo(path).Length > _maxEntryBytes) return null;
             await using var file = File.OpenRead(path);
-            using var stream = new BoundedReadStream(file, MaxPayloadBytes);
+            using var stream = new BoundedReadStream(file, _maxEntryBytes);
             var request = await JsonSerializer.DeserializeAsync<CollectSaveRequest>(stream, JsonOptions, cancellationToken)
                 .ConfigureAwait(false);
             return IsValidRequest(request) ? request : null;
@@ -668,6 +771,16 @@ public sealed class FileSpoolStore : ISpoolStore
     /// <summary>失败原因进旁车文件，不设长度上限会让一条巨型异常消息把文件读写拖成负担。</summary>
     private static string Truncate(string error)
         => error.Length <= 500 ? error : error[..500];
+
+    private static string Truncate(string value, int maxLength)
+        => value.Length <= maxLength ? value : value[..maxLength];
+
+    private static string Sanitize(string value)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var chars = value.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
+        return new string(chars).Trim();
+    }
 
     private static DateTime CreatedAt(string path)
     {

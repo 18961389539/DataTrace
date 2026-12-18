@@ -92,10 +92,23 @@ set Seed__DemoUsers=true
 ## 探活
 
 ```bat
+curl http://localhost:5080/livez
+curl http://localhost:5080/readyz
 curl http://localhost:5080/healthz
+curl -H "Accept: application/json" -b cookies.txt http://localhost:5080/diagnostics
 ```
 
-返回 JSON，`status` 为 `healthy` / `unhealthy`（不健康时 HTTP 503）。检查项：
+| 端点 | 用途 | 判据 |
+|---|---|---|
+| `GET /livez` | 进程是否存活 | 只要进程能响应即返回 200 与 `status=alive`，不访问数据库、磁盘或采集状态，避免外部依赖故障导致误杀 |
+| `GET /readyz` | 是否可以接受采集 | 只检查 `config-db`、`data-root`、`runtime-dir`、`disk-free`、`collector`、`collection-readiness`；全部通过返回 200 `status=ready`，否则 503 `status=not-ready` 并给出 `reason` |
+| `GET /healthz` | 基础/完整健康 | 返回完整业务健康报告，`status` 为 `healthy` / `unhealthy`（不健康时 503）；包含工站故障、采集任务超龄、隔离月库、补传积压、MES 投递与数据新鲜度 |
+| `GET /diagnostics` | 管理员诊断信息 | 仅 `Administrator` 可读；浏览器 HTML 请求继续打开诊断页面，API/监控请求（`Accept: application/json`、非 HTML 或 `?format=json`）返回 JSON 诊断报告；匿名 401、非管理员 403 |
+
+`/readyz` 不把单个工站故障或数据新鲜度当作未就绪（这些属于整体健康降级），只关注能否安全接受采集。
+`/diagnostics` JSON 包含进程/运行环境、完整健康与就绪结论、实时运行状态（工站/PLC/恢复阶段）、采集器循环与延迟、补传/MES/人工确认/隔离月库积压、DataRoot/配置库/备份目录与磁盘空间；不返回口令、令牌、连接串或证书密码。
+
+`/healthz` 检查项：
 
 | 名称 | 含义 |
 |---|---|
@@ -105,7 +118,7 @@ curl http://localhost:5080/healthz
 | `collector` | 采集器主循环心跳还新鲜（默认 60 秒无心跳判停：界面看着正常但数据早就停更了） |
 | `collection-task-age` | 启用采集超龄阈值后，检查在途任务是否超时；匿名端点只回超龄数量 |
 
-端点匿名可访问，因此只回结论与错误摘要，不回显安装路径。可直接接 Windows 服务守护或客户监控系统。
+`/livez`、`/readyz`、`/healthz` 匿名可访问，因此只回结论与错误摘要，不回显安装路径；`/diagnostics` 必须管理员登录。可直接接 Windows 服务守护或客户监控系统。
 
 ## 查询与现场操作
 
@@ -254,10 +267,15 @@ MES 接收端应按 `Idempotency-Key` 去重：相同键只执行一次业务写
 
 ## 平台说明
 
-本应用面向 Windows 工控机交付，`DataTrace.Web` 里有若干 Windows 专有实现，换平台需要先替换它们：
+业务分层（Domain / Application / Shared / Plc / Collector / Infrastructure）保持跨平台；Windows 专有能力已拆成适配层，`DataTrace.Web` 只负责按平台选择适配器：
 
-- `Services/WindowsJsonFileDialog.cs`（选文件路径的能力，失败时退到手工输入）；
-- Windows 服务宿主（`Microsoft.Extensions.Hosting.WindowsServices`）；
-- E2E 的像素比对用 `System.Drawing.Common`，且驱动本机 Edge。
+| 适配项目 | 职责 | 非目标平台行为 |
+| --- | --- | --- |
+| `DataTrace.Hosting.Windows` | Windows 服务宿主（`UseWindowsService`）、服务进程识别、重复实例提示、桌面启动打开浏览器 | 所有入口内部判断平台，非 Windows 为空操作/返回 false |
+| `DataTrace.Hosting.Linux` | systemd 服务识别（`INVOCATION_ID`/`JOURNAL_STREAM`）、SIGTERM 优雅停机超时、`xdg-open` 桌面启动 | 非 Linux 原样返回 |
+| `DataTrace.FileDialogs` | `IJsonFileDialog` 抽象、Windows 通用文件对话框、DI 注册 | 非 Windows 使用兜底实现，提示用户直接填写路径 |
+| `DataTrace.Tray` | Windows 通知区域托盘图标与退出/打开页面入口，内嵌图标资源 | `TryStartIfEnabled` 在非 Windows、服务进程或非交互桌面返回 null |
 
-除此之外的分层（Domain / Application / Shared / Plc / Collector / Infrastructure）都是跨平台的。
+- `DataTrace.Web` 不再引用 `Microsoft.Extensions.Hosting.WindowsServices`，也不再包含 P/Invoke、托盘或文件对话框实现。
+- E2E 像素比对已从 `System.Drawing.Common` 改为跨平台 `SkiaSharp`，环境指纹按实际操作系统生成（Windows 基线仍为 `windows/<arch>|chromium/<version>`）。
+- Windows 服务仍由 `deploy/install-service.ps1` 注册，Linux 可用 systemd 托管同一个 `DataTrace.Web` 可执行文件。

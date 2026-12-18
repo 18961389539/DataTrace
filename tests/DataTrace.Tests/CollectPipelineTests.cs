@@ -159,7 +159,7 @@ public class CollectPipelineTests
         Assert.Equal(0, (await harness.QueryAsync("P0001")).Total);
 
         var audit = harness.Scope.ServiceProvider.GetRequiredService<IAuditLogger>();
-        var (failures, total) = await audit.QueryAsync(keyword: station.Code, action: "CollectFailure");
+        var (failures, total) = await audit.QueryAsync(keyword: station.Code, action: "CollectFailureEvidence");
         Assert.Equal(1, total);
         Assert.Equal("Failure", Assert.Single(failures).Outcome);
     }

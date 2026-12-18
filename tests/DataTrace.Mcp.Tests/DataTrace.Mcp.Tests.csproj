@@ -1,0 +1,25 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net8.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>true</IsTestProject>
+    <RootNamespace>DataTrace.Mcp.Tests</RootNamespace>
+  </PropertyGroup>
+  <ItemGroup>
+    <PackageReference Include="coverlet.collector" />
+    <PackageReference Include="Microsoft.NET.Test.Sdk" />
+    <PackageReference Include="Moq" />
+    <PackageReference Include="xunit" />
+    <PackageReference Include="xunit.runner.visualstudio" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\DataTrace.Mcp\DataTrace.Mcp.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Web\DataTrace.Web.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Application\DataTrace.Application.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Domain\DataTrace.Domain.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Infrastructure\DataTrace.Infrastructure.csproj" />
+  </ItemGroup>
+  <ItemGroup>
+    <Using Include="Xunit" />
+  </ItemGroup>
+</Project>

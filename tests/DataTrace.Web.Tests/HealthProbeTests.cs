@@ -1,3 +1,4 @@
+using DataTrace.Application.Runtime;
 using DataTrace.Application.Realtime;
 using DataTrace.Domain.Enums;
 using DataTrace.Infrastructure.Backup;
@@ -6,6 +7,7 @@ using DataTrace.Infrastructure.Realtime;
 using DataTrace.Web.Services;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -46,6 +48,13 @@ public sealed class HealthProbeTests
             Assert.False(readiness.Healthy);
             Assert.Equal("启动核对未完成，采集已阻止", readiness.Detail);
             Assert.DoesNotContain(root, readiness.Detail, StringComparison.OrdinalIgnoreCase);
+
+            status.SetRecoveryProgress(RecoveryPhase.InProgress, RecoveryStep.ConfirmPlcState, "恢复中：正在确认 PLC 当前状态");
+            var recoveringReport = await probe.CheckAsync();
+            var recoveringReadiness = Assert.Single(recoveringReport.Checks, check => check.Name == "collection-readiness");
+            Assert.False(recoveringReadiness.Healthy);
+            Assert.Contains("恢复中", recoveringReadiness.Detail);
+            Assert.Contains("确认 PLC 当前状态", recoveringReadiness.Detail);
 
             status.SetCollectionReadiness(true);
             var readyReport = await probe.CheckAsync();
@@ -116,6 +125,109 @@ public sealed class HealthProbeTests
         }
     }
 
+    [Fact]
+    public async Task Readiness_ignores_station_fault_and_requires_collection_barrier()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"datatrace-ready-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(root, "config.db")}");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ConfigDbContext>().UseSqlite(connection).Options;
+        var status = new RuntimeStatusHub();
+        status.SetCollectionReadiness(true);
+        status.NoteCollectorTick();
+        status.UpsertStation(new StationRuntimeStatus { StationId = 1, State = StationRuntimeState.Fault, LastError = "fault" });
+        var probe = new HealthProbe(
+            new TestConfigContextFactory(options),
+            new DataRootPaths(root),
+            status,
+            new TestHostEnvironment(),
+            NullLogger<HealthProbe>.Instance);
+
+        try
+        {
+            var liveness = probe.GetLiveness();
+            Assert.Equal("alive", liveness.Status);
+            Assert.True(liveness.Alive);
+
+            var ready = await probe.CheckReadinessAsync();
+            Assert.Equal("ready", ready.Status);
+            Assert.True(ready.Ready);
+            Assert.Null(ready.Reason);
+            Assert.DoesNotContain(ready.Checks, check => check.Name == "collection-stations");
+            Assert.Contains(ready.Checks, check => check.Name == "collection-readiness");
+            Assert.Contains(ready.Checks, check => check.Name == "collector");
+
+            status.SetCollectionReadiness(false, $"private path: {root}");
+            var blocked = await probe.CheckReadinessAsync();
+            Assert.Equal("not-ready", blocked.Status);
+            Assert.False(blocked.Ready);
+            Assert.Equal("启动核对未完成，采集已阻止", blocked.Reason);
+            Assert.DoesNotContain(root, blocked.Reason!, StringComparison.OrdinalIgnoreCase);
+        }
+        finally
+        {
+            await connection.CloseAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Diagnostics_report_contains_admin_diagnostics_and_tiered_health()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"datatrace-diag-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        await using var connection = new SqliteConnection($"Data Source={Path.Combine(root, "config.db")}");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ConfigDbContext>().UseSqlite(connection).Options;
+        var status = new RuntimeStatusHub();
+        status.SetCollectionReadiness(true);
+        status.NoteCollectorTick();
+        status.UpsertStation(new StationRuntimeStatus
+        {
+            StationId = 1,
+            StationCode = "S1",
+            StationName = "工站1",
+            State = StationRuntimeState.Fault,
+            LastError = "PLC timeout"
+        });
+        var probe = new HealthProbe(
+            new TestConfigContextFactory(options),
+            new DataRootPaths(root),
+            status,
+            new TestHostEnvironment(),
+            NullLogger<HealthProbe>.Instance);
+        var services = new ServiceCollection()
+            .AddSingleton(probe)
+            .AddSingleton<IRuntimeStatusHub>(status)
+            .AddSingleton(new DataRootPaths(root))
+            .AddSingleton<IHostEnvironment>(new TestHostEnvironment())
+            .BuildServiceProvider();
+
+        try
+        {
+            var report = await DiagnosticsEndpoint.BuildAsync(services);
+
+            Assert.Equal(Environment.ProcessId, report.Process.Pid);
+            Assert.Equal(Path.GetFullPath(root), report.Storage.DataRoot);
+            Assert.True(report.Storage.ConfigDbExists);
+            Assert.Equal("unhealthy", report.Health.Status);
+            Assert.Equal("ready", report.Readiness.Status);
+            Assert.Single(report.Runtime.Stations);
+            Assert.Equal("S1", report.Runtime.Stations[0].StationCode);
+            Assert.Empty(report.Warnings);
+        }
+        finally
+        {
+            await connection.CloseAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
     private sealed class TestConfigContextFactory(DbContextOptions<ConfigDbContext> options)
         : IDbContextFactory<ConfigDbContext>
     {
@@ -142,10 +254,17 @@ public sealed class HealthProbeTests
         public int CollectionMaxAgeSeconds => 1;
         public IReadOnlyList<PlcTrafficView> PlcTraffic => [];
         public CollectorLoopView Loop => CollectorLoopView.Empty(1);
+        public RuntimeMetricSnapshot Metrics => RuntimeMetricSnapshot.Empty;
         public void BeginCollection(string stationCode, DateTime startedAt) { }
         public void EndCollection(string stationCode) { }
         public void PublishPlcTraffic(PlcTrafficView traffic) { }
         public void PublishLoopTick(CollectorLoopTick tick) { }
         public void ForgetPlc(int plcConnectionId) { }
+        public void RecordPlcReadMs(double milliseconds) { }
+        public void RecordDbWriteMs(double milliseconds) { }
+        public void RecordMesSendMs(double milliseconds) { }
+        public void RecordCollectOutcome(bool succeeded) { }
+        public void RecordAlarmRecovery(TimeSpan duration) { }
+        public void SetBackfillBacklog(int count) { }
     }
 }

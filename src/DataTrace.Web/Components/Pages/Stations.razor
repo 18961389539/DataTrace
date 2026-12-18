@@ -8,6 +8,7 @@
 @using DataTrace.Plc.Codec
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Collector
+@using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject IStationTrialReader Trial
@@ -17,6 +18,7 @@
 @inject IDialogService DialogService
 @inject IJsonFileDialog FileDialog
 @inject IJSRuntime Js
+@inject IConfigDraftStore Drafts
 @using System.Text.Json
 @using System.Text.Json.Serialization
 
@@ -24,7 +26,21 @@
    与系统设置页同一套拦法。 *@
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
-<PageHeader Title="工站配置" Description="先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。" HelpRoute="config/stations" Busy="@_busy" />
+<PageHeader Title="@PageTitles.Stations" Description="@PageDescriptions.Stations" HelpRoute="config/stations" Busy="@_busy" />
+
+<ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision"
+                    HasDraft="@(Dirty || _localDraft is not null)" DraftNote="@DraftStatusText" />
+
+@if (_localDraft is { } pendingDraft)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>发现工站 @_current?.Code 的本机草稿（保存于 @pendingDraft.SavedAt.ToString("MM-dd HH:mm")），尚未发布到在线配置。</span>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreLocalDraft">恢复草稿</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardLocalDraft">丢弃草稿</MudButton>
+        </div>
+    </MudAlert>
+}
 
 @if (_plcs.Count == 0)
 {
@@ -44,7 +60,11 @@
     {
         <MudTextField T="string" @bind-Value="_stationSearch" Label="搜索工站"
                       Placeholder="输入编码或名称" Immediate="true"
-                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                      aria-label="搜索工站" />
+        <MudText Typo="Typo.caption" Class="dt-muted" role="status" aria-live="polite">
+            共 @_stations.Count 台，筛选出 @FilteredStations.Count() 台
+        </MudText>
         <label class="dt-station-picker-select">
             <span>当前工站</span>
             <select aria-label="选择工站" value="@(_current?.Id.ToString() ?? "")"
@@ -123,6 +143,11 @@
                                StartIcon="@(_trialBusy ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)">
                         @(_trialBusy ? "读取中…" : "试读一次")
                     </MudButton>
+                    <MudButton Variant="Variant.Outlined" OnClick="SaveStationDraft" Disabled="@(_busy || _trialBusy)"
+                               aria-label="@($"将工站 {_current.Code} 存为草稿（不发布）")"
+                               StartIcon="@Icons.Material.Filled.Drafts">
+                        存为草稿
+                    </MudButton>
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveStation" Disabled="_busy"
                                StartIcon="@(_busy ? Icons.Material.Filled.Sync : Icons.Material.Filled.Save)">
                         @(_busy ? "保存中…" : $"保存 {_current.Code}")
@@ -145,7 +170,7 @@
                                 <li>
                                     <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text"
                                                EndIcon="@Icons.Material.Filled.MyLocation" OnClick="@(() => FocusIssue(issue))">
-                                        @issue.Label：@issue.Error
+                                        @TabLabel(issue.Tab) · @issue.Label：@issue.Error
                                     </MudButton>
                                 </li>
                             }
@@ -155,15 +180,17 @@
                 <MudGrid Class="mb-2">
                     <MudItem xs="12" sm="6" md="3">
                         <MudTextField @bind-Value="_current.Code" @bind-Value:after="ValidateStation" Label="编码"
+                                      aria-label="工站编码"
                                       data-dt-validation="code" Immediate="true" Error="@(_codeError is not null)" ErrorText="@_codeError" />
                     </MudItem>
                     <MudItem xs="12" sm="6" md="3">
                         <MudTextField @bind-Value="_current.Name" @bind-Value:after="ValidateStation" Label="工站名称"
+                                      aria-label="工站名称"
                                       data-dt-validation="name" Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError" />
                     </MudItem>
                     <MudItem xs="12" sm="6" md="3">
                         <MudSelect T="int" @bind-Value="_current.PlcConnectionId" @bind-Value:after="ValidateStation" Label="所属 PLC"
-                                   ToStringFunc="@PlcNameById"
+                                   ToStringFunc="@PlcNameById" aria-label="所属 PLC"
                                    data-dt-validation="plc" Error="@(_plcError is not null)" ErrorText="@_plcError">
                             @foreach (var plc in _plcs)
                             {
@@ -173,6 +200,7 @@
                     </MudItem>
                     <MudItem xs="12" sm="6" md="3">
                         <MudNumericField @bind-Value="_current.Sequence" @bind-Value:after="ValidateStation" Label="产线顺序"
+                                         aria-label="产线顺序"
                                          Immediate="true" HelperText="决定前后站与跳站判定，必须互不相同"
                                          data-dt-validation="sequence" Error="@(_sequenceError is not null)" ErrorText="@_sequenceError" />
                     </MudItem>
@@ -208,13 +236,14 @@
                         <MudGrid>
                             <MudItem xs="12" md="6">
                                 <MudTextField @bind-Value="_current.TriggerAddress" @bind-Value:after="ValidateStation"
-                                              Label="触发 / 回写地址" Immediate="true"
+                                              Label="触发 / 回写地址" Immediate="true" aria-label="触发 / 回写地址"
                                               HelperText="@AddressHelper"
                                               data-dt-validation="trigger" Error="@(_triggerError is not null)" ErrorText="@_triggerError" />
                             </MudItem>
                             <MudItem xs="12" md="6">
                                 <MudNumericField @bind-Value="_current.TriggerValue" @bind-Value:after="ValidateStation"
                                                  Label="触发值" Immediate="true" HelperText="约定为 1；2 起是回写码，不能用作触发值"
+                                                 aria-label="触发值"
                                                  data-dt-validation="triggerValue" Error="@(_triggerValueError is not null)" ErrorText="@_triggerValueError" />
                                 <InfoHint Topic="HelpTexts.TriggerValue" />
                             </MudItem>
@@ -234,18 +263,18 @@
                                （实测 md=2 时「托盘码长度」需要 81px 而只有 74px）。 *@
                             <MudItem xs="12" md="3">
                                 <MudTextField @bind-Value="_current.PalletCodeAddress" @bind-Value:after="ValidateStation"
-                                              Label="托盘码地址" Immediate="true"
+                                              Label="托盘码地址" Immediate="true" aria-label="托盘码地址"
                                               data-dt-validation="pallet" Error="@(_palletError is not null)" ErrorText="@_palletError" />
                             </MudItem>
                             <MudItem xs="6" md="3">
                                 <MudNumericField @bind-Value="_current.PalletCodeLength" @bind-Value:after="ValidateStation"
                                                  Label="托盘码长度" Immediate="true" Min="1" Max="@StationConfigLimits.MaxPalletCodeLength"
-                                                 HelperText="字符数"
+                                                 HelperText="字符数" aria-label="托盘码长度"
                                                  data-dt-validation="palletLength" Error="@(_palletLengthError is not null)" ErrorText="@_palletLengthError" />
                             </MudItem>
                             <MudItem xs="6" md="3">
                                 <MudSelect T="PlcDataType" @bind-Value="_current.PalletCodeDataType" Label="托盘码类型"
-                                           ToStringFunc="@PalletCodeTypeText"
+                                           ToStringFunc="@PalletCodeTypeText" aria-label="托盘码类型"
                                            HelperText="字符串最常见；数值型会把寄存器值转成托盘码">
                                     <MudSelectItem T="PlcDataType" Value="PlcDataType.String">字符串</MudSelectItem>
                                     <MudSelectItem T="PlcDataType" Value="PlcDataType.Int32">Int32</MudSelectItem>
@@ -254,7 +283,7 @@
                             <MudItem xs="12" md="3">
                                 @* 「可留空」交给 HelperText：放进标签会让它在窄列里被截断。 *@
                                 <MudTextField @bind-Value="_occupiedAddress" @bind-Value:after="ValidateStation"
-                                              Label="有料地址" Immediate="true"
+                                              Label="有料地址" Immediate="true" aria-label="有料地址"
                                               HelperText="留空 = 恒为有料"
                                               data-dt-validation="occupied" Error="@(_occupiedError is not null)" ErrorText="@_occupiedError" />
                             </MudItem>
@@ -271,12 +300,12 @@
                         </MudText>
                         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="4" Class="flex-wrap">
                             <MudSwitch @bind-Value="_current.IsFirstStation" @bind-Value:after="ValidateStation"
-                                       data-dt-validation="first" Label="首站" Color="Color.Primary" />
+                                       data-dt-validation="first" Label="首站" Color="Color.Primary" aria-label="首站" />
                             <MudSwitch @bind-Value="_current.IsLastStation" @bind-Value:after="ValidateStation"
-                                       data-dt-validation="last" Label="末站" Color="Color.Primary" />
+                                       data-dt-validation="last" Label="末站" Color="Color.Primary" aria-label="末站" />
                             <InfoHint Topic="HelpTexts.FirstLastStation" />
                             <MudSwitch @bind-Value="_current.Enabled" @bind-Value:after="ValidateStation"
-                                       Label="启用" Color="Color.Primary" />
+                                       Label="启用" Color="Color.Primary" aria-label="启用工站" />
                             @if (_firstError is not null)
                             {
                                 <MudText Typo="Typo.caption" Color="Color.Error">@_firstError</MudText>
@@ -294,7 +323,7 @@
                             <MudItem xs="12" md="7">
                                 <div class="dt-path-field">
                                     <MudTextField @bind-Value="_current.DataFilePath" @bind-Value:after="ValidateStation"
-                                                  Label="数据文件路径" Immediate="true"
+                                                  Label="数据文件路径" Immediate="true" aria-label="数据文件路径"
                                                   HelperText="可手填，也可点右侧「选择」；点位都来自 PLC 时可留空"
                                                   data-dt-validation="dataPath" Error="@(_dataPathError is not null)" ErrorText="@_dataPathError" />
                                     <button type="button" class="dt-path-pick" aria-label="选择数据文件"
@@ -310,7 +339,7 @@
                             </MudItem>
                             <MudItem xs="12" md="5">
                                 <MudSelect T="DataFileFormat" @bind-Value="_current.DataFileFormat" @bind-Value:after="ValidateStation"
-                                           Label="文件格式" HelperText="@FormatHelper" Disabled="_busy">
+                                           Label="文件格式" HelperText="@FormatHelper" Disabled="_busy" aria-label="数据文件格式">
                                     <MudSelectItem T="DataFileFormat" Value="DataFileFormat.Json">JSON</MudSelectItem>
                                     <MudSelectItem T="DataFileFormat" Value="DataFileFormat.Csv">CSV</MudSelectItem>
                                 </MudSelect>
@@ -358,12 +387,17 @@
                                         }
                                     </MudText>
                                     <MudText Typo="Typo.body2">@context.Address</MudText>
+                                    <MudText Typo="Typo.caption" Class="dt-muted">用途：@DisplayLabels.TagPurposeText(context.Purpose)</MudText>
                                 </MudTd>
                                 <MudTd DataLabel="限值">
                                     <MudText Typo="Typo.body2">@LimitSummary(context)</MudText>
                                     @if (WarningSummary(context) is { } warning)
                                     {
                                         <MudText Typo="Typo.caption" Class="dt-muted">@warning</MudText>
+                                    }
+                                    @if (context.Purpose != TagPurpose.QualityMeasurement)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="dt-muted">不参与连续 SPC</MudText>
                                     }
                                 </MudTd>
                                 <MudTd DataLabel="启用" Class="px-1">
@@ -504,8 +538,10 @@
                                 <MudTd DataLabel="备注">@(context.Remark ?? "—")</MudTd>
                                 <MudTd Class="dt-nowrap">
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               aria-label="@($"编辑报警 {context.Name}")"
                                                OnClick="@(() => EditAlarm(context))">编辑</MudButton>
                                     <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" Disabled="_busy"
+                                               aria-label="@($"删除报警 {context.Name}")"
                                                OnClick="@(() => DeleteAlarm(context))">删除</MudButton>
                                 </MudTd>
                             </RowTemplate>
@@ -545,7 +581,15 @@
     private static bool UsesNumericLimits(PlcDataType dataType) => dataType is not (PlcDataType.Bool or PlcDataType.String);
     private IReadOnlyList<Station> _stations = [];
     private IReadOnlyList<PlcConnection> _plcs = [];
+    private IReadOnlyList<Recipe> _recipes = [];
+    /// <summary>本页读取配置时的版本号：保存时作为并发令牌。</summary>
+    private int _configVersion;
+    /// <summary>页面打开时的配置基线（深拷贝），用于保存前差异摘要。</summary>
+    private AppConfigurationSnapshot? _baseline;
+    private ConfigurationRevisionSummary? _latestRevision;
     private Station? _current;
+    private ConfigLocalDraft? _localDraft;
+    private DateTime? _draftSavedAt;
     private string _stationSearch = "";
     private ElementReference _editorHeading;
     private IEnumerable<Station> FilteredStations => _stations.Where(station =>
@@ -661,6 +705,15 @@
         _focusAttempts = 0;
     }
 
+    private static string TabLabel(int tab) => tab switch
+    {
+        0 => "握手",
+        1 => "点位",
+        2 => "曲线",
+        3 => "报警",
+        _ => "基本"
+    };
+
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         if (_pendingFocus is not { } field) return;
@@ -731,7 +784,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"{what}失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ActionFailed(what, ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -778,7 +831,7 @@
         }
         catch (InvalidOperationException ex)
         {
-            Toast.Add(ex.Message, Severity.Warning);
+            Toast.Add(ErrorMessages.ToUserMessage(ex), Severity.Warning);
             return;
         }
 
@@ -1010,6 +1063,12 @@
         await Run(isNew ? "添加点位" : "保存点位", async () =>
         {
             edited.StationId = station.Id;
+            if (!await ConfirmChildAsync(isNew ? $"新增点位 {edited.Name}" : $"保存点位 {edited.Name}",
+                    baselineStation => ReplaceTag(baselineStation, edited)))
+            {
+                return;
+            }
+
             var oldTag = isNew ? null : station.Tags.FirstOrDefault(t => t.Id == edited.Id);
             var oldSnap = oldTag is null ? null
                 : $"{oldTag.Address}; {oldTag.DataType}; limits={DisplayLabels.LimitRange(oldTag.LowerLimit, oldTag.UpperLimit)}";
@@ -1038,6 +1097,12 @@
 
         var clone = tag.Clone();
         clone.Enabled = enabled;
+        if (!await ConfirmChildAsync($"{tag.Name} {(enabled ? "启用" : "停用")}",
+                baselineStation => ReplaceTag(baselineStation, clone)))
+        {
+            return;
+        }
+
         try
         {
             await Changes.SaveTagAsync(clone, await AuditOf(
@@ -1087,6 +1152,12 @@
         await Run(isNew ? "添加曲线" : "保存曲线", async () =>
         {
             edited.StationId = station.Id;
+            if (!await ConfirmChildAsync(isNew ? $"新增曲线 {edited.Code}" : $"保存曲线 {edited.Code}",
+                    baselineStation => ReplaceCurve(baselineStation, edited)))
+            {
+                return;
+            }
+
             var code = edited.Code;
             var summary = $"points={edited.PointCount}; " +
                           $"y={SeriesAddress(edited, SeriesRole.Y)}; x={SeriesAddress(edited, SeriesRole.X)}; " +
@@ -1117,6 +1188,12 @@
 
         var clone = CloneCurve(curve);
         clone.Enabled = enabled;
+        if (!await ConfirmChildAsync($"曲线 {curve.Code} {(enabled ? "启用" : "停用")}",
+                baselineStation => ReplaceCurve(baselineStation, clone)))
+        {
+            return;
+        }
+
         try
         {
             await Changes.SaveCurveAsync(clone, await AuditOf(
@@ -1189,9 +1266,130 @@
 
     private Task ReloadList() => Guard("加载工站配置", async () =>
     {
-        _plcs = await Config.GetPlcConnectionsAsync();
-        _stations = await Config.GetStationsAsync();
+        var snapshot = await Config.GetSnapshotAsync();
+        _plcs = snapshot.PlcConnections;
+        _stations = snapshot.Stations;
+        _recipes = snapshot.Recipes;
+        _configVersion = snapshot.Version;
+        _baseline = ConfigChangeSummary.Clone(snapshot);
+        _latestRevision = (await Config.GetRevisionHistoryAsync(0, 1)).FirstOrDefault();
     });
+
+    private string DraftKey(int stationId) => $"station:{stationId}";
+
+    private string DraftStatusText
+    {
+        get
+        {
+            if (_localDraft is { } pending)
+                return $"发现本机草稿（保存于 {pending.SavedAt:MM-dd HH:mm}），可恢复或丢弃";
+            if (_draftSavedAt is { } savedAt)
+                return $"本机草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）";
+            return Dirty ? "当前表单有未发布改动" : "当前表单与已发布版本一致";
+        }
+    }
+
+    private async Task LoadLocalDraftAsync(Station station)
+    {
+        _localDraft = null;
+        _draftSavedAt = null;
+        var draft = await Drafts.LoadAsync(DraftKey(station.Id));
+        if (draft is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<StationDraftPayload>(draft.Json, SnapshotOptions);
+            if (payload?.Station is null)
+            {
+                return;
+            }
+
+            var draftStation = payload.Station;
+            var persistedJson = Snapshot(station);
+            var draftJson = Snapshot(draftStation);
+            if (draftJson == persistedJson && string.Equals(payload.OccupiedAddress, _occupiedAddress, StringComparison.Ordinal))
+            {
+                return;
+            }
+
+            _localDraft = draft;
+        }
+        catch (JsonException)
+        {
+            // 草稿损坏时忽略，按库里的工站继续。
+            _localDraft = null;
+        }
+    }
+
+    private async Task SaveStationDraft()
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+
+        try
+        {
+            var payload = new StationDraftPayload(ConfigChangeSummary.CloneEntity(_current), _occupiedAddress);
+            await Drafts.SaveAsync(DraftKey(_current.Id), JsonSerializer.Serialize(payload, SnapshotOptions));
+            _draftSavedAt = DateTime.Now;
+            _localDraft = null;
+            Toast.Add($"工站 {_current.Code} 已存为草稿（仅保存在本机浏览器，尚未发布）", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"草稿保存失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Warning);
+        }
+    }
+
+    private void RestoreLocalDraft()
+    {
+        if (_localDraft is null || _current is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var payload = JsonSerializer.Deserialize<StationDraftPayload>(_localDraft.Json, SnapshotOptions);
+            if (payload?.Station is null)
+            {
+                return;
+            }
+
+            ClearTrial();
+            ClearErrors();
+            _current = payload.Station;
+            _occupiedAddress = payload.OccupiedAddress;
+            _draftSavedAt = _localDraft.SavedAt;
+            _localDraft = null;
+            ValidateStation();
+            Toast.Add($"已恢复工站 {_current.Code} 的本机草稿（尚未发布）", Severity.Info);
+        }
+        catch (JsonException)
+        {
+            Toast.Add("本机草稿内容无法解析，已忽略", Severity.Warning);
+            _localDraft = null;
+        }
+    }
+
+    private async Task DiscardLocalDraft()
+    {
+        if (_current is null)
+        {
+            return;
+        }
+
+        await Drafts.RemoveAsync(DraftKey(_current.Id));
+        _localDraft = null;
+        _draftSavedAt = null;
+        Toast.Add("已丢弃本机草稿", Severity.Info);
+    }
+
+    private sealed record StationDraftPayload(Station Station, string OccupiedAddress);
 
     private string PlcName(int id) => _plcs.FirstOrDefault(p => p.Id == id)?.Name ?? "-";
 
@@ -1245,6 +1443,10 @@
             _occupiedAddress = _current?.Positions.FirstOrDefault()?.OccupiedAddress ?? "";
             _loadedSnapshot = _current is null ? null : Snapshot(_current);
             ValidateStation();
+            if (_current is not null)
+            {
+                await LoadLocalDraftAsync(_current);
+            }
         });
     }
 
@@ -1363,11 +1565,28 @@
     {
         var tags = station.Tags.Count;
         var curves = station.Curves.Count;
-        var extra = tags + curves > 0 ? $"，同时删除 {tags} 个点位、{curves} 条曲线定义" : "";
+        var alarms = station.Alarms.Count;
+        var tagIds = station.Tags.Select(tag => tag.Id).ToHashSet();
+        var affectedRecipes = _recipes
+            .Where(recipe => recipe.Limits.Any(limit => tagIds.Contains(limit.TagId)))
+            .ToList();
+        var overrideCount = _recipes.Sum(recipe => recipe.Limits.Count(limit => tagIds.Contains(limit.TagId)));
+        var sessions = await Config.GetActiveSessionSummariesAsync();
+
+        var impact = new List<string>
+        {
+            $"影响范围：{tags} 个点位、{curves} 条曲线、{alarms} 个报警条目",
+            $"型号限值覆盖：{overrideCount} 项" + (affectedRecipes.Count == 0
+                ? "（不涉及任何型号）"
+                : "（涉及型号：" + string.Join("、", affectedRecipes.Select(recipe => recipe.Code)) + "）"),
+            $"在制托盘：{sessions.Count} 个" + (sessions.Count == 0 ? "" : "（若该工站正在采集，删除会中断这些托盘）"),
+            "已采集的历史记录不受影响，但操作不可恢复。"
+        };
+
         var confirmed = await DialogService.ConfirmDangerAsync(
             "删除工站",
-            $"确定删除工站「{station.Code} {station.Name}」？{extra}。已采集的历史记录不受影响，但操作不可恢复。",
-            acknowledge: "我了解将删除该工站及其点位与曲线定义，且无法恢复",
+            $"确定删除工站「{station.Code} {station.Name}」？\n\n" + string.Join("\n", impact),
+            acknowledge: "我了解将删除该工站及其点位、曲线与报警定义，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true)
         {
@@ -1375,10 +1594,15 @@
         }
 
         await Changes.DeleteStationAsync(station.Id, await AuditOf(
-            "Delete", "Station", station.Code, $"{station.Name}; tags={tags}; curves={curves}", null));
+            "Delete", "Station", station.Code,
+            $"{station.Name}; tags={tags}; curves={curves}; alarms={alarms}; recipeOverrides={overrideCount}; activePallets={sessions.Count}",
+            null));
+        await Drafts.RemoveAsync(DraftKey(station.Id));
         if (_current?.Id == station.Id)
         {
             _current = null;
+            _localDraft = null;
+            _draftSavedAt = null;
         }
 
         await ReloadList();
@@ -1412,6 +1636,18 @@
         position.OccupiedAddress = string.IsNullOrWhiteSpace(_occupiedAddress) ? null : _occupiedAddress.Trim();
         StationWriteNormalizer.Apply(_current);
 
+        var baseline = _baseline ?? ConfigChangeSummary.Clone(await Config.GetSnapshotAsync());
+        var candidate = ConfigChangeSummary.WithStation(baseline, ConfigChangeSummary.CloneEntity(_current));
+        var preview = await ConfigChangeSummary.PreviewAsync(Config, baseline, candidate);
+        if (!await ConfigChangeSummary.ConfirmAsync(
+                DialogService,
+                $"保存工站 {_current.Code}",
+                preview,
+                "保存后立即发布到在线配置并下发采集器；编码、所属 PLC、启用状态、首末站拓扑与点位增删需要先停止采集。"))
+        {
+            return;
+        }
+
         var before = _stations.FirstOrDefault(s => s.Id == _current.Id);
         var oldSnap = before is null ? null
             : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; enabled={before.Enabled}";
@@ -1420,13 +1656,115 @@
             $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; " +
             $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; " +
             $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}"));
-        Toast.Add($"{_current.Code} 已保存并下发采集器", Severity.Success);
         var id = _current.Id;
+        await Drafts.RemoveAsync(DraftKey(id));
+        _localDraft = null;
+        _draftSavedAt = null;
+        Toast.Add($"{_current.Code} 已保存并下发采集器", Severity.Success);
         var tab = _tab;
         await ReloadList();
         await Select(_stations.First(s => s.Id == id), reload: true);
         _tab = tab;
     });
+
+    /// <summary>工站点位/曲线/报警等子项保存前的差异摘要。</summary>
+    private async Task<bool> ConfirmChildAsync(string title, Action<Station> mutate)
+    {
+        if (_current is null)
+        {
+            return false;
+        }
+
+        var baseline = _baseline ?? ConfigChangeSummary.Clone(await Config.GetSnapshotAsync());
+        var candidate = ConfigChangeSummary.WithStationChild(baseline, _current.Id, station =>
+        {
+            mutate(station);
+            return station;
+        });
+        var preview = await ConfigChangeSummary.PreviewAsync(Config, baseline, candidate);
+        return await ConfigChangeSummary.ConfirmAsync(
+            DialogService,
+            title,
+            preview,
+            "保存后立即发布到在线配置并下发采集器；点位地址/来源/数据类型与增删点位需要先停止采集。");
+    }
+
+    private static void ReplaceTag(Station station, TagDefinition tag)
+    {
+        var list = station.Tags.ToList();
+        var clone = ConfigChangeSummary.CloneEntity(tag);
+        var index = clone.Id > 0 ? list.FindIndex(existing => existing.Id == clone.Id) : -1;
+        if (index >= 0)
+        {
+            list[index] = clone;
+        }
+        else
+        {
+            list.Add(clone);
+        }
+
+        station.Tags = list;
+    }
+
+    private static void RemoveTag(Station station, int tagId)
+    {
+        station.Tags = station.Tags.Where(existing => existing.Id != tagId).ToList();
+    }
+
+    private static void ReplaceCurve(Station station, CurveDefinition curve)
+    {
+        var list = station.Curves.ToList();
+        var clone = ConfigChangeSummary.CloneEntity(curve);
+        var index = clone.Id > 0 ? list.FindIndex(existing => existing.Id == clone.Id) : -1;
+        if (index >= 0)
+        {
+            list[index] = clone;
+        }
+        else
+        {
+            list.Add(clone);
+        }
+
+        station.Curves = list;
+    }
+
+    private static void RemoveCurve(Station station, int curveId)
+    {
+        station.Curves = station.Curves.Where(existing => existing.Id != curveId).ToList();
+    }
+
+    private static void ReplaceAlarm(Station station, StationAlarmDefinition alarm)
+    {
+        var list = station.Alarms.ToList();
+        var clone = ConfigChangeSummary.CloneEntity(alarm);
+        var index = clone.Id > 0 ? list.FindIndex(existing => existing.Id == clone.Id) : -1;
+        if (index >= 0)
+        {
+            list[index] = clone;
+        }
+        else
+        {
+            list.Add(clone);
+        }
+
+        station.Alarms = list;
+    }
+
+    private static void RemoveAlarm(Station station, int alarmId)
+    {
+        station.Alarms = station.Alarms.Where(existing => existing.Id != alarmId).ToList();
+    }
+
+    private static void ReplaceCriteria(Station station, int curveId, IReadOnlyList<CurveCriterion> criteria)
+    {
+        var curve = station.Curves.FirstOrDefault(existing => existing.Id == curveId);
+        if (curve is null)
+        {
+            return;
+        }
+
+        curve.Criteria = criteria.Select(ConfigChangeSummary.CloneEntity).ToList();
+    }
 
     private Task DeleteTag(TagDefinition tag) => Run("删除点位", async () =>
     {
@@ -1437,6 +1775,12 @@
             acknowledge: "我了解删除后采集时不再读取该地址，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true)
+        {
+            return;
+        }
+
+        if (!await ConfirmChildAsync($"删除点位 {tag.Name}",
+                baselineStation => RemoveTag(baselineStation, tag.Id)))
         {
             return;
         }
@@ -1485,6 +1829,12 @@
         await Run(isNew ? "添加报警" : "保存报警", async () =>
         {
             edited.StationId = station.Id;
+            if (!await ConfirmChildAsync(isNew ? $"新增报警 {edited.Name}" : $"保存报警 {edited.Name}",
+                    baselineStation => ReplaceAlarm(baselineStation, edited)))
+            {
+                return;
+            }
+
             var oldAlarm = isNew ? null : station.Alarms.FirstOrDefault(a => a.Id == edited.Id);
             var oldSnap = oldAlarm is null ? null
                 : $"{oldAlarm.Name}; enabled={oldAlarm.Enabled}; tag={oldAlarm.TagDefinitionId}; limit={oldAlarm.Limit}";
@@ -1500,6 +1850,12 @@
         if (_current is null || alarm.Enabled == enabled) return;
         var clone = alarm.Clone();
         clone.Enabled = enabled;
+        if (!await ConfirmChildAsync($"报警 {alarm.Name} {(enabled ? "启用" : "停用")}",
+                baselineStation => ReplaceAlarm(baselineStation, clone)))
+        {
+            return;
+        }
+
         try
         {
             await Changes.SaveStationAlarmAsync(clone, await AuditOf(
@@ -1521,6 +1877,12 @@
             acknowledge: "我了解将删除该报警条目，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true) return;
+        if (!await ConfirmChildAsync($"删除报警 {alarm.Name}",
+                baselineStation => RemoveAlarm(baselineStation, alarm.Id)))
+        {
+            return;
+        }
+
         await Changes.DeleteStationAlarmAsync(alarm.Id, await AuditOf(
             "Delete", "StationAlarmDefinition", $"{_current.Code}/{alarm.Name}",
             $"{alarm.Name}; tag={alarm.TagDefinitionId}; limit={alarm.Limit}", null));
@@ -1557,6 +1919,12 @@
 
         await Run("保存波形判据", async () =>
         {
+            if (!await ConfirmChildAsync($"保存曲线 {curve.Code} 波形判据",
+                    baselineStation => ReplaceCriteria(baselineStation, curve.Id, criteria)))
+            {
+                return;
+            }
+
             // 不写 curve.Criteria：它是被跟踪实体的导航集合，替换它会和 EF 的导航修正
             // 互相打架（同一行会在集合里留下两份）。仓储按主键同步，随后重读即可。
             var beforeCount = curve.Criteria?.Count ?? 0;
@@ -1583,6 +1951,12 @@
             acknowledge: "我了解该曲线的波形基线会随之失效，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true)
+        {
+            return;
+        }
+
+        if (!await ConfirmChildAsync($"删除曲线 {curve.Code}",
+                baselineStation => RemoveCurve(baselineStation, curve.Id)))
         {
             return;
         }
@@ -1639,7 +2013,7 @@
         {
             // 可预期的失败（地址非法 / 连接不可用 / 超时）都由结果对象返回了，走到这里说明是意外。
             if (version == _trialVersion)
-                Toast.Add($"试读失败：{ex.Message}", Severity.Error);
+                Toast.Add($"试读失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1669,14 +2043,14 @@
         catch (Exception ex)
         {
             // 与设置页同口径：审计写失败不阻断主操作，但不能不告诉人 —— 否则"谁试读过"永久缺一条。
-            Toast.Add($"审计记录失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditRecordFailed(ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 
     private async Task<ConfigAudit> AuditOf(string action, string entityType, string key, string? oldValue, string? newValue)
     {
         var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-        return new ConfigAudit(user, action, entityType, key, oldValue, newValue);
+        return new ConfigAudit(user, action, entityType, key, oldValue, newValue, ExpectedVersion: _configVersion);
     }
 }
 

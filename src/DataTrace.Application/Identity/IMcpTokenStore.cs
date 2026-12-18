@@ -21,9 +21,19 @@ public sealed record McpTokenSummary(
     DateTime CreatedAt,
     DateTime ExpiresAt,
     DateTime? RevokedAt,
-    DateTime? LastUsedAt)
+    DateTime? LastUsedAt,
+    string? LastUsedIp,
+    int UseCount = 0)
 {
+    public bool IsRevoked => RevokedAt is not null;
+
+    public bool IsExpired(DateTime now) => ExpiresAt <= now;
+
     public bool IsActive(DateTime now) => RevokedAt is null && ExpiresAt > now;
+
+    /// <summary>生命周期状态：已撤销 / 已过期 / 有效（自动过期由有效期判定）。</summary>
+    public string LifecycleStatus(DateTime now)
+        => RevokedAt is not null ? "已撤销" : ExpiresAt <= now ? "已过期" : "有效";
 }
 
 public sealed record CreatedMcpToken(McpTokenSummary Summary, string Plaintext);
@@ -45,6 +55,15 @@ public interface IMcpTokenStore
 
     Task<bool> RevokeAsync(int id, string actor, CancellationToken cancellationToken = default);
 
-    /// <summary>校验明文令牌；失败返回 null，不区分不存在、过期、撤销，避免信息泄漏。</summary>
-    Task<McpTokenPrincipal?> ValidateAsync(string plaintext, CancellationToken cancellationToken = default);
+    /// <summary>轮换令牌：签发同用户同权限的新令牌并立即撤销旧令牌；令牌不存在或已撤销时返回 null。</summary>
+    Task<CreatedMcpToken?> RotateAsync(int id, string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>撤销全部尚未撤销的令牌，返回本次撤销的数量。</summary>
+    Task<int> RevokeAllAsync(string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>校验明文令牌；失败返回 null，不区分不存在、过期、撤销，避免信息泄漏。sourceIp 记录到最近使用来源。</summary>
+    Task<McpTokenPrincipal?> ValidateAsync(
+        string plaintext,
+        string? sourceIp = null,
+        CancellationToken cancellationToken = default);
 }

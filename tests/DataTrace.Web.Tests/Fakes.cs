@@ -5,7 +5,12 @@ using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Dialogs;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.FileDialogs;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -82,6 +87,47 @@ public sealed class FakeConfigRepository : IConfigRepository
         Calls.Add(nameof(RestoreRevisionAsync));
         return Task.CompletedTask;
     }
+
+    public Task EnsureCurrentVersionAsync(int expectedVersion, CancellationToken cancellationToken = default)
+    {
+        Calls.Add(nameof(EnsureCurrentVersionAsync));
+        if (Snapshot.Version != expectedVersion)
+        {
+            throw new ConfigurationConcurrencyException(expectedVersion, Snapshot.Version);
+        }
+
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<string>> ValidateSnapshotAsync(AppConfigurationSnapshot snapshot, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
+
+    public Task<IReadOnlyList<ActiveSessionSummary>> GetActiveSessionSummariesAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ActiveSessionSummary>>([]);
+
+    public Task<ConfigurationVersionSnapshot?> GetVersionSnapshotAsync(long revisionId, CancellationToken cancellationToken = default)
+    {
+        Calls.Add(nameof(GetVersionSnapshotAsync));
+        return Task.FromResult<ConfigurationVersionSnapshot?>(null);
+    }
+
+    public Task<ConfigurationVersionSnapshot?> GetVersionSnapshotByConfigVersionAsync(int configVersion, CancellationToken cancellationToken = default)
+    {
+        Calls.Add(nameof(GetVersionSnapshotByConfigVersionAsync));
+        return Task.FromResult<ConfigurationVersionSnapshot?>(null);
+    }
+
+    public Task<ConfigurationVersionSnapshot> CreateDraftRevisionAsync(CreateConfigurationDraftCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置草稿写入，由 DataTrace.Tests 真库用例覆盖。");
+
+    public Task<ConfigurationVersionSnapshot> ValidateDraftRevisionAsync(ValidateConfigurationDraftCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置草稿写入，由 DataTrace.Tests 真库用例覆盖。");
+
+    public Task<ConfigurationVersionSnapshot> PublishDraftRevisionAsync(PublishConfigurationDraftCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置草稿发布，由 DataTrace.Tests 真库用例覆盖。");
+
+    public Task<ConfigurationVersionSnapshot> DeprecateVersionAsync(DeprecateConfigurationVersionCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置版本废弃，由 DataTrace.Tests 真库用例覆盖。");
 
     public Task<AppConfigurationSnapshot> GetSnapshotAsync(CancellationToken cancellationToken = default)
     {
@@ -422,6 +468,11 @@ public sealed class DialogSpy
     /// <summary>对话框的返回结果；不设则视为用户取消（页面据此不做任何写入）。</summary>
     public DialogResult? DialogResult { get; set; }
 
+    /// <summary>保存前变更摘要确认：记录弹过的摘要，默认按“用户确认”返回。</summary>
+    public List<(string Title, DialogParameters Parameters)> Summaries { get; } = [];
+
+    public bool SummaryConfirmed { get; set; } = true;
+
     public Mock<IDialogService> Mock { get; } = new();
 
     public DialogSpy()
@@ -566,6 +617,24 @@ public sealed class DialogSpy
                 return Task.FromResult(reference.Object);
             });
 
+        // 保存前变更摘要：默认确认通过，既有用例点一次保存仍能直接落库；新用例可关掉确认或检查摘要参数。
+        Mock.Setup(d => d.ShowAsync<ConfigSaveSummaryDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Summaries)
+                {
+                    Summaries.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult<DialogResult?>(
+                    SummaryConfirmed ? DialogResult.Ok(true) : DialogResult.Cancel()));
+                return Task.FromResult(reference.Object);
+            });
+
         Mock.Setup(d => d.ShowAsync<RecipeEditDialog>(
                 It.IsAny<string>(),
                 It.IsAny<DialogParameters>(),
@@ -646,6 +715,10 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
 
     public string? LastAddress { get; private set; }
 
+    public PlcConnectTestResult? ConnectResult { get; set; }
+
+    public int ConnectCallCount { get; private set; }
+
     public Task<PlcProbeResult> ReadAsync(
         PlcConnection connection,
         string? address,
@@ -657,5 +730,13 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
         LastAddress = address;
         return Task.FromResult(Result ?? new PlcProbeResult(
             DateTime.Now, 1, address?.Trim() ?? "", dataType, "0001", "1", false, null));
+    }
+
+    public Task<PlcConnectTestResult> TestConnectionAsync(
+        PlcConnection connection,
+        CancellationToken cancellationToken = default)
+    {
+        ConnectCallCount++;
+        return Task.FromResult(ConnectResult ?? new PlcConnectTestResult(DateTime.Now, 1, false, null));
     }
 }

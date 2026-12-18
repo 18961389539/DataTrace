@@ -2,15 +2,19 @@ using System.Text.Json;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Runtime;
+using DataTrace.Domain.StateMachines;
+using DataTrace.Domain.ValueObjects;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
 
 // 按职责拆成 partial 多文件：写入本文件，查询见 RuntimeStore.Queries.cs，
 // 报表/统计见 RuntimeStore.Analytics.cs，按月保留见 RuntimeStore.Retention.cs。
-public sealed partial class RuntimeStore : IRuntimeStore
+public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
 {
     private static readonly JsonSerializerOptions IndexIntentJsonOptions = new(JsonSerializerDefaults.Web);
 
@@ -20,19 +24,30 @@ public sealed partial class RuntimeStore : IRuntimeStore
 
     private readonly IActiveSessionStore _activeSessions;
 
-    public RuntimeStore(RuntimeDbFactory factory, ICurveFileStore curves, IActiveSessionStore activeSessions)
+    private readonly RuntimeQueryService _queries;
+    private readonly IStorageConsistencyTracker? _consistencyTracker;
+
+    public RuntimeStore(
+        RuntimeDbFactory factory,
+        ICurveFileStore curves,
+        IActiveSessionStore activeSessions,
+        RuntimeQueryService? queryService = null,
+        IStorageConsistencyTracker? consistencyTracker = null)
     {
         _factory = factory;
         _curves = curves;
         _activeSessions = activeSessions;
+        _queries = queryService ?? new RuntimeQueryService(factory);
+        _consistencyTracker = consistencyTracker;
     }
 
-    public async Task SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
+    public async Task<CollectCommitReceipt> CommitRecordAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
     {
         request.Record.ConfigurationRevisionId ??= request.ConfigurationRevisionId;
         var generatedIdentitySnapshot = CaptureRequestIdentity(request);
         var writtenFiles = new List<string>();
         var databaseCommitted = false;
+        var dbAttemptWatch = new System.Diagnostics.Stopwatch();
         try
         {
             var curveSw = System.Diagnostics.Stopwatch.StartNew();
@@ -54,16 +69,22 @@ public sealed partial class RuntimeStore : IRuntimeStore
 
             PersistenceMetrics.RecordCurveWrite(curveSw.Elapsed.TotalMilliseconds, request.Curves.Count);
 
+            dbAttemptWatch.Restart();
             await using var db = _factory.Open(request.MonthKey);
+            var beginWatch = System.Diagnostics.Stopwatch.StartNew();
             await using var tx = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+            beginWatch.Stop();
+            PersistenceMetrics.RecordLockWaitObserved("runtime.save.begin", beginWatch.Elapsed.TotalMilliseconds);
             var txSw = System.Diagnostics.Stopwatch.StartNew();
 
             request.Record.PalletSession = null;
+            PalletSession? upsertTarget = null;
             if (request.UpsertSession is not null)
             {
                 if (request.UpsertSession.Id == 0)
                 {
                     request.Record.PalletSession = request.UpsertSession;
+                    upsertTarget = request.UpsertSession;
                 }
                 else
                 {
@@ -71,13 +92,53 @@ public sealed partial class RuntimeStore : IRuntimeStore
                         .ConfigureAwait(false);
                     if (existing is not null)
                     {
-                        existing.Status = request.UpsertSession.Status;
-                        existing.EndTime = request.UpsertSession.EndTime;
+                        upsertTarget = existing;
+                        if (existing.Status != request.UpsertSession.Status)
+                        {
+                            if (request.UpsertSession.Status == SessionStatus.Closed)
+                            {
+                                PalletSessionStateMachine.CompleteLastStation(
+                                    existing,
+                                    request.UpsertSession.EndTime ?? DateTime.Now,
+                                    closeReason: PalletSessionCloseReasons.LastStationCompleted);
+                            }
+                            else if (request.UpsertSession.Status == SessionStatus.Abnormal)
+                            {
+                                PalletSessionStateMachine.MarkAbnormal(
+                                    existing,
+                                    request.UpsertSession.EndTime ?? DateTime.Now,
+                                    PalletSessionCloseReasons.ProcessAbnormal);
+                            }
+                        }
+
+                        existing.EndTime = request.UpsertSession.EndTime ?? existing.EndTime;
                         existing.Judgement = request.UpsertSession.Judgement;
                         existing.RecipeSnapshot ??= request.UpsertSession.RecipeSnapshot;
                     }
 
                     request.Record.PalletSessionId = request.UpsertSession.Id;
+                }
+            }
+
+            // 会话级事件身份/触发值/确认值/设备目标指纹与记录同事务落库：
+            // 断电后恢复屏障据此还原会话，而不是只看托盘码或时间。
+            if (request.SessionTrace is { } sessionTrace)
+            {
+                var traceTarget = upsertTarget;
+                if (traceTarget is null && sessionTrace.SessionId > 0)
+                {
+                    traceTarget = await db.PalletSessions.FindAsync([sessionTrace.SessionId], cancellationToken)
+                        .ConfigureAwait(false);
+                }
+
+                if (traceTarget is not null)
+                {
+                    ApplySessionTrace(traceTarget, sessionTrace);
+                }
+
+                if (string.IsNullOrWhiteSpace(request.Record.EventIdentity))
+                {
+                    request.Record.EventIdentity = sessionTrace.EventIdentity;
                 }
             }
 
@@ -170,7 +231,20 @@ public sealed partial class RuntimeStore : IRuntimeStore
                     .ConfigureAwait(false);
                 if (session is not null)
                 {
-                    session.Status = SessionStatus.Closed;
+                    // 末站正常结束：状态机明确写入 Closed + CloseReason + 采集结束时间。
+                    // 已正常结束的会话重复进入是幂等空操作，不会被误判为无效。
+                    PalletSessionStateMachine.CompleteLastStation(
+                        session,
+                        request.Record.CompleteTime,
+                        ackValue: request.SessionTrace?.AckValue ?? request.Record.ResultCode,
+                        confirmedAt: null,
+                        eventIdentity: request.SessionTrace?.EventIdentity,
+                        closeReason: PalletSessionCloseReasons.LastStationCompleted);
+                    if (request.SessionTrace is { } closeTrace)
+                    {
+                        ApplySessionTrace(session, closeTrace);
+                    }
+
                     session.EndTime = request.Record.CompleteTime;
                     var records = await db.CollectRecords.AsNoTracking()
                         .Where(record => record.PalletSessionId == session.Id)
@@ -226,23 +300,31 @@ public sealed partial class RuntimeStore : IRuntimeStore
             InvalidateQueryCountCache();
             PersistenceMetrics.RecordDbCommit(txSw.Elapsed.TotalMilliseconds);
             databaseCommitted = true;
-
-            try
+            if (_consistencyTracker is not null)
             {
-                await UpdateActiveSessionAsync(request, replay: false, cancellationToken).ConfigureAwait(false);
-                // 索引更新成功，意图完成使命。删除失败无害：重放时会按相同条件判定为已完成/作废。
-                if (indexIntent is not null)
+                try
                 {
-                    await DeleteIndexIntentAsync(request.MonthKey, indexIntent.Id, cancellationToken).ConfigureAwait(false);
+                    var archivePaths = string.IsNullOrWhiteSpace(request.Record.ArchivePath)
+                        ? Array.Empty<string>()
+                        : new[] { request.Record.ArchivePath };
+                    await _consistencyTracker.MarkCommittedAsync(writtenFiles, archivePaths, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 一致性清单是审计/修复辅助，提交后更新失败不能把已提交记录报成失败。
                 }
             }
-            catch (Exception ex)
-            {
-                throw new PostCommitStateUpdateException(ex);
-            }
+
+            return new CollectCommitReceipt(indexIntent?.Id);
         }
-        catch
+        catch (Exception ex)
         {
+            if (!databaseCommitted)
+            {
+                SqliteResilience.RecordBusyFailure("runtime.save", ex, dbAttemptWatch.Elapsed.TotalMilliseconds);
+            }
+
             if (databaseCommitted)
             {
                 throw;
@@ -272,6 +354,33 @@ public sealed partial class RuntimeStore : IRuntimeStore
 
             throw;
         }
+    }
+
+    public async Task CompleteSessionIndexAsync(CollectSaveRequest request, CollectCommitReceipt receipt, CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            await UpdateActiveSessionAsync(request, replay: false, cancellationToken).ConfigureAwait(false);
+            // 索引更新成功，意图完成使命。删除失败无害：重放时会按相同条件判定为已完成/作废。
+            if (receipt.IndexIntentId is { } intentId)
+            {
+                await DeleteIndexIntentAsync(request.MonthKey, intentId, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            throw new PostCommitStateUpdateException(ex);
+        }
+    }
+
+    public async Task SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
+    {
+        var receipt = await CommitRecordAsync(request, cancellationToken).ConfigureAwait(false);
+        await CompleteSessionIndexAsync(request, receipt, cancellationToken).ConfigureAwait(false);
     }
 
     private static RequestIdentitySnapshot CaptureRequestIdentity(CollectSaveRequest request)
@@ -439,9 +548,72 @@ public sealed partial class RuntimeStore : IRuntimeStore
             return;
         }
 
-        session.Status = SessionStatus.Abnormal;
-        session.EndTime = endTime;
-        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        // 正常完成是终态：迟到/重复的异常标记不再把正常末站会话降级为异常，也不抛状态机异常。
+        if (PalletSessionStateMachine.MarkAbnormal(session, endTime, PalletSessionCloseReasons.SupersededByNextPallet))
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    public async Task RecordSessionConfirmationAsync(
+        string monthKey,
+        long sessionId,
+        short ackValue,
+        DateTime confirmedAt,
+        CancellationToken cancellationToken = default)
+    {
+        if (!_factory.Exists(monthKey) || sessionId <= 0)
+        {
+            return;
+        }
+
+        await using var db = _factory.Open(monthKey);
+        var session = await db.PalletSessions.FindAsync([sessionId], cancellationToken).ConfigureAwait(false);
+        if (session is null)
+        {
+            return;
+        }
+
+        if (PalletSessionStateMachine.RecordConfirmation(session, ackValue, confirmedAt))
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private static void ApplySessionTrace(PalletSession session, SessionEventTrace trace)
+    {
+        if (PalletSessionStateMachine.IsCompletedNormally(session)
+            && session.EventIdentity is not null
+            && session.EndTime is not null)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(trace.PalletIdentity))
+        {
+            session.PalletIdentity ??= trace.PalletIdentity;
+        }
+
+        if (!string.IsNullOrWhiteSpace(trace.EventIdentity))
+        {
+            session.EventIdentity = trace.EventIdentity;
+        }
+
+        session.TriggerValue = trace.TriggerValue;
+        if (trace.AckValue is { } ack)
+        {
+            session.AckValue = ack;
+        }
+
+        if (!string.IsNullOrWhiteSpace(trace.DeviceTargetFingerprint))
+        {
+            session.DeviceTargetFingerprint = trace.DeviceTargetFingerprint;
+        }
+
+        if (session.StartTime == default || (trace.StartedAt != default && trace.StartedAt < session.StartTime))
+        {
+            session.StartTime = trace.StartedAt;
+        }
     }
 
     private static Judgement CombineSessionJudgements(IReadOnlyCollection<Judgement> judgements)

@@ -25,9 +25,7 @@ try {
     }
 
     $meta = Read-CustomerMeta -InstallDir $InstallDir
-    $configuredRoot = if ($meta.DataRoot) { [string]$meta.DataRoot } else { 'data' }
-    $dataRoot = if ([IO.Path]::IsPathRooted($configuredRoot)) { $configuredRoot } else { Join-Path $InstallDir $configuredRoot }
-    $dataRoot = [IO.Path]::GetFullPath($dataRoot)
+    $dataRoot = Resolve-DtDataRoot -InstallDir $InstallDir -CustomerMeta $meta
     $backupRoot = Join-Path $dataRoot 'backups'
     $configDb = Join-Path $dataRoot 'config.db'
     if (-not (Test-Path -LiteralPath $configDb -PathType Leaf)) {
@@ -37,9 +35,30 @@ try {
     Initialize-SqliteNative -InstallDir $InstallDir
 
     if ($StopApp) {
+        # 只在实例原本运行时才在结束后恢复启动；原本已停止则保持停止，重复执行不改变现场状态。
+        $wasRunning = $false
+        $svc = Get-DtServiceForInstall -InstallDir $InstallDir
+        if ($svc -and $svc.Status -eq 'Running') {
+            $wasRunning = $true
+        } else {
+            $pidFile = Get-PidFilePath -InstallDir $InstallDir
+            if (Test-Path -LiteralPath $pidFile) {
+                $candidatePid = 0
+                [void][int]::TryParse(([string](Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)), [ref]$candidatePid)
+                if ($candidatePid -gt 0 -and (Test-DtProcessBelongsToInstall -ProcessId $candidatePid -InstallDir $InstallDir)) {
+                    $wasRunning = $true
+                }
+            }
+            if (-not $wasRunning -and [int]$meta.Port -gt 0 -and (Test-PortListening -Port ([int]$meta.Port))) {
+                $owner = Get-DtPortOwner -Port ([int]$meta.Port)
+                if (Test-DtProcessBelongsToInstall -ProcessId $owner.ProcessId -InstallDir $InstallDir) {
+                    $wasRunning = $true
+                }
+            }
+        }
         & (Join-Path $PSScriptRoot 'stop.ps1') -InstallDir $InstallDir
         if ($LASTEXITCODE -ne 0) { throw "stop.ps1 failed with exit code $LASTEXITCODE" }
-        $stoppedByScript = $true
+        $stoppedByScript = $wasRunning
     }
 
     New-Item -ItemType Directory -Path $backupRoot -Force | Out-Null

@@ -1,4 +1,4 @@
-using DataTrace.Shared;
+using DataTrace.Contracts;
 
 namespace DataTrace.Web.Services;
 

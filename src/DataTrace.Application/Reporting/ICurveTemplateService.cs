@@ -15,6 +15,17 @@ public sealed class CurveBaselineReport
     public SeriesRole Role { get; init; }
     public string? Unit { get; init; }
 
+    /// <summary>曲线定义的点数；用于说明每条波形的采样规模。</summary>
+    public int CurvePointCount { get; init; }
+
+    /// <summary>区间内最早与最晚的样本时间；没有样本时为 null。</summary>
+    public DateTime? FirstSampleTime { get; init; }
+    public DateTime? LastSampleTime { get; init; }
+
+    /// <summary>按样本采集时长与点数估算的采样间隔（毫秒）与采样频率（Hz）；缺少时长时为 null。</summary>
+    public double? SampleIntervalMs { get; init; }
+    public double? SamplingFrequencyHz { get; init; }
+
     /// <summary>区间内该序列的样本总数（含不合格、含型号不匹配的），不受打分窗口上限影响。</summary>
     public int TotalSampleCount { get; init; }
 

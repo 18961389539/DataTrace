@@ -1,5 +1,7 @@
 @page "/query"
 @attribute [Authorize]
+@using System.Diagnostics
+@using System.Text.RegularExpressions
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Quality
 @using DataTrace.Application.Runtime
@@ -18,7 +20,7 @@
 @inject IDialogService DialogService
 @implements IDisposable
 
-<PageHeader Title="数据查询" HelpRoute="query" Busy="_loading">
+<PageHeader Title="@PageTitles.Query" HelpRoute="query" Busy="_loading">
     <Actions>
         @if (_viewMode == QueryViewMode.Trace)
         {
@@ -161,7 +163,7 @@ else if (_viewMode == QueryViewMode.Sessions)
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
                     @filter.Label
                     <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close"
-                                   aria-label="@($"移除筛选条件：{filter.Label}")"
+                                   aria-label="@AccessibilityLabels.RemoveFilter(filter.Label)"
                                    Disabled="_exporting"
                                    OnClick="@(() => ClearOneAsync(filter.Clear))" />
                 </MudChip>
@@ -171,6 +173,22 @@ else if (_viewMode == QueryViewMode.Sessions)
         </div>
     }
 
+    <div class="dt-query-result-meta @(_loadFailed ? "is-failed" : null)" role="status" aria-live="polite">
+        <span class="dt-query-meta-item">查询耗时：@QueryElapsedText</span>
+        <span class="dt-query-meta-item">数据新鲜度：@DataFreshnessText</span>
+        @if (_loadFailed)
+        {
+            <span class="dt-query-meta-item dt-text-error">查询失败，旧结果已清空</span>
+        }
+        else if (_resultFetchedAt is { } fetchedAt)
+        {
+            <span class="dt-query-meta-item dt-muted">结果生成于 @fetchedAt:HH:mm:ss</span>
+        }
+        @if (_unavailableMonths.Count > 0)
+        {
+            <span class="dt-query-meta-item dt-text-warning">数据不完整：@string.Join("、", _unavailableMonths) 月份库不可用</span>
+        }
+    </div>
     <h2 class="dt-query-results-heading">会话结果</h2>
     <MudTable Items="_sessionItems" Hover="true" Dense="true" Breakpoint="Breakpoint.Sm"
               Loading="@(_loading || _exporting)" LoadingProgressColor="Color.Info"
@@ -215,7 +233,7 @@ else if (_viewMode == QueryViewMode.Sessions)
                     {
                         <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
                                    StartIcon="@Icons.Material.Filled.Assignment"
-                                   Href="@($"/quality/incidents/{sessionLink.Id}")">异常单</MudButton>
+                                   Href="@($"/quality/incidents/{sessionLink.Id}")">查看后续处置</MudButton>
                     }
                     <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
                                OnClick="@(() => OpenSessionTrace(context))">履历</MudButton>
@@ -230,7 +248,8 @@ else if (_viewMode == QueryViewMode.Sessions)
     <MudStack Row="true" Justify="Justify.SpaceBetween" AlignItems="AlignItems.Center" Class="mt-2 flex-wrap">
         <MudText Typo="Typo.caption" Class="dt-muted">共 @_sessionTotal.ToString("N0") 件 · 第 @_page / @_pages 页</MudText>
         <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center">
-            <MudSelect T="int" Value="_pageSize" ValueChanged="OnPageSizeChanged" Dense="true" Style="width: 6.5rem" Disabled="_loading || _exporting">
+            <MudSelect T="int" Value="_pageSize" ValueChanged="OnPageSizeChanged" Dense="true" Style="width: 6.5rem"
+                       aria-label="每页显示条数" Disabled="_loading || _exporting">
                 @foreach (var size in PageSizes)
                 {
                     <MudSelectItem T="int" Value="@size">@size 条/页</MudSelectItem>
@@ -263,6 +282,12 @@ else
                         <MudTextField T="string" Value="_pallet" ValueChanged="OnPalletChanged" Label="托盘码"
                                       Placeholder="扫码或输入托盘码" Immediate="true" Disabled="_exporting"
                                       Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.QrCode" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6" md="4" lg="3">
+                        <MudTextField T="string" Value="_barcode" ValueChanged="OnBarcodeChanged"
+                                      Label="条码输入"
+                                      Placeholder="扫码枪扫描流水号或托盘码后回车" Immediate="true" Disabled="_exporting"
+                                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.QrCodeScanner" />
                     </MudItem>
                 </MudGrid>
                 <MudStack Row="true" Spacing="2" Class="dt-query-primary-actions">
@@ -455,7 +480,7 @@ else
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
                 @filter.Label
                 <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close"
-                               aria-label="@($"移除筛选条件：{filter.Label}")"
+                               aria-label="@AccessibilityLabels.RemoveFilter(filter.Label)"
                                Disabled="_exporting"
                                OnClick="@(() => ClearOneAsync(filter.Clear))" />
             </MudChip>
@@ -465,6 +490,23 @@ else
     </div>
 }
 
+@* 结果页先给出这次查询的耗时与数据新鲜度，现场才能判断看到的是不是刚采到的数据。 *@
+<div class="dt-query-result-meta @(_loadFailed ? "is-failed" : null)" role="status" aria-live="polite">
+    <span class="dt-query-meta-item">查询耗时：@QueryElapsedText</span>
+    <span class="dt-query-meta-item">数据新鲜度：@DataFreshnessText</span>
+    @if (_loadFailed)
+    {
+        <span class="dt-query-meta-item dt-text-error">查询失败，旧结果已清空</span>
+    }
+    else if (_resultFetchedAt is { } fetchedAt)
+    {
+        <span class="dt-query-meta-item dt-muted">结果生成于 @fetchedAt:HH:mm:ss</span>
+    }
+    @if (_unavailableMonths.Count > 0)
+    {
+        <span class="dt-query-meta-item dt-text-warning">数据不完整：@string.Join("、", _unavailableMonths) 月份库不可用</span>
+    }
+</div>
 @* 表头吸附：一页最多 100 行，滚下去就没有列名可对。高度用 --dt-grid-height 统一约定，
    不写在这里是因为它和页头/筛选卡/分页条的实际高度有关，只该有一处真相。 *@
 <h2 id="dt-query-results-heading" class="dt-query-results-heading" tabindex="-1">查询结果</h2>
@@ -566,7 +608,7 @@ else
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
                                StartIcon="@Icons.Material.Filled.Assignment"
-                               Href="@($"/quality/incidents/{recordLink.Id}")">异常单</MudButton>
+                               Href="@($"/quality/incidents/{recordLink.Id}")">查看后续处置</MudButton>
                 }
                 <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
                            Disabled="@(_loading || _exporting || _displayedVersion != _queryVersion)"
@@ -690,10 +732,14 @@ else
         _ => 7
     };
 
+    private static readonly Regex BarcodeSerialPattern = new(@"^\d{8}-\d+$", RegexOptions.Compiled);
+
     private DateTime? _from = DateTime.Today;
     private DateTime? _to = DateTime.Today;
     private string? _pallet;
     private string? _serialNo;
+    /// <summary>条码输入是扫码快捷入口：回车/点查询时按格式写入流水号或托盘码，本身不进查询条件。</summary>
+    private string? _barcode;
     private HashSet<int> _stationIds = new();
     private Judgement? _judgement;
     private int? _durationMinMs;
@@ -733,6 +779,10 @@ else
     /// 现场会以为区间里真没数据，转头去放宽一个本来正确的区间。
     /// </summary>
     private bool _loadFailed;
+    /// <summary>最近一次成功查询的耗时（毫秒）与结果生成时间；失败时清空，避免把旧耗时当成新结果。</summary>
+    private int? _queryElapsedMs;
+    private DateTime? _resultFetchedAt;
+    private IReadOnlyList<string> _unavailableMonths = [];
     private bool _exporting;
     private bool _canExport;
     private bool _advancedFiltersExpanded;
@@ -756,6 +806,45 @@ else
         : _sessionTotal > SystemDefaults.ExportRowLimit
             ? $"当前命中 {_sessionTotal:N0} 件，单次最多导出前 {SystemDefaults.ExportRowLimit:N0} 件；请缩小区间后再导"
             : $"导出当前命中的 {_sessionTotal:N0} 件会话";
+
+    private string QueryElapsedText => _queryElapsedMs is { } elapsed
+        ? elapsed < 1 ? "<1 ms" : elapsed < 1000 ? $"{elapsed} ms" : $"{elapsed / 1000.0:0.0} s"
+        : _loading ? "查询中…" : "—";
+
+    private DateTime? LatestResultTime
+    {
+        get
+        {
+            if (_viewMode == QueryViewMode.Sessions)
+            {
+                return _sessionItems.Count == 0
+                    ? null
+                    : _sessionItems.Max(item => item.Session.EndTime ?? item.Session.StartTime);
+            }
+
+            return _items.Count == 0 ? null : _items.Max(item => item.Record.TriggerTime);
+        }
+    }
+
+    private string DataFreshnessText
+    {
+        get
+        {
+            if (_loadFailed) return "旧结果已清空";
+            if (_resultFetchedAt is null) return _loading ? "查询中…" : "暂无结果";
+            if (LatestResultTime is not { } latest) return "结果中暂无记录";
+            var age = DateTime.Now - latest;
+            if (age < TimeSpan.Zero) age = TimeSpan.Zero;
+            return $"最新记录 {FormatFreshnessAge(age)}（{latest:yyyy-MM-dd HH:mm:ss}）";
+        }
+    }
+
+    private static string FormatFreshnessAge(TimeSpan age)
+        => age.TotalSeconds < 10 ? "刚刚"
+            : age.TotalMinutes < 1 ? $"{(int)age.TotalSeconds} 秒前"
+            : age.TotalHours < 1 ? $"{(int)age.TotalMinutes} 分钟前"
+            : age.TotalDays < 1 ? $"{(int)age.TotalHours} 小时前"
+            : $"{(int)age.TotalDays} 天前";
 
     /// <summary>支持 /query?pallet=XXX&days=30 直达，便于从明细页或工单跳转。</summary>
     [SupplyParameterFromQuery(Name = "pallet")]
@@ -1091,7 +1180,32 @@ else
     private async Task OnSubmit()
     {
         _debounceCts?.Cancel();
+        ApplyBarcode();
         await Search();
+    }
+
+    private void OnBarcodeChanged(string? value) => _barcode = value;
+
+    /// <summary>扫码内容按既有约定识别：yyyyMMdd-编号 视为流水号，其余视为托盘码。</summary>
+    private void ApplyBarcode()
+    {
+        var code = _barcode?.Trim();
+        if (string.IsNullOrEmpty(code))
+        {
+            return;
+        }
+
+        if (BarcodeSerialPattern.IsMatch(code))
+        {
+            _serialNo = code;
+        }
+        else
+        {
+            _pallet = code;
+        }
+
+        _barcode = null;
+        _queryVersion++;
     }
 
     // 筛选区统一语义：下拉即时重查，文本输入等打字停下再重查。
@@ -1193,6 +1307,9 @@ else
             _total = 0;
             _sessionTotal = 0;
             _pages = 1;
+            _queryElapsedMs = null;
+            _resultFetchedAt = null;
+            _unavailableMonths = [];
             _loadFailed = false;
             Toast.Add(DateRangeFilter.ReversedRangeMessage, Severity.Warning);
             return;
@@ -1248,6 +1365,7 @@ else
             {
                 _loadPending = false;
                 var version = _queryVersion;
+                var queryTimer = Stopwatch.StartNew();
                 if (_page == 1)
                 {
                     foreach (var stalePage in _pageCursors.Keys.Where(page => page > 1).ToArray()) _pageCursors.Remove(stalePage);
@@ -1280,8 +1398,10 @@ else
                             _loadPending = true;
                             continue;
                         }
+                        queryTimer.Stop();
                         _sessionItems = sessionResult.Items;
                         _sessionTotal = sessionResult.Total;
+                        _unavailableMonths = sessionResult.UnavailableMonths;
                         _items = [];
                         _total = 0;
                         await RefreshQualityLinksAsync(version);
@@ -1290,6 +1410,8 @@ else
                             _loadPending = true;
                             continue;
                         }
+                        _queryElapsedMs = (int)Math.Min(int.MaxValue, queryTimer.ElapsedMilliseconds);
+                        _resultFetchedAt = DateTime.Now;
                         _displayedVersion = version;
                         _loadFailed = false;
                         _pages = sessionPages;
@@ -1317,9 +1439,11 @@ else
                             _loadPending = true;
                             continue;
                         }
+                        queryTimer.Stop();
                         _items = result.Items;
                         if (result.NextCursor is not null)
                             _pageCursors[_page + 1] = result.NextCursor;
+                        _unavailableMonths = result.UnavailableMonths;
                         _sessionItems = [];
                         _sessionTotal = 0;
                         await RefreshQualityLinksAsync(version);
@@ -1328,6 +1452,8 @@ else
                             _loadPending = true;
                             continue;
                         }
+                        _queryElapsedMs = (int)Math.Min(int.MaxValue, queryTimer.ElapsedMilliseconds);
+                        _resultFetchedAt = DateTime.Now;
                         _displayedVersion = version;
                         _total = result.Total;
                         _loadFailed = false;
@@ -1344,13 +1470,18 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"查询失败：{ex.Message}", Severity.Error);
+            Toast.Add($"查询失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
             _items = [];
             _sessionItems = [];
             _recordQualityLinks = new(StringComparer.Ordinal);
             _serialQualityLinks = new(StringComparer.OrdinalIgnoreCase);
             _total = 0;
             _sessionTotal = 0;
+            _pages = 1;
+            _queryElapsedMs = null;
+            _resultFetchedAt = null;
+            _unavailableMonths = [];
+            _displayedVersion = _queryVersion;
             _loadFailed = true;
         }
         finally
@@ -1500,6 +1631,7 @@ else
             System.Globalization.DateTimeStyles.None, out var to) ? to : DateTime.Today;
         _pallet = request.PalletCode;
         _serialNo = request.SerialNo;
+        _barcode = null;
         _stationIds = request.StationIds is { Count: > 0 } multi
             ? multi.ToHashSet()
             : request.StationId is { } one ? new HashSet<int> { one } : new HashSet<int>();
@@ -1535,6 +1667,7 @@ else
         _recipeAliases = [];
         _pallet = null;
         _serialNo = null;
+        _barcode = null;
         _stationIds = new();
         _judgement = null;
         _resultCode = null;
@@ -1793,7 +1926,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"复制失败：{ex.Message}", Severity.Error);
+            Toast.Add($"复制失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
     }
 
@@ -2009,7 +2142,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出查询结果（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("查询结果"), Severity.Warning);
             return;
         }
 
@@ -2048,7 +2181,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出会话失败：{ex.Message}", Severity.Error);
+            Toast.Add($"导出会话失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -2072,8 +2205,19 @@ else
         var exportedAt = DateTime.Now;
         var context = $"区间（含起止）{auditKey};{auditFilters};导出时间={exportedAt:yyyy-MM-dd HH:mm:ss};命中={total};" +
                       $"导出={items.Count};截断={(total > items.Count ? "是" : "否")}";
+        var metadata = await CsvExportMetadataFactory.CreateAsync(
+            Config,
+            exportedAt,
+            CsvExportMetadataFactory.RangeText(from, to),
+            SessionExportFilterDescription(),
+            "开始时间 降序",
+            ExportRecipeDescription(items.Select(item => item.RecipeCode)),
+            total,
+            items.Count,
+            total > items.Count);
 
-        var csv = CsvExporter.Build(
+        var csv = CsvExporter.BuildWithMetadata(
+            metadata,
             ["开始时间", "结束时间", "流水号", "托盘码", "型号", "状态", "判定", "站数", "首因工站", "首因时刻", "首因原因", "月分片", "查询上下文"],
             items.Select(item => new[]
             {
@@ -2107,7 +2251,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"{message}，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditWriteFailedAfter(message, ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 
@@ -2116,6 +2260,102 @@ else
            $"sessionStatus={_sessionStatus?.ToString() ?? ""};judge={_judgement?.ToString() ?? ""};" +
            $"recipe={(_recipeFilter switch { null => "全部", "" => "未选型号", var code => code.Trim() })};" +
            $"aliases={string.Join(",", _recipeAliases)}";
+
+    /// <summary>导出元数据里的排序条件：列名用界面同一套中文，方向写清升/降序。</summary>
+    private string SortDescription()
+        => $"{SortFieldLabel(_sortBy)} {(_sortDesc ? "降序" : "升序")}";
+
+    private static string SortFieldLabel(CollectSortField field) => field switch
+    {
+        CollectSortField.TriggerTime => "触发时间",
+        CollectSortField.SerialNo => "流水号",
+        CollectSortField.PalletCode => "托盘码",
+        CollectSortField.StationCode => "工站",
+        CollectSortField.RecipeCode => "型号",
+        CollectSortField.Judgement => "判定",
+        CollectSortField.ResultCode => "结果码",
+        CollectSortField.DurationMs => "耗时",
+        _ => field.ToString()
+    };
+
+    /// <summary>导出元数据里的筛选条件：给人看的可读摘要，不是审计日志的机器串。</summary>
+    private string ExportFilterDescription()
+    {
+        var parts = new List<string>
+        {
+            $"视图={( _viewMode == QueryViewMode.Sessions ? "会话" : "记录")}",
+            $"托盘码={(_pallet?.Trim() is { Length: > 0 } pallet ? pallet : "全部")}",
+            $"流水号={(_serialNo?.Trim() is { Length: > 0 } serial ? serial : "全部")}",
+            $"工站={StationFilterAuditLabel()}",
+            $"判定={(_judgement is { } judgement ? DisplayLabels.JudgementTextLong(judgement) : "全部")}",
+            $"结果码={(_resultCode is { } code ? ResultCodeLabel(code) : "全部")}",
+            $"型号={RecipeFilterDescription()}",
+            $"工单={(_workOrderId is { } woId ? _workOrders.FirstOrDefault(o => o.Id == woId)?.Code ?? woId.ToString() : "全部")}",
+            $"超限={(_onlyOutOfLimit || !string.IsNullOrWhiteSpace(_outOfLimitTag) ? (string.IsNullOrWhiteSpace(_outOfLimitTag) ? "仅超限" : _outOfLimitTag.Trim()) : "全部")}",
+            $"预警={(_onlyWarning || !string.IsNullOrWhiteSpace(_warningTag) ? (string.IsNullOrWhiteSpace(_warningTag) ? "仅预警" : _warningTag.Trim()) : "全部")}",
+            $"耗时={DurationFilterDescription()}"
+        };
+        return string.Join("; ", parts);
+    }
+
+    private string SessionExportFilterDescription()
+    {
+        var parts = new List<string>
+        {
+            "视图=会话",
+            $"托盘码={(_pallet?.Trim() is { Length: > 0 } pallet ? pallet : "全部")}",
+            $"流水号={(_serialNo?.Trim() is { Length: > 0 } serial ? serial : "全部")}",
+            $"会话状态={(_sessionStatus is { } status ? DisplayLabels.SessionStatusText(status) : "全部")}",
+            $"判定={(_judgement is { } judgement ? DisplayLabels.JudgementTextLong(judgement) : "全部")}",
+            $"型号={RecipeFilterDescription()}"
+        };
+        return string.Join("; ", parts);
+    }
+
+    private string DurationFilterDescription()
+    {
+        if (_durationMinMs is null && _durationMaxMs is null)
+        {
+            return "不限";
+        }
+
+        return $"{(_durationMinMs is { } min ? min.ToString() : "不限")} ~ {(_durationMaxMs is { } max ? max.ToString() : "不限")} ms";
+    }
+
+    private string RecipeFilterDescription()
+    {
+        if (_recipeFilter is null)
+        {
+            return "全部型号";
+        }
+
+        if (_recipeFilter == "")
+        {
+            return "未选型号";
+        }
+
+        var label = FormatRecipeOption(_recipeFilter);
+        return _recipeAliases.Count == 0
+            ? label
+            : $"{label}（含旧码：{string.Join(",", _recipeAliases)}）";
+    }
+
+    private string ExportRecipeDescription(IEnumerable<string?> dataRecipes)
+    {
+        var filter = RecipeFilterDescription();
+        if (_recipeFilter is not null)
+        {
+            return filter;
+        }
+
+        var codes = dataRecipes
+            .Where(code => !string.IsNullOrWhiteSpace(code))
+            .Select(code => code!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(code => code, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        return codes.Count == 0 ? filter : $"{filter}（本次数据含：{string.Join(",", codes.Take(20))}{(codes.Count > 20 ? " 等" : "")}）";
+    }
 
     private async Task ExportCsv(bool wide)
     {
@@ -2126,7 +2366,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出查询结果（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("查询结果"), Severity.Warning);
             return;
         }
 
@@ -2160,7 +2400,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -2178,7 +2418,7 @@ else
         if (_loading || _exporting || _total == 0) return;
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出查询结果（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("查询结果"), Severity.Warning);
             return;
         }
 
@@ -2236,7 +2476,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"按月导出失败：{ex.Message}", Severity.Error);
+            Toast.Add($"按月导出失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -2263,6 +2503,16 @@ else
         var context = $"区间（含起止）={auditKey};工站={StationFilterAuditLabel()};" +
                       $"{auditFilters};导出时间={exportedAt:yyyy-MM-dd HH:mm:ss};命中={total};" +
                       $"导出={items.Count};截断={(total > items.Count ? "是" : "否")}";
+        var metadata = await CsvExportMetadataFactory.CreateAsync(
+            Config,
+            exportedAt,
+            CsvExportMetadataFactory.RangeText(from, to),
+            ExportFilterDescription(),
+            SortDescription(),
+            ExportRecipeDescription(items.Select(item => item.Record.RecipeCode)),
+            total,
+            items.Count,
+            total > items.Count);
 
         string csv;
         if (wide)
@@ -2276,7 +2526,8 @@ else
             var headers = new List<string> { "触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)" };
             headers.AddRange(tagColumns);
             headers.Add("查询上下文");
-            csv = CsvExporter.Build(
+            csv = CsvExporter.BuildWithMetadata(
+                metadata,
                 headers,
                 items.Select(item =>
                 {
@@ -2306,7 +2557,8 @@ else
         }
         else
         {
-            csv = CsvExporter.Build(
+            csv = CsvExporter.BuildWithMetadata(
+                metadata,
                 ["触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)", "查询上下文"],
                 items.Select(item => new[]
                 {
@@ -2349,7 +2601,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"{message}，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditWriteFailedAfter(message, ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 

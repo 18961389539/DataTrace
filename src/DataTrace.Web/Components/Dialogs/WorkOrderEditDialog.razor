@@ -1,21 +1,34 @@
+@using System.Text.Json
 @using DataTrace.Domain.Enums
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Validation
+@using DataTrace.Web.Services
+@inject IConfigDraftStore Drafts
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@Title</MudText>
+        <h2 class="dt-section-title">@Title</h2>
     </TitleContent>
     <DialogContent>
+        @if (_pendingDraft is { } pending)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                <div class="d-flex align-center flex-wrap gap-2">
+                    <span>发现本机草稿（保存于 @pending.SavedAt.ToString("MM-dd HH:mm")），尚未发布到在线配置。</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreDraft">恢复草稿</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardDraft">丢弃草稿</MudButton>
+                </div>
+            </MudAlert>
+        }
         <MudGrid>
             <MudItem xs="12" sm="6">
                 <MudTextField @bind-Value="_code" @bind-Value:after="OnEdited" Label="工单号" Immediate="true"
                               data-dt-validation="code" Error="@(_showErrors && _codeError is not null)" ErrorText="@_codeError"
-                              HelperText="必填，全系统唯一" />
+                              HelperText="必填，全系统唯一" aria-label="工单号" />
             </MudItem>
             <MudItem xs="12" sm="6">
                 <MudSelect T="int?" Value="_recipeId" ValueChanged="OnRecipeChanged" Label="产品型号"
-                           Clearable="true" HelperText="留空 = 暂不指定型号">
+                           Clearable="true" HelperText="留空 = 暂不指定型号" aria-label="产品型号">
                     @foreach (var recipe in Recipes)
                     {
                         <MudSelectItem T="int?" Value="@((int?)recipe.Id)">@RecipeLabel(recipe)</MudSelectItem>
@@ -24,15 +37,16 @@
             </MudItem>
             <MudItem xs="12" sm="6">
                 <MudTextField Value="RecipeName" Label="产品名称" ReadOnly="true"
-                              HelperText="由所选产品型号自动带出，不可修改" />
+                              HelperText="由所选产品型号自动带出，不可修改" aria-label="产品名称" />
             </MudItem>
             <MudItem xs="12" sm="6">
                 <MudNumericField @bind-Value="_plannedQuantity" @bind-Value:after="OnEdited" Label="计划数量"
-                                 Immediate="true" Min="1" HelperText="留空 = 未下达数量"
+                                 Immediate="true" Min="1" HelperText="留空 = 未下达数量" aria-label="计划数量"
                                  data-dt-validation="quantity" Error="@(_showErrors && _quantityError is not null)" ErrorText="@_quantityError" />
             </MudItem>
             <MudItem xs="12" sm="6">
-                <MudSelect T="WorkOrderStatus" @bind-Value="_status" @bind-Value:after="OnEdited" Label="状态">
+                <MudSelect T="WorkOrderStatus" @bind-Value="_status" @bind-Value:after="OnEdited" Label="状态"
+                           aria-label="工单状态">
                     @foreach (var status in Enum.GetValues<WorkOrderStatus>())
                     {
                         <MudSelectItem T="WorkOrderStatus" Value="status">@DisplayLabels.WorkOrderStatusText(status)</MudSelectItem>
@@ -40,19 +54,26 @@
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" sm="6">
-                <MudDatePicker @bind-Date="_startDate" @bind-Date:after="OnEdited" Label="计划开始日期" Clearable="true" />
+                <MudDatePicker @bind-Date="_startDate" @bind-Date:after="OnEdited" Label="计划开始日期" Clearable="true"
+                               aria-label="计划开始日期" />
             </MudItem>
             <MudItem xs="12" sm="6">
                 <MudDatePicker @bind-Date="_endDate" @bind-Date:after="OnEdited" Label="计划结束日期" Clearable="true"
+                               aria-label="计划结束日期"
                                data-dt-validation="dates" Error="@(_showErrors && _dateError is not null)" ErrorText="@_dateError" />
             </MudItem>
             <MudItem xs="12">
-                <MudTextField @bind-Value="_remark" Label="备注" Lines="2" />
+                <MudTextField @bind-Value="_remark" Label="备注" Lines="2" aria-label="工单备注" />
             </MudItem>
         </MudGrid>
     </DialogContent>
     <DialogActions>
-        <MudText Typo="Typo.caption" Class="dt-muted mr-auto">@SubmitHint</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted mr-auto">
+            @(_draftSavedAt is { } savedAt
+                ? $"草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）"
+                : IsDirty ? "草稿：有未发布改动" : SubmitHint)
+        </MudText>
+        <MudButton OnClick="SaveDraft">存为草稿</MudButton>
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">确定</MudButton>
     </DialogActions>
@@ -83,6 +104,21 @@
     private bool _showErrors;
 
     private int SourceId => WorkOrder.Id;
+    private string _initialJson = "";
+    private ConfigLocalDraft? _pendingDraft;
+    private DateTime? _draftSavedAt;
+
+    private string DraftKey => WorkOrder.Id > 0 ? $"workorder:{WorkOrder.Id}" : "workorder:new";
+
+    private bool IsDirty => SerializeDraft() != _initialJson;
+
+    private string SerializeDraft() => JsonSerializer.Serialize(new WorkOrderDraftPayload(
+        _code, _recipeId, _model, _plannedQuantity, _status, _startDate, _endDate, _remark));
+
+    protected override async Task OnInitializedAsync()
+    {
+        _pendingDraft = await Drafts.LoadAsync(DraftKey);
+    }
 
     protected override void OnParametersSet()
     {
@@ -101,7 +137,55 @@
         _endDate = WorkOrder.EndDate;
         _remark = WorkOrder.Remark;
         _showErrors = false;
+        _initialJson = SerializeDraft();
         Validate();
+    }
+
+    private async Task SaveDraft()
+    {
+        try
+        {
+            await Drafts.SaveAsync(DraftKey, SerializeDraft());
+            _draftSavedAt = DateTime.Now;
+            _pendingDraft = null;
+        }
+        catch (Exception)
+        {
+            _draftSavedAt = null;
+        }
+    }
+
+    private void RestoreDraft()
+    {
+        if (_pendingDraft is null) return;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<WorkOrderDraftPayload>(_pendingDraft.Json);
+            if (payload is null) return;
+            _code = payload.Code;
+            _recipeId = payload.RecipeId;
+            _model = payload.Model;
+            _plannedQuantity = payload.PlannedQuantity;
+            _status = payload.Status;
+            _startDate = payload.StartDate;
+            _endDate = payload.EndDate;
+            _remark = payload.Remark;
+            _draftSavedAt = _pendingDraft.SavedAt;
+            _pendingDraft = null;
+            _showErrors = true;
+            Validate();
+        }
+        catch (Exception)
+        {
+            _pendingDraft = null;
+        }
+    }
+
+    private async Task DiscardDraft()
+    {
+        _pendingDraft = null;
+        _draftSavedAt = null;
+        await Drafts.RemoveAsync(DraftKey);
     }
 
     /// <summary>产品名称完全由所选型号决定，只读展示。</summary>
@@ -160,6 +244,7 @@
             return;
         }
 
+        _ = Drafts.RemoveAsync(DraftKey);
         MudDialog?.Close(DialogResult.Ok(new WorkOrderEditResult
         {
             Code = _code.Trim(),
@@ -184,4 +269,14 @@
         public DateTime? EndDate { get; init; }
         public string? Remark { get; init; }
     }
+
+    private sealed record WorkOrderDraftPayload(
+        string Code,
+        int? RecipeId,
+        string? Model,
+        int? PlannedQuantity,
+        WorkOrderStatus Status,
+        DateTime? StartDate,
+        DateTime? EndDate,
+        string? Remark);
 }

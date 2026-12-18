@@ -1,3 +1,6 @@
+using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
 using DataTrace.Application.Configuration;
@@ -5,6 +8,8 @@ using DataTrace.Application.Evaluation;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Measurements;
+using DataTrace.Domain.Snapshots;
 
 namespace DataTrace.Collector;
 
@@ -130,7 +135,8 @@ public static class SessionRecipe
         string Name,
         IReadOnlyList<FrozenLimitDto>? Limits,
         AppConfigurationSnapshot? Configuration,
-        FrozenBaselineDto? Baseline);
+        FrozenBaselineDto? Baseline,
+        JudgmentSnapshot? Judgment = null);
 
     private sealed record FrozenBaselineDto(string RecipeCode, DateTime RefreshedAt, IReadOnlyList<FrozenBaselineTemplateDto>? Templates);
     private sealed record FrozenBaselineTemplateDto(int CurveDefinitionId, string SeriesName, CurveTemplate Template);
@@ -168,14 +174,19 @@ public static class SessionRecipe
     /// "没选型号"存为 Kind=None —— 它也是一套明确的判定依据（全套默认值的当时值），
     /// 不能留成空、让中途选型偷偷改掉旧件的规则。
     /// </summary>
-    public static string Snapshot(AppConfigurationSnapshot config, CurveBaselineSnapshot? baseline = null)
+    public static string Snapshot(
+        AppConfigurationSnapshot config,
+        CurveBaselineSnapshot? baseline = null,
+        DateTimeOffset? collectedAtUtc = null)
     {
         var active = config.ActiveRecipe;
+        var frozenBaseline = FreezeBaseline(config, baseline);
+        var collectedAt = collectedAtUtc?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
         var dto = new RecipeSnapshotDtoV4(
-            SchemaVersion: 4,
+            SchemaVersion: 5,
             ConfigVersion: config.Version,
             ConfigurationRevisionId: config.ConfigurationRevisionId,
-            AlgorithmVersion: "collect-evaluator-v2",
+            AlgorithmVersion: EvaluationVersions.Evaluator,
             Kind: active is null ? "None" : "Recipe",
             Code: active?.Code ?? "",
             Name: active?.Name ?? "",
@@ -189,12 +200,119 @@ public static class SessionRecipe
                 })
                 .ToList(),
             Configuration: config,
-            Baseline: FreezeBaseline(config, baseline) is { } frozenBaseline
-                ? new FrozenBaselineDto(frozenBaseline.RecipeCode, frozenBaseline.RefreshedAt,
-                    frozenBaseline.Templates.Select(x => new FrozenBaselineTemplateDto(x.Key.CurveDefinitionId, x.Key.SeriesName, x.Value)).ToList())
-                : null);
+            Baseline: frozenBaseline is { } frozen
+                ? new FrozenBaselineDto(frozen.RecipeCode, frozen.RefreshedAt,
+                    frozen.Templates.Select(x => new FrozenBaselineTemplateDto(x.Key.CurveDefinitionId, x.Key.SeriesName, x.Value)).ToList())
+                : null,
+            Judgment: BuildJudgmentSnapshot(config, frozenBaseline, collectedAt));
 
         return JsonSerializer.Serialize(dto, SnapshotJsonOptions);
+    }
+
+    private static JudgmentSnapshot BuildJudgmentSnapshot(
+        AppConfigurationSnapshot config,
+        CurveBaselineSnapshot? baseline,
+        DateTimeOffset collectedAtUtc)
+    {
+        var active = config.ActiveRecipe;
+        var points = config.Stations
+            .SelectMany(station => station.Tags
+                .Where(tag => tag.Enabled)
+                .Select(tag => ToJudgmentPoint(station, tag, active)))
+            .OrderBy(point => point.TagId)
+            .ToList();
+        var recipeVersion = string.Create(
+            CultureInfo.InvariantCulture,
+            $"config:{config.Version};revision:{config.ConfigurationRevisionId?.ToString(CultureInfo.InvariantCulture) ?? "none"};recipe:{active?.Code ?? "none"}");
+        var parameters = new Dictionary<string, string>(EvaluationParameterDefaults.Create(), StringComparer.Ordinal);
+        foreach (var station in config.Stations)
+        {
+            parameters[$"station.{station.Id}.positionCount"] = station.PositionCount.ToString(CultureInfo.InvariantCulture);
+        }
+
+        return JudgmentSnapshot.Create(
+            recipeCode: active?.Code ?? "",
+            recipeName: active?.Name ?? "",
+            recipeModel: active?.Model,
+            recipeVersion: recipeVersion,
+            configVersion: config.Version,
+            configurationRevisionId: config.ConfigurationRevisionId,
+            points: points,
+            calculationParameters: parameters,
+            collectedAtUtc: collectedAtUtc,
+            curveTemplateVersion: CurveTemplateVersionOf(baseline),
+            algorithmVersion: EvaluationVersions.Evaluator,
+            spcRuleVersion: EvaluationVersions.SpcRules);
+    }
+
+    private static JudgmentPointSnapshot ToJudgmentPoint(Station station, TagDefinition tag, Recipe? active)
+    {
+        var limits = RecipeLimitResolver.Resolve(tag, active);
+        return new JudgmentPointSnapshot
+        {
+            TagId = tag.Id,
+            StationId = station.Id,
+            StationCode = station.Code,
+            Name = tag.Name,
+            Address = tag.Address,
+            DataType = tag.DataType,
+            Length = tag.Length,
+            Scale = tag.Scale,
+            Offset = tag.Offset,
+            Unit = (tag.Unit ?? "").Trim(),
+            Decimals = MeasurementPrecision.DecimalsFor(tag.DataType, tag.Scale),
+            MinRange = null,
+            MaxRange = null,
+            Purpose = tag.Purpose,
+            Source = tag.Source,
+            Enabled = tag.Enabled,
+            IsRequired = tag.IsRequired,
+            ParticipatesInQuality = tag.Purpose.CanJudgeAgainstLimits(),
+            ParticipatesInSpc = tag.Purpose == TagPurpose.QualityMeasurement,
+            ParticipatesInAlarm = tag.Enabled && tag.Purpose != TagPurpose.Identity,
+            LowerLimit = limits.Lower,
+            UpperLimit = limits.Upper,
+            WarningLowerLimit = limits.WarningLower,
+            WarningUpperLimit = limits.WarningUpper,
+            TargetValue = limits.Target,
+            SpcRuleMask = tag.SpcRuleMask,
+            ControlCenterLine = tag.ControlCenterLine,
+            ControlUpperLimit = tag.ControlUpperLimit,
+            ControlLowerLimit = tag.ControlLowerLimit,
+            ControlSampleCount = tag.ControlSampleCount,
+            ControlCapturedAtUtc = tag.ControlCapturedAt is { } capturedAt ? ToUtcOffset(capturedAt) : null,
+            ControlCapturedBy = tag.ControlCapturedBy
+        };
+    }
+
+    private static DateTimeOffset ToUtcOffset(DateTime value)
+    {
+        if (value.Kind == DateTimeKind.Utc)
+        {
+            return new DateTimeOffset(value);
+        }
+
+        if (value.Kind == DateTimeKind.Unspecified)
+        {
+            return new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Local)).ToUniversalTime();
+        }
+
+        return new DateTimeOffset(value).ToUniversalTime();
+    }
+
+    private static string CurveTemplateVersionOf(CurveBaselineSnapshot? baseline)
+    {
+        if (baseline is null)
+        {
+            return "none";
+        }
+
+        var canonical = string.Join("|", baseline.Templates
+            .OrderBy(pair => pair.Key.CurveDefinitionId)
+            .ThenBy(pair => pair.Key.SeriesName, StringComparer.Ordinal)
+            .Select(pair => $"{pair.Key.CurveDefinitionId}:{pair.Key.SeriesName}:{JsonSerializer.Serialize(pair.Value, SnapshotJsonOptions)}"));
+        var hash = Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical))).ToLowerInvariant();
+        return $"curve-baseline-v1:{baseline.RefreshedAt.ToUniversalTime():yyyyMMddHHmmss}:{baseline.Count}:{hash[..16]}";
     }
 
     /// <summary>
@@ -250,12 +368,29 @@ public static class SessionRecipe
             }
 
             var dto = document.RootElement.Deserialize<RecipeSnapshotDtoV4>(SnapshotJsonOptions);
-            if (dto is null || dto.SchemaVersion != 4)
+            if (dto is null || dto.SchemaVersion is not (4 or 5))
             {
                 return Corrupted(frozenCode, "schemaVersion 缺失或不支持");
             }
-            if (!string.Equals(dto.AlgorithmVersion, "collect-evaluator-v2", StringComparison.Ordinal))
+            if (!string.Equals(dto.AlgorithmVersion, EvaluationVersions.Evaluator, StringComparison.Ordinal))
                 return Corrupted(frozenCode, "判定算法版本缺失或不支持");
+            if (dto.SchemaVersion >= 5)
+            {
+                if (dto.Judgment is null)
+                {
+                    return Corrupted(frozenCode, "完整判定快照缺失");
+                }
+
+                if (!dto.Judgment.TryValidate(out var judgmentError))
+                {
+                    return Corrupted(frozenCode, $"完整判定快照无效：{judgmentError}");
+                }
+
+                if (!string.Equals(dto.Judgment.AlgorithmVersion, dto.AlgorithmVersion, StringComparison.Ordinal))
+                {
+                    return Corrupted(frozenCode, "完整判定快照算法版本不一致");
+                }
+            }
 
             if (dto.Kind is not ("None" or "Recipe"))
                 return Corrupted(frozenCode, $"未知 kind「{dto.Kind}」");
@@ -347,7 +482,7 @@ public static class SessionRecipe
     internal static CurveBaselineSnapshot? FreezeBaseline(AppConfigurationSnapshot config, CurveBaselineSnapshot? baseline)
     {
         var recipeCode = config.ActiveRecipe?.Code ?? "";
-        if (baseline is null || !baseline.IsFresh(DateTime.Now)
+        if (baseline is null || baseline.IsStale(DateTime.Now, config.Version)
             || !string.Equals(baseline.RecipeCode, recipeCode, StringComparison.Ordinal)) return null;
         return baseline;
     }

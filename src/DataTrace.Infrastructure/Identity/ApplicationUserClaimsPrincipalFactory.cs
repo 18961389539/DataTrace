@@ -1,3 +1,5 @@
+using System.Security.Claims;
+using DataTrace.Application.Identity;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Options;
 
@@ -13,5 +15,20 @@ public sealed class ApplicationUserClaimsPrincipalFactory
         IOptions<IdentityOptions> options)
         : base(userManager, roleManager, options)
     {
+    }
+
+    protected override async Task<ClaimsIdentity> GenerateClaimsAsync(ApplicationUser user)
+    {
+        var identity = await base.GenerateClaimsAsync(user).ConfigureAwait(false);
+        if (user.RequirePasswordChange)
+        {
+            identity.AddClaim(new Claim(IdentityClaimTypes.RequirePasswordChange, "true"));
+        }
+
+        identity.AddClaim(new Claim(
+            IdentityClaimTypes.PermissionVersion,
+            user.PermissionVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)));
+
+        return identity;
     }
 }

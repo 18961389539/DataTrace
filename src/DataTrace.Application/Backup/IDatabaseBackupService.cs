@@ -8,12 +8,22 @@ public sealed class BackupFileInfo
     public required string Sha256 { get; init; }
     public required bool IntegrityOk { get; init; }
     public string? IntegrityDetail { get; init; }
+
+    /// <summary>该文件进入备份集的生成时间。</summary>
+    public DateTimeOffset? GeneratedAt { get; init; }
+
+    /// <summary>文件归属的数据库月份（yyyyMM）；非月份数据为空。</summary>
+    public string? DatabaseMonth { get; init; }
+
+    /// <summary>文件分类：runtime-database / config-database / curve / archive / spool / audit-archive / customer-config。</summary>
+    public string? Category { get; init; }
 }
 
 public sealed class BackupRunResult
 {
     public bool Success { get; init; }
     public string? Error { get; init; }
+    public string? BackupTaskId { get; init; }
     public string? BackupPath { get; init; }
     public DateTimeOffset StartedAt { get; init; }
     public DateTimeOffset FinishedAt { get; init; }

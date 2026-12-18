@@ -20,6 +20,18 @@ public sealed class CustomerOptions
     /// <summary>Logo 完整 URL（外链或 /branding/...）。LogoPath 为空时使用。</summary>
     public string? LogoUrl { get; set; }
 
+    /// <summary>设备/产线名称，写入报表标题区与 PDF；空则显示“未填写设备”。</summary>
+    public string EquipmentName { get; set; } = "";
+
+    /// <summary>报表自定义页脚；空则使用默认“DataTrace 报表”。</summary>
+    public string ReportFooter { get; set; } = "";
+
+    public string EffectiveEquipmentName =>
+        string.IsNullOrWhiteSpace(EquipmentName) ? "未填写设备" : EquipmentName.Trim();
+
+    public string EffectiveReportFooter =>
+        string.IsNullOrWhiteSpace(ReportFooter) ? "DataTrace 报表" : ReportFooter.Trim();
+
     /// <summary>
     /// 新建库时 SimulatorAutoRun 的默认值。
     /// Development 未配置时视为 true（演示）；Production 未配置时视为 false（现场安全）。

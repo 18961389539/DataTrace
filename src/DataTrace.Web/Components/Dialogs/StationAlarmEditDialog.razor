@@ -3,7 +3,7 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@(IsNew ? "新增报警" : $"编辑报警 · {Alarm.Name}")</MudText>
+        <h2 class="dt-section-title">@(IsNew ? "新增报警" : $"编辑报警 · {Alarm.Name}")</h2>
     </TitleContent>
     <DialogContent>
         <MudText Typo="Typo.caption" Class="dt-muted mb-3">
@@ -12,14 +12,16 @@
         <MudGrid>
             <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="Alarm.Name" @bind-Value:after="Validate" Label="名称"
-                              Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError" />
+                              Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError"
+                              aria-label="报警名称" />
             </MudItem>
             <MudItem xs="12" md="6">
-                <MudSwitch T="bool" @bind-Value="Alarm.Enabled" Color="Color.Primary" Label="启用" />
+                <MudSwitch T="bool" @bind-Value="Alarm.Enabled" Color="Color.Primary" Label="启用" aria-label="启用报警" />
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudSelect T="int?" @bind-Value="Alarm.TagDefinitionId" @bind-Value:after="Validate"
-                           Label="关联点位" Clearable="true" HelperText="留空表示仅作配置占位，不参与限值判定">
+                           Label="关联点位" Clearable="true" HelperText="留空表示仅作配置占位，不参与限值判定"
+                           aria-label="关联点位">
                     @foreach (var tag in Tags.OrderBy(t => t.Name))
                     {
                         <MudSelectItem T="int?" Value="@((int?)tag.Id)">@tag.Name</MudSelectItem>
@@ -27,25 +29,26 @@
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" md="3">
-                <MudSelect T="StationAlarmCompare" @bind-Value="Alarm.Compare" Label="条件">
+                <MudSelect T="StationAlarmCompare" @bind-Value="Alarm.Compare" Label="条件" aria-label="报警比较条件">
                     <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Above">高于</MudSelectItem>
                     <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Below">低于</MudSelectItem>
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" md="3">
                 <MudNumericField T="double?" @bind-Value="Alarm.Limit" @bind-Value:after="Validate"
-                                 Label="限值" Immediate="true"
+                                 Label="限值" Immediate="true" aria-label="报警限值"
                                  Error="@(_limitError is not null)" ErrorText="@_limitError" />
             </MudItem>
             <MudItem xs="12" md="4">
                 <MudNumericField T="int" @bind-Value="Alarm.SampleIntervalMs" @bind-Value:after="Validate"
                                  Label="采样周期(ms)" Immediate="true" Min="500" Max="60000"
-                                 HelperText="预留：500–60000，默认 2000"
+                                 HelperText="预留：500–60000，默认 2000" aria-label="报警采样周期毫秒"
                                  Error="@(_intervalError is not null)" ErrorText="@_intervalError" />
             </MudItem>
             <MudItem xs="12" md="8">
                 <MudTextField @bind-Value="Alarm.Remark" @bind-Value:after="Validate" Label="备注"
-                              Immediate="true" Error="@(_remarkError is not null)" ErrorText="@_remarkError" />
+                              Immediate="true" Error="@(_remarkError is not null)" ErrorText="@_remarkError"
+                              aria-label="报警备注" />
             </MudItem>
         </MudGrid>
     </DialogContent>

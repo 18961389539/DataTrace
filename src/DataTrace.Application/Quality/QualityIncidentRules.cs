@@ -1,3 +1,4 @@
+using DataTrace.Application.Identity;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -8,9 +9,7 @@ public static class QualityIncidentRules
 {
     public static void RequireCanWork(QualityIncidentActor actor)
     {
-        if (!actor.IsInRole(AppRoles.Administrator)
-            && !actor.IsInRole(AppRoles.Engineer)
-            && !actor.IsInRole(AppRoles.Operator))
+        if (!PermissionMatrix.Allows(actor.Roles, AppPermission.QualityIncidentCreate))
         {
             throw new QualityIncidentOperationException("当前账号只有查看权限，不能处理质量异常。");
         }
@@ -18,7 +17,7 @@ public static class QualityIncidentRules
 
     public static void RequireCanManage(QualityIncidentActor actor)
     {
-        if (!actor.IsInRole(AppRoles.Administrator) && !actor.IsInRole(AppRoles.Engineer))
+        if (!PermissionMatrix.Allows(actor.Roles, AppPermission.QualityIncidentClose))
         {
             throw new QualityIncidentOperationException("只有工程师或管理员可以指派、复核和重新打开异常单。");
         }

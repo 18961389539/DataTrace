@@ -1,3 +1,4 @@
+using DataTrace.Globalization;
 using DataTrace.Web.Components.Dialogs;
 using MudBlazor;
 
@@ -18,7 +19,7 @@ public static class DangerConfirmExtensions
         string message,
         string acknowledge,
         string yesText = "确认删除",
-        string cancelText = "取消")
+        string cancelText = CommonTexts.Cancel)
     {
         var parameters = new DialogParameters<ConfirmDangerDialog>
         {

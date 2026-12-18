@@ -121,6 +121,7 @@ if ($metaOk -and $meta) {
     }
 }
 
+$prodDataRoot = $null
 if (Test-Path $prodSettings) {
     try {
         $prod = Get-Content -LiteralPath $prodSettings -Raw -Encoding UTF8 | ConvertFrom-Json
@@ -138,14 +139,19 @@ if (Test-Path $prodSettings) {
         Assert-Check ([bool]$urlOk) "Kestrel bind URL readable" $(if ($urlOk) { [string]$prod.Kestrel.Endpoints.Http.Url } else { 'missing' })
         $dr = [string]$prod.DataRoot
         Assert-Check (-not [string]::IsNullOrWhiteSpace($dr)) "DataRoot readable" $dr
+        if (-not [string]::IsNullOrWhiteSpace($dr)) { $prodDataRoot = $dr }
     } catch {
         Assert-Check $false "appsettings.Production.json parseable" $_.Exception.Message
     }
 }
 
-$configuredDataRoot = if ($meta.DataRoot) { [string]$meta.DataRoot } else { 'data' }
-$dataDir = if ([IO.Path]::IsPathRooted($configuredDataRoot)) { $configuredDataRoot } else { Join-Path $InstallDir $configuredDataRoot }
-$dataDir = [IO.Path]::GetFullPath($dataDir)
+$configuredDataRoot = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta
+$dataDir = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $configuredDataRoot
+if ($prodDataRoot) {
+    $prodDataDir = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $prodDataRoot
+    $sameDataRoot = [string]::Equals($dataDir.TrimEnd('\'), $prodDataDir.TrimEnd('\'), [StringComparison]::OrdinalIgnoreCase)
+    Assert-Check $sameDataRoot "DataRoot config consistent" "customer=$dataDir appsettings=$prodDataDir"
+}
 Assert-Check (Test-Path $dataDir) "data directory" $dataDir
 
 $writable = $false

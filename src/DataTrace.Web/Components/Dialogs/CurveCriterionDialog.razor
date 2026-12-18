@@ -2,7 +2,7 @@
 @inject IDialogService Dialogs
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">波形判据 · @Curve.Code @Curve.Name</MudText>
+        <h2 class="dt-section-title">波形判据 · @Curve.Code @Curve.Name</h2>
     </TitleContent>
     <DialogContent>
     <div class="dt-dialog-scroll">
@@ -29,7 +29,7 @@
             <MudPaper Outlined="true" Class="pa-3 mb-3">
                 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-1">
                     <MudSelect T="string" Value="@SeriesToUi(item.SeriesName)" ValueChanged="@(name => SeriesFromUi(item, name))"
-                               Label="作用序列" Dense="true"
+                               Label="作用序列" Dense="true" aria-label="判据作用序列"
                                Margin="Margin.Dense" Style="max-width:220px" Disabled="!item.Enabled">
                         <MudSelectItem T="string" Value="@AutoSeries">主序列（Y 优先）</MudSelectItem>
                         @foreach (var series in Curve.Series)
@@ -37,7 +37,7 @@
                             <MudSelectItem T="string" Value="@series.Name">@series.Name（@series.Role）</MudSelectItem>
                         }
                     </MudSelect>
-                    <MudSwitch @bind-Value="item.Enabled" Label="启用" Color="Color.Primary" />
+                    <MudSwitch @bind-Value="item.Enabled" Label="启用" Color="Color.Primary" aria-label="启用判据" />
                     <InfoHint Topic="HelpTexts.CriterionDisabled" />
                     <MudSpacer />
                     <MudTooltip Text="删除这条判据">
@@ -50,58 +50,58 @@
                 <MudText Typo="Typo.caption" Class="dt-muted">峰值与均值</MudText>
                 <MudGrid Class="dt-filters">
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.PeakMin" Label="峰值下限" HelperText="峰值不够大" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.PeakMin" Label="峰值下限" HelperText="峰值不够大" Disabled="!item.Enabled" aria-label="峰值下限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.PeakMax" Label="峰值上限" HelperText="压力过高" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.PeakMax" Label="峰值上限" HelperText="压力过高" Disabled="!item.Enabled" aria-label="峰值上限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.MeanMin" Label="均值下限" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.MeanMin" Label="均值下限" Disabled="!item.Enabled" aria-label="均值下限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.MeanMax" Label="均值上限" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.MeanMax" Label="均值上限" Disabled="!item.Enabled" aria-label="均值上限" />
                     </MudItem>
                 </MudGrid>
 
                 <MudText Typo="Typo.caption" Class="dt-muted">面积与波动<InfoHint Topic="HelpTexts.CurveFeatureAxis" /></MudText>
                 <MudGrid Class="dt-filters">
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.AreaMin" Label="面积下限" HelperText="做功不足" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.AreaMin" Label="面积下限" HelperText="做功不足" Disabled="!item.Enabled" aria-label="面积下限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.AreaMax" Label="面积上限" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.AreaMax" Label="面积上限" Disabled="!item.Enabled" aria-label="面积上限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.StdDevMax" Label="标准差上限" HelperText="波动过大" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.StdDevMax" Label="标准差上限" HelperText="波动过大" Disabled="!item.Enabled" aria-label="标准差上限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.OscillationMax" Label="振荡次数上限" HelperText="抖动/爬行" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.OscillationMax" Label="振荡次数上限" HelperText="抖动/爬行" Disabled="!item.Enabled" aria-label="振荡次数上限" />
                     </MudItem>
                 </MudGrid>
 
                 <MudText Typo="Typo.caption" Class="dt-muted">分段斜率</MudText>
                 <MudGrid Class="dt-filters">
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.RiseSlopeMin" Label="上升斜率下限" HelperText="爬升无力" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.RiseSlopeMin" Label="上升斜率下限" HelperText="爬升无力" Disabled="!item.Enabled" aria-label="上升斜率下限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.RiseSlopeMax" Label="上升斜率上限" HelperText="冲击过大" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.RiseSlopeMax" Label="上升斜率上限" HelperText="冲击过大" Disabled="!item.Enabled" aria-label="上升斜率上限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.HoldSlopeMin" Label="保压斜率下限" HelperText="保持不住，取负值" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.HoldSlopeMin" Label="保压斜率下限" HelperText="保持不住，取负值" Disabled="!item.Enabled" aria-label="保压斜率下限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.HoldSlopeMax" Label="保压斜率上限" HelperText="未卸压" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.HoldSlopeMax" Label="保压斜率上限" HelperText="未卸压" Disabled="!item.Enabled" aria-label="保压斜率上限" />
                     </MudItem>
                 </MudGrid>
 
                 <MudText Typo="Typo.caption" Class="dt-muted">波形形状</MudText>
                 <MudGrid Class="dt-filters">
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.FallRatioMax" Label="回落比例上限" HelperText="0.5 即 50%" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.FallRatioMax" Label="回落比例上限" HelperText="0.5 即 50%" Disabled="!item.Enabled" aria-label="回落比例上限" />
                     </MudItem>
                     <MudItem xs="6" md="3">
-                        <MudNumericField @bind-Value="item.MaxStepMax" Label="单步跳变上限" HelperText="突变/丢点" Disabled="!item.Enabled" />
+                        <MudNumericField @bind-Value="item.MaxStepMax" Label="单步跳变上限" HelperText="突变/丢点" Disabled="!item.Enabled" aria-label="单步跳变上限" />
                     </MudItem>
                 </MudGrid>
             </MudPaper>

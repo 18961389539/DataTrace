@@ -21,6 +21,7 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
     private readonly IPlcQueueAccess? _queues;
     private readonly IDataMaintenanceBarrier? _maintenance;
     private readonly IRuntimeStatusHub? _status;
+    private readonly IActiveSessionStore? _sessions;
 
     public ConfirmationRecoveryService(
         IPendingWriteBackStore pending,
@@ -28,7 +29,8 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
         IConfigRepository? config = null,
         IPlcQueueAccess? queues = null,
         IDataMaintenanceBarrier? maintenance = null,
-        IRuntimeStatusHub? status = null)
+        IRuntimeStatusHub? status = null,
+        IActiveSessionStore? sessions = null)
     {
         _pending = pending;
         _authorizer = authorizer;
@@ -36,6 +38,7 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
         _queues = queues;
         _maintenance = maintenance;
         _status = status;
+        _sessions = sessions;
     }
 
     public async Task<IReadOnlyList<PendingWriteBack>> ListPendingAsync(CancellationToken cancellationToken = default)
@@ -79,6 +82,14 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
         if (pending.PlcConnectionId is null || string.IsNullOrWhiteSpace(pending.TriggerAddress)
             || pending.TriggerValue is null || string.IsNullOrWhiteSpace(pending.ConnectionFingerprint))
             return Fail("该旧事件未保存原 PLC 目标信息，不能自动解除；请现场核对原设备并升级留证。");
+
+        // 同一托盘码可能已被新托盘接管：旧结果只能核对原件，绝不能写到新托盘/新设备上。
+        if (_sessions is not null)
+        {
+            var active = await _sessions.FindByPalletAsync(pending.PalletCode, cancellationToken).ConfigureAwait(false);
+            if (active is not null && !string.Equals(active.SerialNo, pending.SerialNo, StringComparison.Ordinal))
+                return Fail("托盘已进入新会话（托盘码已被新托盘复用）；旧结果不能确认到新托盘，保持人工阻塞。");
+        }
 
         var snapshot = await _config.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var station = snapshot.Stations.FirstOrDefault(x => x.Id == pending.StationId);

@@ -2,14 +2,16 @@
 @attribute [Authorize(Roles = "Administrator,Engineer")]
 @using DataTrace.Application.Configuration
 @using DataTrace.Domain.Enums
+@using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject AuthenticationStateProvider Auth
 @inject IDialogService DialogService
 @inject DtToast Toast
+@inject IConfigDraftStore Drafts
 
-<PageHeader Title="工单管理"
-            Description="维护生产工单档案：单号、型号、计划数量、状态与计划起止。工单不参与采集判定，也不会下发 PLC。"
+<PageHeader Title="@PageTitles.WorkOrders"
+            Description="@PageDescriptions.WorkOrders"
             HelpRoute="config/workorders"
             Busy="@_saving">
     <ChildContent>
@@ -30,6 +32,9 @@
         </MudButton>
     </Actions>
 </PageHeader>
+
+<ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision" HasDraft="_hasLocalDraft"
+                    DraftNote="@(_hasLocalDraft ? "存在未发布的本机工单草稿，可在工单编辑对话框中恢复或丢弃。" : "工单是业务档案，不进入配置版本；保存前会显示变更摘要。")" />
 
 @if (_loadError is { } loadError)
 {
@@ -71,7 +76,8 @@
         <MudGrid Spacing="2" Class="dt-filters">
             <MudItem xs="12" sm="6" md="5">
                 <MudTextField T="string" @bind-Value="_search" Label="搜索工单" Placeholder="单号 / 型号 / 备注" Immediate="true"
-                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true" />
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Clearable="true"
+                              aria-label="搜索工单" />
             </MudItem>
             <MudItem xs="12" sm="6" md="7" Class="d-flex align-center flex-wrap gap-2">
                 <span class="dt-muted" style="font-size:.8rem">状态</span>
@@ -250,6 +256,9 @@
     private bool _loading;
     private bool _saving;
     private string? _loadError;
+    private int _configVersion;
+    private ConfigurationRevisionSummary? _latestRevision;
+    private bool _hasLocalDraft;
 
     protected override async Task OnInitializedAsync() => await Reload();
 
@@ -260,14 +269,17 @@
         try
         {
             var snapshot = await Config.GetSnapshotAsync();
+            _configVersion = snapshot.Version;
+            _latestRevision = (await Config.GetRevisionHistoryAsync(0, 1)).FirstOrDefault();
+            _hasLocalDraft = await Drafts.HasAnyAsync("workorder:");
             _recipes = snapshot.Recipes;
             _activeRecipe = snapshot.ActiveRecipe;
             _orders = await Config.GetWorkOrdersAsync();
         }
         catch (Exception ex)
         {
-            _loadError = $"加载工单失败：{ex.Message}";
-            Toast.Add($"加载工单失败：{ex.Message}", Severity.Error);
+            _loadError = $"加载工单失败：{ErrorMessages.ToUserMessage(ex)}";
+            Toast.Add($"加载工单失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -353,11 +365,11 @@
         }
         catch (InvalidOperationException ex)
         {
-            Toast.Add(ex.Message, Severity.Warning);
+            Toast.Add(ErrorMessages.ToUserMessage(ex), Severity.Warning);
         }
         catch (Exception ex)
         {
-            Toast.Add($"{what}失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ActionFailed(what, ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -385,6 +397,7 @@
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not WorkOrderEditDialog.WorkOrderEditResult edited)
         {
+            _hasLocalDraft = await Drafts.HasAnyAsync("workorder:");
             return;
         }
 
@@ -400,12 +413,57 @@
             target.EndDate = edited.EndDate;
             target.Remark = edited.Remark;
 
+            var lines = SummaryLines(existing, edited);
+            if (!await ConfigChangeSummary.ConfirmLinesAsync(
+                    DialogService,
+                    existing is null ? "新增工单" : $"保存工单 {edited.Code}",
+                    lines,
+                    "工单是业务档案，不进入配置快照，不影响采集器与在线配置版本。",
+                    existing is null ? "确认新增" : "确认保存"))
+            {
+                return;
+            }
+
             await Changes.SaveWorkOrderAsync(target, await AuditOf(
                 existing is null ? "Create" : "Save", edited.Code,
                 existing is null ? null : Describe(existing), Describe(target)));
             await Reload();
             Toast.Add(existing is null ? $"工单 {edited.Code} 已新增" : $"工单 {edited.Code} 已保存", Severity.Success);
         });
+    }
+
+    private IReadOnlyList<ConfigSaveSummaryDialog.SummaryLine> SummaryLines(WorkOrder? existing, WorkOrderEditDialog.WorkOrderEditResult edited)
+    {
+        var lines = new List<ConfigSaveSummaryDialog.SummaryLine>();
+        void Add(string label, string? before, string? after)
+        {
+            if (existing is null)
+            {
+                if (!string.IsNullOrWhiteSpace(after))
+                {
+                    lines.Add(new ConfigSaveSummaryDialog.SummaryLine(label, null, after));
+                }
+            }
+            else if (!string.Equals(before ?? "", after ?? "", StringComparison.Ordinal))
+            {
+                lines.Add(new ConfigSaveSummaryDialog.SummaryLine(label, before ?? "—", after ?? "—"));
+            }
+        }
+
+        Add("工单号", existing?.Code, edited.Code);
+        Add("产品型号", existing?.Model, edited.Model);
+        Add("计划数量", existing?.PlannedQuantity?.ToString(), edited.PlannedQuantity?.ToString());
+        Add("状态", existing is null ? null : DisplayLabels.WorkOrderStatusText(existing.Status),
+            DisplayLabels.WorkOrderStatusText(edited.Status));
+        Add("计划开始", existing?.StartDate?.ToString("yyyy-MM-dd"), edited.StartDate?.ToString("yyyy-MM-dd"));
+        Add("计划结束", existing?.EndDate?.ToString("yyyy-MM-dd"), edited.EndDate?.ToString("yyyy-MM-dd"));
+        Add("备注", existing?.Remark, edited.Remark);
+        if (lines.Count == 0)
+        {
+            lines.Add(new ConfigSaveSummaryDialog.SummaryLine("变更", null, null, "未检测到字段变化"));
+        }
+
+        return lines;
     }
 
     private static bool CanBeCurrent(WorkOrder order)

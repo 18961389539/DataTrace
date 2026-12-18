@@ -94,15 +94,65 @@ public sealed class CollectFeedItem
     public string? Error { get; init; }
 }
 
+/// <summary>PLC 连接健康状态：每台 PLC 独立推进，互不影响。</summary>
+public enum PlcConnectionState
+{
+    /// <summary>尚未观测到任何结果（刚注册或重建后）。</summary>
+    Unknown = 0,
+
+    /// <summary>已断开：最近一次请求失败且没有进入冷却。</summary>
+    Disconnected = 1,
+
+    /// <summary>正在连接/重连。</summary>
+    Connecting = 2,
+
+    /// <summary>已连接：最近一次请求成功。</summary>
+    Connected = 3,
+
+    /// <summary>断线冷却中：熔断器打开，请求快速失败，冷却结束后半开试探。</summary>
+    CoolingDown = 4
+}
+
 public sealed class PlcRuntimeStatus
 {
     public int PlcConnectionId { get; init; }
     public string Name { get; init; } = "";
     public bool Connected { get; set; }
     public string? LastError { get; set; }
+
+    /// <summary>独立连接状态机当前态（与 <see cref="Connected"/> 相比多了冷却/重连的可见性）。</summary>
+    public PlcConnectionState State { get; set; } = PlcConnectionState.Unknown;
+
+    /// <summary>熔断器连续失败次数；成功即清零。</summary>
+    public int FailureStreak { get; set; }
+
+    /// <summary>最近一次成功请求时刻。</summary>
+    public DateTime? LastOkAt { get; set; }
+
+    /// <summary>冷却截止时刻；不在冷却期时为 null。</summary>
+    public DateTime? CooldownUntil { get; set; }
+
+    /// <summary>故障影响范围：共用这台 PLC 连接的工站编码列表。</summary>
+    public IReadOnlyList<string> AffectedStations { get; set; } = [];
 }
 
-public sealed record CollectionReadinessStatus(bool Ready, string? Reason, DateTime CheckedAt);
+public sealed record CollectionReadinessStatus(
+    bool Ready,
+    string? Reason,
+    DateTime CheckedAt,
+    RecoveryPhase Phase = RecoveryPhase.Ready,
+    RecoveryStep? CurrentStep = null)
+{
+    /// <summary>启动恢复尚未完成：页面必须显示“恢复中”，不能只显示“运行中”。</summary>
+    public bool IsRecovering => !Ready && Phase is RecoveryPhase.NotStarted or RecoveryPhase.InProgress;
+
+    /// <summary>对外统一状态文案：恢复中 / 运行中 / 启动核对未完成。</summary>
+    public string StatusText => IsRecovering
+        ? CurrentStep is { } step ? $"恢复中 · {RecoveryStepText.Describe(step)}" : "恢复中"
+        : Ready
+            ? "运行中"
+            : "启动核对未完成";
+}
 
 public interface IRuntimeStatusHub
 {
@@ -121,6 +171,9 @@ public interface IRuntimeStatusHub
     void UpsertStation(StationRuntimeStatus status);
     void UpsertPlc(PlcRuntimeStatus status);
     void SetCollectionReadiness(bool ready, string? reason = null);
+
+    /// <summary>启动恢复屏障推进：发布当前阶段/步骤，恢复完成前页面显示“恢复中”。</summary>
+    void SetRecoveryProgress(RecoveryPhase phase, RecoveryStep? step = null, string? detail = null);
 
     /// <summary>
     /// 更新当前型号指示（配置切换或采集器加载快照时调用）。

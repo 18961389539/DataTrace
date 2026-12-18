@@ -34,6 +34,17 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
     private IReadOnlyList<PlcTrafficView> _trafficSnapshot = [];
     private CollectorLoopView _loop = CollectorLoopView.Empty(LoopCapacity);
 
+    // 运行指标（改进项 3）：PLC 读 / 库写 / MES 发送耗时、采集成败、报警恢复、补传积压。
+    private const int MetricSampleCapacity = 256;
+    private readonly Queue<double> _plcReadMs = new(MetricSampleCapacity);
+    private readonly Queue<double> _dbWriteMs = new(MetricSampleCapacity);
+    private readonly Queue<double> _mesSendMs = new(MetricSampleCapacity);
+    private readonly Queue<TimeSpan> _alarmRecovery = new(64);
+    private long _collectOk;
+    private long _collectFailed;
+    private int _backfillBacklog;
+    private RuntimeMetricSnapshot _metrics = RuntimeMetricSnapshot.Empty;
+
     public CollectorDiagnostics(IConfiguration? configuration = null)
     {
         _collectionMaxAgeSeconds = Math.Max(0, configuration?.GetValue<int?>("DataTrace:Diagnostics:CollectionMaxAgeSeconds") ?? 0);
@@ -98,6 +109,7 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
             if (!_activeCollections.ContainsKey(stationCode) && _activeCollections.Count >= ActiveCollectionCapacity) return;
             _activeCollections[stationCode] = (startedAt, Stopwatch.GetTimestamp());
             PublishActiveCollections();
+            PublishMetricsLocked();
         }
     }
 
@@ -106,7 +118,10 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
         lock (_gate)
         {
             if (_activeCollections.Remove(stationCode))
+            {
                 PublishActiveCollections();
+                PublishMetricsLocked();
+            }
         }
     }
 
@@ -151,7 +166,13 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
         _latencySnapshot = _latencies.Select(pair =>
         {
             var ordered = pair.Value.Select(x => x.Ms).Order().ToArray();
-            return new StationLatencyView(pair.Key, ordered.Length, Percentile(ordered, .95), Percentile(ordered, .99), pair.Value.Last().At);
+            return new StationLatencyView(
+                pair.Key,
+                ordered.Length,
+                Percentile(ordered, .50),
+                Percentile(ordered, .95),
+                Percentile(ordered, .99),
+                pair.Value.Last().At);
         }).OrderBy(x => x.StationCode, StringComparer.Ordinal).ToList();
     }
 
@@ -220,5 +241,128 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
                 recent.Count == 0 ? 0 : recent.Max(t => t.WorkMs),
                 recent.Count(t => t.Overran));
         }
+    }
+
+    public RuntimeMetricSnapshot Metrics
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _metrics;
+            }
+        }
+    }
+
+    public void RecordPlcReadMs(double milliseconds) => RecordMetric(_plcReadMs, milliseconds, PublishMetricsLocked);
+
+    public void RecordDbWriteMs(double milliseconds) => RecordMetric(_dbWriteMs, milliseconds, PublishMetricsLocked);
+
+    public void RecordMesSendMs(double milliseconds) => RecordMetric(_mesSendMs, milliseconds, PublishMetricsLocked);
+
+    public void RecordCollectOutcome(bool succeeded)
+    {
+        lock (_gate)
+        {
+            if (succeeded)
+            {
+                _collectOk++;
+            }
+            else
+            {
+                _collectFailed++;
+            }
+
+            PublishMetricsLocked();
+        }
+    }
+
+    public void RecordAlarmRecovery(TimeSpan duration)
+    {
+        lock (_gate)
+        {
+            _alarmRecovery.Enqueue(duration);
+            while (_alarmRecovery.Count > 64)
+            {
+                _alarmRecovery.Dequeue();
+            }
+
+            PublishMetricsLocked();
+        }
+    }
+
+    public void SetBackfillBacklog(int count)
+    {
+        lock (_gate)
+        {
+            _backfillBacklog = Math.Max(0, count);
+            PublishMetricsLocked();
+        }
+    }
+
+    private void RecordMetric(Queue<double> buffer, double milliseconds, Action publish)
+    {
+        if (!double.IsFinite(milliseconds) || milliseconds < 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            buffer.Enqueue(milliseconds);
+            while (buffer.Count > MetricSampleCapacity)
+            {
+                buffer.Dequeue();
+            }
+
+            publish();
+        }
+    }
+
+    /// <summary>调用方必须持有 <see cref="_gate"/>。</summary>
+    private void PublishMetricsLocked()
+    {
+        var plc = Percentiles(_plcReadMs);
+        var db = Percentiles(_dbWriteMs);
+        var mes = Percentiles(_mesSendMs);
+        var total = _collectOk + _collectFailed;
+        var failureRate = total == 0 ? 0 : (double)_collectFailed / total;
+        var recovery = _alarmRecovery.Count == 0
+            ? (TimeSpan?)null
+            : TimeSpan.FromMilliseconds(_alarmRecovery.Average(x => x.TotalMilliseconds));
+        var oldest = _activeCollections.Count == 0
+            ? (TimeSpan?)null
+            : TimeSpan.FromMilliseconds(_activeCollections.Max(x => x.Value.StartedAt == default
+                ? 0
+                : (DateTime.Now - x.Value.StartedAt).TotalMilliseconds));
+
+        _metrics = new RuntimeMetricSnapshot(
+            _latencySnapshot,
+            plc.P50,
+            plc.P95,
+            plc.P99,
+            db.P50,
+            db.P95,
+            db.P99,
+            _activeCollections.Count,
+            oldest,
+            _backfillBacklog,
+            Math.Round(failureRate, 4),
+            recovery,
+            mes.P95);
+    }
+
+    private static (double? P50, double? P95, double? P99) Percentiles(Queue<double> buffer)
+    {
+        if (buffer.Count == 0)
+        {
+            return (null, null, null);
+        }
+
+        var ordered = buffer.Order().ToArray();
+        return (
+            Percentile(ordered, .50),
+            Percentile(ordered, .95),
+            Percentile(ordered, .99));
     }
 }

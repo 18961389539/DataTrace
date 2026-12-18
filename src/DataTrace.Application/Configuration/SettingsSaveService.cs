@@ -18,7 +18,8 @@ public sealed class SettingsSaveService : ISettingsSave
         SettingsEdit loaded,
         string userName,
         bool canChangeRetention,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        int? expectedVersion = null)
     {
         // 保留年数一改小，后台清理任务就会按更近的月份删掉整月记录库与归档——这是删除授权，
         // 不是普通配置项。判定基准与 SettingsEditRules.Apply 一致（本页手上这份 vs 载入时那份），
@@ -55,7 +56,8 @@ public sealed class SettingsSaveService : ISettingsSave
                 "SystemSettings",
                 "settings",
                 SettingsEditRules.Summarize(latest),
-                SettingsEditRules.Summarize(target));
+                SettingsEditRules.Summarize(target),
+                ExpectedVersion: expectedVersion);
             await _changes.SaveSettingsAsync(target, audit, cancellationToken).ConfigureAwait(false);
             return new SettingsSaveResult { Saved = SystemSettingsSnapshot.From(target) };
         }

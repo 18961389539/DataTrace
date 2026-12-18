@@ -1,0 +1,57 @@
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Enums
+
+@* 配置页顶部的发布与草稿状态条：先让用户看清“现在在线的是哪一版、手上改的还没发布”，
+   再谈保存。页面自身的未保存改动或本机草稿统一显示为「草稿」。 *@
+<div class="dt-config-lifecycle" role="status" aria-live="polite" aria-label="配置草稿与发布状态">
+    <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined"
+             aria-label="@($"在线配置版本 v{Version} 已发布")">
+        @($"已发布 v{Version}")
+    </MudChip>
+    @if (LatestRevision is { } revision)
+    {
+        <MudChip T="string" Size="Size.Small" Color="@StatusColor(revision.Status)" Variant="Variant.Outlined"
+                 title="@($"{revision.Action} · {revision.Reason}")">
+            最近修订：@StatusText(revision.Status)@(revision.ConfigVersion > 0 ? $" v{revision.ConfigVersion}" : "") · @revision.UserName · @revision.CreatedAt.ToString("MM-dd HH:mm")
+        </MudChip>
+    }
+    <MudChip T="string" Size="Size.Small" Color="@(HasDraft ? Color.Warning : Color.Default)"
+             Variant="@(HasDraft ? Variant.Filled : Variant.Outlined)">
+        @(HasDraft ? "草稿：有未发布改动" : "草稿：无未发布改动")
+    </MudChip>
+    @if (!string.IsNullOrWhiteSpace(DraftNote))
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">@DraftNote</MudText>
+    }
+    @ChildContent
+</div>
+
+@code {
+    [Parameter] public int Version { get; set; }
+
+    [Parameter] public ConfigurationRevisionSummary? LatestRevision { get; set; }
+
+    [Parameter] public bool HasDraft { get; set; }
+
+    [Parameter] public string? DraftNote { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private static string StatusText(ConfigurationVersionState status) => status switch
+    {
+        ConfigurationVersionState.Draft => "草稿待校验",
+        ConfigurationVersionState.Validated => "已校验待发布",
+        ConfigurationVersionState.Published => "已发布",
+        ConfigurationVersionState.Deprecated => "已废弃",
+        ConfigurationVersionState.RolledBack => "已回滚",
+        _ => status.ToString()
+    };
+
+    private static Color StatusColor(ConfigurationVersionState status) => status switch
+    {
+        ConfigurationVersionState.Published => Color.Success,
+        ConfigurationVersionState.Validated => Color.Info,
+        ConfigurationVersionState.Draft => Color.Warning,
+        _ => Color.Default
+    };
+}

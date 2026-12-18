@@ -6,7 +6,11 @@ using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Components.Shared;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 

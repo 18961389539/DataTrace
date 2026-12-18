@@ -5,7 +5,11 @@ using DataTrace.Infrastructure;
 using DataTrace.Infrastructure.Identity;
 using DataTrace.Infrastructure.Persistence;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -239,6 +243,12 @@ public class UsersPageTests : WebTestBase
         ToggleDialogRole(provider, "工程师", on: true);
         ClickButton(provider, "保存");
 
+        // 权限变更要求二次确认：先勾选「我了解…」，再点确认修改。
+        provider.WaitForAssertion(() => Assert.Contains("确认修改用户权限", provider.Markup));
+        provider.Find("input[type=checkbox]").Change(true);
+        provider.Render();
+        ClickButton(provider, "确认修改");
+
         cut.WaitForAssertion(() => Assert.Contains(Toast.Messages, m => m.Contains("已更新 zhang")));
 
         // 调岗不必删号重建：角色改掉了，历史审计主体还是同一个账号。
@@ -252,6 +262,26 @@ public class UsersPageTests : WebTestBase
                 It.IsAny<CancellationToken>(),
                 "Success", "Blazor Server UI", null, null),
             Times.Once);
+    }
+
+    [Fact]
+    public void Cancelling_the_permission_confirmation_keeps_the_existing_roles()
+    {
+        var provider = RenderDialogHost();
+        var cut = RenderUsers();
+
+        ClickRowButton(cut, "zhang", "编辑");
+        provider.WaitForAssertion(() => Assert.Contains("编辑用户", provider.Markup));
+        ToggleDialogRole(provider, "操作员", on: false);
+        ToggleDialogRole(provider, "工程师", on: true);
+        ClickButton(provider, "保存");
+
+        provider.WaitForAssertion(() => Assert.Contains("确认修改用户权限", provider.Markup));
+        ClickButton(provider, "取消");
+
+        cut.WaitForAssertion(() => Assert.Contains("zhang", cut.Markup));
+        Assert.Equal([AppRoles.Operator], RolesOf("zhang"));
+        Assert.DoesNotContain(Toast.Messages, m => m.Contains("已更新 zhang"));
     }
 
     // ---------- 辅助 ----------

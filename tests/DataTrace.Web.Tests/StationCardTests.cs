@@ -1,7 +1,11 @@
 using DataTrace.Application.Realtime;
 using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Shared;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using MudBlazor.Services;
@@ -612,11 +616,46 @@ public class StationCardTests
             .Add(x => x.Station, station)
             .Add(x => x.Compact, true));
 
-        Assert.Equal("上次节拍", cut.FindAll(".dt-station-meta-label")[0].TextContent.Trim());
+        Assert.Equal("上次采集耗时", cut.FindAll(".dt-station-meta-label")[0].TextContent.Trim());
         Assert.Equal("1.9 s", cut.FindAll(".dt-station-meta-value")[0].TextContent.Trim());
-        Assert.Equal("上次间隔", cut.FindAll(".dt-station-meta-label")[1].TextContent.Trim());
+        Assert.Equal("上次产品间隔", cut.FindAll(".dt-station-meta-label")[1].TextContent.Trim());
         Assert.Equal("12 秒", cut.FindAll(".dt-station-meta-value")[1].TextContent.Trim());
         Assert.DoesNotContain("最近判定", cut.Markup);
+    }
+
+    [Fact]
+    public async Task Shows_distinct_data_states_for_normal_unconfigured_nodata_stale_and_abnormal()
+    {
+        await using var ctx = NewContext();
+
+        var normal = Station();
+        normal.LastTags = [Point("正常参数")];
+        var normalCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, normal));
+        Assert.Equal("正常", normalCut.Find(".dt-data-state").TextContent.Trim());
+
+        var unconfigured = Station();
+        unconfigured.LastTags = [new StationLiveTag { Name = "无判据", Display = "42", NumericValue = 42 }];
+        var unconfiguredCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, unconfigured));
+        Assert.Equal("未配置", unconfiguredCut.Find(".dt-data-state").TextContent.Trim());
+
+        var noData = new StationRuntimeStatus
+        {
+            StationId = 11, StationCode = "OP11", StationName = "空工站",
+            State = StationRuntimeState.Idle, LastJudgement = Judgement.None, LastTags = []
+        };
+        var noDataCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, noData));
+        Assert.Equal("无数据", noDataCut.Find(".dt-data-state").TextContent.Trim());
+
+        var stale = Station();
+        stale.LastTags = [Point("正常参数")];
+        var staleCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, stale).Add(x => x.DataStale, true));
+        Assert.Equal("过期", staleCut.Find(".dt-data-state").TextContent.Trim());
+        Assert.Contains("数据过期", staleCut.Markup);
+
+        var abnormal = Station();
+        abnormal.LastTags = [Point("超限参数", outOfLimit: true)];
+        var abnormalCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, abnormal));
+        Assert.Equal("异常", abnormalCut.Find(".dt-data-state").TextContent.Trim());
     }
 
     [Fact]

@@ -1,4 +1,4 @@
-using DataTrace.Web.Services;
+using DataTrace.Hosting.Windows;
 
 namespace DataTrace.Web.Tests;
 

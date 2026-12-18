@@ -1,0 +1,46 @@
+@using System.Globalization
+@using DataTrace.Domain.Evaluation
+
+<MudPaper Class="pa-3 dt-report-metric-card" Elevation="0" Outlined="true"
+          data-metric-key="@Metric.Metadata.Key" aria-label="@($"指标 {Metric.Name}")">
+    <div class="dt-report-metric-top">
+        <span class="dt-metric-label">@Metric.Name</span>
+        @if (Metric.IsStale)
+        {
+            <span class="dt-report-badge dt-text-warning">已过期</span>
+        }
+    </div>
+    <div class="dt-metric-value dt-report-metric-value" aria-label="@($"指标值 {Metric.Name}")">
+        @if (!string.IsNullOrWhiteSpace(Metric.Error))
+        {
+            <span class="dt-text-warning">@Metric.Error</span>
+        }
+        else
+        {
+            @Metric.FormatWithUnit()
+        }
+    </div>
+    <div class="dt-report-metric-sub">
+        样本 @Metric.SampleCount · 排除 @Metric.Metadata.ExcludedCount · 缺失 @Metric.Metadata.MissingCount · 异常 @Metric.Metadata.AbnormalCount
+    </div>
+    <details class="dt-report-caliber-details">
+        <summary>统计口径</summary>
+        <dl class="dt-report-caliber">
+            <div><dt>时间范围</dt><dd>@Metric.Metadata.TimeRange</dd></div>
+            <div><dt>班次规则</dt><dd>@Metric.Metadata.ShiftRule</dd></div>
+            <div><dt>样本数量</dt><dd>@Metric.SampleCount</dd></div>
+            <div><dt>排除数量</dt><dd>@Metric.Metadata.ExcludedCount</dd></div>
+            <div><dt>缺失数据</dt><dd>@Metric.Metadata.MissingCount</dd></div>
+            <div><dt>异常数据</dt><dd>@Metric.Metadata.AbnormalCount</dd></div>
+            <div><dt>计算公式</dt><dd>@Metric.Metadata.Formula</dd></div>
+            <div><dt>配方版本</dt><dd>@Metric.Metadata.RecipeVersion</dd></div>
+            <div><dt>计算时间</dt><dd>@Metric.CalculatedAt.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.InvariantCulture)</dd></div>
+            <div><dt>统计版本</dt><dd>@Metric.Metadata.Version.FormulaVersion / @Metric.Metadata.Version.AlgorithmVersion / @Metric.Metadata.Version.ParameterVersion</dd></div>
+            <div><dt>原始样本</dt><dd>@Metric.Metadata.Version.RawSampleRange · @Metric.Metadata.Version.SampleScope</dd></div>
+        </dl>
+    </details>
+</MudPaper>
+
+@code {
+    [Parameter, EditorRequired] public MetricResult Metric { get; set; } = null!;
+}

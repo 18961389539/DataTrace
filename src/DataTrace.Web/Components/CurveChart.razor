@@ -36,6 +36,21 @@ else
     /// <summary>审计键：本组件不认识月库与记录号，由宿主页面（明细页）给出定位信息。</summary>
     [Parameter] public string AuditKey { get; set; } = "";
 
+    /// <summary>Y 轴/图例单位；由调用方从曲线定义带入，曲线文件本身不保存单位。</summary>
+    [Parameter] public string? Unit { get; set; }
+
+    /// <summary>采样频率说明（如“500 Hz（间隔 2 ms）”），显示在摘要中。</summary>
+    [Parameter] public string? SamplingText { get; set; }
+
+    /// <summary>采样时间范围说明，显示在摘要中。</summary>
+    [Parameter] public string? TimeRangeText { get; set; }
+
+    /// <summary>
+    /// 没有 X/Y 成对数据时是否允许按序列导出当前曲线数据。
+    /// 默认保持旧行为（仅成对数据可导出）；曲线预览等场景可显式开启。
+    /// </summary>
+    [Parameter] public bool AllowSingleSeriesExport { get; set; }
+
     private IReadOnlyList<LineSeries> _series = [];
     private string _axisName = "序号";
     private string _xStartText = "";
@@ -88,7 +103,8 @@ else
                     Values = y.Values,
                     XValues = x.Values,
                     Color = ChartColors.Primary,
-                    IsDiscrete = y.IsDiscrete
+                    IsDiscrete = y.IsDiscrete,
+                    Unit = Unit
                 }
             ];
             _xStartText = $"{x.Name} {ChartUtil.Label(x.Values.Min())}";
@@ -101,7 +117,8 @@ else
             Name = s.Name,
             Values = s.Values,
             Color = ChartColors.ByIndex(i),
-            IsDiscrete = s.IsDiscrete
+            IsDiscrete = s.IsDiscrete,
+            Unit = Unit
         }).ToList();
         _xStartText = "起始";
         _xEndText = "结束";
@@ -109,14 +126,35 @@ else
 
     private string Summary()
     {
+        string baseText;
         if (_xValues is null || _yValues is null)
         {
             var points = Payload?.Series.FirstOrDefault()?.Values.Length ?? 0;
-            return $"{points} 个采样点 · 按采样序号绘制";
+            baseText = $"{points} 个采样点 · 按采样序号绘制";
+        }
+        else
+        {
+            baseText = $"{_yValues.Length} 个采样点 · {_xName} {ChartUtil.Label(_xValues.Min())}~{ChartUtil.Label(_xValues.Max())}"
+                       + $" · {_yName} {ChartUtil.Label(_yValues.Min())}~{ChartUtil.Label(_yValues.Max())}";
         }
 
-        return $"{_yValues.Length} 个采样点 · {_xName} {ChartUtil.Label(_xValues.Min())}~{ChartUtil.Label(_xValues.Max())}"
-               + $" · {_yName} {ChartUtil.Label(_yValues.Min())}~{ChartUtil.Label(_yValues.Max())}";
+        var parts = new List<string> { baseText };
+        if (!string.IsNullOrWhiteSpace(Unit))
+        {
+            parts.Add($"单位 {Unit}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(SamplingText))
+        {
+            parts.Add($"采样频率 {SamplingText}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(TimeRangeText))
+        {
+            parts.Add($"时间范围 {TimeRangeText}");
+        }
+
+        return string.Join(" · ", parts);
     }
 
     private bool _exporting;
@@ -136,19 +174,54 @@ else
             return;
         }
 
-        if (_xValues is null || _yValues is null)
+        List<string[]> rows;
+        string[] headers;
+        string orderText;
+        string seriesText;
+        if (_xValues is not null && _yValues is not null)
+        {
+            rows = new List<string[]>(_yValues.Length);
+            for (var i = 0; i < _yValues.Length; i++)
+            {
+                rows.Add([
+                    _xValues[i].ToString("0.####", CultureInfo.InvariantCulture),
+                    _yValues[i].ToString("0.####", CultureInfo.InvariantCulture)
+                ]);
+            }
+
+            headers = [_xName ?? "X", _yName ?? "Y"];
+            orderText = "X 升序";
+            seriesText = $"{_xName ?? "X"}/{_yName ?? "Y"}";
+        }
+        else if (AllowSingleSeriesExport && Payload is { Series.Count: > 0 })
+        {
+            // 单路/多路曲线：按采样序号对齐导出每一路，列名带单位，缺点的序列留空。
+            headers = ["序号", .. Payload.Series.Select(series =>
+                string.IsNullOrWhiteSpace(Unit) ? series.Name : $"{series.Name}（{Unit}）")];
+            var maxPoints = Payload.Series.Max(series => series.Values.Length);
+            rows = new List<string[]>(maxPoints);
+            for (var i = 0; i < maxPoints; i++)
+            {
+                var row = new string[Payload.Series.Count + 1];
+                row[0] = (i + 1).ToString(CultureInfo.InvariantCulture);
+                for (var s = 0; s < Payload.Series.Count; s++)
+                {
+                    var values = Payload.Series[s].Values;
+                    row[s + 1] = i < values.Length
+                        ? values[i].ToString("0.####", CultureInfo.InvariantCulture)
+                        : "";
+                }
+
+                rows.Add(row);
+            }
+
+            orderText = "采样序号升序";
+            seriesText = string.Join("/", Payload.Series.Select(series => series.Name));
+        }
+        else
         {
             Toast.Add("该曲线没有可导出的成对数据", Severity.Warning);
             return;
-        }
-
-        var rows = new List<string[]>(_yValues.Length);
-        for (var i = 0; i < _yValues.Length; i++)
-        {
-            rows.Add([
-                _xValues[i].ToString("0.####", CultureInfo.InvariantCulture),
-                _yValues[i].ToString("0.####", CultureInfo.InvariantCulture)
-            ]);
         }
 
         _exporting = true;
@@ -156,13 +229,26 @@ else
         var count = rows.Count;
         try
         {
-            var csv = CsvExporter.Build([_xName ?? "X", _yName ?? "Y"], rows);
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                config: null,
+                DateTime.Now,
+                "不适用（单条记录曲线）",
+                $"曲线={seriesText}; 键={AuditKey}"
+                + (string.IsNullOrWhiteSpace(Unit) ? "" : $"; 单位={Unit}")
+                + (string.IsNullOrWhiteSpace(SamplingText) ? "" : $"; 采样频率={SamplingText}")
+                + (string.IsNullOrWhiteSpace(TimeRangeText) ? "" : $"; 时间范围={TimeRangeText}"),
+                orderText,
+                "不适用",
+                count,
+                count,
+                truncated: false);
+            var csv = CsvExporter.BuildWithMetadata(metadata, headers, rows);
             await Js.InvokeVoidAsync("dtDownload", CsvExporter.FileName("datatrace_curve"), CsvExporter.ToBase64(csv));
         }
         catch (Exception ex)
         {
             // JS 互操失败（连接断了、浏览器拦下下载）如果抛出去，整条 circuit 会断，页面直接卡死。
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
             return;
         }
         finally
@@ -176,13 +262,16 @@ else
         try
         {
             var auth = await Auth.GetAuthenticationStateAsync();
-            var summary = $"series={_xName}/{_yName};points={count}";
+            var summary = $"series={seriesText};points={count}"
+                          + (string.IsNullOrWhiteSpace(Unit) ? "" : $"; 单位={Unit}")
+                          + (string.IsNullOrWhiteSpace(SamplingText) ? "" : $"; 采样频率={SamplingText}")
+                          + (string.IsNullOrWhiteSpace(TimeRangeText) ? "" : $"; 时间范围={TimeRangeText}");
             await Audit.WriteAsync(auth.User.Identity?.Name ?? "", "Export", "CurveDefinition", AuditKey, null, summary);
             Toast.Add(message, Severity.Success);
         }
         catch (Exception ex)
         {
-            Toast.Add($"{message}，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditWriteFailedAfter(message, ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 }

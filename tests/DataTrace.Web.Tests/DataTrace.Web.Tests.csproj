@@ -17,7 +17,11 @@
   <ItemGroup>
     <ProjectReference Include="..\..\src\DataTrace.Web\DataTrace.Web.csproj" />
     <!-- 直接引用共享工程：页面测试会直接用 HelpTexts / ChartUtil / ReturnUrl 这些纯函数 -->
-    <ProjectReference Include="..\..\src\DataTrace.Shared\DataTrace.Shared.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Contracts\DataTrace.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Export\DataTrace.Export.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Globalization\DataTrace.Globalization.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Presentation\DataTrace.Presentation.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Security\DataTrace.Security.csproj" />
   </ItemGroup>
   <ItemGroup>
     <Using Include="Xunit" />

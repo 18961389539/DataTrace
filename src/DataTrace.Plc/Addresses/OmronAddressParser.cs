@@ -29,11 +29,11 @@ public sealed class OmronAddressParser : IAddressParser
         if (match.Groups["bit"].Success)
         {
             var bit = int.Parse(match.Groups["bit"].Value);
-            address = new PlcAddress(area, offset, bit, AddressKind.Bit, raw);
+            address = new PlcAddress(area, offset, bit, AddressKind.Bit, raw) with { RawInput = text };
             return true;
         }
 
-        address = new PlcAddress(area, offset, -1, AddressKind.Word, raw);
+        address = new PlcAddress(area, offset, -1, AddressKind.Word, raw) with { RawInput = text };
         return true;
     }
 

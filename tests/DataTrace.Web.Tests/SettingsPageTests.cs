@@ -4,7 +4,11 @@ using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Moq;
 
 namespace DataTrace.Web.Tests;

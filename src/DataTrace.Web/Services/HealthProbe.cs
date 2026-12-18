@@ -1,11 +1,13 @@
 using System.Data;
 using System.Diagnostics;
+using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
+using DataTrace.Application.Runtime;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Constants;
 using DataTrace.Infrastructure.Backup;
 using DataTrace.Infrastructure.Persistence;
-using DataTrace.Shared;
+using DataTrace.Contracts;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -23,6 +25,29 @@ public sealed record HealthReport(
     string Commit,
     string Environment,
     double UptimeSeconds,
+    IReadOnlyList<HealthCheck> Checks);
+
+/// <summary>进程存活报告（<c>/livez</c>）：不访问数据库、磁盘或采集状态，只要进程能响应即为 alive。</summary>
+public sealed record LivenessReport(
+    string Status,
+    bool Alive,
+    string Version,
+    string Commit,
+    string Environment,
+    double UptimeSeconds);
+
+/// <summary>
+/// 采集就绪报告（<c>/readyz</c>）：只回答"现在是否可以接受采集"，
+/// 仅包含配置库、数据目录、磁盘空间、采集器心跳与启动恢复屏障，不把工站故障或数据新鲜度当作未就绪。
+/// </summary>
+public sealed record ReadinessReport(
+    string Status,
+    bool Ready,
+    string Version,
+    string Commit,
+    string Environment,
+    double UptimeSeconds,
+    string? Reason,
     IReadOnlyList<HealthCheck> Checks);
 
 /// <summary>
@@ -64,12 +89,26 @@ public sealed class HealthProbe : IHealthProbe
 
     private static readonly Stopwatch Uptime = Stopwatch.StartNew();
 
+    /// <summary>决定"是否可以接受采集"的核心检查项；工站故障、数据新鲜度等只影响整体健康，不阻止就绪。</summary>
+    private static readonly HashSet<string> ReadinessCheckNames = new(StringComparer.Ordinal)
+    {
+        "config-db",
+        "data-root",
+        "runtime-dir",
+        "disk-free",
+        "collector",
+        "collection-readiness"
+    };
+
     private readonly IDbContextFactory<ConfigDbContext> _configFactory;
     private readonly DataRootPaths _paths;
     private readonly IRuntimeStatusHub _status;
     private readonly IHostEnvironment _environment;
     private readonly ILogger<HealthProbe> _logger;
     private readonly ICollectorDiagnostics? _collectorDiagnostics;
+    private readonly IRuntimeMonthRecovery? _monthRecovery;
+    private readonly ICollectorHealthAggregator? _healthAggregator;
+    private readonly IMesOutboxQueue? _mesOutbox;
 
     public HealthProbe(
         IDbContextFactory<ConfigDbContext> configFactory,
@@ -77,7 +116,10 @@ public sealed class HealthProbe : IHealthProbe
         IRuntimeStatusHub status,
         IHostEnvironment environment,
         ILogger<HealthProbe> logger,
-        ICollectorDiagnostics? collectorDiagnostics = null)
+        ICollectorDiagnostics? collectorDiagnostics = null,
+        IRuntimeMonthRecovery? monthRecovery = null,
+        ICollectorHealthAggregator? healthAggregator = null,
+        IMesOutboxQueue? mesOutbox = null)
     {
         _configFactory = configFactory;
         _paths = paths;
@@ -85,6 +127,50 @@ public sealed class HealthProbe : IHealthProbe
         _environment = environment;
         _logger = logger;
         _collectorDiagnostics = collectorDiagnostics;
+        _monthRecovery = monthRecovery;
+        _healthAggregator = healthAggregator;
+        _mesOutbox = mesOutbox;
+    }
+
+    /// <summary>
+    /// 进程存活检查：只反映进程仍能处理请求，不触碰数据库、磁盘或采集线程状态，
+    /// 避免外部依赖故障导致编排器误杀进程。
+    /// </summary>
+    public LivenessReport GetLiveness()
+        => new(
+            "alive",
+            true,
+            BuildInfo.Version,
+            BuildInfo.Commit,
+            _environment.EnvironmentName,
+            Math.Round(Uptime.Elapsed.TotalSeconds, 1));
+
+    /// <summary>
+    /// 采集就绪检查：在整体健康报告基础上只保留接受采集所需的核心项。
+    /// </summary>
+    public async Task<ReadinessReport> CheckReadinessAsync(CancellationToken cancellationToken = default)
+    {
+        var report = await CheckAsync(cancellationToken).ConfigureAwait(false);
+        return ToReadinessReport(report);
+    }
+
+    /// <summary>把完整健康报告投影为采集就绪报告，供 <c>/readyz</c> 与管理员诊断共用同一口径。</summary>
+    public static ReadinessReport ToReadinessReport(HealthReport report)
+    {
+        var checks = report.Checks.Where(check => ReadinessCheckNames.Contains(check.Name)).ToList();
+        var ready = checks.Count > 0 && checks.TrueForAll(check => check.Healthy);
+        var reason = ready
+            ? null
+            : checks.FirstOrDefault(check => !check.Healthy)?.Detail ?? "启动核对未完成，采集已阻止";
+        return new ReadinessReport(
+            ready ? "ready" : "not-ready",
+            ready,
+            report.Version,
+            report.Commit,
+            report.Environment,
+            report.UptimeSeconds,
+            reason,
+            checks);
     }
 
     public async Task<HealthReport> CheckAsync(CancellationToken cancellationToken = default)
@@ -98,8 +184,14 @@ public sealed class HealthProbe : IHealthProbe
             CheckCollector(),
             CheckCollectionReadiness(),
             CheckCollectionStations(),
-            CheckCollectionTaskAge()
+            CheckCollectionTaskAge(),
+            CheckQuarantinedMonths(),
+            CheckBackfillQueue(),
+            CheckMesDelivery(),
+            CheckDataFreshness()
         };
+
+        ReportSubsystemHealth(checks);
 
         var healthy = checks.TrueForAll(check => check.Healthy);
         return new HealthReport(
@@ -109,6 +201,57 @@ public sealed class HealthProbe : IHealthProbe
             _environment.EnvironmentName,
             Math.Round(Uptime.Elapsed.TotalSeconds, 1),
             checks);
+    }
+
+    /// <summary>
+    /// 把探活结论映射为统一健康状态并登记到 <see cref="ICollectorHealthAggregator"/>。
+    /// 心跳与业务就绪分开：进程活着但库不可写时整体是 Blocked。
+    /// </summary>
+    private void ReportSubsystemHealth(IReadOnlyList<HealthCheck> checks)
+    {
+        if (_healthAggregator is null)
+        {
+            return;
+        }
+
+        void Report(HealthSubsystem subsystem, string checkName, bool blocksWhenUnhealthy, string impact, string action)
+        {
+            var check = checks.FirstOrDefault(c => c.Name == checkName);
+            if (check is null)
+            {
+                return;
+            }
+
+            var state = check.Healthy
+                ? CollectorHealthState.Healthy
+                : blocksWhenUnhealthy ? CollectorHealthState.Blocked : CollectorHealthState.Degraded;
+            _healthAggregator.Report(
+                subsystem,
+                state,
+                check.Detail,
+                check.Healthy ? null : impact,
+                check.Healthy ? null : action,
+                blocksWhenUnhealthy && !check.Healthy);
+        }
+
+        // 进程存活：能跑到探活本身说明进程在；采集线程看 collector 心跳。
+        _healthAggregator.Report(HealthSubsystem.Process, CollectorHealthState.Healthy, "进程存活");
+        Report(HealthSubsystem.CollectThread, "collector", blocksWhenUnhealthy: true,
+            "采集循环停止，数据不再更新", "检查采集服务进程与日志");
+        Report(HealthSubsystem.Database, "config-db", blocksWhenUnhealthy: true,
+            "配置库不可读写，采集与配置均不可用", "检查数据盘与配置库文件");
+        Report(HealthSubsystem.StationTask, "collection-stations", blocksWhenUnhealthy: false,
+            "存在故障工站", "到工站配置与设备报警排查");
+        Report(HealthSubsystem.StationTask, "collection-task-age", blocksWhenUnhealthy: false,
+            "采集任务超时", "检查 PLC 响应与工站握手");
+        Report(HealthSubsystem.BackfillQueue, "spool-backlog", blocksWhenUnhealthy: false,
+            "补传队列积压", "检查数据库写入与补传日志");
+        Report(HealthSubsystem.MesDelivery, "mes-outbox", blocksWhenUnhealthy: false,
+            "MES 投递异常", "检查 MES 地址、网络与死信队列");
+        Report(HealthSubsystem.ConfigLoad, "collection-readiness", blocksWhenUnhealthy: true,
+            "启动恢复未完成，采集被阻止", "等待恢复屏障完成或到诊断页查看步骤");
+        Report(HealthSubsystem.DataFreshness, "data-freshness", blocksWhenUnhealthy: false,
+            "数据已停止更新", "确认采集服务与 PLC 连接");
     }
 
     private async Task<HealthCheck> CheckConfigDatabaseAsync(CancellationToken cancellationToken)
@@ -203,7 +346,9 @@ public sealed class HealthProbe : IHealthProbe
             return new HealthCheck("collection-readiness", true, "ok");
         }
 
-        return new HealthCheck("collection-readiness", false, "启动核对未完成，采集已阻止");
+        return readiness.IsRecovering
+            ? new HealthCheck("collection-readiness", false, $"启动恢复尚未完成（{readiness.StatusText}），采集已阻止")
+            : new HealthCheck("collection-readiness", false, "启动核对未完成，采集已阻止");
     }
 
     private HealthCheck CheckCollectionStations()
@@ -220,5 +365,53 @@ public sealed class HealthProbe : IHealthProbe
         return overdue.Count == 0
             ? new HealthCheck("collection-task-age", true, "ok")
             : new HealthCheck("collection-task-age", false, $"{overdue.Count} 个采集任务超过配置时限");
+    }
+
+    private HealthCheck CheckQuarantinedMonths()
+    {
+        var quarantined = _monthRecovery?.ListQuarantined(includeRestored: false) ?? [];
+        return quarantined.Count == 0
+            ? new HealthCheck("runtime-months", true, "ok")
+            : new HealthCheck("runtime-months", false, $"{quarantined.Count} 个月份库已隔离，等待从备份恢复");
+    }
+
+    /// <summary>补传队列积压：写库失败的件还在本地缓存里排队。</summary>
+    private HealthCheck CheckBackfillQueue()
+    {
+        var backlog = _collectorDiagnostics?.Metrics.BackfillBacklog ?? 0;
+        return backlog == 0
+            ? new HealthCheck("spool-backlog", true, "ok")
+            : new HealthCheck("spool-backlog", false, $"补传队列积压 {backlog} 条");
+    }
+
+    /// <summary>MES 投递：死信或长时间未完成积压都算异常（降级，不阻止采集）。</summary>
+    private HealthCheck CheckMesDelivery()
+    {
+        if (_mesOutbox is not MesOutboxQueue queue)
+        {
+            return new HealthCheck("mes-outbox", true, "ok");
+        }
+
+        // 通过容量守卫的深度信息判断积压；死信需要读库，这里用最近一次快照的轻量近似。
+        var depth = queue.Capacity.CurrentDepth;
+        return depth <= SystemDefaults.MesOutboxQueueCapacity / 2
+            ? new HealthCheck("mes-outbox", true, "ok")
+            : new HealthCheck("mes-outbox", false, $"MES 出站未完成约 {depth} 条");
+    }
+
+    /// <summary>数据新鲜度：最近完成时间距今是否超过心跳阈值。</summary>
+    private HealthCheck CheckDataFreshness()
+    {
+        var recent = _status.Recent;
+        var last = recent.Count == 0 ? (DateTime?)null : recent.Max(x => x.CompleteTime);
+        if (last is null)
+        {
+            return new HealthCheck("data-freshness", true, "尚无采集记录");
+        }
+
+        var age = DateTime.Now - last.Value;
+        return age <= TimeSpan.FromSeconds(SystemDefaults.StaleHeartbeatSeconds * 2)
+            ? new HealthCheck("data-freshness", true, "ok")
+            : new HealthCheck("data-freshness", false, $"最近完成已过去 {age.TotalSeconds:F0} 秒");
     }
 }

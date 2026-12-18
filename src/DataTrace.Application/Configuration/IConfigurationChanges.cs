@@ -10,7 +10,8 @@ public sealed record ConfigAudit(
     string? EntityKey,
     string? OldValue,
     string? NewValue,
-    string? Reason = null);
+    string? Reason = null,
+    int? ExpectedVersion = null);
 
 /// <summary>
 /// 配置写入整体失败：事务已回滚，库里没有这次改动，也没有缺一条审计。

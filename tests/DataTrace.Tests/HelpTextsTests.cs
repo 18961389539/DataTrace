@@ -1,7 +1,8 @@
 using System.Reflection;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Validation;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Globalization;
 
 namespace DataTrace.Tests;
 
@@ -145,11 +146,11 @@ public class HelpTextsTests
         var count = Enumerate().Count();
         // 上限随页面与页面概念增加而上移：这条断言防的是"文案库被塞进一堆一次性条目"，
         // 不是精确配额，所以只在真的补齐页面概念时调。
-        Assert.True(count is >= 40 and <= 90, $"文案条目数 {count} 超出预期区间（40~90）");
+        Assert.True(count is >= 40 and <= 100, $"文案条目数 {count} 超出预期区间（40~100）");
     }
 
     [Theory]
-    [InlineData("", 12)]
+    [InlineData("", 14)]
     [InlineData("query", 7)]
     [InlineData("reports", 14)]
     [InlineData("curve-baseline", 6)]
@@ -158,12 +159,12 @@ public class HelpTextsTests
     [InlineData("config/stations", 4)]
     [InlineData("config/recipes", 8)]
     [InlineData("config/workorders", 3)]
-    [InlineData("config/settings", 8)]
+    [InlineData("config/settings", 10)]
     [InlineData("simulate", 5)]
     [InlineData("users", 5)]
     [InlineData("record", 8)]
     [InlineData("alarms", 3)]
-    [InlineData("diagnostics", 3)]
+    [InlineData("diagnostics", 6)]
     [InlineData("quality/incidents", 6)]
     [InlineData("config/mcp-tokens", 2)]
     public void Every_page_mapping_lists_topics_that_exist(string route, int expected)

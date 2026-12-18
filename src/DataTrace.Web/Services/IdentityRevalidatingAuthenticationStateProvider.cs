@@ -1,4 +1,4 @@
-using System.Security.Claims;
+using DataTrace.Application.Identity;
 using DataTrace.Infrastructure.Identity;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Components.Server;
@@ -8,11 +8,13 @@ using Microsoft.Extensions.Options;
 
 namespace DataTrace.Web.Services;
 
-/// <summary>Periodically revalidates an open Blazor circuit against the current Identity user and roles.</summary>
+/// <summary>
+/// Periodically revalidates an open Blazor circuit against the current Identity user, roles and permission version.
+/// Covers user deletion, lockout, password change, role revocation and MCP token revocation (permission version bump).
+/// </summary>
 public sealed class IdentityRevalidatingAuthenticationStateProvider : RevalidatingServerAuthenticationStateProvider
 {
-    private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IdentityOptions _identityOptions;
+    private readonly IdentitySessionValidator _validator;
 
     public IdentityRevalidatingAuthenticationStateProvider(
         ILoggerFactory loggerFactory,
@@ -20,58 +22,18 @@ public sealed class IdentityRevalidatingAuthenticationStateProvider : Revalidati
         IOptions<IdentityOptions> identityOptions)
         : base(loggerFactory)
     {
-        _scopeFactory = scopeFactory;
-        _identityOptions = identityOptions.Value;
+        _validator = new IdentitySessionValidator(scopeFactory, identityOptions);
     }
 
-    protected override TimeSpan RevalidationInterval => TimeSpan.FromMinutes(1);
+    protected override TimeSpan RevalidationInterval => TimeSpan.FromSeconds(5);
 
     protected override async Task<bool> ValidateAuthenticationStateAsync(
         AuthenticationState authenticationState,
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var principal = authenticationState.User;
-        if (principal.Identity?.IsAuthenticated != true)
-        {
-            return false;
-        }
-
-        var userId = principal.FindFirstValue(_identityOptions.ClaimsIdentity.UserIdClaimType);
-        if (string.IsNullOrWhiteSpace(userId))
-        {
-            return false;
-        }
-
-        // Never reuse a UserManager/DbContext held by this long-lived circuit for revalidation.
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = await users.FindByIdAsync(userId).ConfigureAwait(false);
-        if (user is null)
-        {
-            return false;
-        }
-
-        var lockoutEnd = await users.GetLockoutEndDateAsync(user).ConfigureAwait(false);
-        if (lockoutEnd is { } until && until > DateTimeOffset.UtcNow)
-        {
-            return false;
-        }
-
-        var expectedStamp = principal.FindFirstValue(_identityOptions.ClaimsIdentity.SecurityStampClaimType);
-        var currentStamp = await users.GetSecurityStampAsync(user).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(expectedStamp)
-            || !string.Equals(expectedStamp, currentStamp, StringComparison.Ordinal))
-        {
-            return false;
-        }
-
-        // Role claims are part of the circuit principal. Refresh the circuit after either a grant or revocation
-        // so route checks and AuthorizeView never continue to use an old role set.
-        var storedRoles = await users.GetRolesAsync(user).ConfigureAwait(false);
-        var principalRoles = principal.FindAll(_identityOptions.ClaimsIdentity.RoleClaimType)
-            .Select(claim => claim.Value)
-            .ToHashSet(StringComparer.Ordinal);
-        return storedRoles.ToHashSet(StringComparer.Ordinal).SetEquals(principalRoles);
+        var result = await _validator.ValidateAsync(authenticationState.User, null, cancellationToken)
+            .ConfigureAwait(false);
+        return result.IsValid;
     }
 }

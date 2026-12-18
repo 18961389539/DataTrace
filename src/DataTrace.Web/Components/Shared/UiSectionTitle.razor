@@ -1,0 +1,28 @@
+@* 统一区块标题：页面主标题 h1 由 PageHeader 负责，区块标题固定 h2 / h3，
+   视觉字号与间距集中在 app.css 的 --dt-text-section / .dt-section-title，页面不再各写一套 h6/subtitle1。 *@
+@if (Level <= 2)
+{
+    <h2 class="dt-section-title @Class">@Title @ChildContent</h2>
+}
+else
+{
+    <h3 class="dt-subsection-title @Class">@Title @ChildContent</h3>
+}
+@if (!string.IsNullOrWhiteSpace(Description))
+{
+    <p class="dt-section-desc">@Description</p>
+}
+
+@code {
+    [Parameter] public string Title { get; set; } = "";
+
+    /// <summary>区块标题层级：2 为页面内主区块，3 为子区块。</summary>
+    [Parameter] public int Level { get; set; } = 2;
+
+    [Parameter] public string? Description { get; set; }
+
+    /// <summary>标题后的附加内容（例如 InfoHint 帮助图标）。</summary>
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+}

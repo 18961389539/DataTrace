@@ -1,5 +1,9 @@
 using DataTrace.Web.Components.Shared;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using DataTrace.Web.Services;
 
 namespace DataTrace.Web.Tests;

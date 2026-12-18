@@ -11,14 +11,24 @@ public sealed class InMemoryPlcDriver : IPlcDriver
     private readonly SimulatorAddressParser _parser = new();
     private readonly ConcurrentDictionary<(string Area, int Offset), ushort> _words = new();
     private readonly SemaphoreSlim _gate = new(1, 1);
-    private readonly TimeSpan _simulatedLatency;
+    private TimeSpan _simulatedLatency;
     private volatile bool _connected;
     private volatile bool _failReads;
     private volatile bool _failWrites;
+    private volatile bool _failConnect;
+    private string? _readError;
+    private long _eventId;
+    private long _previousEventId;
+    private PlcAddress? _eventIdAddress;
 
-    public InMemoryPlcDriver(TimeSpan? simulatedLatency = null)
+    public InMemoryPlcDriver(
+        TimeSpan? simulatedLatency = null,
+        VirtualClock? clock = null,
+        SimulatorFaultProfile? faults = null)
     {
         _simulatedLatency = simulatedLatency ?? TimeSpan.Zero;
+        Clock = clock;
+        Faults = faults ?? new SimulatorFaultProfile();
     }
 
     public PlcBrand Brand => PlcBrand.Simulator;
@@ -27,8 +37,68 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     public TimeSpan SimulatedLatency => _simulatedLatency;
 
+    /// <summary>故障场景；运行中可替换，用于在同一次采集里切换故障类型。</summary>
+    public SimulatorFaultProfile Faults { get; set; }
+
+    /// <summary>虚拟时钟；未注入时使用真实时间。</summary>
+    public VirtualClock? Clock { get; }
+
+    /// <summary>最近一次操作时刻（虚拟或真实）。</summary>
+    public DateTime LastOperationAt { get; private set; }
+
+    /// <summary>当前设备事件号。</summary>
+    public long CurrentEventId => Interlocked.Read(ref _eventId);
+
+    /// <summary>上一个设备事件号，用于模拟"设备没跟上"。</summary>
+    public long PreviousEventId => Interlocked.Read(ref _previousEventId);
+
+    /// <summary>指定事件号寄存器地址；读取它时按事件号行为返回。</summary>
+    public void SetEventIdAddress(string address)
+    {
+        if (!_parser.TryParse(address, out var parsed))
+        {
+            throw new ArgumentException($"非法地址 {address}");
+        }
+
+        _eventIdAddress = parsed;
+    }
+
+    public void SetEventId(long eventId)
+    {
+        Interlocked.Exchange(ref _previousEventId, 0);
+        Interlocked.Exchange(ref _eventId, eventId);
+    }
+
+    /// <summary>推进事件号：正常模式下前进一格；重复模式下保持不变。</summary>
+    public void AdvanceEventId()
+    {
+        if (Faults.EventIdBehavior == SimulatorEventIdBehavior.Duplicate)
+        {
+            Interlocked.Exchange(ref _previousEventId, Interlocked.Read(ref _eventId));
+            return;
+        }
+
+        Interlocked.Exchange(ref _previousEventId, Interlocked.Read(ref _eventId));
+        Interlocked.Increment(ref _eventId);
+    }
+
+    /// <summary>推进虚拟时间（仅在注入时钟时生效）。</summary>
+    public DateTime AdvanceClock(TimeSpan by) => Clock?.Advance(by) ?? LastOperationAt;
+
     public void SetFailReads(bool fail) => _failReads = fail;
     public void SetFailWrites(bool fail) => _failWrites = fail;
+
+    /// <summary>契约测试用：模拟连接握手失败。</summary>
+    public void SetFailConnect(bool fail) => _failConnect = fail;
+
+    /// <summary>契约测试用：模拟 PLC 返回带原因的异常响应。</summary>
+    public void SetReadError(string? reason) => _readError = reason;
+
+    /// <summary>契约测试用：运行中改变模拟延迟，避免为每种场景重建驱动。</summary>
+    public void SetLatency(TimeSpan latency) => _simulatedLatency = latency;
+
+    /// <summary>契约测试用：模拟链路突然断开。</summary>
+    public void DropLink() => _connected = false;
 
     public bool TryParseAddress(string text, out PlcAddress address) => _parser.TryParse(text, out address);
 
@@ -113,6 +183,12 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     public Task ConnectAsync(CancellationToken cancellationToken = default)
     {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (_failConnect)
+        {
+            throw new PlcDriverException("模拟连接失败");
+        }
+
         _connected = true;
         return Task.CompletedTask;
     }
@@ -125,6 +201,7 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     public async Task<ushort[]> ReadWordsAsync(PlcAddress start, int wordCount, CancellationToken cancellationToken = default)
     {
+        LastOperationAt = Clock?.Now ?? DateTime.Now;
         await DelayAsync(cancellationToken).ConfigureAwait(false);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -139,22 +216,114 @@ public sealed class InMemoryPlcDriver : IPlcDriver
                 throw new PlcDriverException("模拟读取失败");
             }
 
+            if (_readError is not null)
+            {
+                throw new PlcDriverException($"PLC 异常响应：{_readError}");
+            }
+
+            ApplyReadFaults();
+
             var data = new ushort[wordCount];
             for (var i = 0; i < wordCount; i++)
             {
                 data[i] = _words.TryGetValue((start.Area, start.Offset + i), out var v) ? v : (ushort)0;
             }
 
-            return data;
-        }
+            if (IsEventIdAddress(start))
+            {
+                ApplyEventId(data);
+            }
+
+            data = ApplyInvalidData(data);
+
+            return data;        }
         finally
         {
             _gate.Release();
         }
     }
 
+    /// <summary>读取类故障：进程退出、随机断线、读取超时、PLC 错误码。</summary>
+    private void ApplyReadFaults()
+    {
+        var faults = Faults;
+        if (faults.ExitProcess)
+        {
+            throw new SimulatorProcessExitException("模拟进程中途退出");
+        }
+
+        if (faults.RandomDisconnectPercent > 0
+            && (Clock?.NextChance(faults.RandomDisconnectPercent) ?? RandomDisconnect()))
+        {
+            _connected = false;
+            throw new PlcDriverException("模拟随机断线");
+        }
+
+        if (faults.ReadTimeout > TimeSpan.Zero)
+        {
+            throw new PlcDriverException($"模拟读取超时（{faults.ReadTimeout.TotalMilliseconds:0}ms）");
+        }
+
+        if (faults.ErrorCode is int code)
+        {
+            _connected = false;
+            throw new PlcDriverException($"PLC 异常响应：错误码 {code}");
+        }
+    }
+
+    private bool RandomDisconnect()
+    {
+        lock (_words)
+        {
+            return Random.Shared.Next(100) < Faults.RandomDisconnectPercent;
+        }
+    }
+
+    private bool IsEventIdAddress(PlcAddress start)
+        => _eventIdAddress is not null
+            && _eventIdAddress.Area.Equals(start.Area, StringComparison.OrdinalIgnoreCase)
+            && _eventIdAddress.Offset == start.Offset;
+
+    /// <summary>按事件号行为改写读回的四字：正常、停在旧值、或一直重复。</summary>
+    private void ApplyEventId(ushort[] data)
+    {
+        if (data.Length < 4)
+        {
+            return;
+        }
+
+        var value = Faults.EventIdBehavior switch
+        {
+            SimulatorEventIdBehavior.Stale => PreviousEventId,
+            SimulatorEventIdBehavior.Duplicate => CurrentEventId,
+            _ => CurrentEventId
+        };
+
+        var raw = unchecked((ulong)value);
+        data[0] = (ushort)raw;
+        data[1] = (ushort)(raw >> 16);
+        data[2] = (ushort)(raw >> 32);
+        data[3] = (ushort)(raw >> 48);
+    }
+
+    /// <summary>非法数据：短帧要少一个字，标记字把首字替换成非法标记。返回新数组，不改原引用。</summary>
+    private ushort[] ApplyInvalidData(ushort[] data)
+    {
+        switch (Faults.InvalidDataMode)
+        {
+            case SimulatorInvalidDataMode.ShortFrame when data.Length > 1:
+                return data[..^1];
+            case SimulatorInvalidDataMode.MarkerWord when data.Length > 0:
+                data[0] = Faults.InvalidMarkerWord;
+                break;
+        }
+
+        return data;
+    }
+
     public async Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
     {
+        LastOperationAt = Clock?.Now ?? DateTime.Now;
         await DelayAsync(cancellationToken).ConfigureAwait(false);
         await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -167,6 +336,16 @@ public sealed class InMemoryPlcDriver : IPlcDriver
             if (_failWrites)
             {
                 throw new PlcDriverException("模拟写入失败");
+            }
+
+            if (Faults.ExitProcess)
+            {
+                throw new SimulatorProcessExitException("模拟进程中途退出");
+            }
+
+            if (Faults.FailWriteBack)
+            {
+                throw new PlcDriverException("模拟 PLC 回写失败");
             }
 
             for (var i = 0; i < words.Length; i++)

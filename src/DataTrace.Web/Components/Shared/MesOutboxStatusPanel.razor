@@ -1,6 +1,7 @@
 @using DataTrace.Application.Configuration
+@using DataTrace.Domain.Constants
 
-                    @* 只有开关和地址时，"配了但推不出去"现场是看不出来的：这里把积压与最近一次结果摆出来。 *@
+                    @* 只有开关和地址时，"配了但推不出去"现场是看不出来的：这里把积压、死信与最近一次结果摆出来。 *@
                     @if (!Enabled)
                     {
                         <MudText Typo="Typo.caption" Class="dt-muted mt-2">推送已关闭，记录不会进入推送队列。</MudText>
@@ -13,13 +14,25 @@
                     {
                         <MudStack Row="true" Spacing="3" Class="flex-wrap dt-settings-readonly pa-3 rounded mt-1">
                             <div class="dt-metric">
-                                <div class="dt-metric-label">待推送 <span class="dt-src-badge rt">运行时</span><InfoHint Topic="HelpTexts.MesOutbox" /></div>
+                                <div class="dt-metric-label">待发送 <span class="dt-src-badge rt">运行时</span><InfoHint Topic="HelpTexts.MesOutbox" /></div>
                                 <div class="dt-metric-value">@Status.PendingCount</div>
                             </div>
                             <div class="dt-metric">
-                                <div class="dt-metric-label">最久未推送</div>
+                                <div class="dt-metric-label">发送中</div>
+                                <div class="dt-metric-value">@Status.SendingCount</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">重试中</div>
+                                <div class="dt-metric-value">@Status.RetryWaitingCount</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">死信<InfoHint Topic="HelpTexts.MesDeadLetter" /></div>
+                                <div class="dt-metric-value @(Status.DeadLetterCount > 0 ? "dt-text-error" : null)">@Status.DeadLetterCount</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">最老消息</div>
                                 <div class="dt-metric-value dt-metric-sm">
-                                    @(Status.OldestPendingAt?.ToString("MM-dd HH:mm") ?? "—")
+                                    @(Status.OldestMessageAge is { } age ? FormatAge(age) : "—")
                                 </div>
                             </div>
                             <div class="dt-metric">
@@ -28,11 +41,34 @@
                                     @(Status.LastSuccessAt?.ToString("MM-dd HH:mm") ?? "尚无")
                                 </div>
                             </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">最近失败</div>
+                                <div class="dt-metric-value dt-metric-sm">
+                                    @(Status.LastFailureAt?.ToString("MM-dd HH:mm") ?? "尚无")
+                                </div>
+                            </div>
                             <div class="dt-metric dt-metric-inline" style="max-width:420px">
                                 <div class="dt-metric-label">最近一次尝试</div>
                                 <div class="dt-metric-value dt-metric-sm">@LastAttemptText</div>
                             </div>
                         </MudStack>
+                        @if (HasBuckets)
+                        {
+                            <MudStack Row="true" Spacing="3" Class="flex-wrap mt-2">
+                                @foreach (var bucket in Status.ByStation.Where(x => x.Pending + x.Sending + x.RetryWaiting + x.DeadLetter > 0).Take(6))
+                                {
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                                        @bucket.Key · 待 @bucket.Pending / 重试 @bucket.RetryWaiting / 死信 @bucket.DeadLetter
+                                    </MudChip>
+                                }
+                                @foreach (var bucket in Status.ByMessageType.Where(x => x.Pending + x.Sending + x.RetryWaiting + x.DeadLetter > 0).Take(4))
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                                        @bucket.Key · 待 @bucket.Pending / 重试 @bucket.RetryWaiting / 死信 @bucket.DeadLetter
+                                    </MudChip>
+                                }
+                            </MudStack>
+                        }
                         @if (MesBacklogWarning is { } backlogWarning)
                         {
                             <MudText Typo="Typo.caption" Class="mt-1 dt-text-error">@backlogWarning</MudText>
@@ -40,7 +76,8 @@
                         else
                         {
                             <MudText Typo="Typo.caption" Class="dt-muted mt-1">
-                                推送失败会按退避一直重试并留在队列里，不会丢记录；积压增长时请先确认 MES 地址与网络。
+                                传输语义为至少一次：同一 Idempotency-Key 可能被 MES 收到多次，MES 侧必须按它去重；网络超时可能导致服务端已处理而客户端未收到响应，此时会按退避重发。
+                                失败超过 @SystemDefaults.MesOutboxMaxAttempts 次或存活超过 @SystemDefaults.MesOutboxMaxAgeHours 小时进入死信，可在出站队列人工重发或作废。
                             </MudText>
                         }
                     }
@@ -49,12 +86,30 @@
     [Parameter] public bool Enabled { get; set; }
     [Parameter] public MesOutboxSnapshot? Status { get; set; }
 
+    private bool HasBuckets =>
+        Status is not null && (Status.ByStation.Count > 0 || Status.ByMessageType.Count > 0);
+
+    private static string FormatAge(TimeSpan age)
+    {
+        if (age.TotalHours >= 1)
+        {
+            return $"{(int)age.TotalHours} 小时";
+        }
+
+        if (age.TotalMinutes >= 1)
+        {
+            return $"{(int)age.TotalMinutes} 分";
+        }
+
+        return $"{(int)age.TotalSeconds} 秒";
+    }
+
     private string LastAttemptText =>
         Status?.LastAttemptAt is not { } at ? "尚无"
         : Status.LastAttemptSucceeded == true ? $"{at:MM-dd HH:mm} 成功"
         : $"{at:MM-dd HH:mm} 失败：{Status.LastError ?? "未知错误"}";
 
-    /// <summary>积压或连续失败时给一句明确的判断，而不是让人自己看数字。</summary>
+    /// <summary>积压、死信或连续失败时给一句明确的判断，而不是让人自己看数字。</summary>
     private string? MesBacklogWarning
     {
         get
@@ -64,16 +119,21 @@
                 return null;
             }
 
+            if (Status.DeadLetterCount > 0)
+            {
+                return $"有 {Status.DeadLetterCount} 条消息已进入死信（超过最大重试或最大存活），不会再自动重发，请人工重发或作废。";
+            }
+
             if (Status.LastAttemptSucceeded == false)
             {
                 return $"最近一次推送失败：{Status.LastError ?? "未知错误"}；记录仍在队列里按退避重试。";
             }
 
-            if (Status.PendingCount > 0
+            if (Status.PendingCount + Status.RetryWaitingCount > 0
                 && Status.OldestPendingAt is { } oldest
                 && DateTime.Now - oldest > TimeSpan.FromHours(SystemDefaults.MesBacklogWarnHours))
             {
-                return $"有 {Status.PendingCount} 条记录已排队超过 {(int)(DateTime.Now - oldest).TotalHours} 小时未推送成功。";
+                return $"有 {Status.PendingCount + Status.RetryWaitingCount} 条记录已排队超过 {(int)(DateTime.Now - oldest).TotalHours} 小时未推送成功。";
             }
 
             return null;

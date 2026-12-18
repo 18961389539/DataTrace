@@ -24,7 +24,7 @@ public sealed class ModbusAddressParser : IAddressParser
             var offset = int.Parse(prefixed.Groups["offset"].Value);
             var area = AreaOf(prefixed.Groups["prefix"].Value);
             var kind = area is "COIL" or "DISCRETE" ? AddressKind.Bit : AddressKind.Word;
-            address = new PlcAddress(area, offset, kind == AddressKind.Bit ? 0 : -1, kind, raw);
+            address = new PlcAddress(area, offset, kind == AddressKind.Bit ? 0 : -1, kind, raw) with { RawInput = text };
             return true;
         }
 
@@ -60,7 +60,7 @@ public sealed class ModbusAddressParser : IAddressParser
                 break;
         }
 
-        address = new PlcAddress(mappedArea, mappedOffset, mappedKind == AddressKind.Bit ? 0 : -1, mappedKind, raw);
+        address = new PlcAddress(mappedArea, mappedOffset, mappedKind == AddressKind.Bit ? 0 : -1, mappedKind, raw) with { RawInput = text };
         return true;
     }
 

@@ -11,7 +11,7 @@
 @inject DtToast Toast
 @inject NavigationManager Nav
 
-<PageHeader Title="新建质量异常单" Description="异常单记录调查与处置，不会修改原始采集判定。">
+<PageHeader Title="@PageTitles.NewQualityIncident" Description="@PageDescriptions.NewQualityIncident">
     <Actions>
         <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@RecordUrl">返回记录</MudButton>
     </Actions>
@@ -149,7 +149,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"来源记录读取失败：{ex.Message}";
+            _error = $"来源记录读取失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -191,7 +191,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"创建失败：{ex.Message}";
+            _error = $"创建失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -199,12 +199,6 @@ else
         }
     }
 
-    private static string SeverityText(QualityIncidentSeverity severity) => severity switch
-    {
-        QualityIncidentSeverity.Low => "低",
-        QualityIncidentSeverity.Medium => "中",
-        QualityIncidentSeverity.High => "高",
-        QualityIncidentSeverity.Critical => "紧急",
-        _ => "未知"
-    };
+    private static string SeverityText(QualityIncidentSeverity severity)
+        => DisplayLabels.QualityIncidentSeverityText(severity);
 }

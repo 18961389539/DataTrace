@@ -1,0 +1,100 @@
+@using System.Globalization
+@using DataTrace.Application.Reporting
+
+@if (Items.Count == 0)
+{
+    <MudText Typo="Typo.body2" Class="dt-muted py-2">区间内没有可绘制帕累托图的超规格次数。</MudText>
+}
+else
+{
+    <MudPaper Class="pa-3" Elevation="0" Outlined="true">
+        <MudText Typo="Typo.subtitle2" Class="mb-1">不良帕累托图 · 占比以区间全部次数为分母</MudText>
+        <svg class="dt-report-chart" viewBox="0 0 560 210" role="img" aria-label="不良帕累托图">
+            <title>@($"超规格次数 Top {Items.Count}，总次数 {Total}")</title>
+            <line x1="34" y1="158" x2="540" y2="158" stroke="currentColor" stroke-opacity="0.35" />
+            <line x1="34" y1="18" x2="34" y2="158" stroke="currentColor" stroke-opacity="0.35" />
+            <line x1="540" y1="18" x2="540" y2="158" stroke="currentColor" stroke-opacity="0.2" stroke-dasharray="3 3" />
+            @for (var i = 0; i < Items.Count; i++)
+            {
+                var bar = _bars[i];
+                var barHeight = _maxCount == 0 ? 0 : 134d * bar.Count / _maxCount;
+                var y = 158 - barHeight;
+                <rect x="@F(bar.X)" y="@F(y)" width="@F(bar.Width)" height="@F(barHeight)" fill="#2563eb" fill-opacity="0.7">
+                    <title>@($"{bar.Name}：{bar.Count} 次，占 {bar.Share:P1}")</title>
+                </rect>
+                <g>
+                    <text x="@F(bar.Center)" y="@F(Math.Max(12, y - 4))" text-anchor="middle" font-size="10" fill="currentColor">@bar.Count</text>
+                    <text x="@F(bar.Center)" y="176" text-anchor="middle" font-size="9" fill="currentColor">@Truncate(bar.Name, 8)</text>
+                    <text x="@F(bar.Center)" y="190" text-anchor="middle" font-size="9" fill="currentColor" fill-opacity="0.75">@bar.Share.ToString("P0", CultureInfo.InvariantCulture)</text>
+                </g>
+            }
+            @if (_cdfPoints.Length > 0)
+            {
+                <polyline points="@_cdfPoints" fill="none" stroke="#dc2626" stroke-width="2" />
+                @for (var i = 0; i < _bars.Count; i++)
+                {
+                    <circle cx="@F(_bars[i].Center)" cy="@F(_cdfY[i])" r="3" fill="#dc2626">
+                        <title>@($"累计 {_cumulativePercent[i]:0.#}%")</title>
+                    </circle>
+                }
+            }
+            <text x="34" y="206" font-size="9" fill="currentColor" fill-opacity="0.75">柱 = 各点位超规格次数（降序） · 红线 = 累计占比（分母为区间全部超规格次数 @Total）</text>
+        </svg>
+    </MudPaper>
+}
+
+@code {
+    [Parameter, EditorRequired] public IReadOnlyList<IssueTopItem> Items { get; set; } = [];
+    [Parameter] public int Total { get; set; }
+
+    private sealed record ParetoBar(string Name, int Count, double Share, double X, double Width, double Center);
+
+    private List<ParetoBar> _bars = [];
+    private double[] _cdfY = [];
+    private double[] _cumulativePercent = [];
+    private string _cdfPoints = "";
+    private int _maxCount;
+
+    protected override void OnParametersSet()
+    {
+        _bars = [];
+        _cdfPoints = "";
+        _cdfY = [];
+        _cumulativePercent = [];
+        if (Items.Count == 0)
+        {
+            return;
+        }
+
+        var denominator = Total > 0 ? Total : Math.Max(1, Items.Sum(item => item.Count));
+        var count = Items.Count;
+        var slot = 500d / count;
+        var width = Math.Min(56d, Math.Max(8d, slot * 0.62));
+        _maxCount = Math.Max(1, Items.Max(item => item.Count));
+        _bars = Items.Select((item, index) => new ParetoBar(
+                item.Name,
+                item.Count,
+                (double)item.Count / denominator,
+                34 + index * slot + (slot - width) / 2,
+                width,
+                34 + index * slot + slot / 2))
+            .ToList();
+
+        var cumulative = 0;
+        _cdfY = new double[count];
+        _cumulativePercent = new double[count];
+        for (var i = 0; i < count; i++)
+        {
+            cumulative += _bars[i].Count;
+            _cumulativePercent[i] = Math.Min(100, cumulative * 100d / denominator);
+            _cdfY[i] = 158 - 134d * (_cumulativePercent[i] / 100d);
+        }
+
+        _cdfPoints = string.Join(" ", _bars.Select((bar, index) => $"{F(bar.Center)},{F(_cdfY[index])}"));
+    }
+
+    private static string Truncate(string text, int max)
+        => string.IsNullOrEmpty(text) ? "" : text.Length <= max ? text : text[..max] + "…";
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+}

@@ -14,6 +14,10 @@
   After binary swap, do not start (caller will start / service)
 .PARAMETER SkipVerify
   Do not run verify.ps1 after start
+.PARAMETER MinFreeSpaceMB
+  磁盘可用空间最低要求，默认 1024 MB。
+.PARAMETER SkipPreflight
+  跳过发布前检查（仅用于紧急恢复，不建议日常使用）。
 .EXAMPLE
   .\upgrade.ps1 -InstallDir D:\Apps\DataTrace\CustomerA
   .\upgrade.ps1 -CustomerId CustomerA -SkipPublish
@@ -25,7 +29,9 @@ param(
     [string]$PublishDir = '',
     [switch]$SkipPublish,
     [switch]$SkipStart,
-    [switch]$SkipVerify
+    [switch]$SkipVerify,
+    [int]$MinFreeSpaceMB = 1024,
+    [switch]$SkipPreflight
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -48,6 +54,13 @@ Write-Host "======== DataTrace upgrade (升得了) ========"
 Write-DtInfo "InstallDir : $InstallDir"
 Write-DtInfo "CustomerId : $cid"
 Write-DtInfo "Port       : $port"
+
+if (-not $SkipPreflight) {
+    $publishDirForCheck = if ($PublishDir) { $PublishDir } else { Join-Path $PSScriptRoot 'publish' }
+    & (Join-Path $PSScriptRoot 'preflight.ps1') -Mode Upgrade -InstallDir $InstallDir -Port $port `
+        -Output $publishDirForCheck -MinFreeSpaceMB $MinFreeSpaceMB
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+}
 
 # Never touch other ports (e.g. demo 5080) unless this install owns that port
 $demoPort = 5080
@@ -76,7 +89,11 @@ Write-DtInfo "Previous version: $(if ($prevVersion) { $prevVersion } else { '(un
 Write-DtInfo "Stopping target instance only..."
 & (Join-Path $PSScriptRoot 'stop.ps1') -InstallDir $InstallDir -Force
 if ($LASTEXITCODE -ne 0) {
-    Write-DtWarn "stop.ps1 exit $LASTEXITCODE; continuing if process gone"
+    if (Test-DtInstanceRunning -InstallDir $InstallDir) {
+        Write-DtFail "目标实例未能停止（stop.ps1 exit $LASTEXITCODE），已中止升级，未改动任何文件。"
+        exit $LASTEXITCODE
+    }
+    Write-DtWarn "stop.ps1 exit $LASTEXITCODE; 实例已不存在，继续升级"
 }
 Start-Sleep -Seconds 1
 
@@ -105,13 +122,15 @@ if (-not (Test-Path (Join-Path $PublishDir 'DataTrace.Web.exe'))) {
 $PublishDir = (Resolve-Path -LiteralPath $PublishDir).Path
 
 # 4) Copy binaries WITHOUT wiping data\ / branding\ / customer.json
-Write-DtInfo "Copying binaries (preserve data/branding/customer.json)..."
-$upgradeDataRoot = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot (Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta)
-$upgradeBinaryExclusion = Get-DtDataRootBinaryExclusion -InstallDir $InstallDir -DataRootPath $upgradeDataRoot
+Write-DtInfo "Copying binaries (preserve configured DataRoot/branding/customer.json)..."
+$upgradeDataRootSetting = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta
+$upgradeDataRoot = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $upgradeDataRootSetting
+$upgradeDataExclusions = Get-DtRobocopyDataExclusions -InstallDir $InstallDir -DataRootPath $upgradeDataRoot
 $rcArgs = @(
     $PublishDir, $InstallDir,
     '/E', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS',
-    '/XD', 'data', 'branding', 'backups', $upgradeBinaryExclusion,
+    '/XD', 'branding', 'backups'
+) + $upgradeDataExclusions + @(
     '/XF', 'customer.json', 'appsettings.Production.json', '.datatrace.pid',
     'console.out.log', 'console.err.log', 'version.json'
 )
@@ -128,7 +147,7 @@ $prodPath = Join-Path $InstallDir 'appsettings.Production.json'
 if (-not (Test-Path -LiteralPath $prodPath)) {
     Write-DtWarn "appsettings.Production.json missing; rewriting from customer.json"
     $site = if ($meta.SiteName) { [string]$meta.SiteName } else { $cid }
-    $dataRoot = if ($meta.DataRoot) { [string]$meta.DataRoot } else { 'data' }
+    $dataRoot = $upgradeDataRootSetting
     $sim = $false
     if ($meta.PSObject.Properties['SimulatorAutoRun']) { $sim = [bool]$meta.SimulatorAutoRun }
     $logo = $null
@@ -146,7 +165,7 @@ Write-VersionMeta -InstallDir $InstallDir -AppVersion $newVersion -PreviousVersi
 Update-CustomerMetaVersion -InstallDir $InstallDir -AppVersion $newVersion -PreviousVersion $prevVersion
 Write-DtOk "Version recorded: $prevVersion -> $newVersion (build $(Get-DtBuildStamp -ExePath $newExe))"
 
-Write-DtInfo "DB schema: app startup runs EnsureCreated + SqliteSchema.AddColumnIfMissing (same as normal boot). No separate SQL required."
+Write-DtInfo "DB schema: app startup runs idempotent EF MigrateAsync/bootstrap + RuntimeSchema (same as normal boot). No separate SQL required."
 
 # 6) Start + verify
 if (-not $SkipStart) {
@@ -166,6 +185,8 @@ if (-not $SkipStart) {
             Write-DtInfo "Rollback: .\rollback.ps1 -InstallDir `"$InstallDir`" -BackupDir `"$backupDir`""
             exit $LASTEXITCODE
         }
+        # 启动并校验成功说明本次版本迁移已应用；migrate.ps1 可据此避免重复重启。
+        Write-DtSchemaState -InstallDir $InstallDir -AppVersion $newVersion -Status 'Applied'
     }
 }
 

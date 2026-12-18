@@ -8,8 +8,8 @@
 @inject IJSRuntime Js
 @inject DtToast Toast
 
-<PageHeader Title="MCP 令牌" HelpRoute="config/mcp-tokens"
-            Description="为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。"
+<PageHeader Title="@PageTitles.McpTokens" HelpRoute="config/mcp-tokens"
+            Description="@PageDescriptions.McpTokens"
             Busy="@_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_tokens.Count 个</MudChip>
@@ -19,16 +19,20 @@
             <MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="刷新令牌列表"
                            Disabled="@(_loading || _working)" OnClick="Reload" />
         </MudTooltip>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                   Disabled="@(_loading || _working || _tokens.All(t => t.RevokedAt is not null))"
+                   OnClick="RevokeAll">撤销全部令牌</MudButton>
     </Actions>
 </PageHeader>
 
 @if (_error is not null)
 {
-    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">
-        @_error
-        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Class="ml-2"
-                   Disabled="_loading" OnClick="Reload">重试</MudButton>
-    </MudAlert>
+    <UiErrorNotice Title="令牌操作失败" Message="@_error" Class="mb-3">
+        <Actions>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Refresh" Disabled="_loading" OnClick="Reload">重试</MudButton>
+        </Actions>
+    </UiErrorNotice>
 }
 
 @if (_createdPlaintext is not null)
@@ -47,18 +51,18 @@
 
 <MudPaper Outlined="true" Elevation="0" Class="pa-4 mb-4">
     <div class="dt-hint-title">
-        <MudText Typo="Typo.subtitle1" Class="mb-3">创建令牌</MudText>
+        <UiSectionTitle Title="创建令牌" Class="mb-3" />
         <InfoHint Topic="HelpTexts.McpTokenAccess" />
         <InfoHint Topic="HelpTexts.McpTokenLifetime" />
     </div>
     <MudGrid Spacing="2">
         <MudItem xs="12" md="4">
             <MudTextField T="string" @bind-Value="_name" Label="用途" Placeholder="例如：夜班交接助手"
-                          Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="100" />
+                          Variant="Variant.Outlined" Margin="Margin.Dense" MaxLength="100" aria-label="令牌用途" />
         </MudItem>
         <MudItem xs="12" md="3">
             <MudSelect T="string" @bind-Value="_userName" Label="绑定用户" Variant="Variant.Outlined"
-                       Margin="Margin.Dense" Dense="true">
+                       Margin="Margin.Dense" Dense="true" aria-label="绑定用户">
                 @foreach (var user in _users)
                 {
                     <MudSelectItem T="string" Value="@user.UserName">
@@ -69,11 +73,11 @@
         </MudItem>
         <MudItem xs="6" md="2">
             <MudNumericField T="int" @bind-Value="_lifetimeDays" Label="有效天数" Min="1" Max="365"
-                             Variant="Variant.Outlined" Margin="Margin.Dense" />
+                             Variant="Variant.Outlined" Margin="Margin.Dense" aria-label="有效天数" />
         </MudItem>
         <MudItem xs="6" md="3" Class="d-flex align-center">
             <MudCheckBox T="bool" @bind-Value="_allowWrite" Label="允许写入（二期，默认关闭）"
-                         Color="Color.Warning" Dense="true" />
+                         Color="Color.Warning" Dense="true" aria-label="允许写入" />
         </MudItem>
     </MudGrid>
     <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mt-3 flex-wrap">
@@ -87,7 +91,7 @@
 
 <MudPaper Outlined="true" Elevation="0" Class="pa-4">
     <div class="dt-hint-title">
-        <MudText Typo="Typo.subtitle1" Class="mb-3">已签发的令牌</MudText>
+        <UiSectionTitle Title="已签发的令牌" Class="mb-3" />
         <InfoHint Topic="HelpTexts.McpTokenLifetime" />
     </div>
     <MudTable Items="_tokens" Dense="true" Hover="true" Breakpoint="Breakpoint.Md"
@@ -97,22 +101,24 @@
             <MudTh>用户</MudTh>
             <MudTh>前缀</MudTh>
             <MudTh>范围</MudTh>
-            <MudTh>创建</MudTh>
-            <MudTh>过期</MudTh>
-            <MudTh>最近使用</MudTh>
+            <MudTh>创建时间</MudTh>
+            <MudTh>过期时间</MudTh>
+            <MudTh>最后使用时间</MudTh>
+            <MudTh>最后使用 IP</MudTh>
             <MudTh>状态</MudTh>
-            <MudTh Class="dt-right">操作</MudTh>
+            <MudTh Class="dt-right">操作（撤销 / 轮换）</MudTh>
         </HeaderContent>
         <RowTemplate>
             <MudTd DataLabel="用途">@context.Name</MudTd>
             <MudTd DataLabel="用户">@context.UserName</MudTd>
             <MudTd DataLabel="前缀"><code>@context.Prefix…</code></MudTd>
             <MudTd DataLabel="范围">@string.Join(" / ", context.Scopes)</MudTd>
-            <MudTd DataLabel="创建">@context.CreatedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
-            <MudTd DataLabel="过期">@context.ExpiresAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
-            <MudTd DataLabel="最近使用">
-                @(context.LastUsedAt?.ToString("yyyy-MM-dd HH:mm") ?? "从未")
+            <MudTd DataLabel="创建时间">@context.CreatedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
+            <MudTd DataLabel="过期时间">@context.ExpiresAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
+            <MudTd DataLabel="最后使用时间">
+                @(context.LastUsedAt?.ToString("yyyy-MM-dd HH:mm") ?? "从未使用")
             </MudTd>
+            <MudTd DataLabel="最后使用 IP">@(context.LastUsedIp ?? "-")</MudTd>
             <MudTd DataLabel="状态">
                 @if (context.RevokedAt is not null)
                 {
@@ -127,11 +133,22 @@
                     <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">有效</MudChip>
                 }
             </MudTd>
-            <MudTd DataLabel="操作" Class="dt-right">
-                @if (context.RevokedAt is null && context.ExpiresAt > DateTime.Now)
+            <MudTd DataLabel="操作（撤销 / 轮换）" Class="dt-right">
+                @if (context.RevokedAt is null)
                 {
+                    @if (context.ExpiresAt > DateTime.Now)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                   Disabled="@_working" OnClick="@(() => Rotate(context))"
+                                   aria-label="@($"轮换令牌 {context.Name}")">轮换</MudButton>
+                    }
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
-                               Disabled="@_working" OnClick="@(() => Revoke(context))">撤销</MudButton>
+                               Disabled="@_working" OnClick="@(() => Revoke(context))"
+                               aria-label="@($"撤销令牌 {context.Name}")">撤销</MudButton>
+                }
+                else
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">已撤销</MudText>
                 }
             </MudTd>
         </RowTemplate>
@@ -177,7 +194,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"读取令牌失败：{ex.Message}";
+            _error = $"读取令牌失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -209,7 +226,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"创建令牌失败：{ex.Message}";
+            _error = $"创建令牌失败：{ErrorMessages.ToUserMessage(ex)}";
             Toast.Add(_error, Severity.Error);
         }
         finally
@@ -238,7 +255,79 @@
         }
         catch (Exception ex)
         {
-            _error = $"撤销令牌失败：{ex.Message}";
+            _error = $"撤销令牌失败：{ErrorMessages.ToUserMessage(ex)}";
+            Toast.Add(_error, Severity.Error);
+        }
+        finally
+        {
+            _working = false;
+        }
+    }
+
+    private async Task Rotate(McpTokenSummary token)
+    {
+        var confirmed = await DialogService.ShowMessageBox(
+            "轮换令牌",
+            $"确定轮换「{token.Name}」（{token.UserName}）？旧令牌会立即失效，新令牌只显示这一次。",
+            yesText: "轮换", cancelText: "取消");
+        if (confirmed != true || _working)
+        {
+            return;
+        }
+
+        _working = true;
+        _error = null;
+        try
+        {
+            var created = await Tokens.RotateAsync(token.Id, _actor);
+            if (created is null)
+            {
+                _error = "令牌不存在或已撤销，无法轮换。";
+                Toast.Add(_error, Severity.Warning);
+                return;
+            }
+            _createdPlaintext = created.Plaintext;
+            await Reload();
+            Toast.Add("令牌已轮换，请立即复制新令牌。", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _error = $"轮换令牌失败：{ErrorMessages.ToUserMessage(ex)}";
+            Toast.Add(_error, Severity.Error);
+        }
+        finally
+        {
+            _working = false;
+        }
+    }
+
+    private async Task RevokeAll()
+    {
+        var activeCount = _tokens.Count(t => t.RevokedAt is null);
+        if (activeCount == 0 || _working)
+        {
+            return;
+        }
+        var confirmed = await DialogService.ShowMessageBox(
+            "撤销全部令牌",
+            $"确定撤销全部 {activeCount} 个未撤销令牌？所有使用这些令牌的 AI 客户端会立即失去访问权限。",
+            yesText: "全部撤销", cancelText: "取消");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        _working = true;
+        _error = null;
+        try
+        {
+            var count = await Tokens.RevokeAllAsync(_actor);
+            await Reload();
+            Toast.Add($"已撤销 {count} 个令牌。", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _error = $"撤销全部令牌失败：{ErrorMessages.ToUserMessage(ex)}";
             Toast.Add(_error, Severity.Error);
         }
         finally

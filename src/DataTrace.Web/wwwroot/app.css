@@ -39,6 +39,23 @@
        :root 取不到，一旦引用整个 calc() 会被判无效、变量解析为空，高度就静默失效且不报错。
        代价是改主题顶栏高度时这一行要跟着改。 */
     --dt-grid-height: max(320px, calc(100vh - 64px - 330px));
+
+    /* 统一设计规范（8.8）：间距、卡片、表格、表单、触控与断点。
+       断点约定：sm=600px（手机）、md=960px（平板/触屏）、lg=1280px（桌面）。
+       媒体查询里不能引用 CSS 变量，所以数值在此集中声明并在下方规则中保持一致。 */
+    --dt-space-5: 1.25rem;
+    --dt-card-gap: 12px;
+    --dt-card-padding: 16px;
+    --dt-card-padding-compact: 12px;
+    --dt-table-head-min-height: 40px;
+    --dt-table-head-py: 10px;
+    --dt-table-head-px: 12px;
+    --dt-table-cell-py: 8px;
+    --dt-table-cell-px: 12px;
+    --dt-form-gap: 12px;
+    --dt-control-min: 36px;
+    --dt-touch-min: 44px;
+    --dt-focus-ring: 2px solid var(--mud-palette-primary);
 }
 
 /* Blazor 的错误边界样式（App.razor 的 #blazor-error-boundary）。
@@ -63,7 +80,13 @@
 
 .dt-query-preset > .mud-button-root {
     min-width: 0;
-    max-width: calc(100% - 44px);
+    max-width: calc(100% - 128px);
+}
+
+.dt-query-preset-actions {
+    display: inline-flex;
+    align-items: center;
+    flex: 0 0 auto;
 }
 
 .dt-query-preset .mud-button-label {
@@ -626,6 +649,230 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     margin-top: 8px;
 }
 
+/* 结果页元信息：查询耗时与数据新鲜度，失败时明确说明旧结果已清空。 */
+.dt-query-result-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px 14px;
+    margin: 0 0 6px;
+    padding: 6px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-action-default-hover);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-query-result-meta.is-failed {
+    border-color: var(--mud-palette-error);
+}
+
+.dt-query-meta-item {
+    white-space: nowrap;
+}
+
+.dt-query-result-meta.is-failed .dt-query-meta-item:first-child,
+.dt-query-result-meta.is-failed .dt-query-meta-item:nth-child(2) {
+    color: var(--mud-palette-text-secondary);
+}
+
+/* 记录明细的完整采集路径。 */
+.dt-record-path {
+    padding: 12px;
+    background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+}
+
+.dt-record-path-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 12px;
+    margin-bottom: 10px;
+}
+
+/* 质量异常状态流转进度：每一步显示完成条件。 */
+.dt-progress-steps {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dt-progress-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-action-default-hover);
+}
+
+.dt-progress-step.is-current {
+    border-color: var(--mud-palette-primary);
+    box-shadow: inset 0 0 0 1px var(--mud-palette-primary);
+}
+
+.dt-progress-step.is-done {
+    border-color: var(--mud-palette-success);
+}
+
+.dt-progress-dot {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--mud-palette-text-secondary);
+    color: var(--mud-palette-surface);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.dt-progress-step.is-current .dt-progress-dot { background: var(--mud-palette-primary); }
+.dt-progress-step.is-done .dt-progress-dot { background: var(--mud-palette-success); }
+
+.dt-progress-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.dt-progress-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 8px;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.dt-progress-state {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-progress-step.is-current .dt-progress-state { color: var(--mud-palette-primary); }
+.dt-progress-step.is-done .dt-progress-state { color: var(--mud-palette-success); }
+
+.dt-progress-condition {
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--mud-palette-text-secondary);
+}
+
+@media (max-width: 960px) {
+    .dt-progress-steps {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+    .dt-progress-steps {
+        grid-template-columns: 1fr;
+    }
+}
+
+.dt-record-path-head h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.dt-record-path-steps {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
+
+.dt-path-step {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    min-width: 0;
+    padding: 8px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-action-default-hover);
+}
+
+.dt-path-step--alert {
+    border-color: var(--mud-palette-error);
+}
+
+.dt-path-step-index {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    background: var(--mud-palette-primary);
+    color: var(--mud-palette-primary-text);
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1;
+}
+
+.dt-path-step-body {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.dt-path-step-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+    line-height: 1.3;
+}
+
+.dt-path-step-value {
+    font-size: 0.9375rem;
+    font-weight: 600;
+    line-height: 1.35;
+    overflow-wrap: anywhere;
+}
+
+.dt-path-step-detail {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+    line-height: 1.4;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 960px) {
+    .dt-record-path-steps {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
+@media (max-width: 600px) {
+    .dt-record-path-steps {
+        grid-template-columns: 1fr;
+    }
+
+    .dt-query-meta-item {
+        white-space: normal;
+    }
+}
+
 .dt-query-results-heading:focus,
 .dt-query-section-heading:focus,
 .dt-station-editor-heading:focus {
@@ -1105,6 +1352,35 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     border-radius: var(--dt-radius);
     display: block;
     width: 100%;
+    touch-action: pan-y;
+}
+
+.dt-chart--stale {
+    border-style: dashed;
+    border-color: var(--mud-palette-warning);
+}
+
+.dt-chart--abnormal {
+    border-color: var(--mud-palette-error);
+}
+
+.dt-chart-state {
+    margin-bottom: 8px;
+}
+
+.dt-chart-state--loading {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 6px 0;
+}
+
+.dt-chart-state--loading .dt-chart-loading-bar {
+    margin: 0;
+}
+
+.dt-chart-state .mud-alert {
+    margin: 0;
 }
 
 .dt-chart[hidden] {
@@ -1423,6 +1699,156 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     margin-top: 2px;
 }
 
+/* 整线汇总：先给整线结论，再进入逐项 KPI。 */
+.dt-line-summary {
+    margin-bottom: 12px;
+    padding: 10px 12px;
+    background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+}
+
+.dt-line-summary-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px 12px;
+    margin-bottom: 8px;
+}
+
+.dt-line-summary-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dt-line-summary-title h2 {
+    margin: 0;
+    font-size: 1rem;
+    font-weight: 600;
+    line-height: 1.4;
+}
+
+.dt-line-updated {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-line-data-state {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: 0.75rem;
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-line-data-state--normal { color: var(--mud-palette-success); }
+.dt-line-data-state--unconfigured { color: var(--mud-palette-text-secondary); border-style: dashed; }
+.dt-line-data-state--nodata { color: var(--mud-palette-text-secondary); }
+.dt-line-data-state--stale { color: var(--mud-palette-warning); }
+.dt-line-data-state--abnormal { color: var(--mud-palette-error); }
+
+.dt-line-metrics {
+    display: grid;
+    grid-template-columns: repeat(7, minmax(0, 1fr));
+    gap: 8px;
+}
+
+.dt-line-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+    padding: 6px 8px;
+    background: var(--mud-palette-action-default-hover);
+    border-radius: var(--dt-radius);
+}
+
+.dt-line-metric-label {
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-line-metric-value {
+    font-size: 1.125rem;
+    font-weight: 600;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.dt-line-metric-value-alert,
+.dt-line-metric-alert .dt-line-metric-value {
+    color: var(--mud-palette-error);
+}
+
+.dt-line-metric-unit {
+    font-size: 0.75rem;
+    font-weight: 500;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-line-metric-unavailable {
+    font-size: 0.8125rem;
+    font-weight: 500;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-line-metric-hint {
+    font-size: 0.6875rem;
+    line-height: 1.3;
+    color: var(--mud-palette-text-secondary);
+}
+
+/* 读取失败时用文字替代数值，字号收回正文大小，避免长文案撑破卡片。 */
+.dt-kpi-value-unavailable {
+    font-size: 1rem;
+    font-weight: 500;
+    color: var(--mud-palette-text-secondary);
+    white-space: normal;
+}
+
+/* 工站数据五态：正常 / 未配置 / 无数据 / 过期 / 异常。 */
+.dt-data-state {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    padding: 1px 8px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    font-size: 0.6875rem;
+    line-height: 1.5;
+    white-space: nowrap;
+}
+
+.dt-data-state--normal { color: var(--mud-palette-success); }
+.dt-data-state--unconfigured { color: var(--mud-palette-text-secondary); border-style: dashed; }
+.dt-data-state--nodata { color: var(--mud-palette-text-secondary); }
+.dt-data-state--stale { color: var(--mud-palette-warning); }
+.dt-data-state--abnormal { color: var(--mud-palette-error); }
+
+.dt-overview-parameter.stale {
+    border-color: var(--mud-palette-warning);
+}
+
+.dt-overview-parameter.stale .dt-overview-parameter-state {
+    color: var(--mud-palette-warning);
+}
+
+.dt-alarm-bar-more {
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-alarm-bar-more a {
+    color: var(--mud-palette-primary);
+}
+
 .dt-station-view-mode {
     display: flex;
     gap: 2px;
@@ -1609,6 +2035,11 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     /* 站名是这张卡的主语：字号与节拍值相同（16px），字重必须压过它，
        否则卡片里最醒目的是数字而不是"这是哪台设备"。 */
     font-weight: 600;
+}
+
+.dt-station-chips {
+    flex-wrap: wrap;
+    justify-content: flex-end;
 }
 
 .dt-station-status {
@@ -2382,6 +2813,10 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     .dt-kpi-bar {
         grid-template-columns: repeat(2, minmax(0, 1fr));
     }
+
+    .dt-line-metrics {
+        grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
 }
 
 @media (max-width: 600px) {
@@ -2401,6 +2836,10 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
 
     .dt-kpi-card:first-child {
         grid-column: 1 / -1;
+    }
+
+    .dt-line-metrics {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
     }
 
     /* 窄屏顶栏塞不下「大屏」两个字（用户名本来就在这一档收掉了），
@@ -2739,6 +3178,16 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     background: var(--mud-palette-surface);
     padding: 6px 0;
     z-index: 2;
+}
+
+.dt-settings-nav-group {
+    padding: 8px 14px 4px;
+    font-size: 0.7rem;
+    font-weight: 700;
+    letter-spacing: 0.06em;
+    color: var(--mud-palette-text-secondary);
+    text-transform: none;
+    white-space: nowrap;
 }
 
 .dt-settings-nav-btn {
@@ -4203,6 +4652,55 @@ body:has(.dt-alarm-bar) .dt-alarms-toolbar {
     color: var(--mud-palette-text-secondary);
 }
 
+.dt-alarm-association {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-alarms-groups {
+    padding: 8px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-surface);
+}
+
+.dt-alarm-evidence {
+    border-color: var(--mud-palette-primary);
+}
+
+.dt-alarm-evidence-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 8px 16px;
+}
+
+.dt-alarm-evidence-grid > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.dt-evidence-label {
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-evidence-value {
+    font-size: 0.875rem;
+    overflow-wrap: anywhere;
+}
+
+@media (max-width: 600px) {
+    .dt-alarm-evidence-grid {
+        grid-template-columns: 1fr;
+    }
+}
+
 .dt-alarms-archive-head {
     display: flex;
     align-items: center;
@@ -4682,4 +5180,523 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 
 .dt-alarms-action-callout .dt-alarm-take-batch.ms-auto {
     margin-left: auto;
+}
+
+/* 8.5 配置页：草稿/发布状态、变更摘要、限值分组与诊断 */
+.dt-config-lifecycle {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 12px;
+}
+
+.dt-config-summary-list {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    max-height: 240px;
+    overflow: auto;
+}
+
+.dt-config-summary-item {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 6px;
+    padding: 4px 6px;
+    border-radius: 4px;
+    background: color-mix(in srgb, var(--mud-palette-surface) 92%, var(--mud-palette-text-primary) 8%);
+}
+
+.dt-config-summary-display {
+    font-weight: 600;
+}
+
+.dt-config-summary-diff {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 4px;
+}
+
+.dt-config-summary-impact {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 0.875rem;
+}
+
+.dt-config-diagnostics {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 4px 12px;
+    margin: 8px 0 0;
+    font-size: 0.875rem;
+}
+
+.dt-config-diagnostics dt {
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-config-diagnostics dd {
+    margin: 0;
+    word-break: break-word;
+}
+
+.dt-recipe-limit-group-row td.dt-recipe-limit-group {
+    background: color-mix(in srgb, var(--mud-palette-primary) 8%, var(--mud-palette-surface));
+    font-weight: 600;
+    padding: 6px 10px;
+    text-align: left;
+}
+
+/* ---------- 报表指标口径与模板化（MetricResult / ReportTemplate） ---------- */
+.dt-report-kpi {
+    padding: var(--dt-space-3);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+}
+
+.dt-report-kpi-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: var(--dt-space-2);
+}
+
+.dt-report-metric-card {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
+.dt-report-metric-top {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 6px;
+}
+
+.dt-report-metric-value {
+    word-break: break-word;
+}
+
+.dt-report-metric-sub {
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-report-badge {
+    font-size: 0.7rem;
+    line-height: 1.4;
+    padding: 0 6px;
+    border: 1px solid currentColor;
+    border-radius: 999px;
+    white-space: nowrap;
+}
+
+.dt-report-caliber-details {
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-report-caliber-details > summary {
+    cursor: pointer;
+}
+
+.dt-report-caliber {
+    margin: 6px 0 0;
+    display: grid;
+    gap: 4px;
+}
+
+.dt-report-caliber > div {
+    display: grid;
+    grid-template-columns: max-content 1fr;
+    gap: 8px;
+}
+
+.dt-report-caliber dt {
+    color: var(--mud-palette-text-secondary);
+    white-space: nowrap;
+}
+
+.dt-report-caliber dd {
+    margin: 0;
+    word-break: break-word;
+}
+
+.dt-report-chart {
+    display: block;
+    width: 100%;
+    height: auto;
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-report-distribution-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+    gap: var(--dt-space-3);
+    margin-top: var(--dt-space-2);
+}
+
+.dt-report-timeline-legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    margin-top: 6px;
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-report-timeline-key {
+    display: inline-flex;
+    align-items: center;
+    gap: 4px;
+}
+
+.dt-report-swatch {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 2px;
+}
+
+/* ---------- 统一设计规范（8.8 公共 UI 组件） ----------
+   页面标题：PageHeader 的 h1.dt-page-title（视觉 18–20px，保持既有 E2E 约定）。
+   区块标题：UiSectionTitle 的 h2/h3，统一字号与间距，不再混用 h5/h6/subtitle1。
+   卡片、表格、表单、状态面板与错误提示集中在此，页面只组合组件与工具类。 */
+
+/* 标题层级 */
+.dt-page-title {
+    font-weight: 700;
+    letter-spacing: -0.01em;
+}
+
+.dt-section-title {
+    margin: 0 0 4px;
+    font-size: 1.0625rem;
+    font-weight: 600;
+    line-height: 1.35;
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-subsection-title {
+    margin: 0 0 4px;
+    font-size: 0.95rem;
+    font-weight: 600;
+    line-height: 1.4;
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-kpi-number {
+    font-size: 1.375rem;
+    font-weight: 700;
+    line-height: 1.2;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-section-desc {
+    margin: 0 0 12px;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--mud-palette-text-secondary);
+}
+
+/* 卡片与间距 */
+.dt-card {
+    padding: var(--dt-card-padding);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-surface);
+}
+
+.dt-card--compact {
+    padding: var(--dt-card-padding-compact);
+}
+
+.dt-card + .dt-card {
+    margin-top: var(--dt-card-gap);
+}
+
+.dt-card-header {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 12px;
+}
+
+.dt-card-heading {
+    min-width: 0;
+}
+
+.dt-card-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* 表格密度与表头：禁止短表头竖向换行/被压扁，统一最小高度与内边距 */
+.dt-main .mud-table-head th,
+.dt-main .mud-table-head .mud-table-cell,
+.mud-dialog .mud-table-head th,
+.mud-dialog .mud-table-head .mud-table-cell {
+    min-height: var(--dt-table-head-min-height);
+    padding: var(--dt-table-head-py) var(--dt-table-head-px);
+    font-size: 0.82rem;
+    font-weight: 600;
+    line-height: 1.35;
+    white-space: nowrap;
+    vertical-align: middle;
+}
+
+.dt-list-table .mud-table-head th,
+.dt-list-table .mud-table-head .mud-table-cell {
+    padding-top: var(--dt-table-head-py);
+    padding-bottom: var(--dt-table-head-py);
+    white-space: nowrap;
+}
+
+.dt-list-table .mud-table-body .mud-table-cell,
+.dt-list-table tbody td {
+    padding-top: var(--dt-table-cell-py);
+    padding-bottom: var(--dt-table-cell-py);
+}
+
+/* 表单布局 */
+.dt-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: var(--dt-form-gap) 16px;
+}
+
+.dt-form-grid--3 {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+.dt-form-field {
+    min-width: 0;
+}
+
+.dt-form-help {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-form-error {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    line-height: 1.4;
+    color: var(--mud-palette-error);
+}
+
+@media (max-width: 600px) {
+    .dt-form-grid,
+    .dt-form-grid--3 {
+        grid-template-columns: minmax(0, 1fr);
+    }
+}
+
+/* 状态面板：空状态 / 加载 / 数据过期 / 错误 / 权限不足 */
+.dt-state {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    padding: var(--dt-card-padding);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-state--compact {
+    padding: 12px 4px;
+    border: 0;
+    background: transparent;
+}
+
+.dt-state-icon {
+    flex: 0 0 auto;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 24px;
+    min-height: 24px;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-state--error .dt-state-icon,
+.dt-state--denied .dt-state-icon {
+    color: var(--mud-palette-error);
+}
+
+.dt-state--stale .dt-state-icon {
+    color: var(--mud-palette-warning);
+}
+
+.dt-state-body {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.dt-state-title {
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.dt-state--error .dt-state-title,
+.dt-state--denied .dt-state-title {
+    color: var(--mud-palette-error);
+}
+
+.dt-state--stale .dt-state-title {
+    color: var(--mud-palette-warning);
+}
+
+.dt-state-desc {
+    margin-top: 4px;
+    font-size: 0.875rem;
+    line-height: 1.5;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-state-extra {
+    margin-top: 8px;
+}
+
+.dt-state-actions {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* 错误提示：阻断性错误留在任务区域，与短反馈 Toast 分工 */
+.dt-error-notice {
+    display: flex;
+    align-items: flex-start;
+    gap: 12px;
+    margin-bottom: 12px;
+    padding: 12px 14px;
+    border: 1px solid color-mix(in srgb, var(--mud-palette-error) 55%, transparent);
+    border-left: 4px solid var(--mud-palette-error);
+    border-radius: var(--dt-radius);
+    background: color-mix(in srgb, var(--mud-palette-error) 6%, var(--mud-palette-surface));
+}
+
+.dt-error-notice-icon {
+    flex: 0 0 auto;
+    margin-top: 1px;
+    color: var(--mud-palette-error);
+}
+
+.dt-error-notice-main {
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.dt-error-notice-title {
+    font-weight: 600;
+    line-height: 1.45;
+    color: var(--mud-palette-error);
+}
+
+.dt-error-notice-message {
+    margin-top: 2px;
+    font-size: 0.9rem;
+    line-height: 1.5;
+}
+
+.dt-error-notice-code {
+    margin-top: 4px;
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-error-notice-actions {
+    flex: 0 0 auto;
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+/* Toast 使用规则：错误类停留更久且需交互；阻断错误用 UiErrorNotice，短反馈才用 Toast */
+.mud-snackbar {
+    max-width: min(560px, calc(100vw - 24px));
+    line-height: 1.5;
+}
+
+.mud-snackbar .mud-snackbar-content-message {
+    overflow-wrap: anywhere;
+}
+
+/* 键盘焦点顺序与焦点环：保留 skip link / PageFocusOnNavigate；所有可聚焦控件有统一兜底焦点环 */
+:where(button, a[href], input, select, textarea, [tabindex]):focus-visible {
+    outline: var(--dt-focus-ring);
+    outline-offset: 2px;
+}
+
+/* 触摸与桌面控件最小尺寸：桌面图标按钮/步进按钮不低于 32px，触摸环境统一 44px */
+.dt-main .mud-icon-button,
+.mud-dialog .mud-icon-button {
+    min-width: 32px;
+    min-height: 32px;
+}
+
+.mud-input-numeric-spin button {
+    min-width: 32px;
+    min-height: 32px;
+}
+
+@media (pointer: coarse), (max-width: 960px) {
+    .dt-main .mud-button-root,
+    .dt-main .mud-icon-button,
+    .mud-appbar .mud-button-root,
+    .mud-appbar .mud-icon-button,
+    .mud-popover .mud-button-root,
+    .mud-popover .mud-icon-button,
+    .mud-picker .mud-button-root,
+    .mud-picker .mud-icon-button,
+    .mud-pagination .mud-button-root,
+    .mud-table-pager .mud-button-root,
+    .mud-snackbar .mud-button-root,
+    .mud-snackbar .mud-icon-button {
+        min-width: var(--dt-touch-min);
+        min-height: var(--dt-touch-min);
+    }
+
+    .dt-main .mud-icon-button,
+    .mud-appbar .mud-icon-button,
+    .mud-popover .mud-icon-button,
+    .mud-picker .mud-icon-button,
+    .mud-snackbar .mud-icon-button {
+        width: var(--dt-touch-min);
+        height: var(--dt-touch-min);
+        min-width: var(--dt-touch-min);
+        min-height: var(--dt-touch-min);
+        padding: 10px;
+        flex-shrink: 0;
+    }
+
+    .mud-popover .mud-input-numeric-spin button,
+    .mud-picker .mud-input-numeric-spin button,
+    .dt-main .mud-input-numeric-spin button {
+        min-width: var(--dt-touch-min);
+        min-height: var(--dt-touch-min);
+        width: var(--dt-touch-min);
+        height: var(--dt-touch-min);
+    }
+
+    .dt-alarm-bar-button,
+    .dt-change-cell {
+        min-height: var(--dt-touch-min);
+    }
 }

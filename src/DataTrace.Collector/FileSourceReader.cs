@@ -66,7 +66,7 @@ public sealed class FileSourceReader
             }
             bytes = buffer.ToArray();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "工站 {Station} 读取数据文件失败：{Path}", station.Code, station.DataFilePath);
             return FileSourceRead.Failure(Domain.Constants.ResultCodes.FileSourceFailed, $"数据文件读取失败：{ex.Message}");
@@ -84,7 +84,7 @@ public sealed class FileSourceReader
             archiveSize = written.FileSize;
             archiveCrc = written.Crc32;
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             _logger.LogError(ex, "工站 {Station} 原始数据归档失败", station.Code);
             return FileSourceRead.Failure(Domain.Constants.ResultCodes.ArchiveFailed, $"原始数据归档失败：{ex.Message}");

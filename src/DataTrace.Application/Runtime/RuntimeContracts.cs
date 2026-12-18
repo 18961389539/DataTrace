@@ -40,7 +40,23 @@ public sealed class CollectSaveRequest
     public string? ConfirmationEventIdAddress { get; set; }
     public string? ConfirmationRequestAddress { get; set; }
     public string? ConfirmationAckAddress { get; set; }
+
+    /// <summary>会话级事件身份/触发值/确认值/设备目标指纹更新（随记录同事务落库）。</summary>
+    public SessionEventTrace? SessionTrace { get; init; }
 }
+
+/// <summary>
+/// 会话状态推进的持久化载荷：事件身份、托盘身份、PLC 触发值/确认值、设备目标指纹与观测时刻。
+/// 与采集记录同事务写入月库，避免断电后会话身份字段丢失。
+/// </summary>
+public sealed record SessionEventTrace(
+    long SessionId,
+    string PalletIdentity,
+    string EventIdentity,
+    short? TriggerValue,
+    short? AckValue,
+    string? DeviceTargetFingerprint,
+    DateTime StartedAt);
 
 public sealed class CurvePayloadWrite
 {
@@ -205,6 +221,13 @@ public sealed class SessionQueryResult
 {
     public required int Total { get; init; }
     public required IReadOnlyList<SessionListItem> Items { get; init; }
+
+    /// <summary>本次查询无法读取或已隔离的月份库；非空表示结果不完整。</summary>
+    public IReadOnlyList<string> UnavailableMonths { get; init; } = [];
+
+    public IReadOnlyList<MonthQueryIssue> Issues { get; init; } = [];
+
+    public bool IsComplete => UnavailableMonths.Count == 0;
 }
 
 public sealed class CollectQueryResult
@@ -213,6 +236,78 @@ public sealed class CollectQueryResult
     public required IReadOnlyList<CollectRecordListItem> Items { get; init; }
     /// <summary>Continuation token for the next page, when the current page is full.</summary>
     public string? NextCursor { get; init; }
+
+    /// <summary>本次查询无法读取或已隔离的月份库；非空表示结果不完整。</summary>
+    public IReadOnlyList<string> UnavailableMonths { get; init; } = [];
+
+    public IReadOnlyList<MonthQueryIssue> Issues { get; init; } = [];
+
+    public bool IsComplete => UnavailableMonths.Count == 0;
+}
+
+/// <summary>
+/// 跨月查询中某个月库的异常。默认只记录不抛出，由结果上的 UnavailableMonths 暴露；
+/// 诊断与日志使用同一份原因。
+/// </summary>
+public sealed record MonthQueryIssue(string MonthKey, string Reason, bool Quarantined, string? QuarantineId = null);
+
+/// <summary>跨月查询的统一超时设置。0 或负数表示不启用超时（仅受调用方取消令牌约束）。</summary>
+public sealed class RuntimeQueryOptions
+{
+    public TimeSpan DefaultTimeout { get; init; } = TimeSpan.FromSeconds(30);
+}
+
+/// <summary>查询超过统一超时上限。与调用方取消区分开：前者是系统保护，后者是用户/停机动作。</summary>
+public sealed class QueryTimeoutException : TimeoutException
+{
+    public QueryTimeoutException(string operation, TimeSpan timeout, Exception? innerException = null)
+        : base($"查询“{operation}”超过 {timeout.TotalSeconds:0.###} 秒超时限制", innerException)
+    {
+        Operation = operation;
+        Timeout = timeout;
+    }
+
+    public string Operation { get; }
+    public TimeSpan Timeout { get; }
+}
+
+/// <summary>月份库文件损坏（SQLITE_CORRUPT / SQLITE_NOTADB），已隔离到 quarantine 目录。</summary>
+public sealed class MonthDatabaseCorruptException : IOException
+{
+    public MonthDatabaseCorruptException(string monthKey, string? quarantineId, Exception innerException)
+        : base($"月份库 {monthKey} 已损坏并隔离{(quarantineId is null ? "" : $"（隔离编号 {quarantineId}）")}", innerException)
+    {
+        MonthKey = monthKey;
+        QuarantineId = quarantineId;
+    }
+
+    public string MonthKey { get; }
+    public string? QuarantineId { get; }
+}
+
+/// <summary>已隔离到 quarantine 的月份库。RestoredAt 非空表示已恢复，不再算未决故障。</summary>
+public sealed record MonthQuarantineInfo(
+    string Id,
+    string MonthKey,
+    DateTime QuarantinedAt,
+    string Reason,
+    DateTime? RestoredAt = null,
+    string? RestoredFrom = null);
+
+public sealed record MonthRestoreResult(bool Success, string? Error = null, string? BackupSource = null)
+{
+    public static MonthRestoreResult Ok(string backupSource) => new(true, null, backupSource);
+    public static MonthRestoreResult Fail(string error) => new(false, error);
+}
+
+/// <summary>月库损坏隔离与恢复入口：自动隔离由 RuntimeDbFactory 在打开损坏库时完成，这里提供检查和恢复。</summary>
+public interface IRuntimeMonthRecovery
+{
+    IReadOnlyList<MonthQuarantineInfo> ListQuarantined(bool includeRestored = false);
+
+    Task<MonthRestoreResult> RestoreFromFileAsync(string monthKey, string backupDbPath, CancellationToken cancellationToken = default);
+
+    Task<MonthRestoreResult> RestoreFromBackupSetAsync(string monthKey, string backupSetDirectory, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -286,6 +381,18 @@ public sealed class CurveFeaturePoint
     public SeriesRole Role { get; init; }
 
     public CurveFeature Feature { get; init; } = new();
+
+    /// <summary>本次采集耗时（毫秒），与曲线点数一起用于估算采样频率。</summary>
+    public int DurationMs { get; init; }
+
+    /// <summary>曲线记录里的实际点数（定义点数与落盘点数可能不同）。</summary>
+    public int CurvePointCount { get; init; }
+
+    /// <summary>曲线文件相对路径；用于在基线页按需加载原始波形预览。</summary>
+    public string CurveFileRelativePath { get; init; } = "";
+
+    /// <summary>曲线文件 CRC32；0 表示历史记录没有校验值。</summary>
+    public uint CurveFileCrc32 { get; init; }
 }
 
 /// <summary>区间内某序列某个型号的样本计数。</summary>
@@ -305,6 +412,34 @@ public interface ICollectWriter
     Task SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default);
     Task RepairPostCommitStateAsync(CollectSaveRequest request, CancellationToken cancellationToken = default);
     Task MarkSessionAbnormalAsync(string monthKey, long sessionId, DateTime endTime, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 响应码确认为成功后，把 PLC 确认值与最后一次确认时间记到会话上。
+    /// 默认空实现保持旧写入器/测试替身兼容。
+    /// </summary>
+    Task RecordSessionConfirmationAsync(
+        string monthKey,
+        long sessionId,
+        short ackValue,
+        DateTime confirmedAt,
+        CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+}
+
+/// <summary>分阶段写入回执：月库事务提交后，会话索引更新所需的意图标识。</summary>
+public sealed record CollectCommitReceipt(long? IndexIntentId = null);
+
+/// <summary>
+/// 把「月库提交」与「提交后在制索引更新」拆成两个可独立治理的显式阶段。
+/// 未实现本接口的写入器仍由 <see cref="ICollectWriter.SaveAsync"/> 一步完成，采集协调器回退适配。
+/// </summary>
+public interface ICollectStagedWriter
+{
+    /// <summary>提交月库事务（记录、会话、曲线元数据、索引意图、待回写留证、MES 意图）并返回回执；提交后索引尚未更新。</summary>
+    Task<CollectCommitReceipt> CommitRecordAsync(CollectSaveRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>提交后更新配置库在制索引并清理已完成的索引意图；失败抛出 <see cref="PostCommitStateUpdateException"/>。</summary>
+    Task CompleteSessionIndexAsync(CollectSaveRequest request, CollectCommitReceipt receipt, CancellationToken cancellationToken = default);
 }
 
 /// <summary>采集查询：明细、会话履历。不包含报表聚合。</summary>

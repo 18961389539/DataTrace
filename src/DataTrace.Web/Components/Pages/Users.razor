@@ -1,13 +1,17 @@
 @page "/users"
 @attribute [Authorize(Roles = "Administrator")]
+@using DataTrace.Application.Configuration
 @using DataTrace.Application.Identity
+@using DataTrace.Domain.Entities
 @using DataTrace.Domain.Validation
 @inject IUserAdministration UsersAdmin
+@inject IMcpTokenStore Tokens
+@inject IAuditLogger Audit
 @inject IDialogService DialogService
 @inject AuthenticationStateProvider Auth
 @inject DtToast Toast
 
-<PageHeader Title="用户" HelpRoute="users" Busy="@_loading">
+<PageHeader Title="@PageTitles.Users" HelpRoute="users" Busy="@_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@VisibleUsers.Count / @_users.Count</MudChip>
         @if (LockedCount > 0)
@@ -29,15 +33,16 @@
 
 @if (_loadError is not null)
 {
-    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Outlined">
-        @_loadError
-        @* 表格里那句"请稍后重试"给不出可点的东西：整页清空之后必须留一个出口，
-           否则管理员只能刷新整个页面。 *@
-        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Class="ml-2"
-                   StartIcon="@Icons.Material.Filled.Refresh" Disabled="_loading" OnClick="Reload">
-            重试
-        </MudButton>
-    </MudAlert>
+    <UiErrorNotice Title="加载用户失败" Message="@_loadError" Class="mb-3">
+        <Actions>
+            @* 表格里那句"请稍后重试"给不出可点的东西：整页清空之后必须留一个出口，
+               否则管理员只能刷新整个页面。 *@
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Refresh" Disabled="_loading" OnClick="Reload">
+                重试
+            </MudButton>
+        </Actions>
+    </UiErrorNotice>
 }
 
 <div class="dt-page-toolbar" aria-label="用户筛选"><MudPaper Class="dt-filter-card mb-0" Elevation="0" Outlined="true">
@@ -57,6 +62,7 @@
         <MudSelect T="string" @bind-Value="_lockFilter" Label="账号状态" ShrinkLabel="true"
                    Variant="Variant.Outlined" Margin="Margin.Dense" Dense="true" Class="users-filter">
             <MudSelectItem T="string" Value="@AllFilterValue">全部状态</MudSelectItem>
+            <MudSelectItem T="string" Value="@("disabled")">已禁用</MudSelectItem>
             <MudSelectItem T="string" Value="@("locked")">已锁定</MudSelectItem>
             <MudSelectItem T="string" Value="@("unlocked")">未锁定</MudSelectItem>
         </MudSelect>
@@ -75,7 +81,10 @@
     <HeaderContent>
         <MudTh>用户名</MudTh>
         <MudTh>显示名</MudTh>
-        <MudTh>角色</MudTh>
+        <MudTh>当前角色</MudTh>
+        <MudTh>最后登录时间</MudTh>
+        <MudTh>锁定状态</MudTh>
+        <MudTh>Token 数量</MudTh>
         <MudTh Class="dt-right">操作</MudTh>
     </HeaderContent>
     <RowTemplate>
@@ -85,7 +94,13 @@
             {
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Info" Class="ml-2">当前账号</MudChip>
             }
-            @if (IsLocked(context.User))
+            @if (context.IsDisabled)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Class="ml-2">
+                    已禁用
+                </MudChip>
+            }
+            else if (IsLocked(context.User))
             {
                 <MudTooltip Arrow="true" RootClass="dt-help-popover">
                     <ChildContent>
@@ -100,7 +115,7 @@
             }
         </MudTd>
         <MudTd DataLabel="显示名">@(string.IsNullOrWhiteSpace(context.DisplayName) ? "—" : context.DisplayName)</MudTd>
-        <MudTd DataLabel="角色">
+        <MudTd DataLabel="当前角色">
             @foreach (var role in context.RoleList)
             {
                 <MudTooltip Arrow="true" RootClass="dt-help-popover">
@@ -115,37 +130,64 @@
                 </MudTooltip>
             }
         </MudTd>
+        <MudTd DataLabel="最后登录时间" Class="dt-nowrap">@LastLoginText(context.UserName)</MudTd>
+        <MudTd DataLabel="锁定状态">
+            @if (context.IsDisabled)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">已禁用</MudChip>
+            }
+            else if (IsLocked(context.User))
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                    @LockLabel(context.User)
+                </MudChip>
+            }
+            else
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">未锁定</MudChip>
+            }
+        </MudTd>
+        <MudTd DataLabel="Token 数量">@TokenCountText(context.UserName)</MudTd>
         @* DataLabel 不能省：卡片模式（平板）下没有它，这一行前面就是空的，
            看不出这几个按钮是在对谁操作。 *@
         <MudTd DataLabel="操作" Class="dt-right">
             <span class="dt-actions">
-                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Edit"
-                           Disabled="_working" OnClick="@(() => EditUser(context))">编辑</MudButton>
-                @if (IsLocked(context.User))
+                @if (context.IsDisabled)
                 {
-                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
-                               StartIcon="@Icons.Material.Filled.LockOpen"
-                               Disabled="_working" OnClick="@(() => UnlockUser(context))">解除锁定</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Success"
+                               StartIcon="@Icons.Material.Filled.CheckCircle"
+                               Disabled="_working" OnClick="@(() => EnableUser(context))">启用</MudButton>
                 }
-                @* 删除按钮的禁用跟"你正在用哪个账号"有关，不给一句话就只是一次"按不动"。
-                   （重置密码曾经也有类似的限制，已移除：见 ResetHint 上的说明。）
-                   禁用按钮收不到 hover，靠 app.css 里 .mud-tooltip .mud-button:disabled
-                   把指针事件让给外层包裹。 *@
-                <MudTooltip Text="@ResetHint(context)">
-                    <ChildContent>
-                        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.LockReset"
-                                   Disabled="_working"
-                                   OnClick="@(() => ResetPassword(context))">重置密码</MudButton>
-                    </ChildContent>
-                </MudTooltip>
-                <MudTooltip Text="@DeleteHint(context)">
-                    <ChildContent>
-                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
-                                   StartIcon="@Icons.Material.Filled.Delete" Disabled="_working || IsSelf(context)"
-                                   OnClick="@(() => DeleteUser(context))">删除</MudButton>
-                    </ChildContent>
-                </MudTooltip>
-                <InfoHint Topic="HelpTexts.DeleteUser" />
+                else
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Edit"
+                               Disabled="_working" OnClick="@(() => EditUser(context))">编辑</MudButton>
+                    @if (IsLocked(context.User))
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                   StartIcon="@Icons.Material.Filled.LockOpen"
+                                   Disabled="_working" OnClick="@(() => UnlockUser(context))">解除锁定</MudButton>
+                    }
+                    @* 删除按钮的禁用跟"你正在用哪个账号"有关，不给一句话就只是一次"按不动"。
+                       （重置密码曾经也有类似的限制，已移除：见 ResetHint 上的说明。）
+                       禁用按钮收不到 hover，靠 app.css 里 .mud-tooltip .mud-button:disabled
+                       把指针事件让给外层包裹。 *@
+                    <MudTooltip Text="@ResetHint(context)">
+                        <ChildContent>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.LockReset"
+                                       Disabled="_working"
+                                       OnClick="@(() => ResetPassword(context))">重置密码</MudButton>
+                        </ChildContent>
+                    </MudTooltip>
+                    <MudTooltip Text="@DeleteHint(context)">
+                        <ChildContent>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                       StartIcon="@Icons.Material.Filled.Block" Disabled="_working || IsSelf(context)"
+                                       OnClick="@(() => DeleteUser(context))">禁用</MudButton>
+                        </ChildContent>
+                    </MudTooltip>
+                    <InfoHint Topic="HelpTexts.DeleteUser" />
+                }
             </span>
         </MudTd>
     </RowTemplate>
@@ -183,6 +225,46 @@
     </NoRecordsContent>
 </MudTable></MudPaper>
 
+@* 权限变更记录：从审计日志读取用户管理类动作，按时间倒序展示，管理员可直接核对谁改了什么。 *@
+<MudExpansionPanels Class="mt-3" Dense="true" Elevation="0">
+    <MudExpansionPanel>
+        <TitleContent>
+            <MudText Typo="Typo.subtitle2">权限变更记录 <span class="dt-muted">· @_permissionChanges.Count 条</span></MudText>
+        </TitleContent>
+        <ChildContent>
+            @if (_insightError is { Length: > 0 })
+            {
+                <MudText Typo="Typo.caption" Class="dt-text-error mb-2">@_insightError</MudText>
+            }
+            @if (_permissionChanges.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">尚无权限变更记录。</MudText>
+            }
+            else
+            {
+                <MudTable Items="_permissionChanges" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>时间</MudTh>
+                        <MudTh>操作人</MudTh>
+                        <MudTh>动作</MudTh>
+                        <MudTh>目标账号</MudTh>
+                        <MudTh>结果</MudTh>
+                        <MudTh>权限 / 账号变更</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="时间" Class="dt-nowrap">@context.Time.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="操作人">@context.UserName</MudTd>
+                        <MudTd DataLabel="动作">@DisplayLabels.AuditAction(context.Action)</MudTd>
+                        <MudTd DataLabel="目标账号">@(context.EntityKey ?? "—")</MudTd>
+                        <MudTd DataLabel="结果">@(context.Outcome == "Success" ? "成功" : context.Outcome == "Failure" ? "失败" : context.Outcome)</MudTd>
+                        <MudTd DataLabel="权限 / 账号变更">@PermissionChangeSummary(context)</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </ChildContent>
+    </MudExpansionPanel>
+</MudExpansionPanels>
+
 @* 角色说明保留触屏可访问的完整文案，但默认收起，减少账号列表下方的纵向占用。 *@
 <MudExpansionPanels Class="mt-3" Dense="true" Elevation="0">
     <MudExpansionPanel>
@@ -206,7 +288,16 @@
 @code {
     private const string AllFilterValue = "__all__";
 
+    private static readonly HashSet<string> PermissionChangeActions = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "Create", "Update", "Disable", "Enable", "Delete"
+    };
+
     private List<UserRow> _users = [];
+    private List<AuditLog> _permissionChanges = [];
+    private Dictionary<string, DateTime> _lastLogins = new(StringComparer.OrdinalIgnoreCase);
+    private Dictionary<string, (int Active, int Total)> _tokenCounts = new(StringComparer.OrdinalIgnoreCase);
+    private string? _insightError;
     private bool _loading;
     private string? _loadError;
     private string _currentUser = "";
@@ -233,13 +324,17 @@
                 query = query.Where(row => row.RoleList.Contains(_roleFilter));
             }
 
-            if (_lockFilter == "locked")
+            if (_lockFilter == "disabled")
             {
-                query = query.Where(row => IsLocked(row.User));
+                query = query.Where(row => row.IsDisabled);
+            }
+            else if (_lockFilter == "locked")
+            {
+                query = query.Where(row => !row.IsDisabled && IsLocked(row.User));
             }
             else if (_lockFilter == "unlocked")
             {
-                query = query.Where(row => !IsLocked(row.User));
+                query = query.Where(row => !row.IsDisabled && !IsLocked(row.User));
             }
 
             return query.ToList();
@@ -266,13 +361,14 @@
             _users = list
                 .Select(account => new UserRow(account, account.UserName, account.DisplayName, account.Roles.ToList()))
                 .ToList();
+            await LoadInsightsAsync();
         }
         catch (Exception ex)
         {
             // 逐行取角色时抛异常，前面几行已经进了列表，看起来就像"这几个账号被删了"；
             // 直接清空并说明，别让人拿半份名单下结论。
             _users = [];
-            _loadError = $"加载用户失败，列表已清空：{ex.Message}";
+            _loadError = $"加载用户失败，列表已清空：{ErrorMessages.ToUserMessage(ex)}";
             Toast.Add(_loadError, Severity.Error);
         }
         finally
@@ -280,6 +376,130 @@
             _loading = false;
         }
     }
+
+    /// <summary>
+    /// 读取用户页的辅助信息：最后登录时间、Token 数量与权限变更记录。
+    /// 任一项读取失败只降级该列/该面板，不影响账号列表本身。
+    /// </summary>
+    private async Task LoadInsightsAsync()
+    {
+        _insightError = null;
+        try
+        {
+            var (items, _) = await Audit.QueryAsync(action: "Login", take: 500, newestFirst: true);
+            var logins = new Dictionary<string, DateTime>(StringComparer.OrdinalIgnoreCase);
+            foreach (var entry in items ?? [])
+            {
+                var key = string.IsNullOrWhiteSpace(entry.EntityKey) ? entry.UserName : entry.EntityKey;
+                if (!string.IsNullOrWhiteSpace(key) && !logins.ContainsKey(key))
+                {
+                    logins[key] = entry.Time;
+                }
+            }
+            _lastLogins = logins;
+        }
+        catch (Exception ex)
+        {
+            _lastLogins = [];
+            _insightError = $"读取最后登录时间失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+
+        try
+        {
+            var (items, _) = await Audit.QueryAsync(entityType: "User", take: 200, newestFirst: true);
+            _permissionChanges = (items ?? [])
+                .Where(entry => PermissionChangeActions.Contains(entry.Action))
+                .Take(50)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _permissionChanges = [];
+            _insightError ??= $"读取权限变更记录失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+
+        try
+        {
+            var tokens = await Tokens.ListAsync();
+            var counts = new Dictionary<string, (int Active, int Total)>(StringComparer.OrdinalIgnoreCase);
+            var now = DateTime.Now;
+            foreach (var token in tokens ?? [])
+            {
+                if (string.IsNullOrWhiteSpace(token.UserName))
+                {
+                    continue;
+                }
+
+                counts.TryGetValue(token.UserName, out var current);
+                var active = token.RevokedAt is null && token.ExpiresAt > now;
+                counts[token.UserName] = (current.Active + (active ? 1 : 0), current.Total + 1);
+            }
+            _tokenCounts = counts;
+        }
+        catch (Exception ex)
+        {
+            _tokenCounts = [];
+            _insightError ??= $"读取 MCP Token 数量失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+    }
+
+    private string LastLoginText(string userName)
+        => _lastLogins.TryGetValue(userName, out var time)
+            ? TimeZoneInfo.ConvertTime(time, TimeZoneInfo.Local).ToString("yyyy-MM-dd HH:mm:ss")
+            : "从未登录";
+
+    private string TokenCountText(string userName)
+        => _tokenCounts.TryGetValue(userName, out var count)
+            ? $"{count.Active} 有效 / {count.Total}"
+            : "0";
+
+    private static string PermissionChangeSummary(AuditLog log)
+    {
+        var oldRoles = ExtractRoles(log.OldValue);
+        var newRoles = ExtractRoles(log.NewValue);
+        if (oldRoles is not null || newRoles is not null)
+        {
+            return $"{RolesText(oldRoles)} → {RolesText(newRoles)}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(log.OldValue) || !string.IsNullOrWhiteSpace(log.NewValue))
+        {
+            return $"{log.OldValue ?? "—"} → {log.NewValue ?? "—"}";
+        }
+
+        return "—";
+    }
+
+    private static IReadOnlyList<string>? ExtractRoles(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        foreach (var marker in new[] { "roles=", "role=" })
+        {
+            var index = value.IndexOf(marker, StringComparison.OrdinalIgnoreCase);
+            if (index < 0)
+            {
+                continue;
+            }
+
+            var start = index + marker.Length;
+            var end = value.IndexOf(';', start);
+            var segment = end < 0 ? value[start..] : value[start..end];
+            return segment
+                .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .ToList();
+        }
+
+        return null;
+    }
+
+    private static string RolesText(IReadOnlyList<string>? roles)
+        => roles is null || roles.Count == 0
+            ? "无角色"
+            : string.Join("、", roles.Select(DisplayLabels.RoleText));
 
     private Task OnSearchChanged(string? value)
     {
@@ -323,6 +543,19 @@
             return;
         }
 
+        if (request.Role == AppRoles.Administrator)
+        {
+            var confirmed = await DialogService.ConfirmDangerAsync(
+                "确认创建管理员账号",
+                $"确定创建管理员账号「{request.UserName}」？管理员可以管理用户、权限与系统配置。",
+                acknowledge: "我了解新账号将拥有管理员权限",
+                yesText: "创建管理员", cancelText: "取消");
+            if (confirmed != true)
+            {
+                return;
+            }
+        }
+
         _working = true;
         try
         {
@@ -340,7 +573,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"创建用户失败：{ex.Message}", Severity.Error);
+            Toast.Add($"创建用户失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -364,13 +597,13 @@
     /// </summary>
     private string ResetHint(UserRow row)
         => IsSelf(row)
-            ? $"为你自己（{row.UserName}）重设一个新密码；重设后本次登录仍然有效"
-            : $"为 {row.UserName} 设置一个新密码";
+            ? $"为你自己（{row.UserName}）重设一个新密码；重设后下次登录必须修改密码"
+            : $"为 {row.UserName} 设置一个新密码；对方下次登录必须先修改密码";
 
     private string DeleteHint(UserRow row)
         => IsSelf(row)
-            ? "不能删除当前登录账号"
-            : $"删除 {row.UserName}：该账号将无法再登录，且操作不可恢复";
+            ? "不能禁用当前登录账号"
+            : $"禁用 {row.UserName}（软删除）：该账号将无法再登录，但保留历史审计记录，可重新启用";
 
     private static string LockTooltip(UserAccount user)
     {
@@ -423,11 +656,35 @@
             return;
         }
 
-        if (row.UserName == _currentUser && !request.Roles.Contains(AppRoles.Administrator))
+        var rolesChanged = !row.RoleList.ToHashSet(StringComparer.Ordinal).SetEquals(request.Roles);
+        var removesOwnAdmin = row.UserName == _currentUser
+                               && row.RoleList.Contains(AppRoles.Administrator)
+                               && !request.Roles.Contains(AppRoles.Administrator);
+        var adminAffected = row.RoleList.Contains(AppRoles.Administrator)
+                            || request.Roles.Contains(AppRoles.Administrator);
+        var editsAdminAccount = row.RoleList.Contains(AppRoles.Administrator)
+                                && !string.Equals(row.DisplayName, request.DisplayName, StringComparison.Ordinal);
+
+        // 角色即权限：任何权限变更、或管理员账号本身被修改，都必须经过第二道确认。
+        if ((rolesChanged || editsAdminAccount) && !removesOwnAdmin)
+        {
+            var confirmed = await DialogService.ConfirmDangerAsync(
+                adminAffected ? "确认修改管理员权限" : "确认修改用户权限",
+                $"确定修改用户「{row.UserName}」？角色将由 {RolesText(row.RoleList)} 变更为 {RolesText(request.Roles)}。"
+                + (adminAffected ? "管理员角色变更会立即影响该账号的管理能力。" : "保存后权限立即生效。"),
+                acknowledge: "我了解角色或权限变更会立即改变该账号的访问范围",
+                yesText: "确认修改", cancelText: "取消");
+            if (confirmed != true)
+            {
+                return;
+            }
+        }
+
+        if (removesOwnAdmin)
         {
             var confirmed = await DialogService.ConfirmDangerAsync(
                 "撤销自己的管理员角色",
-                $"确定把当前登录账号「{row.UserName}」的管理员角色撤掉？保存后你将立即失去用户管理与系统配置的访问权。",
+                $"确定把当前登录账号「{row.UserName}」的管理员角色撤掉？角色将由 {RolesText(row.RoleList)} 变更为 {RolesText(request.Roles)}，保存后你将立即失去用户管理与系统配置的访问权。",
                 acknowledge: "我了解保存后将立即失去用户管理与系统配置的访问权",
                 yesText: "仍要保存", cancelText: "取消");
             if (confirmed != true)
@@ -445,7 +702,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"更新用户失败：{ex.Message}", Severity.Error);
+            Toast.Add($"更新用户失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -474,7 +731,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"解除锁定失败：{ex.Message}", Severity.Error);
+            Toast.Add($"解除锁定失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -498,6 +755,19 @@
             return;
         }
 
+        if (row.RoleList.Contains(AppRoles.Administrator))
+        {
+            var confirmed = await DialogService.ConfirmDangerAsync(
+                "确认重置管理员密码",
+                $"确定重置管理员账号「{row.UserName}」的密码？对方下次登录必须修改密码。",
+                acknowledge: "我了解该操作会修改管理员账号的登录凭据",
+                yesText: "确认重置", cancelText: "取消");
+            if (confirmed != true)
+            {
+                return;
+            }
+        }
+
         _working = true;
         try
         {
@@ -506,7 +776,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"重置密码失败：{ex.Message}", Severity.Error);
+            Toast.Add($"重置密码失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -523,22 +793,23 @@
 
         if (row.UserName == _currentUser)
         {
-            Toast.Add("不能删除当前登录账号", Severity.Warning);
+            Toast.Add("不能禁用当前登录账号", Severity.Warning);
             return;
         }
 
-        var adminCount = _users.Count(item => item.RoleList.Contains(AppRoles.Administrator));
+        var adminCount = _users.Count(item => item.RoleList.Contains(AppRoles.Administrator) && !item.IsDisabled);
         if (row.RoleList.Contains(AppRoles.Administrator) && adminCount <= 1)
         {
-            Toast.Add("系统至少需要保留一个管理员账号", Severity.Error);
+            Toast.Add("系统至少需要保留一个管理员账号，不能禁用最后一个管理员", Severity.Error);
             return;
         }
 
         var confirmed = await DialogService.ConfirmDangerAsync(
-            "删除用户",
-            $"确定删除用户「{row.UserName}」？该账号将无法再登录，且操作不可恢复。",
-            acknowledge: "我了解该账号将无法再登录，且无法恢复",
-            yesText: "删除", cancelText: "取消");
+            row.RoleList.Contains(AppRoles.Administrator) ? "禁用管理员账号（软删除）" : "禁用用户（软删除）",
+            $"确定禁用用户「{row.UserName}」？该账号将无法再登录，但保留历史审计记录，之后可重新启用。"
+            + (row.RoleList.Contains(AppRoles.Administrator) ? "该账号当前拥有管理员权限。" : ""),
+            acknowledge: "我了解该账号将立即被禁用，但保留数据且可重新启用",
+            yesText: "禁用", cancelText: "取消");
         if (confirmed != true)
         {
             return;
@@ -548,16 +819,57 @@
         try
         {
             var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-            var deleted = await UsersAdmin.DeleteAsync(row.UserName, actor);
-            Show(deleted);
-            if (deleted.Status == UserAdminStatus.Success)
+            var disabled = await UsersAdmin.DisableAsync(row.UserName, actor);
+            Show(disabled);
+            if (disabled.Status == UserAdminStatus.Success)
             {
                 await Reload();
             }
         }
         catch (Exception ex)
         {
-            Toast.Add($"删除用户失败：{ex.Message}", Severity.Error);
+            Toast.Add($"禁用用户失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _working = false;
+        }
+    }
+
+    private async Task EnableUser(UserRow row)
+    {
+        if (_working)
+        {
+            return;
+        }
+
+        if (row.RoleList.Contains(AppRoles.Administrator))
+        {
+            var confirmed = await DialogService.ConfirmDangerAsync(
+                "确认启用管理员账号",
+                $"确定重新启用管理员账号「{row.UserName}」？启用后该账号将恢复登录并重新拥有管理员权限。",
+                acknowledge: "我了解启用后该账号会立即恢复管理员权限",
+                yesText: "确认启用", cancelText: "取消");
+            if (confirmed != true)
+            {
+                return;
+            }
+        }
+
+        _working = true;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var enabled = await UsersAdmin.EnableAsync(row.UserName, actor);
+            Show(enabled);
+            if (enabled.Status == UserAdminStatus.Success)
+            {
+                await Reload();
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"启用用户失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -581,7 +893,7 @@
 
         if (result.AuditError is { } auditError)
         {
-            Toast.Add($"操作已完成，但审计记录失败：{auditError}", Severity.Warning);
+            Toast.Add(ErrorMessages.CompletedButAuditRecordFailed(auditError), Severity.Warning);
         }
     }
 
@@ -593,5 +905,8 @@
         _ => Color.Default
     };
 
-    private sealed record UserRow(UserAccount User, string UserName, string DisplayName, List<string> RoleList);
+    private sealed record UserRow(UserAccount User, string UserName, string DisplayName, List<string> RoleList)
+    {
+        public bool IsDisabled => User.IsDisabled;
+    }
 }

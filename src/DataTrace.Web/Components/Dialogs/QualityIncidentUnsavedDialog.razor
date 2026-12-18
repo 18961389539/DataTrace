@@ -1,18 +1,18 @@
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">有尚未提交的质量异常内容</MudText>
+        <h2 class="dt-section-title">有尚未提交的质量异常内容</h2>
     </TitleContent>
     <DialogContent>
         <MudText Typo="Typo.body2" Class="dt-muted">@Message</MudText>
-        <MudText Typo="Typo.caption" Color="Color.Warning" Class="d-block mt-2">
-            不会保存为草稿；只有执行正式业务操作后内容才会写入。
+        <MudText Typo="Typo.caption" Class="dt-muted d-block mt-2">
+            保存草稿会记录当前步骤、已填字段、已选择证据、操作人和最后编辑时间，保存在本机浏览器。
         </MudText>
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="@(() => Close("continue"))">继续编辑</MudButton>
-        <MudButton Color="Color.Warning" OnClick="@(() => Close("discard"))">放弃并离开</MudButton>
+        <MudButton Color="Color.Warning" OnClick="@(() => Close("discard"))">放弃修改</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!CanSave)"
-                   OnClick="@(() => Close("save"))">@SaveText</MudButton>
+                   OnClick="@(() => Close("draft"))">@SaveText</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -21,7 +21,7 @@
 
     [Parameter] public string Message { get; set; } = "";
 
-    [Parameter] public string SaveText { get; set; } = "保存并离开";
+    [Parameter] public string SaveText { get; set; } = "保存草稿";
 
     [Parameter] public bool CanSave { get; set; }
 

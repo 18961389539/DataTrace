@@ -7,10 +7,16 @@ namespace DataTrace.Infrastructure.Persistence;
 public sealed class AuditLogger : IAuditLogger
 {
     private readonly ConfigDbContext _db;
+    private readonly IDbContextFactory<ConfigDbContext>? _factory;
 
-    public AuditLogger(ConfigDbContext db)
+    /// <summary>
+    /// 写入必须落在调用方共享的 scoped <see cref="ConfigDbContext"/> 上，才能随配置事务一起提交/回滚；
+    /// 只读查询走工厂创建独立上下文，避免与同作用域内的写入或其他查询并发使用同一个 DbContext。
+    /// </summary>
+    public AuditLogger(ConfigDbContext db, IDbContextFactory<ConfigDbContext>? factory = null)
     {
         _db = db;
+        _factory = factory;
     }
 
     public async Task WriteAsync(
@@ -59,6 +65,8 @@ public sealed class AuditLogger : IAuditLogger
         string? correlationId = null,
         long? idAtMost = null,
         bool newestFirst = true,
+        string? serialNumber = null,
+        string? station = null,
         CancellationToken cancellationToken = default)
     {
         if (skip < 0)
@@ -71,7 +79,9 @@ public sealed class AuditLogger : IAuditLogger
             take = 50;
         }
 
-        var q = _db.AuditLogs.AsNoTracking().AsQueryable();
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        var q = db.AuditLogs.AsNoTracking().AsQueryable();
 
         if (idAtMost is not null)
         {
@@ -125,6 +135,25 @@ public sealed class AuditLogger : IAuditLogger
             q = q.Where(x => x.CorrelationId == correlationFilter);
         }
 
+        if (!string.IsNullOrWhiteSpace(serialNumber))
+        {
+            var serialFilter = serialNumber.Trim();
+            q = q.Where(x =>
+                (x.EntityKey != null && x.EntityKey.Contains(serialFilter))
+                || (x.OldValue != null && x.OldValue.Contains(serialFilter))
+                || (x.NewValue != null && x.NewValue.Contains(serialFilter))
+                || (x.CorrelationId != null && x.CorrelationId.Contains(serialFilter)));
+        }
+
+        if (!string.IsNullOrWhiteSpace(station))
+        {
+            var stationFilter = station.Trim();
+            q = q.Where(x =>
+                (x.EntityKey != null && x.EntityKey.Contains(stationFilter))
+                || (x.OldValue != null && x.OldValue.Contains(stationFilter))
+                || (x.NewValue != null && x.NewValue.Contains(stationFilter)));
+        }
+
         if (!string.IsNullOrWhiteSpace(keyword))
         {
             var k = keyword.Trim();
@@ -165,26 +194,39 @@ public sealed class AuditLogger : IAuditLogger
     }
 
     public async Task<long> GetLatestIdAsync(CancellationToken cancellationToken = default)
-        => await _db.AuditLogs.AsNoTracking()
+    {
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.AuditLogs.AsNoTracking()
             .Select(x => x.Id)
             .OrderByDescending(id => id)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
+    }
 
     public async Task<DateTime?> GetOldestTimeAsync(CancellationToken cancellationToken = default)
-        => await _db.AuditLogs.AsNoTracking()
+    {
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.AuditLogs.AsNoTracking()
             .Select(x => (DateTime?)x.Time)
             .MinAsync(cancellationToken)
             .ConfigureAwait(false);
+    }
 
-    public Task<int> DeleteRangeAsync(
+    public async Task<int> DeleteRangeAsync(
         DateTime fromInclusive,
         DateTime toExclusive,
         long idAtMost,
         CancellationToken cancellationToken = default)
-        => _db.AuditLogs
+    {
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.AuditLogs
             .Where(x => x.Time >= fromInclusive && x.Time < toExclusive && x.Id <= idAtMost)
-            .ExecuteDeleteAsync(cancellationToken);
+            .ExecuteDeleteAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     public async Task<(int Count, long? MinId, long? MaxId)> GetRangeStatsAsync(
         DateTime fromInclusive,
@@ -192,7 +234,9 @@ public sealed class AuditLogger : IAuditLogger
         long idAtMost,
         CancellationToken cancellationToken = default)
     {
-        var query = _db.AuditLogs.AsNoTracking()
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        var query = db.AuditLogs.AsNoTracking()
             .Where(x => x.Time >= fromInclusive
                      && x.Time < toExclusive
                      && x.Id <= idAtMost);
@@ -221,7 +265,9 @@ public sealed class AuditLogger : IAuditLogger
         System.Linq.Expressions.Expression<Func<AuditLog, string>> selector,
         CancellationToken cancellationToken)
     {
-        return await _db.AuditLogs.AsNoTracking()
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.AuditLogs.AsNoTracking()
             .Select(selector)
             .Where(v => v != null && v != "")
             .Distinct()

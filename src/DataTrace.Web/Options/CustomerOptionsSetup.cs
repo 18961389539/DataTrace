@@ -20,6 +20,8 @@ public sealed class CustomerOptionsSetup : IConfigureOptions<CustomerOptions>
         Overlay(options, "SiteName", v => options.SiteName = v);
         Overlay(options, "LogoPath", v => options.LogoPath = v);
         Overlay(options, "LogoUrl", v => options.LogoUrl = v);
+        Overlay(options, "EquipmentName", v => options.EquipmentName = v);
+        Overlay(options, "ReportFooter", v => options.ReportFooter = v);
 
         var sim = _configuration["SimulatorAutoRun"];
         if (string.IsNullOrWhiteSpace(sim))

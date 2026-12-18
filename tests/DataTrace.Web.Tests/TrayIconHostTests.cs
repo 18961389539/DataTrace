@@ -1,4 +1,4 @@
-using DataTrace.Web.Services;
+using DataTrace.Tray;
 
 namespace DataTrace.Web.Tests;
 

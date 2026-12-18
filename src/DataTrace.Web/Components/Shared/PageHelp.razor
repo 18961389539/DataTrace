@@ -11,8 +11,8 @@
     @* 宽屏带文字帮助发现入口；窄屏只显示图标，避免页头被顶宽。 *@
     <MudButton Variant="Variant.Text" Size="Size.Small" Color="Color.Default"
                StartIcon="@Icons.Material.Outlined.HelpCenter" Class="dt-page-help"
-               aria-label="本页说明" OnClick="OpenHelpAsync">
-        <span class="d-none d-md-inline">本页说明</span>
+               aria-label="@AccessibilityLabels.PageHelp" OnClick="OpenHelpAsync">
+        <span class="d-none d-md-inline">@AccessibilityLabels.PageHelp</span>
     </MudButton>
 }
 
@@ -31,7 +31,7 @@
             ["GuideSections"] = GuideSections
         };
 
-        await DialogService.ShowAsync<PageHelpDialog>("本页说明", parameters,
+        await DialogService.ShowAsync<PageHelpDialog>(AccessibilityLabels.PageHelp, parameters,
             new DialogOptions
             {
                 MaxWidth = MaxWidth.Large,

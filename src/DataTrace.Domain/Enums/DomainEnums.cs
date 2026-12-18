@@ -107,11 +107,52 @@ public enum HeartbeatMode
     Toggle = 1
 }
 
+/// <summary>
+/// MES 出站状态机：Pending → Sending → Sent / RetryWaiting → DeadLetter → ManuallyResolved。
+/// </summary>
+/// <remarks>
+/// 数值直接落库，改动即破坏兼容：Sent 保留旧值 1（原 Succeeded），DeadLetter 保留旧值 2（原 Failed）。
+/// 传输语义是<b>至少一次</b>：同一 Idempotency-Key 可能被 MES 收到多次，MES 侧必须按它去重。
+/// </remarks>
 public enum MesOutboxStatus
 {
+    /// <summary>排队待发送（含退避到点后待取）。</summary>
     Pending = 0,
-    Succeeded = 1,
-    Failed = 2
+
+    /// <summary>已成功送达 MES（终态）。</summary>
+    Sent = 1,
+
+    /// <summary>死信：超过最大重试次数或最大存活时间，不再自动重发（可人工处理）。</summary>
+    DeadLetter = 2,
+
+    /// <summary>发送中（在途，本次 HTTP 请求尚未返回）。</summary>
+    Sending = 3,
+
+    /// <summary>发送失败，按退避等待下次重试。</summary>
+    RetryWaiting = 4,
+
+    /// <summary>人工处理完毕：重发后已回到队列，或已作废关闭。</summary>
+    ManuallyResolved = 5
+}
+
+/// <summary>MES 出站失败原因分类，死信与告警按它归并。</summary>
+public enum MesOutboxFailureKind
+{
+    None = 0,
+    /// <summary>连接失败 / DNS / 拒绝连接。</summary>
+    Network = 1,
+    /// <summary>请求超时（含响应读取超时）。</summary>
+    Timeout = 2,
+    /// <summary>MES 返回 4xx：请求本身有问题。</summary>
+    HttpClient = 3,
+    /// <summary>MES 返回 5xx：服务端暂时不可用。</summary>
+    HttpServer = 4,
+    /// <summary>MES 明确拒绝该条业务（可重试或需人工修正载荷）。</summary>
+    Rejected = 5,
+    /// <summary>本地序列化/载荷构造失败。</summary>
+    InvalidPayload = 6,
+    /// <summary>未能归类。</summary>
+    Unknown = 7
 }
 
 public enum StationRuntimeState

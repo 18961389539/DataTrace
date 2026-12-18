@@ -24,6 +24,7 @@ public static class CollectorServiceCollectionExtensions
     public static IServiceCollection AddDataTraceCollector(this IServiceCollection services)
     {
         services.AddDataTraceMesHttpClient();
+        services.AddSingleton<ICollectFailureEvidenceStore, CollectFailureEvidenceStore>();
         services.AddSingleton<StationCollectPipeline>();
         services.AddScoped<IConfirmationRecoveryService, ConfirmationRecoveryService>();
         services.AddScoped<CurveBaselineFactory>();
@@ -43,11 +44,33 @@ public static class CollectorServiceCollectionExtensions
         // 补传重放：后台循环与手动补传必须共用同一个执行器，否则同一条缓存会被并发写两遍。
         services.AddSingleton<SpoolReplayRunner>();
         services.AddHostedService<SpoolReplayService>();
-        services.AddHostedService<MesOutboxProcessor>();
+        // MES 出站：自注册 + 工厂挂载，让停机流水线（IShutdownParticipant）拿到同一实例。
+        services.AddSingleton<MesOutboxProcessor>();
+        services.AddHostedService(sp => sp.GetRequiredService<MesOutboxProcessor>());
         // 在制索引意图对账：启动先跑一轮，回收硬退出窗口留下的未决索引更新。
         services.AddHostedService<SessionIndexReconciler>();
         services.AddHostedService<RetentionHostedService>();
         services.AddHostedService<CurveBaselineRefresher>();
+        return services;
+    }
+
+    /// <summary>
+    /// 停机流水线（改进项 3「完善停机流程」）：8 阶段显式序列 + 所有等待共享统一总超时。
+    /// 必须在<b>所有</b> AddHostedService 之后调用 —— 宿主按注册逆序停机，流水线要第一个跑。
+    /// </summary>
+    /// <param name="totalTimeout">全部停机等待的总预算（默认 30 秒，与宿主 ShutdownTimeout 对齐）。</param>
+    public static IServiceCollection AddDataTraceShutdownSequence(
+        this IServiceCollection services,
+        TimeSpan? totalTimeout = null)
+    {
+        services.AddSingleton(new ShutdownBudget(totalTimeout ?? TimeSpan.FromSeconds(30)));
+        services.AddSingleton<HostedServiceDrainParticipant>();
+        services.AddSingleton<IShutdownParticipant>(sp => sp.GetRequiredService<CollectionHostedService>());
+        services.AddSingleton<IShutdownParticipant>(sp => sp.GetRequiredService<MesOutboxProcessor>());
+        services.AddSingleton<IShutdownParticipant>(sp => sp.GetRequiredService<HostedServiceDrainParticipant>());
+        services.AddSingleton<ShutdownPipeline>();
+        services.AddSingleton<ShutdownPipelineHostedService>();
+        services.AddHostedService(sp => sp.GetRequiredService<ShutdownPipelineHostedService>());
         return services;
     }
 }

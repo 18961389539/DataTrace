@@ -11,7 +11,35 @@ partial class RuntimeStatusHub
     private static bool SamePlc(PlcRuntimeStatus a, PlcRuntimeStatus b)
         => a.Name == b.Name
            && a.Connected == b.Connected
-           && a.LastError == b.LastError;
+           && a.LastError == b.LastError
+           && a.State == b.State
+           && a.FailureStreak == b.FailureStreak
+           && a.LastOkAt == b.LastOkAt
+           && a.CooldownUntil == b.CooldownUntil
+           && SameStrings(a.AffectedStations, b.AffectedStations);
+
+    private static bool SameStrings(IReadOnlyList<string> a, IReadOnlyList<string> b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            if (a[i] != b[i])
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool SameStation(StationRuntimeStatus a, StationRuntimeStatus b)
         => a.StationCode == b.StationCode

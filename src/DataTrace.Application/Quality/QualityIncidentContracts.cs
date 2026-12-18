@@ -38,6 +38,18 @@ public sealed class QualityIncidentListItem
     public DateTime UpdatedAt { get; init; }
     public int Version { get; init; }
     public int EvidenceCount { get; init; }
+
+    /// <summary>当前待完成的工作流步骤（旧行按状态推导）。</summary>
+    public QualityWorkflowStep WorkflowStep { get; init; } = QualityWorkflowStep.Discovered;
+
+    /// <summary>按严重度计算的处置时限；已关闭为空。</summary>
+    public DateTime? DueAt { get; init; }
+
+    /// <summary>已超过处置时限（仅未关闭单）。</summary>
+    public bool IsOverdue { get; init; }
+
+    /// <summary>距处置时限不足 2 小时或已超时（仅未关闭单）。</summary>
+    public bool IsNearTimeout { get; init; }
 }
 
 public sealed class QualityIncidentListResult
@@ -88,6 +100,8 @@ public sealed class QualityIncidentReviewCommand
 {
     public bool Approved { get; init; }
     public required string Comment { get; init; }
+    /// <summary>通过并关闭时必填的关闭验证结论；退回处理中时可留空。</summary>
+    public string? VerificationResult { get; init; }
 }
 
 /// <summary>采集记录 / 流水号反查到的质量异常单摘要，用于查询列表与明细深链。</summary>
@@ -167,6 +181,27 @@ public interface IQualityIncidentService
 
     Task<QualityIncidentClosedReportResult> ListClosedReportAsync(
         QualityIncidentClosedReportQuery query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 完成标准工作流中的当前步骤并推进到下一步；必填字段缺失、步骤顺序不符或角色不足时抛出
+    /// <see cref="QualityIncidentOperationException"/>，版本过期抛出 <see cref="QualityIncidentConflictException"/>。
+    /// </summary>
+    Task<QualityIncidentStepResult> CompleteStepAsync(
+        long id,
+        QualityIncidentStepCommand command,
+        int expectedVersion,
+        QualityIncidentActor actor,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>工作台：我的待办、待接手、待复核、即将超时、重复发生、同一工站/同一配方高频异常的计数与列表。</summary>
+    Task<QualityIncidentWorkbenchResult> GetWorkbenchAsync(
+        QualityIncidentWorkbenchQuery query,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>质量异常 → 查看相关报警：源报警、已回填 QualityIncidentId 的报警，以及同工站同时间窗的质量类报警。</summary>
+    Task<IReadOnlyList<QualityIncidentRelatedAlarm>> GetRelatedAlarmsAsync(
+        long id,
         CancellationToken cancellationToken = default);
 
     Task<long> CreateAsync(CreateQualityIncidentRequest request, QualityIncidentActor actor, CancellationToken cancellationToken = default);

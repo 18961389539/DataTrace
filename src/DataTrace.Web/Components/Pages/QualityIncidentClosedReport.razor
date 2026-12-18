@@ -4,7 +4,7 @@
 @using DataTrace.Application.Quality
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Enums
-@using DataTrace.Shared
+@using DataTrace.Globalization
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IQualityIncidentService Incidents
 @inject IConfigRepository Config
@@ -14,7 +14,7 @@
 @inject IJSRuntime Js
 @inject NavigationManager Nav
 
-<PageHeader Title="结案报表" Description="已关闭质量异常单的原因分类、措施与复核汇总。" HelpRoute="quality/incidents">
+<PageHeader Title="@PageTitles.QualityIncidentClosedReport" Description="@PageDescriptions.QualityIncidentClosedReport" HelpRoute="quality/incidents">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_total 张</MudChip>
     </ChildContent>
@@ -75,7 +75,7 @@ else
         <MudItem xs="12" md="4">
             <MudPaper Class="pa-3" Outlined="true">
                 <MudText Typo="Typo.subtitle2">结案总数</MudText>
-                <MudText Typo="Typo.h5">@_total</MudText>
+                <div class="dt-kpi-number">@_total</div>
                 <MudText Typo="Typo.caption" Class="dt-muted">平均关闭时长 @AverageDurationText</MudText>
             </MudPaper>
         </MudItem>
@@ -251,7 +251,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"结案报表加载失败：{ex.Message}";
+            _error = $"结案报表加载失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -278,7 +278,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport(""), Severity.Warning);
             return;
         }
 
@@ -307,7 +307,27 @@ else
                 return;
             }
 
-            var csv = CsvExporter.Build(
+            var exportedAt = DateTime.Now;
+            var recipes = items.Select(item => item.RecipeCode)
+                .Where(code => !string.IsNullOrWhiteSpace(code))
+                .Select(code => code!.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(code => code, StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                Config,
+                exportedAt,
+                CsvExportMetadataFactory.RangeText(
+                    _closedFrom?.Date,
+                    _closedTo?.Date.AddDays(1).AddTicks(-1)),
+                $"工站={(_stationId?.ToString() ?? "全部")}; 关键词={(_keyword ?? "全部")}",
+                "结案时间 降序",
+                recipes.Count == 0 ? "不适用" : string.Join(",", recipes.Take(20)),
+                total,
+                items.Count,
+                items.Count < total);
+            var csv = CsvExporter.BuildWithMetadata(
+                metadata,
                 [
                     "单号", "标题", "等级", "工站", "型号", "负责人", "创建人", "创建时间",
                     "结案时间", "复核人", "关闭时长小时", "原因分类", "处置措施", "验证结论",
@@ -347,7 +367,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -355,14 +375,8 @@ else
         }
     }
 
-    private static string SeverityText(QualityIncidentSeverity severity) => severity switch
-    {
-        QualityIncidentSeverity.Low => "低",
-        QualityIncidentSeverity.Medium => "中",
-        QualityIncidentSeverity.High => "高",
-        QualityIncidentSeverity.Critical => "紧急",
-        _ => "未知"
-    };
+    private static string SeverityText(QualityIncidentSeverity severity)
+        => DisplayLabels.QualityIncidentSeverityText(severity);
 
     private static Color SeverityColor(QualityIncidentSeverity severity) => severity switch
     {

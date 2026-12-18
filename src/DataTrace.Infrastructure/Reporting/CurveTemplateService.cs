@@ -99,8 +99,25 @@ public sealed class CurveTemplateService : ICurveTemplateService
 
         var scores = recent
             .Select(p => CurveTemplateMatcher.Score(
-                template, p.Feature, p.CurveRecordId, p.Time, p.PalletCode, p.ActualJudgement))
+                template, p.Feature, p.CurveRecordId, p.Time, p.PalletCode, p.ActualJudgement) with
+            {
+                DurationMs = p.DurationMs,
+                PointCount = p.CurvePointCount,
+                CurveFileRelativePath = p.CurveFileRelativePath,
+                CurveFileCrc32 = p.CurveFileCrc32
+            })
             .ToList();
+
+        // 采样间隔按各样本（采集耗时 / (点数 - 1)）取中位数：单条异常快照不把整页频率带偏。
+        var intervals = orderedPoints
+            .Where(p => p.DurationMs > 0 && p.CurvePointCount > 1)
+            .Select(p => (double)p.DurationMs / (p.CurvePointCount - 1))
+            .Where(interval => interval > 0 && double.IsFinite(interval))
+            .OrderBy(interval => interval)
+            .ToList();
+        var sampleIntervalMs = intervals.Count > 0
+            ? intervals[intervals.Count / 2]
+            : (double?)null;
 
         return new CurveBaselineReport
         {
@@ -110,6 +127,13 @@ public sealed class CurveTemplateService : ICurveTemplateService
             SeriesName = effectiveName,
             Role = series?.Role ?? points.FirstOrDefault()?.Role ?? SeriesRole.Y,
             Unit = series?.Unit,
+            CurvePointCount = points.FirstOrDefault()?.CurvePointCount is > 0
+                ? points[0].CurvePointCount
+                : curve.PointCount,
+            FirstSampleTime = orderedPoints.FirstOrDefault()?.Time,
+            LastSampleTime = orderedPoints.LastOrDefault()?.Time,
+            SampleIntervalMs = sampleIntervalMs,
+            SamplingFrequencyHz = sampleIntervalMs is > 0 ? 1000d / sampleIntervalMs.Value : null,
             TotalSampleCount = totalSampleCount,
             MismatchedRecipeCount = mismatched,
             BaselineSampleCount = goodSamples.Count,

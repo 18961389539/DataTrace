@@ -1,8 +1,10 @@
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Operations;
 
 namespace DataTrace.Infrastructure.Realtime;
 
@@ -23,6 +25,12 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
     private readonly Dictionary<int, PlcRuntimeStatus> _plcs = new();
 
     private readonly List<CollectFeedItem> _recent = [];
+
+    /// <summary>实时事件队列容量守卫（改进项 5）：深度/最老任务/挤出数与诊断页同源。</summary>
+    public QueueCapacityGuard RealtimeCapacity { get; } = new(
+        QueueCapacityKeys.RealtimeEvent,
+        "实时事件队列",
+        SystemDefaults.RealtimeEventQueueCapacity);
 
     private IReadOnlyList<StationRuntimeStatus> _stationsSnapshot = [];
 
@@ -52,7 +60,12 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
 
     private DateTime _lastCollectorAt = DateTime.Now;
 
-    private CollectionReadinessStatus _collectionReadiness = new(false, "启动对账尚未完成", DateTime.Now);
+    private CollectionReadinessStatus _collectionReadiness = new(
+        false,
+        "启动恢复尚未完成",
+        DateTime.Now,
+        RecoveryPhase.InProgress,
+        RecoveryStep.LoadUnfinishedSessions);
 
     private readonly object _notifyGate = new();
 
@@ -103,11 +116,37 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
     public void SetCollectionReadiness(bool ready, string? reason = null)
     {
         var normalized = ready ? null : string.IsNullOrWhiteSpace(reason) ? "采集服务尚未就绪" : reason.Trim();
+        var previous = _collectionReadiness;
         lock (_gate)
         {
             if (_collectionReadiness.Ready == ready
-                && string.Equals(_collectionReadiness.Reason, normalized, StringComparison.Ordinal)) return;
-            _collectionReadiness = new CollectionReadinessStatus(ready, normalized, DateTime.Now);
+                && string.Equals(_collectionReadiness.Reason, normalized, StringComparison.Ordinal)
+                && _collectionReadiness.Phase == (ready ? RecoveryPhase.Ready : RecoveryPhase.Blocked)) return;
+            _collectionReadiness = new CollectionReadinessStatus(
+                ready,
+                normalized,
+                DateTime.Now,
+                ready ? RecoveryPhase.Ready : RecoveryPhase.Blocked,
+                ready ? null : previous.CurrentStep);
+        }
+        ScheduleChanged();
+    }
+
+    public void SetRecoveryProgress(RecoveryPhase phase, RecoveryStep? step = null, string? detail = null)
+    {
+        var ready = phase == RecoveryPhase.Ready;
+        var reason = ready
+            ? null
+            : string.IsNullOrWhiteSpace(detail)
+                ? step is { } current ? $"恢复尚未完成：{RecoveryStepText.Describe(current)}" : "恢复尚未完成"
+                : detail.Trim();
+        lock (_gate)
+        {
+            if (_collectionReadiness.Ready == ready
+                && _collectionReadiness.Phase == phase
+                && _collectionReadiness.CurrentStep == step
+                && string.Equals(_collectionReadiness.Reason, reason, StringComparison.Ordinal)) return;
+            _collectionReadiness = new CollectionReadinessStatus(ready, reason, DateTime.Now, phase, step);
         }
         ScheduleChanged();
     }
@@ -178,9 +217,19 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
             _recent.Insert(0, item);
             if (_recent.Count > 40)
             {
+                // 实时事件队列（改进项 5）：保新弃旧，但把被挤出的最老一条的身份留在守卫上，
+                // 诊断页仍能回答「最老那笔是什么时候进来的」。条数上限即容量，内存不随件数增长。
+                var oldest = _recent[40];
+                RealtimeCapacity.ReportRejected(
+                    oldest.CompleteTime == default ? record.TriggerTime : oldest.CompleteTime,
+                    $"{oldest.SerialNo}@{oldest.StationCode}");
+                RealtimeCapacity.SetBacklogReason("实时事件流保留窗口已满，最旧事件被挤出（消费方停在历史页或刷新过慢）");
                 _recent.RemoveRange(40, _recent.Count - 40);
             }
 
+            RealtimeCapacity.OnEnqueued(item.CompleteTime == default ? record.TriggerTime : item.CompleteTime,
+                $"{item.SerialNo}@{item.StationCode}");
+            RealtimeCapacity.ReportDepth(_recent.Count);
             _recentSnapshot = _recent.ToList();
         }
 

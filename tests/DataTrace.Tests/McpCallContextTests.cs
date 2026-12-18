@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using System.Text.Json;
 using DataTrace.Application.Identity;
+using DataTrace.Domain.Constants;
 using DataTrace.Mcp;
 using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.Options;
@@ -36,14 +37,46 @@ public sealed class McpCallContextTests
     [Fact]
     public void Writes_require_write_scope_and_server_switch()
     {
-        var noScope = CreateContext(new McpOptions { AllowWrites = true }, McpScopes.Read);
+        var mcpDisabled = CreateContext(
+            new McpOptions { Enabled = false, AllowWrites = true }, McpScopes.Read, McpScopes.Write);
+        Assert.Throws<McpException>(mcpDisabled.RequireWritesEnabled);
+
+        var noScope = CreateContext(new McpOptions { Enabled = true, AllowWrites = true }, McpScopes.Read);
         Assert.Throws<McpException>(noScope.RequireWritesEnabled);
 
-        var disabled = CreateContext(new McpOptions { AllowWrites = false }, McpScopes.Read, McpScopes.Write);
+        var disabled = CreateContext(
+            new McpOptions { Enabled = true, AllowWrites = false }, McpScopes.Read, McpScopes.Write);
         Assert.Throws<McpException>(disabled.RequireWritesEnabled);
 
-        var enabled = CreateContext(new McpOptions { AllowWrites = true }, McpScopes.Read, McpScopes.Write);
+        var enabled = CreateContext(
+            new McpOptions { Enabled = true, AllowWrites = true }, McpScopes.Read, McpScopes.Write);
         enabled.RequireWritesEnabled();
+    }
+
+    [Fact]
+    public void Write_guard_requires_role_idempotency_version_confirmation_and_allowlisted_operation()
+    {
+        var viewer = CreateContext(
+            new McpOptions { Enabled = true, AllowWrites = true },
+            [AppRoles.Viewer],
+            McpScopes.Read,
+            McpScopes.Write);
+        Assert.Throws<McpException>(viewer.RequireWritesEnabled);
+
+        var context = CreateContext(
+            new McpOptions { Enabled = true, AllowWrites = true }, McpScopes.Read, McpScopes.Write);
+        Assert.Throws<McpException>(() => context.RequireIdempotencyKey(Guid.Empty));
+        Assert.Throws<McpException>(() => context.RequireExpectedVersion(-1));
+        Assert.Throws<McpException>(() => context.RequireConfirmation("create_quality_incident", false));
+        Assert.Throws<McpException>(() => context.RequireWriteOperation("plc_write"));
+        Assert.Throws<McpException>(() => context.RequireWriteOperation("user_delete"));
+        Assert.Throws<McpException>(() => context.RequireWriteOperation("config_save"));
+        Assert.Throws<McpException>(() => context.RequireWriteOperation("backup_restore"));
+
+        context.RequireWriteOperation(McpWriteOperations.AcknowledgeAlarms);
+        context.RequireIdempotencyKey(Guid.NewGuid());
+        context.RequireExpectedVersion(0);
+        context.RequireConfirmation("create_quality_incident", true);
     }
 
     [Fact]
@@ -53,6 +86,25 @@ public sealed class McpCallContextTests
         Assert.Equal("admin", context.UserName);
         Assert.True(context.HasScope(McpScopes.Read));
         Assert.False(context.HasScope(McpScopes.Write));
+    }
+
+    [Fact]
+    public void Query_cost_limit_and_sensitive_field_masking()
+    {
+        var context = CreateContext(new McpOptions
+        {
+            MaxRangeDays = 31,
+            MaxQueryCost = 1000,
+            MaskSensitiveFields = true
+        });
+        var to = DateTime.Now;
+        Assert.Equal(240, context.RequireQueryCost("query_records", to.AddHours(-24), to, 10));
+        Assert.Throws<McpException>(() =>
+            context.RequireQueryCost("query_records", to.AddDays(-30), to, 100));
+
+        Assert.Equal("PA***34", context.MaskIdentifier("PALLET1234"));
+        Assert.Equal("192.168.*.*", context.MaskIp("192.168.1.25"));
+        Assert.Contains("password=***", context.SanitizeError("connect password=secret123 failed"));
     }
 
     [Fact]
@@ -81,11 +133,14 @@ public sealed class McpCallContextTests
     }
 
     private static McpCallContext CreateContext(McpOptions options, params string[] scopes)
+        => CreateContext(options, [AppRoles.Administrator], scopes);
+
+    private static McpCallContext CreateContext(McpOptions options, string[] roles, params string[] scopes)
     {
-        var identity = new ClaimsIdentity(
-            new[] { new Claim(ClaimTypes.Name, "admin") }
-                .Concat(scopes.Select(s => new Claim(McpAuthentication.ScopeClaim, s))),
-            McpAuthentication.Scheme);
+        var claims = new List<Claim> { new(ClaimTypes.Name, "admin") };
+        claims.AddRange(roles.Select(role => new Claim(ClaimTypes.Role, role)));
+        claims.AddRange(scopes.Select(s => new Claim(McpAuthentication.ScopeClaim, s)));
+        var identity = new ClaimsIdentity(claims, McpAuthentication.Scheme);
         var http = new DefaultHttpContext { User = new ClaimsPrincipal(identity) };
         var accessor = new HttpContextAccessor { HttpContext = http };
         return new McpCallContext(accessor, Options.Create(options));

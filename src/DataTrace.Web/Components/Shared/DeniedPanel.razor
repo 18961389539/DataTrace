@@ -4,8 +4,8 @@
    以前 AccessDeniedPath 也指向 /login，而已登录访问 /login 会被跳回首页，
    于是这段界面在角色越权时永远不可达 —— 用户只看到"无声地被扔回看板"，
    不知道自己去的是哪一页、为什么不让看。 *@
-<MudPaper Class="pa-6">
-    <MudText Typo="Typo.h5" Class="mb-2 dt-denied-title">没有权限访问该页面</MudText>
+<MudPaper Class="pa-6 dt-state dt-state--denied">
+    <h1 class="dt-page-title dt-denied-title mb-2">没有权限访问该页面</h1>
     <MudText Typo="Typo.body2" Class="dt-muted mb-4">
         @if (!string.IsNullOrWhiteSpace(UserName))
         {
@@ -34,9 +34,9 @@
 
     private string RequiredRoleText => RequestedPath?.Trim('/') switch
     {
-        "users" => "管理员",
+        "users" => DisplayLabels.RoleText(AppRoles.Administrator),
         "logs" or "config/plc" or "config/stations" or "config/recipes" or "config/settings" or "simulate" or "diagnostics"
-            => "工程师或管理员",
+            => $"{DisplayLabels.RoleText(AppRoles.Engineer)}或{DisplayLabels.RoleText(AppRoles.Administrator)}",
         _ => "已登录账号"
     };
 }

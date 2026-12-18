@@ -8,8 +8,9 @@ using DataTrace.Collector;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
+using DataTrace.Domain.Operations;
 using DataTrace.Infrastructure.Backup;
-using DataTrace.Shared;
+using DataTrace.Contracts;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -31,6 +32,7 @@ public sealed class LineAlarmHostedService : BackgroundService
     private readonly DataRootPaths _paths;
     private readonly ILogger<LineAlarmHostedService> _logger;
     private readonly ICollectorDiagnostics? _collectorDiagnostics;
+    private readonly QueueCapacityRegistry? _capacityRegistry;
     private readonly Dictionary<string, DateTime> _lastSent = new(StringComparer.Ordinal);
     private string? _rejectedUrl;
 
@@ -41,7 +43,8 @@ public sealed class LineAlarmHostedService : BackgroundService
         IHttpClientFactory http,
         DataRootPaths paths,
         ILogger<LineAlarmHostedService> logger,
-        ICollectorDiagnostics? collectorDiagnostics = null)
+        ICollectorDiagnostics? collectorDiagnostics = null,
+        QueueCapacityRegistry? capacityRegistry = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -50,6 +53,7 @@ public sealed class LineAlarmHostedService : BackgroundService
         _paths = paths;
         _logger = logger;
         _collectorDiagnostics = collectorDiagnostics;
+        _capacityRegistry = capacityRegistry;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -90,6 +94,26 @@ public sealed class LineAlarmHostedService : BackgroundService
         var mes = settings.MesEnabled
             ? await config.GetMesOutboxStatusAsync(cancellationToken).ConfigureAwait(false)
             : null;
+        // 把 MES 观测到的深度写回容量守卫（改进项 5）：库表队列自己不采样，靠这里按节拍喂。
+        if (mes is not null
+            && _capacityRegistry is not null
+            && _capacityRegistry.TryGet(QueueCapacityKeys.MesOutbox, out var mesCapacity))
+        {
+            mesCapacity.ReportDepth(mes.PendingCount);
+            if (mes.PendingCount > 0 && mes.OldestPendingAt is { } mesOldest)
+            {
+                mesCapacity.OnEnqueued(mesOldest, $"最老待推送（共 {mes.PendingCount} 条）");
+                if (mes.PendingCount >= SystemDefaults.MesOutboxQueueCapacity)
+                {
+                    mesCapacity.SetBacklogReason(
+                        $"MES Outbox 待推送已达 {mes.PendingCount} 条（上限 {SystemDefaults.MesOutboxQueueCapacity}），MES 不可达或持续失败");
+                }
+            }
+            else if (mes.PendingCount == 0)
+            {
+                mesCapacity.ResetOldestIfIdle();
+            }
+        }
         var now = DateTime.Now;
         var faults = _status.Stations
             .Where(station => station.State == StationRuntimeState.Fault)
@@ -121,7 +145,8 @@ public sealed class LineAlarmHostedService : BackgroundService
             openSessions,
             DiskSpace.FreeMegabytesOf(_paths.Root),
             _collectorDiagnostics?.ActiveCollections,
-            _collectorDiagnostics?.CollectionMaxAgeSeconds ?? 0);
+            _collectorDiagnostics?.CollectionMaxAgeSeconds ?? 0,
+            _capacityRegistry?.Snapshot());
         var custom = StationCustomAlarmRules.Evaluate(snapshot.Stations, _status.Stations);
         if (custom.Count > 0)
         {

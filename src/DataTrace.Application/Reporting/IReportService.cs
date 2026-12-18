@@ -1,4 +1,5 @@
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Evaluation;
 
 namespace DataTrace.Application.Reporting;
 
@@ -48,8 +49,15 @@ public sealed class IssueTopItem
 /// <see cref="Total"/> 是占比的分母，必须是全部次数而不是榜内合计 ——
 /// 拿榜内合计当分母会永远显示 100%，看不出"榜外还有一大截"。
 /// </summary>
-public sealed class IssueTopReport
+public sealed class IssueTopReport : IReportResultMetadata
 {
+    public ReportFreshness? Freshness { get; set; }
+
+    /// <summary>统一口径的指标结果：样本数、缺失/异常数、公式、配方版本与统计版本。</summary>
+    public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
+
+    public StatisticsVersion? Statistics { get; init; }
+
     public IReadOnlyList<IssueTopItem> Items { get; init; } = [];
 
     /// <summary>区间内全部次数（含榜外的那些）。不良榜这里只计越过红线，不含没读到数。</summary>
@@ -92,8 +100,14 @@ public sealed class RecipeThroughput
 /// 产量报表的两个切面：按日与按型号。
 /// 两者是同一次取数上的两种分组，合在一起返回，避免把区间内全部记录查两遍。
 /// </summary>
-public sealed class ThroughputReport
+public sealed class ThroughputReport : IReportResultMetadata
 {
+    public ReportFreshness? Freshness { get; set; }
+
+    public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
+
+    public StatisticsVersion? Statistics { get; init; }
+
     public IReadOnlyList<DailyThroughput> ByDay { get; init; } = [];
 
     public IReadOnlyList<RecipeThroughput> ByRecipe { get; init; } = [];
@@ -172,8 +186,14 @@ public sealed class SpecClearance
 }
 
 /// <summary>按走出末站的一件汇总。任一站不合格，整件算不合格。</summary>
-public sealed class PieceYieldReport
+public sealed class PieceYieldReport : IReportResultMetadata
 {
+    public ReportFreshness? Freshness { get; set; }
+
+    public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
+
+    public StatisticsVersion? Statistics { get; init; }
+
     public IReadOnlyList<DailyThroughput> ByShift { get; init; } = [];
     public IReadOnlyList<RecipeThroughput> ByRecipe { get; init; } = [];
     public PieceYieldDrag? Drag { get; init; }

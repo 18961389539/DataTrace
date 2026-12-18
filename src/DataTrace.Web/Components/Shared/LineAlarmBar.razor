@@ -6,7 +6,7 @@
 @if (_alarms.Count > 0)
 {
     <section class="dt-alarm-bar @(_urgentCount > 0 ? "dt-alarm-bar--urgent" : "dt-alarm-bar--attention")"
-             aria-label="整线异常">
+             aria-label="@AccessibilityLabels.LineAlarm">
         <div class="dt-alarm-bar-row">
             <div class="dt-alarm-bar-summary" role="status" aria-live="polite">
                 <strong>整线异常</strong>
@@ -46,9 +46,15 @@
                 @if (_activeCount > 0)
                 {
                     <ul>
-                        @foreach (var alarm in _activeAlarms)
+                        @foreach (var alarm in TopActiveAlarms)
                         {
                             <li>@alarm.Message</li>
+                        }
+                        @if (RemainingActiveCount > 0)
+                        {
+                            <li class="dt-alarm-bar-more">
+                                另有 @RemainingActiveCount 条当前异常，<a href="/alarms">查看全部报警</a>
+                            </li>
                         }
                     </ul>
                 }
@@ -62,9 +68,15 @@
                 @if (_recoveredCount > 0)
                 {
                     <ul>
-                        @foreach (var alarm in _recoveredAlarms)
+                        @foreach (var alarm in TopRecoveredAlarms)
                         {
                             <li>@DisplayMessage(alarm)</li>
+                        }
+                        @if (RemainingRecoveredCount > 0)
+                        {
+                            <li class="dt-alarm-bar-more">
+                                另有 @RemainingRecoveredCount 条已恢复待确认，<a href="/alarms">查看全部报警</a>
+                            </li>
                         }
                     </ul>
                 }
@@ -79,15 +91,33 @@
 
 @code {
     private const string RecoveredSuffix = "（已恢复，仍待接手）";
+    private const int MaxActiveDetails = 5;
+    private const int MaxRecoveredDetails = 3;
 
     private IReadOnlyList<LineAlarm> _alarms = [];
     private string? _mutedSignature;
     private bool _sounding;
     private bool _expanded;
 
-    private IReadOnlyList<LineAlarm> _activeAlarms => _alarms.Where(alarm => !IsRecovered(alarm)).ToList();
+    private IReadOnlyList<LineAlarm> _activeAlarms => _alarms
+        .Where(alarm => !IsRecovered(alarm))
+        .OrderBy(alarm => SeverityRank(alarm.Kind))
+        .ThenBy(alarm => alarm.Key, StringComparer.Ordinal)
+        .ToList();
 
-    private IReadOnlyList<LineAlarm> _recoveredAlarms => _alarms.Where(IsRecovered).ToList();
+    private IReadOnlyList<LineAlarm> _recoveredAlarms => _alarms
+        .Where(IsRecovered)
+        .OrderBy(alarm => SeverityRank(alarm.Kind))
+        .ThenBy(alarm => alarm.Key, StringComparer.Ordinal)
+        .ToList();
+
+    private IReadOnlyList<LineAlarm> TopActiveAlarms => _activeAlarms.Take(MaxActiveDetails).ToList();
+
+    private IReadOnlyList<LineAlarm> TopRecoveredAlarms => _recoveredAlarms.Take(MaxRecoveredDetails).ToList();
+
+    private int RemainingActiveCount => Math.Max(0, _activeCount - MaxActiveDetails);
+
+    private int RemainingRecoveredCount => Math.Max(0, _recoveredCount - MaxRecoveredDetails);
 
     private IReadOnlyList<LineAlarm> _urgentAlarms =>
         _activeAlarms.Where(IsUrgentCurrentBlocker).ToList();
@@ -147,6 +177,25 @@
 
     private static bool IsRecovered(LineAlarm alarm)
         => alarm.Message.EndsWith(RecoveredSuffix, StringComparison.Ordinal);
+
+    /// <summary>报警横幅按严重程度取最重要的有限条数：采集阻断优先，其次质量与链路异常。</summary>
+    private static int SeverityRank(LineAlarmKind kind) => kind switch
+    {
+        LineAlarmKind.HeartbeatStale => 0,
+        LineAlarmKind.StationFault => 1,
+        LineAlarmKind.CollectionOverdue => 2,
+        LineAlarmKind.ConsecutiveProcess => 3,
+        LineAlarmKind.CustomDevice => 4,
+        LineAlarmKind.ConsecutiveNg => 5,
+        LineAlarmKind.SpoolBacklog => 6,
+        LineAlarmKind.MesBacklog => 7,
+        LineAlarmKind.DiskLow => 8,
+        LineAlarmKind.ProcessDrift => 9,
+        LineAlarmKind.ConsecutiveWarning => 10,
+        LineAlarmKind.OpenSession => 11,
+        LineAlarmKind.SessionSuperseded => 12,
+        _ => 13
+    };
 
     private static bool IsUrgentCurrentBlocker(LineAlarm alarm)
         => alarm.Kind is LineAlarmKind.HeartbeatStale

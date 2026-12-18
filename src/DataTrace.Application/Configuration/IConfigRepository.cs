@@ -27,7 +27,11 @@ public sealed class AppConfigurationSnapshot
 public sealed record ConfigurationRevisionSummary(
     long Id, int ConfigVersion, DateTime CreatedAt, string UserName, string Reason,
     string Action, string EntityType, string? EntityKey, string ValidationResult,
-    long? ParentRevisionId, string DiffJson);
+    long? ParentRevisionId, string DiffJson,
+    ConfigurationVersionState Status = ConfigurationVersionState.Published,
+    string ContentHash = "",
+    DateTime? PublishedAt = null,
+    int? BaseVersion = null);
 
 /// <summary>
 /// 单个托盘会话的 MES 出站状态：时序视图的终点要用的那一节。
@@ -47,18 +51,50 @@ public sealed class MesSessionOutbox
 
     /// <summary>最近一次失败的原始原因。</summary>
     public string? LastError { get; init; }
+
+    /// <summary>幂等键（发给 MES 的 Idempotency-Key）。</summary>
+    public string? IdempotencyKey { get; init; }
+
+    /// <summary>最近一次 HTTP 响应状态码。</summary>
+    public int? LastResponseStatusCode { get; init; }
 }
 
+/// <summary>监控面板按工站 / 消息类型分组的计数。</summary>
+public sealed record MesOutboxCountBy(
+    string Key,
+    int Pending,
+    int Sending,
+    int RetryWaiting,
+    int DeadLetter,
+    int Sent);
+
 /// <summary>
-/// MES 推送积压状态：有多少条还没推出去、最近一次成功/失败是什么时候。
+/// MES 推送积压状态：各状态条数、最近成功/失败、最老消息年龄与分组统计。
+/// 传输语义是<b>至少一次</b>：MES 必须按 Idempotency-Key 去重；
+/// 网络超时可能导致服务端已处理而客户端未收到响应。
 /// </summary>
 public sealed class MesOutboxSnapshot
 {
-    /// <summary>待推送条数。</summary>
+    /// <summary>待推送条数（Pending）。</summary>
     public int PendingCount { get; init; }
+
+    /// <summary>发送中条数（Sending）。</summary>
+    public int SendingCount { get; init; }
+
+    /// <summary>退避等待重试条数（RetryWaiting）。</summary>
+    public int RetryWaitingCount { get; init; }
+
+    /// <summary>死信条数（DeadLetter）。</summary>
+    public int DeadLetterCount { get; init; }
+
+    /// <summary>人工已处理条数（ManuallyResolved）。</summary>
+    public int ManuallyResolvedCount { get; init; }
 
     /// <summary>最久未推出去的那条进入队列的时间；没有积压时为 null。</summary>
     public DateTime? OldestPendingAt { get; init; }
+
+    /// <summary>最老未完成消息的年龄；没有积压时为 null。</summary>
+    public TimeSpan? OldestMessageAge { get; init; }
 
     /// <summary>最近一次推送尝试的时间与结果。</summary>
     public DateTime? LastAttemptAt { get; init; }
@@ -69,6 +105,15 @@ public sealed class MesOutboxSnapshot
 
     /// <summary>最近一次成功推送的时间。</summary>
     public DateTime? LastSuccessAt { get; init; }
+
+    /// <summary>最近一次失败的时间。</summary>
+    public DateTime? LastFailureAt { get; init; }
+
+    /// <summary>按工站统计。</summary>
+    public IReadOnlyList<MesOutboxCountBy> ByStation { get; init; } = [];
+
+    /// <summary>按消息类型统计。</summary>
+    public IReadOnlyList<MesOutboxCountBy> ByMessageType { get; init; } = [];
 }
 
 public interface IConfigRepository
@@ -183,6 +228,39 @@ public interface IConfigRepository
 
     /// <summary>Restores a prior full snapshot; the caller appends a new revision in the same transaction.</summary>
     Task RestoreRevisionAsync(long revisionId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 校验当前配置版本仍等于调用方读取时的版本；不一致抛 <see cref="ConfigurationConcurrencyException"/>。
+    /// 必须在写入事务内调用，避免两个编辑会话互相覆盖。
+    /// </summary>
+    Task EnsureCurrentVersionAsync(int expectedVersion, CancellationToken cancellationToken = default);
+
+    /// <summary>校验候选配置快照（设置边界、外键、唯一性、地址、限值），供预览在保存前展示问题。</summary>
+    Task<IReadOnlyList<string>> ValidateSnapshotAsync(AppConfigurationSnapshot snapshot, CancellationToken cancellationToken = default);
+
+    /// <summary>在制托盘摘要，供保存前预览判断配置变更是否影响正在进行的托盘。</summary>
+    Task<IReadOnlyList<ActiveSessionSummary>> GetActiveSessionSummariesAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>读取指定修订的不可变版本快照（含拆分组件、摘要哈希与影响范围）。</summary>
+    Task<ConfigurationVersionSnapshot?> GetVersionSnapshotAsync(long revisionId, CancellationToken cancellationToken = default);
+
+    /// <summary>按配置版本号读取不可变版本快照。</summary>
+    Task<ConfigurationVersionSnapshot?> GetVersionSnapshotByConfigVersionAsync(int configVersion, CancellationToken cancellationToken = default);
+
+    /// <summary>写入配置草稿（Draft）：不修改在线配置、不增加配置版本号。</summary>
+    Task<ConfigurationVersionSnapshot> CreateDraftRevisionAsync(CreateConfigurationDraftCommand command, CancellationToken cancellationToken = default);
+
+    /// <summary>校验草稿并流转为 Validated；非法快照被拒绝，状态保持 Draft。</summary>
+    Task<ConfigurationVersionSnapshot> ValidateDraftRevisionAsync(ValidateConfigurationDraftCommand command, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在同一事务内发布已校验草稿：校验版本并发、替换完整配置图、生成新配置版本号、
+    /// 记录发布元数据与差异影响，并把旧版本标记为 Deprecated。
+    /// </summary>
+    Task<ConfigurationVersionSnapshot> PublishDraftRevisionAsync(PublishConfigurationDraftCommand command, CancellationToken cancellationToken = default);
+
+    /// <summary>将已发布版本标记为 Deprecated（不改变在线配置内容）。</summary>
+    Task<ConfigurationVersionSnapshot> DeprecateVersionAsync(DeprecateConfigurationVersionCommand command, CancellationToken cancellationToken = default);
 }
 
 public interface IAuditLogger
@@ -223,6 +301,8 @@ public interface IAuditLogger
         string? correlationId = null,
         long? idAtMost = null,
         bool newestFirst = true,
+        string? serialNumber = null,
+        string? station = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>当前审计日志最大 ID，供分页导出固定快照边界。</summary>

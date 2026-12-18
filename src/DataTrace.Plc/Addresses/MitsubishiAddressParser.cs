@@ -50,12 +50,12 @@ public sealed class MitsubishiAddressParser : IAddressParser
                 return false;
             }
 
-            address = new PlcAddress(area, offset, bit, AddressKind.Bit, raw);
+            address = new PlcAddress(area, offset, bit, AddressKind.Bit, raw) with { RawInput = text };
             return true;
         }
 
         var kind = BitAreas.Contains(area) ? AddressKind.Bit : AddressKind.Word;
-        address = new PlcAddress(area, offset, kind == AddressKind.Bit ? 0 : -1, kind, raw);
+        address = new PlcAddress(area, offset, kind == AddressKind.Bit ? 0 : -1, kind, raw) with { RawInput = text };
         return true;
     }
 

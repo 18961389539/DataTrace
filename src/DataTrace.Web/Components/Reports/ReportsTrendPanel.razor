@@ -1,13 +1,15 @@
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
+@using DataTrace.Globalization
 @using DataTrace.Application.Reporting
+@using DataTrace.Domain.Evaluation
 
 <MudPaper Class="pa-4">
     <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
-        <MudText Typo="Typo.h6">参数趋势</MudText>
+        <h2 class="dt-section-title">参数趋势</h2>
         <MudSpacer />
         <MudSelect T="int" Value="TagId" ValueChanged="OnTagChanged" Dense="true" Label="点位"
-                   Disabled="Busy" Style="min-width:240px">
+                   Disabled="Busy" Style="min-width:240px" aria-label="选择趋势点位">
             @foreach (var tag in Tags)
             {
                 <MudSelectItem T="int" Value="@tag.Id">@TagLabel(tag)</MudSelectItem>
@@ -53,7 +55,14 @@
     {
         <MudStack Row="true" Spacing="3" Class="mb-2 flex-wrap">
             <MudText Typo="Typo.caption" Class="dt-muted dt-nums">采样点 @Points.Count<InfoHint Topic="HelpTexts.TrendSampleLimit" /></MudText>
-            @if (IsDiscrete)
+            @if (MetricResults.Count > 0)
+            {
+                foreach (var metric in MetricResults)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted dt-nums">@StatLabel(metric) @metric.FormatValue("0.###")</MudText>
+                }
+            }
+            else if (IsDiscrete)
             {
                 <MudText Typo="Typo.caption" Class="dt-muted dt-nums">结果类别 @DistinctResultCount</MudText>
             }
@@ -64,12 +73,47 @@
                 <MudText Typo="Typo.caption" Class="dt-muted dt-nums">最大 @Maximum</MudText>
             }
             <MudText Typo="Typo.caption" Class="dt-muted">@RangeText</MudText>
+            @if (!string.IsNullOrWhiteSpace(CurrentTagUnit))
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">@Units.Prefix(CurrentTagUnit)</MudText>
+            }
+            @if (SamplingText() is { Length: > 0 } samplingText)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted dt-nums">@samplingText</MudText>
+            }
         </MudStack>
         <LineChart Series="Series" Height="280" SeriesAxisName="时间" XStartText="@FromText" XEndText="@ToText"
                    ShowPoints="@(Points.Count <= 120)" />
         @if (IsDiscrete)
         {
-            <MudText Typo="Typo.caption" Class="dt-muted">离散结果按事件阶梯显示；类别编号仅表示 PLC 结果码，不表示连续测量大小。</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted">离散结果按事件阶梯显示；类别编号仅表示 PLC 结果码，不表示连续测量大小。枚举/状态数据不连接成普通趋势折线。</MudText>
+            <ReportDiscreteEventTimeline Points="Points" Unit="@CurrentTagUnit" />
+        }
+        else
+        {
+            <ReportDistributionCharts Points="Points" TagName="@CurrentTagName" Unit="@CurrentTagUnit" />
+        }
+        @if (MetricResults.Count > 0)
+        {
+            <details class="dt-report-caliber-details mt-2">
+                <summary>本页指标口径</summary>
+                <dl class="dt-report-caliber">
+                    @foreach (var metric in MetricResults)
+                    {
+                        <div>
+                            <dt>@metric.Name</dt>
+                            <dd>
+                                时间 @metric.Metadata.TimeRange · 班次 @metric.Metadata.ShiftRule ·
+                                样本 @metric.SampleCount · 排除 @metric.Metadata.ExcludedCount ·
+                                缺失 @metric.Metadata.MissingCount · 异常 @metric.Metadata.AbnormalCount ·
+                                公式 @metric.Metadata.Formula · 配方 @metric.Metadata.RecipeVersion ·
+                                版本 @metric.Metadata.Version.FormulaVersion / @metric.Metadata.Version.AlgorithmVersion / @metric.Metadata.Version.ParameterVersion ·
+                                原始样本 @metric.Metadata.Version.RawSampleRange
+                            </dd>
+                        </div>
+                    }
+                </dl>
+            </details>
         }
     }
 </MudPaper>
@@ -88,6 +132,7 @@
     [Parameter] public bool Loading { get; set; }
     [Parameter] public IReadOnlyList<TrendPoint> Points { get; set; } = [];
     [Parameter] public IReadOnlyList<LineSeries> Series { get; set; } = [];
+    [Parameter] public IReadOnlyList<MetricResult> MetricResults { get; set; } = [];
     [Parameter] public string Average { get; set; } = "-";
     [Parameter] public string Minimum { get; set; } = "-";
     [Parameter] public string Maximum { get; set; } = "-";
@@ -99,6 +144,53 @@
 
     private int DistinctResultCount => Points.Select(point => point.Value).Distinct().Count();
 
+    private TagDefinition? CurrentTag => Tags.FirstOrDefault(tag => tag.Id == TagId);
+
+    private string CurrentTagName => CurrentTag?.Name ?? "数值";
+
+    private string? CurrentTagUnit => CurrentTag?.Unit;
+
+    /// <summary>统计量在按钮/说明旁沿用短标签，值一律从 MetricResult 取，不在模板里写变量名。</summary>
+    private static string StatLabel(MetricResult metric) => metric.Name switch
+    {
+        "最小值" => "最小",
+        "最大值" => "最大",
+        _ => metric.Name
+    };
+
     private static string TagLabel(TagDefinition tag)
         => string.IsNullOrWhiteSpace(tag.Unit) ? tag.Name : $"{tag.Name} ({tag.Unit})";
+
+    /// <summary>连续趋势按相邻采样时间差的中位数给出采样间隔与估算频率；离散结果不计算。</summary>
+    private string SamplingText()
+    {
+        if (IsDiscrete || Points.Count < 2)
+        {
+            return "";
+        }
+
+        var intervals = new List<double>(Points.Count - 1);
+        for (var i = 1; i < Points.Count; i++)
+        {
+            var diff = (Points[i].Time - Points[i - 1].Time).TotalMilliseconds;
+            if (diff > 0)
+            {
+                intervals.Add(diff);
+            }
+        }
+
+        if (intervals.Count == 0)
+        {
+            return "";
+        }
+
+        intervals.Sort();
+        var median = intervals[intervals.Count / 2];
+        var intervalText = median >= 60000
+            ? $"{median / 60000d:0.##} min"
+            : median >= 1000
+                ? $"{median / 1000d:0.###} s"
+                : $"{median:0.###} ms";
+        return $"采样间隔中位 {intervalText}（约 {1000d / median:0.###} Hz）";
+    }
 }

@@ -10,6 +10,7 @@
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
 @using DataTrace.Web.Components.Dialogs
+@using Microsoft.Extensions.DependencyInjection
 @inject IQualityIncidentService Incidents
 @inject IQualityIncidentActorProvider Actors
 @inject IUserAdministration Users
@@ -19,17 +20,18 @@
 @inject IDialogService Dialogs
 @inject NavigationManager Nav
 @inject IJSRuntime Js
+@inject IServiceProvider Services
 
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
 @if (_loading)
 {
-    <PageHeader Title="质量异常详情" HelpRoute="quality/incidents" />
+    <PageHeader Title="@PageTitles.QualityIncidentDetail" HelpRoute="quality/incidents" />
     <MudSkeleton SkeletonType="SkeletonType.Rectangle" Height="220px" />
 }
 else if (_loadError is not null)
 {
-    <PageHeader Title="质量异常详情" HelpRoute="quality/incidents">
+    <PageHeader Title="@PageTitles.QualityIncidentDetail" HelpRoute="quality/incidents">
         <Actions>
             <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="/quality/incidents">返回处置台</MudButton>
         </Actions>
@@ -51,7 +53,7 @@ else if (_loadError is not null)
 }
 else if (_details is null)
 {
-    <PageHeader Title="质量异常详情" HelpRoute="quality/incidents">
+    <PageHeader Title="@PageTitles.QualityIncidentDetail" HelpRoute="quality/incidents">
         <Actions>
             <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="/quality/incidents">返回处置台</MudButton>
         </Actions>
@@ -60,7 +62,7 @@ else if (_details is null)
 }
 else
 {
-    <PageHeader Title="@_details.Incident.IncidentNumber" Description="质量异常的证据、处理过程与复核结论。"
+    <PageHeader Title="@_details.Incident.IncidentNumber" Description="@PageDescriptions.QualityIncidentDetail"
                 HelpRoute="quality/incidents">
         <ChildContent>
             <MudChip T="string" Size="Size.Small" Color="@StatusColor(_details.Incident.Status)" Variant="Variant.Outlined">
@@ -107,7 +109,7 @@ else
     <MudPaper Class="pa-4 mb-3">
         <MudGrid>
             <MudItem xs="12" md="7">
-                <MudText Typo="Typo.h6">@_details.Incident.Title</MudText>
+                <h2 class="dt-section-title">@_details.Incident.Title</h2>
                 <MudText Typo="Typo.body2" Class="mt-1">@_details.Incident.Description</MudText>
             </MudItem>
             <MudItem xs="6" sm="4" md="2">
@@ -141,6 +143,57 @@ else
                 </MudItem>
             }
         </MudGrid>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-3 dt-incident-progress" aria-label="标准工作流进度">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+            <MudText Typo="Typo.subtitle1">标准工作流</MudText>
+            <InfoHint Topic="HelpTexts.IncidentReview" />
+            <MudText Typo="Typo.caption" Class="dt-muted">发现异常 → 选择证据 → 接手 → 临时措施 → 根因分析 → 纠正措施 → 效果验证 → 复核 → 关闭；当前步骤高亮，已完成打勾。</MudText>
+        </MudStack>
+        <ol class="dt-progress-steps">
+            @foreach (var step in QualityIncidentWorkflow.OrderedSteps)
+            {
+                <li class="dt-progress-step @WorkflowStepClass(step)">
+                    <span class="dt-progress-dot" aria-hidden="true">@(WorkflowStepDone(step) ? "✓" : (WorkflowStepNumber(step).ToString()))</span>
+                    <div class="dt-progress-body">
+                        <div class="dt-progress-title">
+                            <span>@WorkflowStepTitle(step)</span>
+                            <span class="dt-progress-state">@WorkflowStepState(step)</span>
+                        </div>
+                        <div class="dt-progress-condition">@WorkflowStepCondition(step)</div>
+                    </div>
+                </li>
+            }
+        </ol>
+        <MudText Typo="Typo.caption" Class="dt-muted mt-2">
+            当前步骤「@WorkflowStepTitle(CurrentStep)」必填：@string.Join("、", QualityIncidentWorkflow.RequiredFields(CurrentStep).Select(field => field.Label))
+        </MudText>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-3" aria-label="相关报警">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+            <MudText Typo="Typo.subtitle1">相关报警</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_relatedAlarms.Count 条</MudChip>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Href="/alarms">查看报警页</MudButton>
+        </MudStack>
+        @if (_relatedAlarms.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">未找到同工站同时间窗的质量类报警。</MudText>
+        }
+        else
+        {
+            @foreach (var alarm in _relatedAlarms)
+            {
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-1">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(alarm.IsSource ? Color.Error : Color.Warning)">
+                        #@alarm.Id · @AlarmLabels.LineAlarmKindText(alarm.Kind)
+                    </MudChip>
+                    <span>@alarm.Message</span>
+                    <MudText Typo="Typo.caption" Class="dt-muted">@alarm.RaisedAt.ToString("yyyy-MM-dd HH:mm:ss") · @alarm.Status@(alarm.IsSource ? " · 源报警" : "")</MudText>
+                </MudStack>
+            }
+        }
     </MudPaper>
 
     <MudPaper Class="pa-4 mb-3">
@@ -181,6 +234,108 @@ else
                 </div>
             </NoRecordsContent>
         </MudTable>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-3" aria-label="原始记录与曲线">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+            <MudText Typo="Typo.subtitle1">原始记录与曲线</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted">直接展示关联源采集记录的点位值、判定与曲线，无需跳转；数值带单位，状态区分正常/超限/预警/未判定。</MudText>
+        </MudStack>
+        @if (_sourceEvidence is null)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">此异常单尚未关联源采集记录。</MudText>
+        }
+        else if (_sourceRecordLoading)
+        {
+            <MudSkeleton SkeletonType="SkeletonType.Rectangle" Height="120px" />
+        }
+        else if (_sourceRecordError is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                    <span>@_sourceRecordError</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="LoadSourceEvidenceAsync">重试</MudButton>
+                </MudStack>
+            </MudAlert>
+        }
+        else if (_sourceRecord is null)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">源记录不存在或已归档清理。</MudText>
+        }
+        else
+        {
+            <MudGrid Class="mb-2">
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">流水号</MudText>
+                    <MudText Typo="Typo.body2">@_sourceRecord.SerialNo</MudText>
+                </MudItem>
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">托盘</MudText>
+                    <MudText Typo="Typo.body2">@(string.IsNullOrWhiteSpace(_sourceRecord.PalletCode) ? "—" : _sourceRecord.PalletCode)</MudText>
+                </MudItem>
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">工站 / 型号</MudText>
+                    <MudText Typo="Typo.body2">@_sourceRecord.StationCode · @(string.IsNullOrWhiteSpace(_sourceRecord.RecipeCode) ? "默认限值" : _sourceRecord.RecipeCode)</MudText>
+                </MudItem>
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">触发时间</MudText>
+                    <MudText Typo="Typo.body2">@_sourceRecord.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudText>
+                </MudItem>
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">判定 / 耗时</MudText>
+                    <MudText Typo="Typo.body2">@DisplayLabels.JudgementTextLong(_sourceRecord.Judgement) · @DurationFormat.Text(_sourceRecord.DurationMs)</MudText>
+                </MudItem>
+                <MudItem xs="6" sm="4" md="2">
+                    <MudText Typo="Typo.caption" Class="dt-muted">原始记录</MudText>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Href="@($"/query/{_sourceEvidence.MonthKey}/{_sourceEvidence.RecordId}")" Target="_blank" rel="noopener">打开明细</MudButton>
+                </MudItem>
+            </MudGrid>
+            <MudText Typo="Typo.subtitle2" Class="mb-1">点位值（含单位与判定）</MudText>
+            <MudTable Items="_sourceRecord.TagValues" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>点位</MudTh>
+                    <MudTh>采集值</MudTh>
+                    <MudTh>限值</MudTh>
+                    <MudTh>判定</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="点位">@context.TagName</MudTd>
+                    <MudTd DataLabel="采集值">@FormatTagValue(context)</MudTd>
+                    <MudTd DataLabel="限值">@FormatTagLimits(context)</MudTd>
+                    <MudTd DataLabel="判定">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@TagStateColor(context)">@TagStateText(context)</MudChip>
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText Typo="Typo.body2" Class="dt-muted py-2">该记录没有点位数据。</MudText>
+                </NoRecordsContent>
+            </MudTable>
+            @if (_sourceRecord.Curves.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">曲线</MudText>
+                @foreach (var curve in _sourceRecord.Curves)
+                {
+                    <MudPaper Class="pa-3 mt-2" Outlined="true">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+                            <MudText Typo="Typo.subtitle2">@curve.CurveName</MudText>
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@curve.CurveCode</MudChip>
+                        </MudStack>
+                        @if (_sourceCurvePayloads.TryGetValue(curve.Id, out var payload))
+                        {
+                            <CurveChart Payload="payload" AuditKey="@($"incident-source-{Id}-{curve.CurveCode}")" />
+                        }
+                        else if (_sourceCurveErrors.TryGetValue(curve.Id, out var curveError))
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true">@curveError</MudAlert>
+                        }
+                    </MudPaper>
+                }
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted mt-2">该记录没有曲线数据。</MudText>
+            }
+        }
     </MudPaper>
 
     @if (HasScope)
@@ -253,36 +408,45 @@ else
         <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3">此异常单未指定排查时间范围，因此不自动推断潜在影响记录。</MudAlert>
     }
 
-    @if (_canWork && _details.Incident.Status is QualityIncidentStatus.Open or QualityIncidentStatus.InProgress)
+    @if (_canWork && CurrentStep is QualityWorkflowStep.Taken or QualityWorkflowStep.TemporaryMeasures
+            or QualityWorkflowStep.RootCauseAnalysis or QualityWorkflowStep.CorrectiveActions
+            or QualityWorkflowStep.EffectivenessVerification)
     {
-        <MudPaper Class="pa-4 mb-3">
-            <MudText Typo="Typo.subtitle1" Class="mb-2">处置操作</MudText>
+        <MudPaper Class="pa-4 mb-3" aria-label="当前步骤处置">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+                <MudText Typo="Typo.subtitle1" Class="mb-0">当前步骤：@WorkflowStepTitle(CurrentStep)</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">@WorkflowStepState(CurrentStep)</MudChip>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    必填：@string.Join("、", QualityIncidentWorkflow.RequiredFields(CurrentStep).Select(field => field.Label))
+                </MudText>
+            </MudStack>
             @if (string.IsNullOrWhiteSpace(_details.Incident.Owner) || string.Equals(_details.Incident.Owner, _actor?.UserName, StringComparison.OrdinalIgnoreCase) || _canManage)
             {
-                @if (_details.Incident.Status == QualityIncidentStatus.Open)
+                @if (CurrentStep == QualityWorkflowStep.Taken)
                 {
+                    <MudText Typo="Typo.body2" Class="dt-muted mb-2">接手后由你负责继续记录临时措施、根因与纠正措施。</MudText>
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.AssignmentInd"
                                Disabled="_working" OnClick="TakeAsync">接手处理</MudButton>
                 }
-                <MudGrid Class="dt-filters mt-2">
-                    <MudItem xs="12" md="8">
-                        <MudTextField T="string" @bind-Value="_noteAction" Label="本次处置措施" Lines="2" MaxLength="2000" Immediate="true" />
-                    </MudItem>
-                    <MudItem xs="12" md="4">
-                        <MudTextField T="string" @bind-Value="_noteComment" Label="补充说明" Lines="2" MaxLength="2000" Immediate="true" />
-                    </MudItem>
-                </MudGrid>
-                <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
-                    <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.NoteAdd" Disabled="_working || string.IsNullOrWhiteSpace(_noteAction)" OnClick="AddWorkNoteAsync">记录措施</MudButton>
-                </MudStack>
-                @if (_details.Incident.Status == QualityIncidentStatus.InProgress)
+                else if (CurrentStep == QualityWorkflowStep.TemporaryMeasures)
                 {
-                    <MudDivider Class="my-4" />
-                    <MudText Typo="Typo.subtitle2" Class="mb-1">提交复核所需信息</MudText>
-                    <MudText Typo="Typo.caption" Class="dt-muted mb-2">按流水号、托盘、工站和时间选择验证记录；无需查找月份或内部记录 ID。</MudText>
+                    <MudGrid Class="dt-filters">
+                        <MudItem xs="12" md="8">
+                            <MudTextField T="string" @bind-Value="_noteAction" Label="本次处置措施" Lines="2" MaxLength="2000" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="12" md="4">
+                            <MudTextField T="string" @bind-Value="_noteComment" Label="补充说明" Lines="2" MaxLength="2000" Immediate="true" />
+                        </MudItem>
+                    </MudGrid>
+                    <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.NoteAdd" Disabled="_working || string.IsNullOrWhiteSpace(_noteAction)" OnClick="AddWorkNoteAsync">记录措施</MudButton>
+                    </MudStack>
+                }
+                else if (CurrentStep == QualityWorkflowStep.RootCauseAnalysis)
+                {
                     <MudGrid Class="dt-filters">
                         <MudItem xs="12" sm="4">
-                            <MudSelect T="string" @bind-Value="_causeCategory" Label="原因分类" Dense="true">
+                            <MudSelect T="string" @bind-Value="_rootCauseCategory" Label="原因分类" Dense="true">
                                 @foreach (var cause in CauseCategories)
                                 {
                                     <MudSelectItem T="string" Value="@cause">@cause</MudSelectItem>
@@ -290,8 +454,38 @@ else
                             </MudSelect>
                         </MudItem>
                         <MudItem xs="12" sm="8">
-                            <MudTextField T="string" @bind-Value="_reviewAction" Label="最终处置措施" MaxLength="2000" Immediate="true" />
+                            <MudTextField T="string" @bind-Value="_rootCauseAnalysis" Label="根因分析" Lines="3" MaxLength="4000" Immediate="true" />
                         </MudItem>
+                    </MudGrid>
+                    <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FactCheck"
+                                   Disabled="_working || string.IsNullOrWhiteSpace(_rootCauseCategory) || string.IsNullOrWhiteSpace(_rootCauseAnalysis)"
+                                   OnClick="SaveRootCauseAsync">保存根因分析</MudButton>
+                    </MudStack>
+                }
+                else if (CurrentStep == QualityWorkflowStep.CorrectiveActions)
+                {
+                    <MudGrid Class="dt-filters">
+                        <MudItem xs="12" md="8">
+                            <MudTextField T="string" @bind-Value="_correctiveActions" Label="纠正措施" Lines="3" MaxLength="4000" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="6" md="2">
+                            <MudDatePicker @bind-Date="_correctiveDueDate" Label="计划完成日期" />
+                        </MudItem>
+                        <MudItem xs="6" md="2">
+                            <MudTimePicker @bind-Time="_correctiveDueTime" Label="计划完成时间" />
+                        </MudItem>
+                    </MudGrid>
+                    <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
+                        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Build"
+                                   Disabled="_working || string.IsNullOrWhiteSpace(_correctiveActions) || _correctiveDueDate is null"
+                                   OnClick="SaveCorrectiveActionsAsync">保存纠正措施</MudButton>
+                    </MudStack>
+                }
+                else if (CurrentStep == QualityWorkflowStep.EffectivenessVerification)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted mb-2">按流水号、托盘、工站和时间选择验证记录；无需查找月份或内部记录 ID。</MudText>
+                    <MudGrid Class="dt-filters">
                         <MudItem xs="12">
                             <MudTextField T="string" @bind-Value="_verificationResult" Label="验证结论" Lines="2" MaxLength="2000" Immediate="true" />
                         </MudItem>
@@ -322,7 +516,7 @@ else
                         <MudText Typo="Typo.caption" Class="dt-muted align-self-center">
                             @if (_verificationSelection is not null)
                             {
-                                <span>已选 @_verificationSelection.Record.SerialNo · @_verificationSelection.Record.StationCode · @_verificationSelection.Record.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</span>
+                                <span>已选 @_verificationSelection.Record.SerialNo · @_verificationSelection.Record.StationCode</span>
                             }
                             else if (_verificationSearchDone)
                             {
@@ -362,11 +556,8 @@ else
                         </NoRecordsContent>
                     </MudTable>
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2"
-                               Disabled="_working || string.IsNullOrWhiteSpace(_causeCategory)
-                                         || string.IsNullOrWhiteSpace(_reviewAction)
-                                         || string.IsNullOrWhiteSpace(_verificationResult)
-                                         || _verificationSelection is null"
-                               OnClick="SubmitForReviewAsync">提交复核</MudButton>
+                               Disabled="_working || string.IsNullOrWhiteSpace(_verificationResult) || _verificationSelection is null"
+                               OnClick="SubmitForReviewAsync">完成效果验证并提交复核</MudButton>
                 }
             }
             else
@@ -399,7 +590,7 @@ else
         </MudPaper>
     }
 
-    @if (_canManage && _details.Incident.Status == QualityIncidentStatus.PendingReview)
+    @if (_canManage && CurrentStep == QualityWorkflowStep.Review)
     {
         <MudPaper Class="pa-4 mb-3">
             <div class="dt-hint-title">
@@ -407,16 +598,19 @@ else
             <InfoHint Topic="HelpTexts.IncidentReview" />
         </div>
             <MudTextField T="string" @bind-Value="_reviewComment" Label="复核意见或退回原因" Lines="2" MaxLength="2000" Immediate="true" />
+            <MudTextField T="string" @bind-Value="_closeVerificationResult" Label="关闭验证结论（必填）" Lines="2" MaxLength="2000"
+                          Immediate="true" Class="mt-2" HelperText="关闭质量异常前必须填写验证结论；退回处理中时可留空。" />
             <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
                 <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.CheckCircle"
-                           Disabled="_working || string.IsNullOrWhiteSpace(_reviewComment)" OnClick="@(() => ReviewAsync(approved: true))">通过并关闭</MudButton>
+                           Disabled="_working || string.IsNullOrWhiteSpace(_reviewComment) || string.IsNullOrWhiteSpace(_closeVerificationResult)"
+                           OnClick="@(() => ReviewAsync(approved: true))">通过并关闭</MudButton>
                 <MudButton Variant="Variant.Outlined" Color="Color.Warning" StartIcon="@Icons.Material.Filled.Undo"
                            Disabled="_working || string.IsNullOrWhiteSpace(_reviewComment)" OnClick="@(() => ReviewAsync(approved: false))">退回处理中</MudButton>
             </MudStack>
         </MudPaper>
     }
 
-    @if (_canManage && _details.Incident.Status == QualityIncidentStatus.Closed)
+    @if (_canManage && CurrentStep == QualityWorkflowStep.Closed)
     {
         <MudPaper Class="pa-4 mb-3">
             <MudText Typo="Typo.subtitle1" Class="mb-2">重新打开</MudText>
@@ -485,7 +679,7 @@ else
         {
             if (!await Js.InvokeAsync<bool>("dtPrint"))
             {
-                Toast.Add("浏览器没有打开打印对话框，请用 Ctrl+P 重试", Severity.Warning);
+                Toast.Add(ErrorMessages.PrintDialogUnavailable, Severity.Warning);
             }
         }
         catch (JSException)
@@ -523,22 +717,40 @@ else
     private string? _noteComment;
     private string? _causeCategory;
     private string? _reviewAction;
+    private string? _rootCauseCategory;
+    private string? _rootCauseAnalysis;
+    private string? _correctiveActions;
+    private DateTime? _correctiveDueDate;
+    private TimeSpan? _correctiveDueTime;
     private string? _verificationResult;
+    private IReadOnlyList<QualityIncidentRelatedAlarm> _relatedAlarms = [];
     private string? _verificationSerialSearch;
     private string? _verificationPalletSearch;
     private int? _verificationStationId;
     private DateTime? _verificationFrom = DateTime.Today.AddDays(-6);
     private DateTime? _verificationTo = DateTime.Today;
     private string? _reviewComment;
+    private string? _closeVerificationResult;
     private string? _reopenReason;
+    private QualityIncidentEvidence? _sourceEvidence;
+    private CollectRecord? _sourceRecord;
+    private bool _sourceRecordLoading;
+    private string? _sourceRecordError;
+    private readonly Dictionary<long, CurvePayload> _sourceCurvePayloads = [];
+    private readonly Dictionary<long, string> _sourceCurveErrors = [];
     private bool HasScope => _details?.Incident.ScopeFrom is not null && _details.Incident.ScopeTo is not null;
     private bool Dirty => !string.IsNullOrWhiteSpace(_noteAction)
                           || !string.IsNullOrWhiteSpace(_noteComment)
+                          || !string.IsNullOrWhiteSpace(_rootCauseCategory)
+                          || !string.IsNullOrWhiteSpace(_rootCauseAnalysis)
+                          || !string.IsNullOrWhiteSpace(_correctiveActions)
+                          || _correctiveDueDate is not null
                           || !string.IsNullOrWhiteSpace(_causeCategory)
                           || !string.IsNullOrWhiteSpace(_reviewAction)
                           || !string.IsNullOrWhiteSpace(_verificationResult)
                           || _verificationSelection is not null
                           || !string.IsNullOrWhiteSpace(_reviewComment)
+                          || !string.IsNullOrWhiteSpace(_closeVerificationResult)
                           || !string.IsNullOrWhiteSpace(_reopenReason);
     private bool CanSaveAction => !string.IsNullOrWhiteSpace(_noteAction)
                                   || (_details?.Incident.Status == QualityIncidentStatus.InProgress
@@ -607,6 +819,17 @@ else
                 }
             }
 
+            try
+            {
+                _relatedAlarms = await Incidents.GetRelatedAlarmsAsync(Id) ?? [];
+            }
+            catch
+            {
+                _relatedAlarms = [];
+            }
+
+            await RestoreStepDraftAsync();
+            await LoadSourceEvidenceAsync();
             if (HasScope)
             {
                 await LoadCandidatesAsync();
@@ -628,6 +851,140 @@ else
             _loading = false;
         }
     }
+
+    private async Task LoadSourceEvidenceAsync()
+    {
+        _sourceRecord = null;
+        _sourceRecordError = null;
+        _sourceCurvePayloads.Clear();
+        _sourceCurveErrors.Clear();
+        _sourceEvidence = _details?.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Source);
+        if (_sourceEvidence is null)
+        {
+            return;
+        }
+
+        _sourceRecordLoading = true;
+        try
+        {
+            _sourceRecord = await Collect.GetRecordAsync(_sourceEvidence.MonthKey, _sourceEvidence.RecordId);
+            if (_sourceRecord is null)
+            {
+                return;
+            }
+
+            var curveStore = Services.GetService<ICurveFileStore>();
+            foreach (var curve in _sourceRecord.Curves)
+            {
+                if (curveStore is null)
+                {
+                    _sourceCurveErrors[curve.Id] = "曲线读取服务不可用。";
+                    continue;
+                }
+
+                try
+                {
+                    _sourceCurvePayloads[curve.Id] = await curveStore.ReadAsync(
+                        curve.RelativePath,
+                        curve.Crc32 == 0 ? null : curve.Crc32);
+                }
+                catch (InvalidDataException)
+                {
+                    _sourceCurveErrors[curve.Id] = "曲线文件损坏或校验不通过，无法展示。";
+                }
+                catch
+                {
+                    _sourceCurveErrors[curve.Id] = "曲线文件缺失或读取失败。";
+                }
+            }
+        }
+        catch
+        {
+            _sourceRecordError = "原始记录读取失败，请稍后重试。";
+        }
+        finally
+        {
+            _sourceRecordLoading = false;
+        }
+    }
+
+    private QualityWorkflowStep CurrentStep => _details is null
+        ? QualityWorkflowStep.Discovered
+        : QualityIncidentWorkflow.ResolveStep(_details.Incident);
+
+    private bool WorkflowStepDone(QualityWorkflowStep step)
+    {
+        var current = CurrentStep;
+        return (int)step < (int)current || (current == QualityWorkflowStep.Closed && step == QualityWorkflowStep.Closed);
+    }
+
+    private string WorkflowStepClass(QualityWorkflowStep step)
+    {
+        var current = CurrentStep;
+        if (step == current) return "is-current";
+        return (int)step < (int)current ? "is-done" : "is-pending";
+    }
+
+    private string WorkflowStepState(QualityWorkflowStep step)
+    {
+        var current = CurrentStep;
+        if (step == current) return step == QualityWorkflowStep.Closed ? "已完成" : "当前步骤";
+        return (int)step < (int)current ? "已完成" : "未开始";
+    }
+
+    private static int WorkflowStepNumber(QualityWorkflowStep step)
+        => Array.IndexOf(QualityIncidentWorkflow.OrderedSteps, step) + 1;
+
+    private static string WorkflowStepTitle(QualityWorkflowStep step)
+        => DisplayLabels.QualityWorkflowStepText(step);
+
+    private static string WorkflowStepCondition(QualityWorkflowStep step)
+        => $"必填：{string.Join("、", QualityIncidentWorkflow.RequiredFields(step).Select(field => field.Label))}";
+
+    private static string FormatTagValue(TagValue value)
+    {
+        var unit = string.IsNullOrWhiteSpace(value.UnitSnapshot) ? "" : $" {value.UnitSnapshot}";
+        var raw = value.NumericValue is { } numeric
+            ? numeric.ToString("0.###", CultureInfo.InvariantCulture)
+            : value.TextValue ?? "—";
+        return $"{raw}{unit}";
+    }
+
+    private static string FormatTagLimits(TagValue value)
+    {
+        if (value.LowerLimit is null && value.UpperLimit is null && value.WarningLowerLimit is null && value.WarningUpperLimit is null)
+        {
+            return "—";
+        }
+        var unit = string.IsNullOrWhiteSpace(value.UnitSnapshot) ? "" : $" {value.UnitSnapshot}";
+        var spec = value.LowerLimit is null && value.UpperLimit is null
+            ? "规格未设"
+            : $"规格 {FormatNullable(value.LowerLimit)}–{FormatNullable(value.UpperLimit)}{unit}";
+        var warn = value.WarningLowerLimit is null && value.WarningUpperLimit is null
+            ? ""
+            : $"；预警 {FormatNullable(value.WarningLowerLimit)}–{FormatNullable(value.WarningUpperLimit)}{unit}";
+        return $"{spec}{warn}";
+    }
+
+    private static string FormatNullable(double? value)
+        => value is { } number ? number.ToString("0.###", CultureInfo.InvariantCulture) : "—";
+
+    private static string TagStateText(TagValue value)
+    {
+        if (value.IsOutOfLimit) return "超限";
+        if (value.IsWarning) return "预警";
+        if (value.LowerLimit is null && value.UpperLimit is null && value.WarningLowerLimit is null && value.WarningUpperLimit is null) return "未判定";
+        if (value.NumericValue is null && string.IsNullOrWhiteSpace(value.TextValue)) return "未判定";
+        return "正常";
+    }
+
+    private static Color TagStateColor(TagValue value) => TagStateText(value) switch
+    {
+        "超限" => Color.Error,
+        "预警" => Color.Warning,
+        "未判定" => Color.Default,
+        _ => Color.Success
+    };
 
     private async Task LoadCandidatesAsync()
     {
@@ -704,6 +1061,40 @@ else
         }
     }
 
+    private async Task SaveRootCauseAsync()
+    {
+        if (_details is null || _actor is null) return;
+        var command = new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.RootCauseAnalysis,
+            RootCauseCategory = _rootCauseCategory,
+            RootCauseAnalysis = _rootCauseAnalysis
+        };
+        if (await MutateAsync(() => Incidents.CompleteStepAsync(Id, command, _details.Incident.Version, _actor)))
+        {
+            _rootCauseCategory = null;
+            _rootCauseAnalysis = null;
+        }
+    }
+
+    private async Task SaveCorrectiveActionsAsync()
+    {
+        if (_details is null || _actor is null || _correctiveDueDate is null) return;
+        var due = _correctiveDueDate.Value.Date + (_correctiveDueTime ?? new TimeSpan(18, 0, 0));
+        var command = new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.CorrectiveActions,
+            CorrectiveActions = _correctiveActions,
+            CorrectiveActionDueAt = due
+        };
+        if (await MutateAsync(() => Incidents.CompleteStepAsync(Id, command, _details.Incident.Version, _actor)))
+        {
+            _correctiveActions = null;
+            _correctiveDueDate = null;
+            _correctiveDueTime = null;
+        }
+    }
+
     private async Task AddAffectedAsync(CollectRecordListItem item)
     {
         if (_details is null || _actor is null) return;
@@ -721,8 +1112,12 @@ else
 
         var command = new QualityIncidentReviewSubmission
         {
-            CauseCategory = _causeCategory ?? "",
-            ActionTaken = _reviewAction ?? "",
+            CauseCategory = string.IsNullOrWhiteSpace(_causeCategory)
+                ? (_details.Incident.RootCauseCategory ?? "其他")
+                : _causeCategory!,
+            ActionTaken = string.IsNullOrWhiteSpace(_reviewAction)
+                ? (_details.Incident.CorrectiveActions ?? "已完成纠正措施")
+                : _reviewAction!,
             VerificationResult = _verificationResult ?? "",
             MonthKey = _verificationSelection.MonthKey,
             RecordId = _verificationSelection.Record.Id
@@ -814,9 +1209,9 @@ else
 
         var parameters = new DialogParameters<QualityIncidentUnsavedDialog>
         {
-            { dialog => dialog.Message, "离开页面后，尚未提交的处置内容将无法恢复。" },
-            { dialog => dialog.SaveText, SaveActionText },
-            { dialog => dialog.CanSave, CanSaveAction }
+            { dialog => dialog.Message, "离开页面后，尚未提交的处置内容将无法恢复；可以保存草稿，下次回到本单继续填写。" },
+            { dialog => dialog.SaveText, "保存草稿" },
+            { dialog => dialog.CanSave, _details is not null && _canWork }
         };
         var dialog = await Dialogs.ShowAsync<QualityIncidentUnsavedDialog>(
             "未提交的处置内容", parameters,
@@ -825,18 +1220,133 @@ else
         var choice = result is { Canceled: false } ? result.Data as string : "continue";
         if (choice == "discard")
         {
+            await RemoveStepDraftAsync();
             return;
         }
 
-        if (choice == "save")
+        if (choice == "draft")
         {
-            await SavePendingActionAsync();
+            await SaveStepDraftAsync();
+            return;
         }
 
-        if (choice == "continue" || (choice == "save" && Dirty))
+        context.PreventNavigation();
+    }
+
+    private string StepDraftKey => $"incident-{Id}-step-{(int)CurrentStep}";
+
+    private async Task SaveStepDraftAsync()
+    {
+        if (_details is null || _actor is null)
         {
-            context.PreventNavigation();
+            return;
         }
+
+        try
+        {
+            var now = DateTime.Now;
+            var payload = new StepDraftPayload
+            {
+                CurrentStep = CurrentStep,
+                TemporaryMeasures = _noteAction,
+                NoteComment = _noteComment,
+                RootCauseCategory = _rootCauseCategory,
+                RootCauseAnalysis = _rootCauseAnalysis,
+                CorrectiveActions = _correctiveActions,
+                CorrectiveActionDueAt = _correctiveDueDate,
+                CorrectiveActionDueTime = _correctiveDueTime,
+                VerificationResult = _verificationResult,
+                VerificationSerialSearch = _verificationSerialSearch,
+                VerificationPalletSearch = _verificationPalletSearch,
+                VerificationSelectionSerial = _verificationSelection?.Record.SerialNo,
+                ReviewComment = _reviewComment,
+                CloseVerificationResult = _closeVerificationResult,
+                ReopenReason = _reopenReason,
+                SelectedEvidence = _details.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Source)?.SerialNo,
+                Operator = _actor.UserName,
+                LastEditedAt = now,
+                SavedAt = now
+            };
+            var ok = await Js.InvokeAsync<bool>("dtIncidentDraft.set", StepDraftKey, JsonSerializer.Serialize(payload));
+            Toast.Add(ok ? "草稿已保存到本机浏览器" : "草稿保存失败：浏览器存储不可用",
+                ok ? Severity.Success : Severity.Warning);
+        }
+        catch
+        {
+            Toast.Add("草稿保存失败：浏览器存储不可用", Severity.Warning);
+        }
+    }
+
+    private async Task RestoreStepDraftAsync()
+    {
+        try
+        {
+            var json = await Js.InvokeAsync<string?>("dtIncidentDraft.get", StepDraftKey);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            var draft = JsonSerializer.Deserialize<StepDraftPayload>(json);
+            if (draft is null || draft.CurrentStep != CurrentStep)
+            {
+                return;
+            }
+
+            _noteAction ??= draft.TemporaryMeasures;
+            _noteComment ??= draft.NoteComment;
+            _rootCauseCategory ??= draft.RootCauseCategory;
+            _rootCauseAnalysis ??= draft.RootCauseAnalysis;
+            _correctiveActions ??= draft.CorrectiveActions;
+            _correctiveDueDate ??= draft.CorrectiveActionDueAt;
+            _correctiveDueTime ??= draft.CorrectiveActionDueTime;
+            _verificationResult ??= draft.VerificationResult;
+            _verificationSerialSearch ??= draft.VerificationSerialSearch;
+            _verificationPalletSearch ??= draft.VerificationPalletSearch;
+            _reviewComment ??= draft.ReviewComment;
+            _closeVerificationResult ??= draft.CloseVerificationResult;
+            _reopenReason ??= draft.ReopenReason;
+            Toast.Add($"已恢复草稿（步骤：{WorkflowStepTitle(draft.CurrentStep)} · {draft.Operator ?? "未知操作人"} · 保存于 {draft.SavedAt:MM-dd HH:mm}）", Severity.Info);
+        }
+        catch
+        {
+            // 草稿损坏或版本不符时忽略，按当前状态继续。
+        }
+    }
+
+    private async Task RemoveStepDraftAsync()
+    {
+        try
+        {
+            await Js.InvokeAsync<bool>("dtIncidentDraft.remove", StepDraftKey);
+        }
+        catch
+        {
+            // 清理失败不影响业务操作。
+        }
+    }
+
+    private sealed class StepDraftPayload
+    {
+        public QualityWorkflowStep CurrentStep { get; set; }
+        public string? TemporaryMeasures { get; set; }
+        public string? NoteComment { get; set; }
+        public string? RootCauseCategory { get; set; }
+        public string? RootCauseAnalysis { get; set; }
+        public string? CorrectiveActions { get; set; }
+        public DateTime? CorrectiveActionDueAt { get; set; }
+        public TimeSpan? CorrectiveActionDueTime { get; set; }
+        public string? VerificationResult { get; set; }
+        public string? VerificationSerialSearch { get; set; }
+        public string? VerificationPalletSearch { get; set; }
+        public string? VerificationSelectionSerial { get; set; }
+        public string? ReviewComment { get; set; }
+        public string? CloseVerificationResult { get; set; }
+        public string? ReopenReason { get; set; }
+        public string? SelectedEvidence { get; set; }
+        public string? Operator { get; set; }
+        public DateTime LastEditedAt { get; set; }
+        public DateTime SavedAt { get; set; }
     }
 
     private async Task SavePendingActionAsync()
@@ -866,10 +1376,22 @@ else
     private async Task ReviewAsync(bool approved)
     {
         if (_details is null || _actor is null || string.IsNullOrWhiteSpace(_reviewComment)) return;
-        var command = new QualityIncidentReviewCommand { Approved = approved, Comment = _reviewComment };
+        if (approved && string.IsNullOrWhiteSpace(_closeVerificationResult))
+        {
+            _operationError = "关闭质量异常必须填写验证结论。";
+            return;
+        }
+
+        var command = new QualityIncidentReviewCommand
+        {
+            Approved = approved,
+            Comment = _reviewComment,
+            VerificationResult = approved ? _closeVerificationResult : null
+        };
         if (await MutateAsync(() => Incidents.ReviewAsync(Id, command, _details.Incident.Version, _actor)))
         {
             _reviewComment = null;
+            _closeVerificationResult = null;
         }
     }
 
@@ -938,14 +1460,23 @@ else
                 .Select(item =>
                 {
                     var name = item.TryGetProperty("TagName", out var tagName) ? tagName.GetString() : null;
+                    var unit = item.TryGetProperty("UnitSnapshot", out var unitElement) && unitElement.ValueKind == JsonValueKind.String
+                        ? unitElement.GetString() ?? ""
+                        : "";
                     var value = item.TryGetProperty("NumericValue", out var numeric) && numeric.ValueKind != JsonValueKind.Null
                         ? numeric.ToString()
                         : item.TryGetProperty("TextValue", out var text) ? text.GetString() : null;
+                    var unitText = string.IsNullOrWhiteSpace(unit) ? "" : $" {unit}";
                     var limits = item.TryGetProperty("LowerLimit", out var lower) && lower.ValueKind != JsonValueKind.Null
                                  || item.TryGetProperty("UpperLimit", out var upper) && upper.ValueKind != JsonValueKind.Null
-                        ? $" [{JsonValue(item, "LowerLimit")}–{JsonValue(item, "UpperLimit")}]"
+                        ? $" [{JsonValue(item, "LowerLimit")}–{JsonValue(item, "UpperLimit")}{unitText}]"
                         : "";
-                    return $"{name}: {value}{limits}";
+                    var state = item.TryGetProperty("IsOutOfLimit", out var outLimit) && outLimit.ValueKind == JsonValueKind.True
+                        ? "超限"
+                        : item.TryGetProperty("IsWarning", out var warningFlag) && warningFlag.ValueKind == JsonValueKind.True
+                            ? "预警"
+                            : "正常";
+                    return $"{name}: {value}{unitText}{limits}（{state}）";
                 })
                 .Take(4)
                 .ToArray();
@@ -960,35 +1491,14 @@ else
     private static string JsonValue(JsonElement item, string property)
         => item.TryGetProperty(property, out var value) && value.ValueKind != JsonValueKind.Null ? value.ToString() : "—";
 
-    private static string EvidencePurposeText(QualityEvidencePurpose purpose) => purpose switch
-    {
-        QualityEvidencePurpose.Source => "源证据",
-        QualityEvidencePurpose.Affected => "潜在影响",
-        QualityEvidencePurpose.Verification => "验证证据",
-        _ => "未知"
-    };
+    private static string EvidencePurposeText(QualityEvidencePurpose purpose)
+        => DisplayLabels.QualityEvidencePurposeText(purpose);
 
-    private static string ActivityText(QualityIncidentActivityKind kind) => kind switch
-    {
-        QualityIncidentActivityKind.Created => "创建异常单",
-        QualityIncidentActivityKind.Assigned => "接手 / 指派",
-        QualityIncidentActivityKind.ActionRecorded => "记录处置措施",
-        QualityIncidentActivityKind.EvidenceLinked => "登记潜在影响",
-        QualityIncidentActivityKind.SubmittedForReview => "提交复核",
-        QualityIncidentActivityKind.ReviewRejected => "复核退回",
-        QualityIncidentActivityKind.Closed => "复核通过并关闭",
-        QualityIncidentActivityKind.Reopened => "重新打开",
-        _ => "更新"
-    };
+    private static string ActivityText(QualityIncidentActivityKind kind)
+        => DisplayLabels.QualityIncidentActivityKindText(kind);
 
-    private static string StatusText(QualityIncidentStatus status) => status switch
-    {
-        QualityIncidentStatus.Open => "待处理",
-        QualityIncidentStatus.InProgress => "处理中",
-        QualityIncidentStatus.PendingReview => "待复核",
-        QualityIncidentStatus.Closed => "已关闭",
-        _ => "未知"
-    };
+    private static string StatusText(QualityIncidentStatus status)
+        => DisplayLabels.QualityIncidentStatusText(status);
 
     private static string StatusText(QualityIncidentStatus? status) => status is null ? "—" : StatusText(status.Value);
 
@@ -997,14 +1507,8 @@ else
             ? StatusText(activity.ToStatus)
             : $"{StatusText(activity.FromStatus)} → {StatusText(activity.ToStatus)}";
 
-    private static string SeverityText(QualityIncidentSeverity severity) => severity switch
-    {
-        QualityIncidentSeverity.Low => "低",
-        QualityIncidentSeverity.Medium => "中",
-        QualityIncidentSeverity.High => "高",
-        QualityIncidentSeverity.Critical => "紧急",
-        _ => "未知"
-    };
+    private static string SeverityText(QualityIncidentSeverity severity)
+        => DisplayLabels.QualityIncidentSeverityText(severity);
 
     private static Color StatusColor(QualityIncidentStatus status) => status switch
     {

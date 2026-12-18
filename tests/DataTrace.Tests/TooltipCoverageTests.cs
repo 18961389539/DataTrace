@@ -1,6 +1,7 @@
 using System.Reflection;
 using System.Text.RegularExpressions;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Globalization;
 using Xunit;
 
 namespace DataTrace.Tests;

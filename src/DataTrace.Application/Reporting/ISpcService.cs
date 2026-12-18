@@ -43,8 +43,15 @@ public sealed class ProcessCapabilitySegment
 }
 
 /// <summary>单点位的控制图 + 过程能力分析结果，按规格限变化的位置分段。</summary>
-public sealed class ProcessCapabilityReport
+public sealed class ProcessCapabilityReport : IReportResultMetadata
 {
+    public ReportFreshness? Freshness { get; set; }
+
+    /// <summary>每段 Cp/Cpk/Ppk 的统一指标结果，含样本数与统计口径。</summary>
+    public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
+
+    public StatisticsVersion? Statistics { get; init; }
+
     public int TagId { get; init; }
     public string TagName { get; init; } = "";
     public string? Unit { get; init; }

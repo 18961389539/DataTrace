@@ -1,4 +1,5 @@
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Operations;
 using DataTrace.Application.Realtime;
 
 namespace DataTrace.Application.Alarms;
@@ -24,9 +25,27 @@ public static class LineAlarmRules
         IReadOnlyList<OpenSessionNotice>? openSessions = null,
         long? diskFreeMegabytes = null,
         IReadOnlyList<ActiveCollectionView>? activeCollections = null,
-        int collectionMaxAgeSeconds = 0)
+        int collectionMaxAgeSeconds = 0,
+        IReadOnlyList<QueueCapacitySnapshot>? queueCapacities = null)
     {
         var alarms = new List<LineAlarm>();
+
+        // 队列容量饱和（改进项 5）：任一队列达到上限并已暂停接收新任务就叫人。
+        // 与 SpoolBacklog / MesBacklog（时间维度的积压）互补：这里是「已经塞不进去了」。
+        foreach (var queue in (queueCapacities ?? [])
+                     .Where(q => q.Pressure == QueuePressureLevel.Saturated)
+                     .OrderBy(q => q.Key, StringComparer.Ordinal))
+        {
+            var reason = string.IsNullOrWhiteSpace(queue.BacklogReason) ? "消费跟不上传入速率" : queue.BacklogReason;
+            var oldestText = queue.OldestAt is { } oldestAt
+                ? $"，最老任务 {oldestAt:MM-dd HH:mm:ss} 进入"
+                : "";
+            var info = string.IsNullOrWhiteSpace(queue.OldestInfo) ? "" : $"（{queue.OldestInfo}）";
+            alarms.Add(new LineAlarm(
+                $"queue:{queue.Key}",
+                LineAlarmKind.QueueBacklog,
+                $"{queue.DisplayName}已满（{queue.Depth}/{queue.Capacity}），暂停接收新任务：{reason}{oldestText}{info}。"));
+        }
 
         if (collectEnabled && HeartbeatStale(lastCollectorAt, now))
         {

@@ -602,7 +602,7 @@ public class MesOutboxProcessorTests
 
         await ctx.RunAsync(
             CreateMesProcessor(ctx, http),
-            () => ReadStatus(ctx, id) == MesOutboxStatus.Succeeded);
+            () => ReadStatus(ctx, id) == MesOutboxStatus.Sent);
 
         var request = Assert.Single(http.Handler.Requests);
         Assert.Equal(HttpMethod.Post, request.Method);
@@ -613,18 +613,19 @@ public class MesOutboxProcessorTests
         using var json = JsonDocument.Parse(request.Body);
         var body = json.RootElement;
         Assert.Equal(
-            new[] { "palletCode", "palletSessionId", "payload", "serialNo" },
+            new[] { "idempotencyKey", "palletCode", "palletSessionId", "payload", "serialNo" },
             body.EnumerateObject().Select(p => p.Name).OrderBy(x => x).ToArray());
         Assert.Equal("SN-0001", body.GetProperty("serialNo").GetString());
         Assert.Equal("P001", body.GetProperty("palletCode").GetString());
         Assert.Equal(1, body.GetProperty("palletSessionId").GetInt64());
         Assert.Equal("{\"ok\":true}", body.GetProperty("payload").GetString());
+        Assert.Equal("event-SN-0001", body.GetProperty("idempotencyKey").GetString());
 
         Assert.Equal("mes", Assert.Single(http.RequestedNames));
     }
 
     [Fact]
-    public async Task KeepsItemPendingAndRecordsHttpStatusWhenRejected()
+    public async Task KeepsItemRetryWaitingAndRecordsHttpStatusWhenRejected()
     {
         await using var ctx = await InfrastructureContext.CreateAsync();
         await EnableMesAsync(ctx, "http://mes.local/push");
@@ -635,11 +636,13 @@ public class MesOutboxProcessorTests
             CreateMesProcessor(ctx, http),
             () => ReadLastError(ctx, id) == "HTTP 503");
 
-        Assert.Equal(MesOutboxStatus.Pending, ReadStatus(ctx, id));
+        // 失败后进入 RetryWaiting（退避等待重试），不是死信，也不会丢。
+        Assert.Equal(MesOutboxStatus.RetryWaiting, ReadStatus(ctx, id));
         Assert.Equal(1, ReadAttempts(ctx, id));
         var failed = ReadItem(ctx, id);
         Assert.NotNull(failed.LastAttemptAt);
         Assert.Equal(failed.LastAttemptAt.Value.AddSeconds(2), failed.NextAttemptAt);
+        Assert.Equal(503, failed.LastResponseStatusCode);
     }
 
     [Fact]
@@ -693,11 +696,11 @@ public class MesOutboxProcessorTests
 
         await ctx.RunAsync(
             CreateMesProcessor(ctx, http),
-            () => ReadStatus(ctx, ids[19]) == MesOutboxStatus.Succeeded);
+            () => ReadStatus(ctx, ids[19]) == MesOutboxStatus.Sent);
 
         // 单轮批量远大于这里的 25 条，一轮就该按排队顺序全部推完（停机恢复后要能追上积压）。
         Assert.Equal(25, http.Handler.Requests.Count);
-        Assert.All(ids, id => Assert.Equal(MesOutboxStatus.Succeeded, ReadStatus(ctx, id)));
+        Assert.All(ids, id => Assert.Equal(MesOutboxStatus.Sent, ReadStatus(ctx, id)));
     }
 
     [Theory]
@@ -719,7 +722,7 @@ public class MesOutboxProcessorTests
 
         await ctx.RunAsync(
             CreateMesProcessor(ctx, http),
-            () => ReadStatus(ctx, id) == MesOutboxStatus.Succeeded);
+            () => ReadStatus(ctx, id) == MesOutboxStatus.Sent);
 
         var client = Assert.Single(http.Clients);
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), client.Timeout);

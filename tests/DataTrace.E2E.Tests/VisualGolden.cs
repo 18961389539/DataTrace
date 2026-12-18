@@ -1,8 +1,6 @@
-using System.Drawing;
-using System.Drawing.Imaging;
 using System.Runtime.InteropServices;
-using System.Runtime.Versioning;
 using System.Text.Json;
+using SkiaSharp;
 
 namespace DataTrace.E2E.Tests;
 
@@ -21,7 +19,6 @@ namespace DataTrace.E2E.Tests;
 /// 截图一律禁用 CSS 动画，且只挑没有实时数据的外壳区域（登录页、筛选卡、越权面板、页头），
 /// 否则看板上的刷新时间会让每张图每次都不同。
 /// </remarks>
-[SupportedOSPlatform("windows")]   // System.Drawing 只有 Windows 后端；整套 E2E 本来就跑在本机 msedge 上。
 public static class VisualGolden
 {
     /// <summary>差异像素占比阈值。文本页跨浏览器版本的抗锯齿抖动通常落在 1% 以内。</summary>
@@ -71,7 +68,16 @@ public static class VisualGolden
     /// 基线只接受相同平台、架构与浏览器精确版本，规避 Windows 补丁号差异。
     /// </summary>
     public static string Fingerprint(string browserVersion)
-        => $"windows/{RuntimeInformation.ProcessArchitecture}|chromium/{browserVersion}";
+    {
+        var platform = OperatingSystem.IsWindows()
+            ? "windows"
+            : OperatingSystem.IsLinux()
+                ? "linux"
+                : OperatingSystem.IsMacOS()
+                    ? "macos"
+                    : "unknown";
+        return $"{platform}/{RuntimeInformation.ProcessArchitecture}|chromium/{browserVersion}";
+    }
 
     /// <summary>
     /// 比对（或录制）一张截图。失败信息里直接给出怎么重录，省得回头翻代码。
@@ -129,34 +135,28 @@ public static class VisualGolden
                 + $"`{ModeVariable}=update` 跑一遍这组用例，看一眼 golden/ 里的图再提交。", path);
         }
 
-        var expected = new Bitmap(path);
-        try
+        using var expected = SKBitmap.Decode(path)
+            ?? throw new InvalidOperationException($"无法解码视觉基线图片：{path}");
+        using var actual = SKBitmap.Decode(png)
+            ?? throw new Xunit.Sdk.XunitException($"无法解码当前截图 {name} 的 PNG 数据。");
+
+        if (actual.Width != expected.Width || actual.Height != expected.Height)
         {
-            using var actualStream = new MemoryStream(png);
-            using var actual = new Bitmap(actualStream);
-
-            if (actual.Width != expected.Width || actual.Height != expected.Height)
-            {
-                throw new Xunit.Sdk.XunitException(
-                    $"基线 {name} 尺寸不同：期望 {expected.Width}x{expected.Height}，实际 {actual.Width}x{actual.Height}。"
-                    + $"视口或布局变了；确认无误后用 {ModeVariable}=update 重录。");
-            }
-
-            var (diffPixels, worstDelta) = Compare(expected, actual);
-            var ratio = (double)diffPixels / expected.Width / expected.Height;
-            if (ratio > MaxDiffRatio)
-            {
-                throw new Xunit.Sdk.XunitException(
-                    $"基线 {name} 对不上：{ratio:P2} 的像素不同（阈值 {MaxDiffRatio:P2}，最大通道差 {worstDelta}）。"
-                    + $"样式真变了就用 {ModeVariable}=update 重录并检查 golden/{name}.png。");
-            }
-
-            return "compared";
+            throw new Xunit.Sdk.XunitException(
+                $"基线 {name} 尺寸不同：期望 {expected.Width}x{expected.Height}，实际 {actual.Width}x{actual.Height}。"
+                + $"视口或布局变了；确认无误后用 {ModeVariable}=update 重录。");
         }
-        finally
+
+        var (diffPixels, worstDelta) = Compare(expected, actual);
+        var ratio = (double)diffPixels / expected.Width / expected.Height;
+        if (ratio > MaxDiffRatio)
         {
-            expected.Dispose();
+            throw new Xunit.Sdk.XunitException(
+                $"基线 {name} 对不上：{ratio:P2} 的像素不同（阈值 {MaxDiffRatio:P2}，最大通道差 {worstDelta}）。"
+                + $"样式真变了就用 {ModeVariable}=update 重录并检查 golden/{name}.png。");
         }
+
+        return "compared";
     }
 
     /// <summary>写入录制环境，供独立比较与人工审核。</summary>
@@ -172,20 +172,17 @@ public static class VisualGolden
             JsonSerializer.Serialize(payload, new JsonSerializerOptions { WriteIndented = true }));
     }
 
-    private static (int DiffPixels, int WorstDelta) Compare(Bitmap expected, Bitmap actual)
+    private static (int DiffPixels, int WorstDelta) Compare(SKBitmap expected, SKBitmap actual)
     {
         var diff = 0;
         var worst = 0;
-        var width = expected.Width;
-        var height = expected.Height;
-        var byteCount = width * height * 4;
-        var left = Read32(expected);
-        var right = Read32(actual);
+        var left = expected.Pixels;
+        var right = actual.Pixels;
 
-        for (var i = 0; i < byteCount; i += 4)
+        for (var i = 0; i < left.Length; i++)
         {
-            var delta = Math.Max(Math.Abs(left[i] - right[i]),
-                Math.Max(Math.Abs(left[i + 1] - right[i + 1]), Math.Abs(left[i + 2] - right[i + 2])));
+            var delta = Math.Max(Math.Abs(left[i].Red - right[i].Red),
+                Math.Max(Math.Abs(left[i].Green - right[i].Green), Math.Abs(left[i].Blue - right[i].Blue)));
             if (delta > ChannelTolerance)
             {
                 diff++;
@@ -198,21 +195,5 @@ public static class VisualGolden
         }
 
         return (diff, worst);
-    }
-
-    private static byte[] Read32(Bitmap bitmap)
-    {
-        var data = bitmap.LockBits(
-            new Rectangle(0, 0, bitmap.Width, bitmap.Height), ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
-        try
-        {
-            var buffer = new byte[Math.Abs(data.Stride) * data.Height];
-            Marshal.Copy(data.Scan0, buffer, 0, buffer.Length);
-            return buffer;
-        }
-        finally
-        {
-            bitmap.UnlockBits(data);
-        }
     }
 }

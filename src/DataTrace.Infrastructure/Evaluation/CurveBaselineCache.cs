@@ -38,6 +38,7 @@ public sealed class CurveBaselineCache : ICurveBaselineCache
         {
             RecipeCode = newCode,
             RefreshedAt = current.RefreshedAt,
+            ConfigVersion = current.ConfigVersion,
             Templates = current.Templates
         });
     }

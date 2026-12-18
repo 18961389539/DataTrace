@@ -29,8 +29,7 @@ try {
     }
 
     $meta = Read-CustomerMeta -InstallDir $InstallDir
-    $configuredRoot = if ($meta.DataRoot) { [string]$meta.DataRoot } else { 'data' }
-    $dataRoot = if ([IO.Path]::IsPathRooted($configuredRoot)) { $configuredRoot } else { Join-Path $InstallDir $configuredRoot }
+    $dataRoot = Resolve-DtDataRoot -InstallDir $InstallDir -CustomerMeta $meta
     if ($Latest) {
         $BackupSet = Get-LatestFullBackupSet -BackupRoot (Join-Path $dataRoot 'backups')
     }

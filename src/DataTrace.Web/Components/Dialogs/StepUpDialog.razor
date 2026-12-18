@@ -1,0 +1,63 @@
+@using DataTrace.Application.Identity
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">@Title</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.body2" Class="dt-muted dt-confirm-message">@Message</MudText>
+        <form @onsubmit="Submit" @onsubmit:preventDefault="true">
+            <MudTextField @bind-Value="_password" @bind-Value:after="Revalidate"
+                          Label="当前账号密码" Immediate="true" Class="mt-3"
+                          InputType="@(_showPassword ? InputType.Text : InputType.Password)"
+                          Adornment="Adornment.End"
+                          AdornmentIcon="@(_showPassword ? Icons.Material.Filled.VisibilityOff : Icons.Material.Filled.Visibility)"
+                          OnAdornmentClick="@(() => _showPassword = !_showPassword)"
+                          AdornmentAriaLabel="@(_showPassword ? "隐藏密码" : "显示密码")"
+                          HelperText="由服务端核对当前账号密码，并记录二次验证审计。"
+                          Error="@(_error is not null)" ErrorText="@_error" />
+        </form>
+    </DialogContent>
+    <DialogActions>
+        <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">输入框内按回车即可验证</MudText>
+        <MudButton OnClick="Cancel">@CancelText</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">@YesText</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public string Title { get; set; } = "二次验证";
+
+    [Parameter] public string Message { get; set; } = "";
+
+    [Parameter] public string YesText { get; set; } = "验证并继续";
+
+    [Parameter] public string CancelText { get; set; } = "取消";
+
+    private string _password = "";
+    private string? _error;
+    private bool _showPassword;
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Revalidate()
+    {
+        if (_error is not null && !string.IsNullOrEmpty(_password))
+        {
+            _error = null;
+        }
+    }
+
+    private void Submit()
+    {
+        if (string.IsNullOrEmpty(_password))
+        {
+            _error = "请输入当前账号密码";
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(_password));
+    }
+}

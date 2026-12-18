@@ -33,7 +33,7 @@ public sealed record RecordDto(
     IReadOnlyList<TagValueDto>? TagValues,
     IReadOnlyList<CurveSummaryDto>? Curves);
 
-public sealed record RecordPageDto(int Total, IReadOnlyList<RecordDto> Items, string? NextCursor);
+public sealed record RecordPageDto(int Total, IReadOnlyList<RecordDto> Items);
 
 public sealed record SessionDto(
     string MonthKey,
@@ -184,7 +184,12 @@ public sealed record AlarmDto(
     string? AcknowledgedBy,
     DateTime? ClearedAt,
     bool NeedsOwner,
-    bool StillActive);
+    bool StillActive,
+    int Version,
+    string Status,
+    string Severity,
+    int OccurrenceCount,
+    int EvidenceCount);
 
 public sealed record QualityIncidentSummaryDto(
     long Id,
@@ -198,7 +203,11 @@ public sealed record QualityIncidentSummaryDto(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     int Version,
-    int EvidenceCount);
+    int EvidenceCount,
+    string WorkflowStep,
+    DateTime? DueAt,
+    bool IsNearTimeout,
+    bool IsOverdue);
 
 public sealed record QualityIncidentPageDto(int Total, IReadOnlyList<QualityIncidentSummaryDto> Items);
 
@@ -239,6 +248,7 @@ public sealed record QualityIncidentDetailsDto(
     DateTime CreatedAt,
     DateTime UpdatedAt,
     int Version,
+    string WorkflowStep,
     IReadOnlyList<QualityIncidentEvidenceDto> Evidence,
     IReadOnlyList<QualityIncidentActivityDto> Activities);
 
@@ -258,7 +268,7 @@ public sealed record AuditPageDto(int Total, IReadOnlyList<AuditLogDto> Items);
 
 public sealed record AlarmAckDto(int Taken, int AlreadyTaken, int Missing, string? AuditError);
 
-public sealed record QualityIncidentMutationDto(long Id, int Version, string Status);
+public sealed record QualityIncidentMutationDto(long Id, int Version, string Status, string WorkflowStep);
 
 public sealed record DailyThroughputDto(
     DateTime Day,

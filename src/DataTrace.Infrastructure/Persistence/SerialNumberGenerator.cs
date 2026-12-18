@@ -1,7 +1,6 @@
 using System.Data;
 using System.Globalization;
 using DataTrace.Application.Runtime;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -35,23 +34,18 @@ public sealed class SerialNumberGenerator : ISerialNumberGenerator
         _factory = factory;
     }
 
-    public async Task<string> NextAsync(DateTime date, CancellationToken cancellationToken = default)
+    public Task<string> NextAsync(DateTime date, CancellationToken cancellationToken = default)
     {
         var dayKey = date.ToString("yyyyMMdd", CultureInfo.InvariantCulture);
-
-        for (var attempt = 1; ; attempt++)
-        {
-            try
+        return SqliteResilience.ExecuteAsync(
+            "serial.next",
+            async token =>
             {
-                var value = await IncrementAsync(dayKey, cancellationToken).ConfigureAwait(false);
+                var value = await IncrementAsync(dayKey, token).ConfigureAwait(false);
                 return $"{dayKey}-{value:000000}";
-            }
-            catch (SqliteException ex) when (attempt < MaxAttempts && IsTransient(ex))
-            {
-                // 退避一下再试：并发的写入者在毫秒级就会让出写锁。
-                await Task.Delay(TimeSpan.FromMilliseconds(20 * attempt), cancellationToken).ConfigureAwait(false);
-            }
-        }
+            },
+            cancellationToken,
+            MaxAttempts);
     }
 
     private async Task<long> IncrementAsync(string dayKey, CancellationToken cancellationToken)
@@ -84,6 +78,4 @@ public sealed class SerialNumberGenerator : ISerialNumberGenerator
         return Convert.ToInt64(result, CultureInfo.InvariantCulture);
     }
 
-    /// <summary>SQLITE_BUSY(5) / SQLITE_LOCKED(6)：写锁暂时被别的连接占着，重试有意义。</summary>
-    private static bool IsTransient(SqliteException ex) => ex.SqliteErrorCode is 5 or 6;
 }

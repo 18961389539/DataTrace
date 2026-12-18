@@ -57,7 +57,7 @@ public sealed class CustomerBrandingStore
         }
     }
 
-    public void SaveBranding(string siteName, string? logoPath)
+    public void SaveBranding(string siteName, string? logoPath, string? equipmentName = null, string? reportFooter = null)
     {
         lock (_gate)
         {
@@ -85,6 +85,26 @@ public sealed class CustomerBrandingStore
                 root["LogoPath"] = logoPath.Trim();
             }
 
+            var equipment = equipmentName is null ? _snapshot.EquipmentName : equipmentName.Trim();
+            if (string.IsNullOrWhiteSpace(equipment))
+            {
+                root.Remove("EquipmentName");
+            }
+            else
+            {
+                root["EquipmentName"] = equipment;
+            }
+
+            var footer = reportFooter is null ? _snapshot.ReportFooter : reportFooter.Trim();
+            if (string.IsNullOrWhiteSpace(footer))
+            {
+                root.Remove("ReportFooter");
+            }
+            else
+            {
+                root["ReportFooter"] = footer;
+            }
+
             if (string.IsNullOrWhiteSpace(root["CustomerId"]?.GetValue<string>())
                 && !string.IsNullOrWhiteSpace(_snapshot.CustomerId))
             {
@@ -100,6 +120,8 @@ public sealed class CustomerBrandingStore
 
             _snapshot.SiteName = name;
             _snapshot.LogoPath = string.IsNullOrWhiteSpace(logoPath) ? null : logoPath.Trim();
+            _snapshot.EquipmentName = equipment;
+            _snapshot.ReportFooter = footer;
             _logger.LogInformation("已保存品牌配置到 {Path}: SiteName={SiteName}", path, _snapshot.EffectiveSiteName);
         }
     }
@@ -144,6 +166,8 @@ public sealed class CustomerBrandingStore
         SiteName = src.SiteName,
         LogoPath = src.LogoPath,
         LogoUrl = src.LogoUrl,
+        EquipmentName = src.EquipmentName,
+        ReportFooter = src.ReportFooter,
         SimulatorAutoRun = src.SimulatorAutoRun,
         MaxStations = src.MaxStations,
         MaxPlcs = src.MaxPlcs

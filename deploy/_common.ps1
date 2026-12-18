@@ -38,18 +38,49 @@ function Read-CustomerMeta {
     return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json)
 }
 
-function Get-DtDataRootSetting {
-    param([Parameter(Mandatory)][string]$InstallDir, $CustomerMeta = $null)
-    if (-not $CustomerMeta) { $CustomerMeta = Read-CustomerMeta -InstallDir $InstallDir }
-    if ($CustomerMeta.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$CustomerMeta.DataRoot)) {
-        return [string]$CustomerMeta.DataRoot
-    }
+function Get-DtDefaultDataRoot {
+    # 唯一默认值来源：所有脚本通过配置解析函数读取，不在各脚本重复写死安装目录下的 data。
     return 'data'
 }
 
+function Get-DtUpgradeBackupDataFolder {
+    # 升级备份集内部的 DataRoot 载荷目录名（与安装目录下的实际 DataRoot 无关）。
+    return 'data'
+}
+
+function Get-DtDataRootSetting {
+    param([Parameter(Mandatory)][string]$InstallDir, $CustomerMeta = $null)
+    # 1) customer.json / 显式传入的部署元数据优先
+    if ($CustomerMeta -and $CustomerMeta.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$CustomerMeta.DataRoot)) {
+        return [string]$CustomerMeta.DataRoot
+    }
+    $metaPath = Get-CustomerMetaPath -InstallDir $InstallDir
+    if (Test-Path -LiteralPath $metaPath) {
+        try {
+            $fileMeta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($fileMeta.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$fileMeta.DataRoot)) {
+                return [string]$fileMeta.DataRoot
+            }
+        } catch { }
+    }
+    # 2) customer.json 缺失或未写 DataRoot 时，回退读取运行时配置 appsettings.Production.json
+    $prodPath = Join-Path $InstallDir 'appsettings.Production.json'
+    if (Test-Path -LiteralPath $prodPath) {
+        try {
+            $prod = Get-Content -LiteralPath $prodPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($prod.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$prod.DataRoot)) {
+                return [string]$prod.DataRoot
+            }
+        } catch { }
+    }
+    return (Get-DtDefaultDataRoot)
+}
+
 function Resolve-DtDataRoot {
-    param([Parameter(Mandatory)][string]$InstallDir, [string]$DataRoot = '')
-    if ([string]::IsNullOrWhiteSpace($DataRoot)) { $DataRoot = Get-DtDataRootSetting -InstallDir $InstallDir }
+    param([Parameter(Mandatory)][string]$InstallDir, [string]$DataRoot = '', $CustomerMeta = $null)
+    if ([string]::IsNullOrWhiteSpace($DataRoot)) {
+        $DataRoot = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $CustomerMeta
+    }
     if ([System.IO.Path]::IsPathRooted($DataRoot)) {
         return [System.IO.Path]::GetFullPath($DataRoot)
     }
@@ -61,10 +92,10 @@ function Write-CustomerMeta {
         [Parameter(Mandatory)][string]$InstallDir,
         [Parameter(Mandatory)][string]$CustomerId,
         [Parameter(Mandatory)][int]$Port,
-        [string]$DataRoot = 'data',
+        [string]$DataRoot = '',
         [string]$ServiceName = $null,
         [string]$SiteName = $null,
-        [bool]$SimulatorAutoRun = $false,
+        [object]$SimulatorAutoRun = $null,
         [string]$Environment = 'Production',
         [string]$LogoPath = $null
     )
@@ -74,6 +105,13 @@ function Write-CustomerMeta {
     if (Test-Path -LiteralPath $metaPath) {
         try { $existing = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $existing = $null }
     }
+    if ([string]::IsNullOrWhiteSpace($DataRoot)) {
+        if ($existing -and $existing.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$existing.DataRoot)) {
+            $DataRoot = [string]$existing.DataRoot
+        } else {
+            $DataRoot = Get-DtDefaultDataRoot
+        }
+    }
     if (-not $SiteName) {
         if ($existing -and $existing.SiteName) { $SiteName = [string]$existing.SiteName }
         else { $SiteName = $CustomerId }
@@ -81,7 +119,28 @@ function Write-CustomerMeta {
     if (-not $LogoPath -and $existing -and $existing.LogoPath) {
         $LogoPath = [string]$existing.LogoPath
     }
-    # Upgrade merge: keep SiteName/Logo if already customized; Port/DataRoot from this install.
+    # 重复执行 install 时保留现场已调好的仿真开关与备份策略，避免被默认值覆盖。
+    $effectiveSim = $false
+    if ($null -ne $SimulatorAutoRun) {
+        $effectiveSim = [bool]$SimulatorAutoRun
+    } elseif ($existing -and $existing.PSObject.Properties['SimulatorAutoRun']) {
+        $effectiveSim = [bool]$existing.SimulatorAutoRun
+    }
+    $backup = [ordered]@{
+        Enabled          = $true
+        DailyTime        = '02:30'
+        BackupDirectory  = ''
+        RetentionDays    = 30
+        MaxBackups       = 60
+    }
+    if ($existing -and $existing.PSObject.Properties['Backup'] -and $existing.Backup) {
+        foreach ($key in @('Enabled', 'DailyTime', 'BackupDirectory', 'RetentionDays', 'MaxBackups')) {
+            if ($existing.Backup.PSObject.Properties[$key] -and $null -ne $existing.Backup.$key) {
+                $backup[$key] = $existing.Backup.$key
+            }
+        }
+    }
+    # Upgrade merge: keep SiteName/Logo/Backup settings if already customized; Port/DataRoot from this install.
     $obj = [ordered]@{
         CustomerId         = $CustomerId
         SiteName           = $SiteName
@@ -90,14 +149,8 @@ function Write-CustomerMeta {
         DataRoot           = $DataRoot
         ServiceName        = $ServiceName
         Environment        = $Environment
-        SimulatorAutoRun   = $SimulatorAutoRun
-        Backup             = [ordered]@{
-            Enabled          = $true
-            DailyTime        = '02:30'
-            BackupDirectory  = ''
-            RetentionDays    = 30
-            MaxBackups       = 60
-        }
+        SimulatorAutoRun   = $effectiveSim
+        Backup             = $backup
         UpdatedAt          = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
     }
     if ($LogoPath) { $obj['LogoPath'] = $LogoPath }
@@ -141,29 +194,59 @@ function Write-ProductionAppsettings {
     param(
         [Parameter(Mandatory)][string]$InstallDir,
         [Parameter(Mandatory)][int]$Port,
-        [string]$DataRoot = 'data',
+        [string]$DataRoot = '',
         [string]$CustomerId = '',
         [string]$SiteName = '',
-        [bool]$SimulatorAutoRun = $false,
+        [object]$SimulatorAutoRun = $null,
         [string]$LogoPath = $null
     )
     $path = Join-Path $InstallDir 'appsettings.Production.json'
+    $existing = $null
+    if (Test-Path -LiteralPath $path) {
+        try { $existing = Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json } catch { $existing = $null }
+    }
+    if ([string]::IsNullOrWhiteSpace($DataRoot)) {
+        if ($existing -and $existing.PSObject.Properties['DataRoot'] -and -not [string]::IsNullOrWhiteSpace([string]$existing.DataRoot)) {
+            $DataRoot = [string]$existing.DataRoot
+        } else {
+            $DataRoot = Get-DtDefaultDataRoot
+        }
+    }
+    $effectiveSim = $false
+    if ($null -ne $SimulatorAutoRun) {
+        $effectiveSim = [bool]$SimulatorAutoRun
+    } elseif ($existing -and $existing.PSObject.Properties['Customer'] -and $existing.Customer -and
+        $existing.Customer.PSObject.Properties['SimulatorAutoRun']) {
+        $effectiveSim = [bool]$existing.Customer.SimulatorAutoRun
+    }
+    if (-not $LogoPath -and $existing -and $existing.PSObject.Properties['Customer'] -and $existing.Customer -and
+        $existing.Customer.PSObject.Properties['LogoPath']) {
+        $LogoPath = [string]$existing.Customer.LogoPath
+    }
     $customer = [ordered]@{
-        SimulatorAutoRun = $SimulatorAutoRun
+        SimulatorAutoRun = $effectiveSim
     }
     if ($CustomerId) { $customer['CustomerId'] = $CustomerId }
     if ($SiteName) { $customer['SiteName'] = $SiteName }
     if ($LogoPath) { $customer['LogoPath'] = $LogoPath }
+    $backup = [ordered]@{
+        Enabled = $true
+        DailyTime = '02:30'
+        BackupDirectory = ''
+        RetentionDays = 30
+        MaxBackups = 60
+    }
+    if ($existing -and $existing.PSObject.Properties['Backup'] -and $existing.Backup) {
+        foreach ($key in @('Enabled', 'DailyTime', 'BackupDirectory', 'RetentionDays', 'MaxBackups')) {
+            if ($existing.Backup.PSObject.Properties[$key] -and $null -ne $existing.Backup.$key) {
+                $backup[$key] = $existing.Backup.$key
+            }
+        }
+    }
     $obj = [ordered]@{
         DataRoot = $DataRoot
         Customer = $customer
-        Backup = [ordered]@{
-            Enabled = $true
-            DailyTime = '02:30'
-            BackupDirectory = ''
-            RetentionDays = 30
-            MaxBackups = 60
-        }
+        Backup = $backup
         Kestrel  = @{
             Endpoints = @{
                 Http = @{
@@ -351,6 +434,166 @@ function Get-DtDataRootBinaryExclusion {
     return $binaryDataPath
 }
 
+function Get-DtRobocopyDataExclusions {
+    <#
+    .SYNOPSIS
+      返回 robocopy /XD 需要排除的数据目录列表：配置的实际 DataRoot + 默认 data 目录（去重）。
+    #>
+    param([Parameter(Mandatory)][string]$InstallDir, [Parameter(Mandatory)][string]$DataRootPath)
+    $configured = Get-DtDataRootBinaryExclusion -InstallDir $InstallDir -DataRootPath $DataRootPath
+    $defaultName = Get-DtDefaultDataRoot
+    $list = New-Object System.Collections.Generic.List[string]
+    if (-not [string]::Equals($configured, $defaultName, [StringComparison]::OrdinalIgnoreCase)) {
+        $list.Add($defaultName)
+    }
+    $list.Add($configured)
+    return $list.ToArray()
+}
+
+function Resolve-DtUniqueDirectory {
+    <#
+    .SYNOPSIS
+      返回一个尚不存在的目录路径；重复执行备份/重建时追加 -2/-3 后缀，不覆盖已有备份。
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $full = [System.IO.Path]::GetFullPath($Path)
+    if (-not (Test-Path -LiteralPath $full)) { return $full }
+    $parent = Split-Path -Parent $full
+    $leaf = Split-Path -Leaf $full
+    $suffix = 2
+    while ($true) {
+        $candidate = Join-Path $parent ($leaf + '-' + $suffix)
+        if (-not (Test-Path -LiteralPath $candidate)) { return $candidate }
+        $suffix++
+    }
+}
+
+function Get-DtPortOwner {
+    <#
+    .SYNOPSIS
+      查询端口监听者 PID 与可执行路径，用于区分本安装旧进程与外部占用进程。
+    #>
+    param([Parameter(Mandatory)][int]$Port)
+    $listeners = netstat -ano | Select-String -Pattern ":$Port\s+.*LISTENING"
+    if (-not $listeners) {
+        return [pscustomobject]@{ Listening = $false; ProcessId = 0; ProcessName = ''; Path = '' }
+    }
+    $parts = ($listeners[0].ToString() -split '\s+') | Where-Object { $_ }
+    $ownerPid = 0
+    [void][int]::TryParse([string]$parts[-1], [ref]$ownerPid)
+    $proc = $null
+    if ($ownerPid -gt 0) { $proc = Get-Process -Id $ownerPid -ErrorAction SilentlyContinue }
+    $path = ''
+    $procName = ''
+    if ($proc) {
+        try { $path = [string]$proc.Path } catch { $path = '' }
+        $procName = [string]$proc.ProcessName
+    }
+    return [pscustomobject]@{
+        Listening   = $true
+        ProcessId   = $ownerPid
+        ProcessName = $procName
+        Path        = $path
+    }
+}
+
+function Test-DtProcessBelongsToInstall {
+    param(
+        [int]$ProcessId,
+        [Parameter(Mandatory)][string]$InstallDir
+    )
+    if ($ProcessId -le 0 -or [string]::IsNullOrWhiteSpace($InstallDir)) { return $false }
+    $proc = Get-Process -Id $ProcessId -ErrorAction SilentlyContinue
+    if (-not $proc) { return $false }
+    $path = $null
+    try { $path = [string]$proc.Path } catch { return $false }
+    if ([string]::IsNullOrWhiteSpace($path)) { return $false }
+    $fullPath = [System.IO.Path]::GetFullPath($path)
+    $installRoot = [System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\') + '\'
+    if ($fullPath.StartsWith($installRoot, [StringComparison]::OrdinalIgnoreCase)) { return $true }
+    $exe = [System.IO.Path]::GetFullPath((Join-Path $InstallDir 'DataTrace.Web.exe'))
+    return [string]::Equals($fullPath, $exe, [StringComparison]::OrdinalIgnoreCase)
+}
+
+function Get-DtServiceNameForInstall {
+    param([Parameter(Mandatory)][string]$InstallDir)
+    $metaPath = Get-CustomerMetaPath -InstallDir $InstallDir
+    if (Test-Path -LiteralPath $metaPath) {
+        try {
+            $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($meta.PSObject.Properties['ServiceName'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.ServiceName)) {
+                return [string]$meta.ServiceName
+            }
+            if ($meta.PSObject.Properties['CustomerId'] -and -not [string]::IsNullOrWhiteSpace([string]$meta.CustomerId)) {
+                return "DataTrace-$([string]$meta.CustomerId)"
+            }
+        } catch {}
+    }
+    $leaf = Split-Path -Leaf ([System.IO.Path]::GetFullPath($InstallDir).TrimEnd('\'))
+    return "DataTrace-$leaf"
+}
+
+function Get-DtServiceForInstall {
+    param([Parameter(Mandatory)][string]$InstallDir)
+    $name = Get-DtServiceNameForInstall -InstallDir $InstallDir
+    return (Get-Service -Name $name -ErrorAction SilentlyContinue)
+}
+
+function Test-DtInstanceRunning {
+    <#
+    .SYNOPSIS
+      判断本安装实例当前是否在运行（Windows 服务运行中，或本安装目录进程占用配置端口）。
+    #>
+    param([Parameter(Mandatory)][string]$InstallDir)
+    $svc = Get-DtServiceForInstall -InstallDir $InstallDir
+    if ($svc -and $svc.Status -eq 'Running') { return $true }
+    $metaPath = Get-CustomerMetaPath -InstallDir $InstallDir
+    if (Test-Path -LiteralPath $metaPath) {
+        try {
+            $meta = Get-Content -LiteralPath $metaPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            $port = [int]$meta.Port
+            if ($port -gt 0 -and (Test-PortListening -Port $port)) {
+                $owner = Get-DtPortOwner -Port $port
+                if (Test-DtProcessBelongsToInstall -ProcessId $owner.ProcessId -InstallDir $InstallDir) {
+                    return $true
+                }
+            }
+        } catch {}
+    }
+    return $false
+}
+
+function Get-DtSchemaStatePath {
+    param([Parameter(Mandatory)][string]$InstallDir)
+    return (Join-Path $InstallDir 'schema-state.json')
+}
+
+function Read-DtSchemaState {
+    param([Parameter(Mandatory)][string]$InstallDir)
+    $path = Get-DtSchemaStatePath -InstallDir $InstallDir
+    if (-not (Test-Path -LiteralPath $path)) { return $null }
+    try { return (Get-Content -LiteralPath $path -Raw -Encoding UTF8 | ConvertFrom-Json) } catch { return $null }
+}
+
+function Write-DtSchemaState {
+    param(
+        [Parameter(Mandatory)][string]$InstallDir,
+        [string]$AppVersion = '',
+        [string]$Status = 'Applied',
+        [string]$Note = 'EF MigrateAsync + RuntimeSchema (idempotent)'
+    )
+    $obj = [ordered]@{
+        AppVersion = $AppVersion
+        Status     = $Status
+        AppliedAt  = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
+        Note       = $Note
+    }
+    [System.IO.File]::WriteAllText(
+        (Get-DtSchemaStatePath -InstallDir $InstallDir),
+        ($obj | ConvertTo-Json -Depth 4),
+        [System.Text.UTF8Encoding]::new($false))
+}
+
 function Backup-DtUpgrade {
     <#
     .SYNOPSIS
@@ -362,20 +605,22 @@ function Backup-DtUpgrade {
     )
     if (-not $Stamp) { $Stamp = (Get-Date).ToString('yyyyMMdd-HHmmss') }
     $backupRoot = Join-Path $InstallDir 'backups'
-    $dest = Join-Path $backupRoot ("upgrade-" + $Stamp)
+    # 同一秒内重复执行升级/备份时自动追加 -2/-3，绝不覆盖已有升级快照。
+    $dest = Resolve-DtUniqueDirectory -Path (Join-Path $backupRoot ("upgrade-" + $Stamp))
     New-Item -ItemType Directory -Path $dest -Force | Out-Null
 
     $meta = Read-CustomerMeta -InstallDir $InstallDir
     $dataRootSetting = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta
     $dataSrc = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $dataRootSetting
-    $dataBinaryExclusion = Get-DtDataRootBinaryExclusion -InstallDir $InstallDir -DataRootPath $dataSrc
+    $dataExclusions = Get-DtRobocopyDataExclusions -InstallDir $InstallDir -DataRootPath $dataSrc
     if ([IO.Path]::GetFullPath($dest).StartsWith($dataSrc.TrimEnd('\') + '\', [StringComparison]::OrdinalIgnoreCase)) {
         throw 'Upgrade backup must not be stored inside the configured DataRoot.'
     }
     if (-not (Test-Path -LiteralPath $dataSrc -PathType Container)) {
         throw "Configured DataRoot does not exist; upgrade backup refused: $dataSrc"
     }
-    $dataDest = Join-Path $dest 'data'
+    $dataBackupFolder = Get-DtUpgradeBackupDataFolder
+    $dataDest = Join-Path $dest $dataBackupFolder
     New-Item -ItemType Directory -Path $dataDest -Force | Out-Null
     & robocopy $dataSrc $dataDest /E /R:2 /W:1 /NFL /NDL /NJH /NJS /NC /NS | Out-Null
     if ($LASTEXITCODE -ge 8) { throw "Backup configured DataRoot robocopy failed: $LASTEXITCODE ($dataSrc)" }
@@ -398,7 +643,8 @@ function Backup-DtUpgrade {
     $rcArgs = @(
         $InstallDir, $binDest,
         '/E', '/R:2', '/W:1', '/NFL', '/NDL', '/NJH', '/NJS', '/NC', '/NS',
-        '/XD', 'data', 'branding', 'backups', $dataBinaryExclusion,
+        '/XD', 'branding', 'backups'
+    ) + $dataExclusions + @(
         '/XF', 'customer.json', 'appsettings.Production.json', '.datatrace.pid',
         'console.out.log', 'console.err.log', 'version.json'
     )
@@ -410,7 +656,7 @@ function Backup-DtUpgrade {
         InstallDir  = $InstallDir
         DataRootSetting = $dataRootSetting
         DataRootPath = $dataSrc
-        DataBackupPath = 'data'
+        DataBackupPath = $dataBackupFolder
         DataIncluded = $true
         CreatedAt   = (Get-Date).ToString('yyyy-MM-dd HH:mm:ss')
         AppVersion  = (Get-DtAppVersion -ExePath (Join-Path $InstallDir 'DataTrace.Web.exe'))

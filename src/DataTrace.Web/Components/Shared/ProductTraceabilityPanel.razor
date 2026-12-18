@@ -5,7 +5,8 @@
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
-@using DataTrace.Shared
+@using DataTrace.Globalization
+@using DataTrace.Presentation
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IRuntimeStore Store
@@ -441,7 +442,7 @@ else
         {
             // 失败不清掉上一份履历：错误说明与重试按钮已经在页面上，旧结果留着还能对照。
             _selectedTraceKey = null;
-            _error = $"追溯查询失败：{ex.Message}";
+            _error = $"追溯查询失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -850,8 +851,11 @@ else
         var lastAttempt = outbox.LastAttemptAt is { } at ? $"，上次 {at:HH:mm:ss}" : "";
         return outbox.Status switch
         {
-            MesOutboxStatus.Succeeded => $"已推送{(outbox.LastAttemptAt is { } successAt ? $"（{successAt:HH:mm:ss}）" : "")}{attempts}",
-            MesOutboxStatus.Failed => $"推送失败{attempts}{lastAttempt}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
+            MesOutboxStatus.Sent => $"已推送{(outbox.LastAttemptAt is { } successAt ? $"（{successAt:HH:mm:ss}）" : "")}{attempts}",
+            MesOutboxStatus.DeadLetter => $"死信待处理{attempts}{lastAttempt}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
+            MesOutboxStatus.ManuallyResolved => $"人工已处理{attempts}{lastAttempt}",
+            MesOutboxStatus.Sending => $"发送中{attempts}",
+            MesOutboxStatus.RetryWaiting => $"等待重试{attempts}{lastAttempt}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
             _ => $"排队等待推送{attempts}{lastAttempt}"
         };
     }
@@ -862,7 +866,7 @@ else
         {
             if (!await Js.InvokeAsync<bool>("dtPrint"))
             {
-                Toast.Add("浏览器没有打开打印对话框，请用 Ctrl+P 重试", Severity.Warning);
+                Toast.Add(ErrorMessages.PrintDialogUnavailable, Severity.Warning);
             }
         }
         catch (JSException)
@@ -878,7 +882,19 @@ else
         try
         {
             var serial = trace.Records[0].SerialNo;
+            var steps = Timeline(trace).ToList();
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                Config,
+                DateTime.Now,
+                TraceTimeRange(trace),
+                $"流水号={serial}; 托盘码={trace.Records[0].PalletCode}; 会话={TraceKey(trace)}",
+                "工站时序",
+                RecipeLabel(trace),
+                steps.Count,
+                steps.Count,
+                truncated: false);
             var sb = new StringBuilder();
+            sb.Append(CsvExporter.BuildMetadataBlock(metadata));
             sb.Append(CsvExporter.BuildRow(new[] { "字段", "值" }));
             void AddSummary(string key, string? value)
             {
@@ -900,7 +916,7 @@ else
             sb.Append('\n');
             sb.Append(CsvExporter.BuildRow(new[] { "工站", "名称", "触发时间", "判定", "结果码", "耗时(ms)", "超限项", "错误信息" }));
             var stationCount = 0;
-            foreach (var row in Timeline(trace))
+            foreach (var row in steps)
             {
                 stationCount++;
                 var step = row.Step;
@@ -949,12 +965,12 @@ else
             }
             catch (Exception ex)
             {
-                Toast.Add($"已导出产品履历，但审计记录写入失败：{ex.Message}", Severity.Warning);
+                Toast.Add($"已导出产品履历，但审计记录写入失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Warning);
             }
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {

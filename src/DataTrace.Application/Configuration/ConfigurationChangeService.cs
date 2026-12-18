@@ -123,8 +123,15 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
         var committed = false;
         try
         {
-            await (_authorizer?.AuthorizeChangeAsync(audit.UserName, cancellationToken) ?? Task.CompletedTask).ConfigureAwait(false);
             var restoringRevision = string.Equals(audit.Action, "RestoreConfigurationRevision", StringComparison.Ordinal);
+            if (_authorizer is not null)
+            {
+                // 常规配置写入需配置修改权限；整份回滚按配置发布级别（仅管理员）复核。
+                await _authorizer.AuthorizePermissionAsync(
+                    audit.UserName,
+                    restoringRevision ? AppPermission.ConfigPublish : AppPermission.ConfigModify,
+                    cancellationToken).ConfigureAwait(false);
+            }
             if (_maintenance is not null)
             {
                 // Restore replaces the entire configuration graph. Exclusive access drains any
@@ -138,6 +145,12 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
                 throw new InvalidOperationException("请先停用采集，再回滚完整配置修订；恢复期间不能继续采集。");
             await _repository.InTransactionAsync(async token =>
             {
+                // 并发控制：调用方读取配置时的版本号必须仍是当前版本；否则整笔回滚，绝不覆盖他人修改。
+                if (audit.ExpectedVersion is { } expectedVersion)
+                {
+                    await _repository.EnsureCurrentVersionAsync(expectedVersion, token).ConfigureAwait(false);
+                }
+
                 await save().ConfigureAwait(false);
                 await _audit.WriteAsync(
                         audit.UserName,
@@ -182,7 +195,11 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
     {
         try
         {
-            await (_authorizer?.AuthorizeChangeAsync(audit.UserName, cancellationToken) ?? Task.CompletedTask).ConfigureAwait(false);
+            if (_authorizer is not null)
+            {
+                await _authorizer.AuthorizePermissionAsync(audit.UserName, AppPermission.ConfigModify, cancellationToken)
+                    .ConfigureAwait(false);
+            }
             await _repository.InTransactionAsync(async token =>
             {
                 await save().ConfigureAwait(false);

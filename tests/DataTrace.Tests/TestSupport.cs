@@ -101,6 +101,9 @@ internal static class ConfigMigrationTestSupport
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN EventIdAddress");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN ConfirmationRequestAddress");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN ConfirmationAckAddress");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"IsDisabled\"");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"DisabledAt\"");
+        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"RequirePasswordChange\"");
     }
 }
 
@@ -158,6 +161,7 @@ internal sealed class CollectHarness : IAsyncDisposable
         });
         services.AddDataTraceInfrastructure(root);
         services.AddDataTracePlc();
+        services.AddSingleton<ICollectFailureEvidenceStore, CollectFailureEvidenceStore>();
         services.AddSingleton<StationCollectPipeline>();
         // 采集侧运行时观测：与 AddDataTraceCollector 里的注册保持一致。
         services.AddSingleton<ICollectorDiagnostics, CollectorDiagnostics>();
@@ -512,7 +516,7 @@ internal class FakeRuntimeStore : IRuntimeStore
         CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<TagObservation>>([]);
 
-    public Task<IReadOnlyList<JudgementCount>> CountJudgementsAsync(DateTime from, DateTime to, int? stationId, string? recipeCode = null, CancellationToken cancellationToken = default)
+    public virtual Task<IReadOnlyList<JudgementCount>> CountJudgementsAsync(DateTime from, DateTime to, int? stationId, string? recipeCode = null, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<JudgementCount>>(
             Records
                 .Where(x => x.Record.TriggerTime >= from && x.Record.TriggerTime <= to)

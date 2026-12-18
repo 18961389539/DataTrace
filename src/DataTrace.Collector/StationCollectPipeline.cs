@@ -7,6 +7,7 @@ using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
+using DataTrace.Domain.Runtime;
 using DataTrace.Domain.Validation;
 using DataTrace.Plc.Abstractions;
 using DataTrace.Plc.Addresses;
@@ -28,10 +29,13 @@ public sealed class StationCollectPipeline
     private readonly ICollectEventBus _events;
     private readonly ICurveBaselineCache _baselines;
     private readonly IPendingWriteBackStore _pending;
+    private readonly ICollectFailureEvidenceStore _evidence;
     private readonly ILogger<StationCollectPipeline> _logger;
     private readonly FileSourceReader _files;
     private readonly CollectSessionCoordinator _sessions;
     private readonly ConcurrentDictionary<int, HeldPersistence> _heldPersistence = new();
+    private readonly ConcurrentDictionary<int, CollectExecutionTrace> _lastTraces = new();
+    private readonly CollectStageRunner _stages;
     private readonly object _planGate = new();
     private readonly Dictionary<(int Version, long? RevisionId, int StationId, int ConnectionId), StationAcquisitionPlan> _plans = new();
 
@@ -42,6 +46,7 @@ public sealed class StationCollectPipeline
         ICurveBaselineCache baselines,
         ICollectArchiveStore archives,
         IPendingWriteBackStore pending,
+        ICollectFailureEvidenceStore evidence,
         ILogger<StationCollectPipeline> logger)
     {
         _scopeFactory = scopeFactory;
@@ -49,10 +54,16 @@ public sealed class StationCollectPipeline
         _events = events;
         _baselines = baselines;
         _pending = pending;
+        _evidence = evidence;
         _logger = logger;
         _files = new FileSourceReader(archives, logger);
         _sessions = new CollectSessionCoordinator(scopeFactory, logger);
+        _stages = new CollectStageRunner(logger);
     }
+
+    /// <summary>最近一次采集的阶段轨迹（诊断与测试用），未执行过时返回 false。</summary>
+    public bool TryGetLastTrace(int stationId, out CollectExecutionTrace trace)
+        => _lastTraces.TryGetValue(stationId, out trace!);
 
     public async Task ExecuteAsync(
         Station station,
@@ -61,14 +72,19 @@ public sealed class StationCollectPipeline
         PlcRequestQueue queue,
         CancellationToken cancellationToken)
     {
+        var trace = new CollectExecutionTrace(station.Code);
         await using var diagnosticsScope = _scopeFactory.CreateAsyncScope();
         var diagnostics = diagnosticsScope.ServiceProvider.GetService<ICollectorDiagnostics>();
         diagnostics?.BeginCollection(station.Code, DateTime.Now);
         try
         {
-            await ExecuteCoreAsync(station, connection, config, queue, cancellationToken).ConfigureAwait(false);
+            await ExecuteCoreAsync(station, connection, config, queue, cancellationToken, trace).ConfigureAwait(false);
         }
-        finally { diagnostics?.EndCollection(station.Code); }
+        finally
+        {
+            diagnostics?.EndCollection(station.Code);
+            _lastTraces[station.Id] = trace;
+        }
     }
 
     private async Task ExecuteCoreAsync(
@@ -76,7 +92,8 @@ public sealed class StationCollectPipeline
         PlcConnection connection,
         AppConfigurationSnapshot config,
         PlcRequestQueue queue,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        CollectExecutionTrace trace)
     {
         await using var operationScope = _scopeFactory.CreateAsyncScope();
         var barrier = operationScope.ServiceProvider.GetRequiredService<IDataMaintenanceBarrier>();
@@ -101,6 +118,7 @@ public sealed class StationCollectPipeline
         var suppressWriteBack = false;
         CollectSaveRequest? unpersistedRequest = null;
         long? deviceEventId = null;
+        var evidenceCapture = new EvidenceCapture();
 
         SetStatus(station, StationRuntimeState.Busy, null, null, null, Judgement.None, null, null);
 
@@ -117,21 +135,7 @@ public sealed class StationCollectPipeline
             return;
         }
 
-        try
-        {
-            if (DeviceEventProtocol.Enabled(station))
-            {
-                if (DeviceEventProtocol.ConfigurationError(station, connection.Brand) is { } protocolError)
-                    throw new InvalidDataException(protocolError);
-                deviceEventId = await DeviceEventProtocol.ReadIdentityAsync(queue, station.EventIdAddress, cancellationToken).ConfigureAwait(false);
-            }
-            outcome = await CollectAndSaveAsync(station, connection, config, queue, triggerTime, sw, cancellationToken, deviceEventId)
-                .ConfigureAwait(false);
-            saved = outcome.Record;
-            resultCode = saved.ResultCode;
-            error = saved.ErrorMessage;
-        }
-        catch (CollectPersistenceUnavailableException ex)
+        void ApplyPersistenceUnavailable(CollectPersistenceUnavailableException ex)
         {
             resultCode = ResultCodes.DatabaseWriteFailed;
             error = "月库与本地 spool 均无法保存本次采集；触发位保持不变，原始采集请求已留在有界内存保护队列，恢复后只重试保存，不重读设备、不分配新流水、不回写响应码。";
@@ -141,17 +145,77 @@ public sealed class StationCollectPipeline
             var retained = _heldPersistence.TryAdd(station.Id, new HeldPersistence(ex.Request));
             storageHeld = true;
             suppressWriteBack = true;
+            evidenceCapture.EnteredMemoryHold = true;
             if (!retained)
                 error = "月库与本地 spool 均无法保存本次采集，且工站已有内存保护请求；本件未确认，需立即检查。";
             _logger.LogCritical(ex, "工站 {Station} 双持久化失败，触发位保持，流水 {Serial} 原始请求受保护={Protected}",
                 station.Code, ex.Request.Record.SerialNo, retained);
+        }
+
+        try
+        {
+            if (DeviceEventProtocol.Enabled(station))
+            {
+                deviceEventId = await _stages.RunAsync(CollectStage.EventIdentityLock, async ct =>
+                {
+                    if (DeviceEventProtocol.ConfigurationError(station, connection.Brand) is { } protocolError)
+                        throw new InvalidDataException(protocolError);
+                    return await DeviceEventProtocol.ReadIdentityAsync(queue, station.EventIdAddress, ct).ConfigureAwait(false);
+                }, cancellationToken, trace, station.Code, connection.Id.ToString()).ConfigureAwait(false);
+            }
+            else
+            {
+                _stages.Skip(CollectStage.EventIdentityLock, trace, station.Code, "未启用设备事件号协议");
+            }
+
+            outcome = await CollectAndSaveAsync(station, connection, config, queue, triggerTime, sw, cancellationToken, deviceEventId, trace, evidenceCapture)
+                .ConfigureAwait(false);
+            saved = outcome.Record;
+            resultCode = saved.ResultCode;
+            error = saved.ErrorMessage;
+        }
+        catch (CollectPersistenceUnavailableException ex)
+        {
+            ApplyPersistenceUnavailable(ex);
+        }
+        catch (CollectStageFailedException stageFailure)
+        {
+            switch (stageFailure.Cause)
+            {
+                case CollectPersistenceUnavailableException persistenceEx:
+                    ApplyPersistenceUnavailable(persistenceEx);
+                    break;
+                case PlcDriverException plcEx:
+                    resultCode = ResultCodes.PlcReadFailed;
+                    error = plcEx.Message;
+                    _logger.LogError(plcEx, "工站 {Station} PLC 通讯失败", station.Code);
+                    break;
+                case InvalidDataException invalidEx:
+                    resultCode = ResultCodes.InternalError;
+                    error = invalidEx.Message;
+                    _logger.LogError(invalidEx, "工站 {Station} 判定依据无效，采集已阻塞", station.Code);
+                    break;
+                default:
+                    if (stageFailure.TimedOut)
+                    {
+                        resultCode = stageFailure.Policy.FailureResultCode ?? ResultCodes.InternalError;
+                        error = stageFailure.Message;
+                        _logger.LogError(stageFailure, "工站 {Station} 采集阶段超时：{Error}", station.Code, error);
+                    }
+                    else
+                    {
+                        resultCode = ResultCodes.InternalError;
+                        error = stageFailure.Cause.Message;
+                        _logger.LogError(stageFailure.Cause, "工站 {Station} 采集内部异常", station.Code);
+                    }
+                    break;
+            }
         }
         catch (PlcDriverException ex)
         {
             resultCode = ResultCodes.PlcReadFailed;
             error = ex.Message;
             _logger.LogError(ex, "工站 {Station} PLC 通讯失败", station.Code);
-            await WriteFailureAuditAsync(station, triggerTime, resultCode, error).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -172,16 +236,34 @@ public sealed class StationCollectPipeline
             error = ex.Message;
             _logger.LogError(ex, "工站 {Station} 采集内部异常", station.Code);
         }
-        finally
+        WriteBackOutcome writeBack;
+        if (suppressWriteBack)
         {
-            var writeBack = suppressWriteBack
-                ? new WriteBackOutcome(0, false, storageHeld ? "双持久化失败，按安全策略不写 PLC" : "采集取消，按安全策略不写 PLC")
-                : await WriteResultAsync(
-                        station,
-                        queue,
-                        DeviceEventProtocol.Enabled(station) ? outcome?.ConfirmationResultCode ?? resultCode : resultCode,
-                        deviceEventId)
-                    .ConfigureAwait(false);
+            writeBack = new WriteBackOutcome(0, false, storageHeld ? "双持久化失败，按安全策略不写 PLC" : "采集取消，按安全策略不写 PLC");
+            _stages.Skip(CollectStage.PlcWriteBack, trace, station.Code, writeBack.Error);
+        }
+        else
+        {
+            var confirmationCode = DeviceEventProtocol.Enabled(station) ? outcome?.ConfirmationResultCode ?? resultCode : resultCode;
+            try
+            {
+                writeBack = await _stages.RunAsync(CollectStage.PlcWriteBack, async ct =>
+                {
+                    var attempt = await WriteResultAsync(station, queue, confirmationCode, deviceEventId, ct).ConfigureAwait(false);
+                    if (!attempt.Ok)
+                        throw new CollectStageRejectedException(CollectErrorCategory.PlcCommunication, attempt.Error ?? "响应码回写失败", attempt);
+                    return attempt;
+                }, cancellationToken, trace, station.Code, connection.Id.ToString()).ConfigureAwait(false);
+            }
+            catch (CollectStageFailedException ex)
+            {
+                writeBack = ex.Cause is CollectStageRejectedException { Payload: WriteBackOutcome rejected }
+                    ? rejected
+                    : new WriteBackOutcome(1, false, ex.TimedOut
+                        ? $"响应码写回确认超时（{ex.Policy.Timeout.TotalMilliseconds:0}ms）"
+                        : $"响应码回写失败：{ex.Cause.Message}");
+            }
+        }
             // DurationMs 不在这里赋值：之前在 finally 里改内存对象、库早已写完，等于从没落库。
             // 现在它在 CollectAndSaveAsync 的记录构造时就取好了，这里直接把同一个值报给看板 ——
             // 看板节拍与明细/查询列表显示的是同一个数。
@@ -219,7 +301,19 @@ public sealed class StationCollectPipeline
                 writeBack.Ok);
             if (saved is not null)
             {
-                _events.Publish(saved);
+                // 阶段 13：发布实时事件。广播失败只记告警，不影响留证销账/人工核对，也不阻塞后续采集。
+                try
+                {
+                    await _stages.RunAsync(CollectStage.RealtimePublish, _ =>
+                    {
+                        _events.Publish(saved);
+                        return Task.FromResult(true);
+                    }, cancellationToken, trace, station.Code).ConfigureAwait(false);
+                }
+                catch (CollectStageFailedException ex)
+                {
+                    _logger.LogWarning(ex, "工站 {Station} 实时事件发布失败（流水 {Serial}），已落库记录不受影响", station.Code, saved.SerialNo);
+                }
 
                 // "待确认"留证在落库事务里就已登记（见 RuntimeStore.SaveAsync，F04）：
                 // 精确回读成功才按实际月库销账；任何失败都把留证转为人工核对，禁止自动重写。
@@ -230,6 +324,24 @@ public sealed class StationCollectPipeline
                     {
                         await _pending.DeleteByRecordIdAsync(outcome.MonthKey, saved.Id, CancellationToken.None)
                             .ConfigureAwait(false);
+                        try
+                        {
+                            await using var confirmationScope = _scopeFactory.CreateAsyncScope();
+                            var writer = confirmationScope.ServiceProvider.GetService<ICollectWriter>();
+                            if (writer is not null && saved.PalletSessionId > 0)
+                            {
+                                await writer.RecordSessionConfirmationAsync(
+                                    outcome.MonthKey,
+                                    saved.PalletSessionId,
+                                    outcome.ConfirmationResultCode ?? saved.ResultCode,
+                                    DateTime.Now,
+                                    CancellationToken.None).ConfigureAwait(false);
+                            }
+                        }
+                        catch (Exception ex) when (ex is not OperationCanceledException)
+                        {
+                            _logger.LogWarning(ex, "工站 {Station} 会话确认时间回填失败（流水 {Serial}），不影响已入账记录", station.Code, saved.SerialNo);
+                        }
                     }
                 }
                 else
@@ -256,6 +368,10 @@ public sealed class StationCollectPipeline
                         ResultCodes.Describe(resultCode));
                 }
             }
+            else
+            {
+                _stages.Skip(CollectStage.RealtimePublish, trace, station.Code, "无已落库记录可广播");
+            }
 
             // 这一行是整条链路的锚点：现场报"某件丢了 / 某件慢了"时，先用流水号搜到它，
             // 再顺着同一个作用域看它前后那些行（读取、落库、补传、回写）。
@@ -271,7 +387,38 @@ public sealed class StationCollectPipeline
                 saved?.Judgement ?? Judgement.None,
                 sw.ElapsedMilliseconds,
                 writeBack.Ok ? "单次写入并核对成功" : suppressWriteBack ? "未写 PLC（采集/存储阻塞）" : $"单次写入/核对失败 {writeBack.Attempts}");
-        }
+
+            // 统一采集失败留证：失败时一次性快照十项要件，写入审计日志 + 内存环形缓冲。
+            if (fault)
+            {
+                var failedStage = trace.Failures.LastOrDefault();
+                var evidence = CollectFailureEvidence.Create(
+                    station, connection, config, triggerTime,
+                    resultCode, statusError,
+                    failureStage: failedStage?.Stage,
+                    errorCategory: failedStage?.ErrorCategory,
+                    retryCount: failedStage?.Attempts ?? 0,
+                    enteredSpool: evidenceCapture.EnteredSpool,
+                    enteredMemoryHold: evidenceCapture.EnteredMemoryHold,
+                    plcConfirmed: writeBack.Ok,
+                    plcConfirmAttempts: writeBack.Attempts,
+                    rawBuffers: evidenceCapture.PlcBuffers,
+                    fileArchivePath: evidenceCapture.FileArchivePath,
+                    fileArchiveSize: evidenceCapture.FileArchiveSize,
+                    fileArchiveCrc: evidenceCapture.FileArchiveCrc,
+                    deviceEventId: deviceEventId,
+                    serialNo: saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo,
+                    palletCode: saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode ?? evidenceCapture.PalletCode,
+                    stageTrace: trace.Entries);
+                try
+                {
+                    await _evidence.SaveAsync(evidence, CancellationToken.None).ConfigureAwait(false);
+                }
+                catch (Exception ex)
+                {
+                    _logger.LogError(ex, "工站 {Station} 失败留证写入异常（证据已构建）", station.Code);
+                }
+            }
     }
 
     public bool HasHeldPersistence(int stationId) => _heldPersistence.ContainsKey(stationId);
@@ -351,6 +498,59 @@ public sealed class StationCollectPipeline
             [CollectionLogScope.Trigger] = pending.SerialNo
         });
 
+        // 数据库状态（在制索引/旧会话）不能单独证明设备与托盘身份：同一托盘码可能已被新托盘接管，
+        // 或设备已更换。旧结果绝不能确认到新托盘 / 新设备上。
+        var activeSessions = operationScope.ServiceProvider.GetService<IActiveSessionStore>();
+        var query = operationScope.ServiceProvider.GetService<ICollectQuery>();
+        string? identityBlockReason = null;
+        if (activeSessions is not null)
+        {
+            var active = await activeSessions.FindByPalletAsync(pending.PalletCode, cancellationToken).ConfigureAwait(false);
+            if (active is not null && !string.Equals(active.SerialNo, pending.SerialNo, StringComparison.Ordinal))
+            {
+                identityBlockReason = "托盘已进入新会话（新托盘码被复用），旧结果不得确认到新托盘";
+            }
+        }
+        if (identityBlockReason is null && query is not null && pending.PalletSessionId > 0)
+        {
+            var session = await query.GetSessionAsync(pending.MonthKey, pending.PalletSessionId, cancellationToken).ConfigureAwait(false);
+            if (session is null || session.Status == SessionStatus.Closed || session.EndTime is not null)
+            {
+                identityBlockReason = "原会话已关闭或不存在，旧结果不得确认到当前托盘/设备";
+            }
+            else if (!string.IsNullOrWhiteSpace(session.DeviceTargetFingerprint)
+                     && !string.Equals(session.DeviceTargetFingerprint, DeviceTargetFingerprint.Of(connection, station), StringComparison.Ordinal))
+            {
+                identityBlockReason = "设备目标指纹已变化（设备更换或触发目标变更），旧结果不得确认到新设备";
+            }
+            else if (!string.IsNullOrWhiteSpace(session.EventIdentity)
+                     && !string.IsNullOrWhiteSpace(pending.EventIdAddress)
+                     && DeviceEventProtocol.Enabled(station)
+                     && pending.DeviceEventId is { } pendingEventId
+                     && (!CollectEventIdentity.TryParse(session.EventIdentity, out var parsed)
+                         || parsed is null
+                         || parsed.EventNumber != pendingEventId))
+            {
+                identityBlockReason = "会话事件身份与原留证事件号不一致，旧结果不得确认";
+            }
+        }
+
+        if (identityBlockReason is not null)
+        {
+            if (!pending.ManualReviewRequired)
+            {
+                await _pending.RequireManualReviewAsync(pending.MonthKey, pending.Id, identityBlockReason, CancellationToken.None)
+                    .ConfigureAwait(false);
+                pending.ManualReviewRequired = true;
+                pending.ManualReviewReason = identityBlockReason;
+                _logger.LogWarning("工站 {Station} 留证 {Serial} 阻塞：{Reason}", station.Code, pending.SerialNo, identityBlockReason);
+            }
+            SetStatus(station, StationRuntimeState.Fault, pending.PalletCode, pending.SerialNo, pending.ResultCode,
+                Judgement.None, identityBlockReason, null, monthKey: pending.MonthKey,
+                recordId: pending.CollectRecordId, writeBackOk: false);
+            return false;
+        }
+
         if (!pending.ManualReviewRequired && pending.DeviceEventId is { } eventId
             && pending.PlcConnectionId == connection.Id
             && pending.ConnectionFingerprint == ConfirmationTargetFingerprint.Of(connection)
@@ -361,7 +561,7 @@ public sealed class StationCollectPipeline
             && DeviceEventProtocol.ConfigurationError(station, connection.Brand) is null
             && DeviceEventProtocol.Enabled(station))
         {
-            var result = await WriteResultAsync(station, queue, pending.ResultCode, eventId).ConfigureAwait(false);
+            var result = await WriteResultAsync(station, queue, pending.ResultCode, eventId, CancellationToken.None).ConfigureAwait(false);
             if (result.Ok)
             {
                 await _pending.DeleteAsync(pending.MonthKey, pending.Id, cancellationToken).ConfigureAwait(false);
@@ -416,81 +616,184 @@ public sealed class StationCollectPipeline
         DateTime triggerTime,
         Stopwatch sw,
         CancellationToken cancellationToken,
-        long? deviceEventId)
+        long? deviceEventId,
+        CollectExecutionTrace trace,
+        EvidenceCapture evidenceCapture)
     {
-        var plan = AcquisitionPlan(config, station, connection, queue);
-        var stageSw = Stopwatch.StartNew();
-        var buffers = await StationBlockReader.ReadAsync(plan, queue, cancellationToken).ConfigureAwait(false);
-        CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, connection.Id.ToString());
-        var palletCode = StationSampleDecoder.PalletCode(station, connection, plan.Plan, buffers);
-        if (!PalletCodeValidator.IsValid(palletCode, out var palletError))
+        // 阶段 3：读取 PLC（含托盘码解码与冻结配置下的历史点位重读）。
+        var acquisition = await _stages.RunAsync(CollectStage.PlcRead, async ct =>
         {
-            return Live(station, Unrecorded(station, config, palletCode, triggerTime, ResultCodes.InvalidPalletCode, palletError));
-        }
+            var plan = AcquisitionPlan(config, station, connection, queue);
+            var stageSw = Stopwatch.StartNew();
+            var buffers = await StationBlockReader.ReadAsync(plan, queue, ct).ConfigureAwait(false);
+            evidenceCapture.PlcBuffers = buffers;
+            CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, connection.Id.ToString());
+            var palletCode = StationSampleDecoder.PalletCode(station, connection, plan.Plan, buffers);
+            if (!PalletCodeValidator.IsValid(palletCode, out var palletError))
+            {
+                return PlcAcquisition.Invalid(palletCode, palletError);
+            }
 
-        stageSw.Restart();
-        var frozen = station.IsFirstStation
-            ? FrozenSelection.ForFirstStation(config, _baselines.Current)
-            : await LookupFrozenSelectionAsync(config, palletCode, cancellationToken).ConfigureAwait(false);
-        CollectMetrics.RecordStage(CollectMetrics.StageFrozenLookup, stageSw, station.Code);
-
-        // 快照损坏不能静默换规则：宁可本站故障留证，由人核查后恢复。
-        if (frozen.Kind == SessionRecipe.SelectionKind.Corrupted)
-        {
-            _logger.LogError("工站 {Station} {Error}", station.Code, frozen.Error);
-            throw new InvalidDataException(frozen.Error!);
-        }
-
-        var evaluatedStation = station;
-        var evaluatedConnection = connection;
-        var evaluatedPlan = plan;
-        var evaluatedBuffers = buffers;
-        if (frozen.Kind == SessionRecipe.SelectionKind.Frozen && frozen.FrozenConfiguration is { } frozenConfig)
-        {
-            evaluatedStation = frozenConfig.Stations.FirstOrDefault(x => x.Id == station.Id)
-                ?? throw new InvalidDataException("冻结配置中不存在当前工站，判定已阻塞");
-            evaluatedConnection = frozenConfig.PlcConnections.FirstOrDefault(x => x.Id == evaluatedStation.PlcConnectionId)
-                ?? throw new InvalidDataException("冻结配置中不存在工站 PLC，判定已阻塞");
-            if (!SameEndpoint(connection, evaluatedConnection))
-                throw new InvalidDataException("工站 PLC 品牌或连接端点已与在制快照不一致，无法安全读取历史点位，判定已阻塞");
-
-            var historical = AcquisitionPlan(frozenConfig, evaluatedStation, evaluatedConnection, queue);
             stageSw.Restart();
-            evaluatedBuffers = await StationBlockReader.ReadAsync(historical, queue, cancellationToken).ConfigureAwait(false);
-            CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, evaluatedConnection.Id.ToString());
-            var historicalPallet = StationSampleDecoder.PalletCode(evaluatedStation, evaluatedConnection, historical.Plan, evaluatedBuffers);
-            if (!string.Equals(historicalPallet, palletCode, StringComparison.Ordinal))
-                throw new InvalidDataException("当前 PLC 配置与在制快照解码出的托盘码不一致，判定已阻塞");
-            evaluatedPlan = historical;
+            var frozen = station.IsFirstStation
+                ? FrozenSelection.ForFirstStation(config, _baselines.Current)
+                : await LookupFrozenSelectionAsync(config, palletCode, ct).ConfigureAwait(false);
+            CollectMetrics.RecordStage(CollectMetrics.StageFrozenLookup, stageSw, station.Code);
+
+            // 快照损坏不能静默换规则：宁可本站故障留证，由人核查后恢复。
+            if (frozen.Kind == SessionRecipe.SelectionKind.Corrupted)
+            {
+                _logger.LogError("工站 {Station} {Error}", station.Code, frozen.Error);
+                throw new InvalidDataException(frozen.Error!);
+            }
+
+            var evaluatedStation = station;
+            var evaluatedConnection = connection;
+            var evaluatedPlan = plan;
+            var evaluatedBuffers = buffers;
+            if (frozen.Kind == SessionRecipe.SelectionKind.Frozen && frozen.FrozenConfiguration is { } frozenConfig)
+            {
+                evaluatedStation = frozenConfig.Stations.FirstOrDefault(x => x.Id == station.Id)
+                    ?? throw new InvalidDataException("冻结配置中不存在当前工站，判定已阻塞");
+                evaluatedConnection = frozenConfig.PlcConnections.FirstOrDefault(x => x.Id == evaluatedStation.PlcConnectionId)
+                    ?? throw new InvalidDataException("冻结配置中不存在工站 PLC，判定已阻塞");
+                if (!SameEndpoint(connection, evaluatedConnection))
+                    throw new InvalidDataException("工站 PLC 品牌或连接端点已与在制快照不一致，无法安全读取历史点位，判定已阻塞");
+
+                var historical = AcquisitionPlan(frozenConfig, evaluatedStation, evaluatedConnection, queue);
+                stageSw.Restart();
+                evaluatedBuffers = await StationBlockReader.ReadAsync(historical, queue, ct).ConfigureAwait(false);
+                evidenceCapture.PlcBuffers = evaluatedBuffers;
+                CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, evaluatedConnection.Id.ToString());
+                var historicalPallet = StationSampleDecoder.PalletCode(evaluatedStation, evaluatedConnection, historical.Plan, evaluatedBuffers);
+                if (!string.Equals(historicalPallet, palletCode, StringComparison.Ordinal))
+                    throw new InvalidDataException("当前 PLC 配置与在制快照解码出的托盘码不一致，判定已阻塞");
+                evaluatedPlan = historical;
+            }
+
+            return PlcAcquisition.Valid(palletCode, frozen, evaluatedStation, evaluatedConnection, evaluatedPlan, evaluatedBuffers);
+        }, cancellationToken, trace, station.Code, connection.Id.ToString()).ConfigureAwait(false);
+
+        if (!acquisition.PalletValid)
+        {
+            return Live(station, Unrecorded(station, config, acquisition.PalletCode, triggerTime,
+                ResultCodes.InvalidPalletCode, acquisition.Error!));
         }
 
+        var evaluatedStation = acquisition.Station!;
+        var evaluatedConnection = acquisition.Connection!;
+        var evaluatedPlan = acquisition.Plan!;
+        var evaluatedBuffers = acquisition.Buffers!;
+        var frozen = acquisition.Frozen!;
+        var palletCode = acquisition.PalletCode;
+        evidenceCapture.PalletCode = palletCode;
+
+        // 阶段 4：读取文件或 JSON（仅文件源工站执行；解析失败返回业务失败码，不抛异常）。
         FileSourceRead? source = null;
         if (evaluatedStation.Tags.Any(t => t.Enabled && t.Source == TagDataSource.JsonFile))
         {
-            stageSw.Restart();
-            source = await _files.ReadAsync(evaluatedStation, triggerTime, palletCode, cancellationToken).ConfigureAwait(false);
-            CollectMetrics.RecordStage(CollectMetrics.StageFileSource, stageSw, station.Code);
+            source = await _stages.RunAsync(CollectStage.FileSourceRead, async ct =>
+            {
+                var stageSw = Stopwatch.StartNew();
+                var read = await _files.ReadAsync(evaluatedStation, triggerTime, palletCode, ct).ConfigureAwait(false);
+                CollectMetrics.RecordStage(CollectMetrics.StageFileSource, stageSw, station.Code);
+                if (read.Error is null)
+                {
+                    evidenceCapture.FileArchivePath = read.ArchivePath;
+                    evidenceCapture.FileArchiveSize = read.ArchiveSize;
+                    evidenceCapture.FileArchiveCrc = read.ArchiveCrc;
+                }
+                return read;
+            }, cancellationToken, trace, station.Code).ConfigureAwait(false);
             if (source.Error is not null)
             {
                 return Live(station, Unrecorded(station, config, palletCode, triggerTime, source.ErrorCode, source.Error));
             }
         }
+        else
+        {
+            _stages.Skip(CollectStage.FileSourceRead, trace, station.Code, "工站无启用的文件源点位");
+        }
 
-        stageSw.Restart();
-        var assessment = CollectEvaluator.Evaluate(
-            evaluatedStation, evaluatedConnection, evaluatedPlan.Plan, evaluatedBuffers, source, _baselines,
-            frozen.Recipe, frozen.FrozenLimits, frozen.FrozenBaseline,
+        // 阶段 5-7：字段解码 → 质量判定 → 曲线处理（纯计算阶段，指标口径仍合并记为 evaluate）。
+        var evaluationSw = Stopwatch.StartNew();
+        var decoded = _stages.Run(CollectStage.FieldDecode,
+            () => StationFieldDecoder.Decode(evaluatedStation, evaluatedConnection, evaluatedPlan.Plan, evaluatedBuffers, source),
+            cancellationToken, trace, station.Code);
+        var evaluationState = _stages.Run(CollectStage.QualityEvaluation,
+            () => QualityEvaluator.Evaluate(evaluatedStation, decoded, frozen.Recipe, frozen.FrozenLimits),
+            cancellationToken, trace, station.Code);
+        var baseline = CollectEvaluator.ResolveBaseline(
+            _baselines, frozen.FrozenBaseline, frozen.FrozenLimits,
             baselineIsFrozen: frozen.Kind != SessionRecipe.SelectionKind.LegacyFallback);
-        CollectMetrics.RecordStage(CollectMetrics.StageEvaluate, stageSw, station.Code);
+        var assessment = _stages.Run(CollectStage.CurveProcessing,
+            () => CurveProcessor.Process(evaluatedStation, evaluatedConnection, decoded, frozen.Recipe, baseline, evaluationState),
+            cancellationToken, trace, station.Code);
+        CollectMetrics.RecordStage(CollectMetrics.StageEvaluate, evaluationSw, station.Code);
+
         if (deviceEventId is { } initialEvent
             && await DeviceEventProtocol.ReadIdentityAsync(queue, station.EventIdAddress, cancellationToken).ConfigureAwait(false) != initialEvent)
             throw new InvalidDataException("采集期间设备事件号改变，拒绝保存混合事件数据；保留设备触发供现场核对");
-        stageSw.Restart();
-        var saved = await _sessions.PersistAsync(
-            evaluatedStation, config, palletCode, triggerTime, sw, source, assessment, frozen.FrozenBaseline,
-            cancellationToken, station, connection, frozen.FrozenConfiguration, deviceEventId).ConfigureAwait(false);
-        CollectMetrics.RecordStage(CollectMetrics.StagePersist, stageSw, station.Code);
-        return Live(station, saved.Record, saved.Curves, saved.MonthKey, saved.ConfirmationResultCode);
+
+        var persistSw = Stopwatch.StartNew();
+
+        // 阶段 8：生成记录。
+        var plan = await _stages.RunAsync(CollectStage.RecordBuild,
+            ct => _sessions.BuildRecordPlanAsync(
+                evaluatedStation, config, palletCode, triggerTime, sw, source, assessment, frozen.FrozenBaseline,
+                ct, station, connection, frozen.FrozenConfiguration, deviceEventId),
+            cancellationToken, trace, station.Code).ConfigureAwait(false);
+
+        // 阶段 9：生成 MES 意图（仅末站/启用 MES/结果满足条件；意图对象随阶段 10 原子提交）。
+        MesOutboxIntent? mesOutbox = null;
+        if (plan.NeedsMesIntent)
+        {
+            mesOutbox = await _stages.RunAsync(CollectStage.MesIntentBuild,
+                ct => _sessions.BuildMesIntentAsync(plan, ct),
+                cancellationToken, trace, station.Code).ConfigureAwait(false);
+        }
+        else
+        {
+            _stages.Skip(CollectStage.MesIntentBuild, trace, station.Code, "非末站或 MES 未启用/结果不满足上报条件");
+        }
+
+        var save = CollectSessionCoordinator.AssembleRequest(plan, mesOutbox);
+
+        // 阶段 10：写入运行库（提交点；超时视为提交结果未知，按双持久化失败保护）。
+        CollectCommitOutcome commit;
+        try
+        {
+            commit = await _stages.RunAsync(CollectStage.RuntimeDbWrite,
+                ct => _sessions.CommitRecordStageAsync(plan, save, ct),
+                cancellationToken, trace, station.Code).ConfigureAwait(false);
+            evidenceCapture.EnteredSpool = commit.Kind == CollectCommitKind.Spooled;
+        }
+        catch (CollectStageFailedException ex) when (ex.TimedOut)
+        {
+            throw new CollectPersistenceUnavailableException(save, ex);
+        }
+
+        // 阶段 11：写入会话索引（失败转补偿：意图重放/转存 spool；再失败进入内存保护）。
+        if (commit.CommittedToDatabase)
+        {
+            try
+            {
+                await _stages.RunAsync(CollectStage.SessionIndexWrite,
+                    async ct => await _sessions.CompleteSessionIndexStageAsync(commit, ct).ConfigureAwait(false),
+                    cancellationToken, trace, station.Code).ConfigureAwait(false);
+            }
+            catch (CollectStageFailedException ex)
+            {
+                await _sessions.CompensateSessionIndexAsync(commit, ex.Cause, CancellationToken.None).ConfigureAwait(false);
+            }
+        }
+        else
+        {
+            _stages.Skip(CollectStage.SessionIndexWrite, trace, station.Code, "月库未提交（已转存 spool），无在制索引需要更新");
+        }
+
+        CollectMetrics.RecordStage(CollectMetrics.StagePersist, persistSw, station.Code);
+        return Live(station, commit.Result.Record, commit.Result.Curves, commit.Result.MonthKey, commit.Result.ConfirmationResultCode);
     }
 
     private StationAcquisitionPlan AcquisitionPlan(
@@ -573,7 +876,8 @@ public sealed class StationCollectPipeline
         Station station,
         PlcRequestQueue queue,
         short resultCode,
-        long? deviceEventId = null)
+        long? deviceEventId,
+        CancellationToken cancellationToken)
     {
         var stageSw = Stopwatch.StartNew();
         try
@@ -583,9 +887,14 @@ public sealed class StationCollectPipeline
                 if (deviceEventId is null) return new WriteBackOutcome(0, false, "未取得设备事件号，禁止写条件确认请求");
                 try
                 {
-                    using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                    timeout.CancelAfter(TimeSpan.FromSeconds(5));
                     var confirmed = await DeviceEventProtocol.ConfirmAsync(queue, station, deviceEventId.Value, resultCode, timeout.Token).ConfigureAwait(false);
                     return new WriteBackOutcome(1, confirmed, confirmed ? null : "PLC未返回对应原事件及结果的持久确认回执");
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception ex) { return new WriteBackOutcome(1, false, ex.Message); }
             }
@@ -605,15 +914,19 @@ public sealed class StationCollectPipeline
             {
                 // A lost acknowledgement can mean the write took effect on the old part. Never resend
                 // a result code: a later trigger may belong to a different event even on the same pallet.
-                await queue.WriteWordsAsync(address, ValueCodec.EncodeInt16(resultCode), CancellationToken.None)
+                await queue.WriteWordsAsync(address, ValueCodec.EncodeInt16(resultCode), cancellationToken)
                     .ConfigureAwait(false);
-                var readBack = await queue.ReadWordsAsync(address, 1, CancellationToken.None).ConfigureAwait(false);
+                var readBack = await queue.ReadWordsAsync(address, 1, cancellationToken).ConfigureAwait(false);
                 if (readBack.Length > 0 && (short)readBack[0] == resultCode)
                     return new WriteBackOutcome(1, true, null);
 
                 var mismatch = new PlcDriverException("单次写入后读回不一致；为避免覆盖新事件，不自动重写");
                 _logger.LogError(mismatch, "工站 {Station} 响应码单次写入后核对失败", station.Code);
                 return new WriteBackOutcome(1, false, mismatch.Message);
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
             }
             catch (Exception ex)
             {
@@ -624,32 +937,6 @@ public sealed class StationCollectPipeline
         finally
         {
             CollectMetrics.RecordStage(CollectMetrics.StageWriteBack, stageSw, station.Code);
-        }
-    }
-
-    private async Task WriteFailureAuditAsync(Station station, DateTime triggerTime, short resultCode, string error)
-    {
-        try
-        {
-            await using var scope = _scopeFactory.CreateAsyncScope();
-            var audit = scope.ServiceProvider.GetRequiredService<IAuditLogger>();
-            var correlationId = $"collect-{station.Id}-{triggerTime:yyyyMMddHHmmssfff}";
-            await audit.WriteAsync(
-                    "collector",
-                    "CollectFailure",
-                    "Station",
-                    station.Code,
-                    null,
-                    $"resultCode={resultCode}; error={error}",
-                    CancellationToken.None,
-                    outcome: "Failure",
-                    source: "Collector",
-                    correlationId: correlationId)
-                .ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger.LogError(ex, "工站 {Station} PLC 故障审计留痕失败", station.Code);
         }
     }
 
@@ -771,6 +1058,51 @@ public sealed class StationCollectPipeline
                 JudgementReason = write.JudgementReason
             };
         }).ToList();
+    }
+
+    private sealed class PlcAcquisition
+    {
+        public bool PalletValid { get; init; }
+        public string PalletCode { get; init; } = "";
+        public string? Error { get; init; }
+        public FrozenSelection? Frozen { get; init; }
+        public Station? Station { get; init; }
+        public PlcConnection? Connection { get; init; }
+        public StationAcquisitionPlan? Plan { get; init; }
+        public ushort[][]? Buffers { get; init; }
+
+        public static PlcAcquisition Invalid(string palletCode, string error)
+            => new() { PalletValid = false, PalletCode = palletCode, Error = error };
+
+        public static PlcAcquisition Valid(
+            string palletCode,
+            FrozenSelection frozen,
+            Station station,
+            PlcConnection connection,
+            StationAcquisitionPlan plan,
+            ushort[][] buffers)
+            => new()
+            {
+                PalletValid = true,
+                PalletCode = palletCode,
+                Frozen = frozen,
+                Station = station,
+                Connection = connection,
+                Plan = plan,
+                Buffers = buffers
+            };
+    }
+
+    /// <summary>采集过程中的留证捕获容器：随流水线推进逐步填充，失败时一次性快照成 <see cref="CollectFailureEvidence"/>。</summary>
+    private sealed class EvidenceCapture
+    {
+        public ushort[][]? PlcBuffers { get; set; }
+        public string? FileArchivePath { get; set; }
+        public long? FileArchiveSize { get; set; }
+        public uint? FileArchiveCrc { get; set; }
+        public bool EnteredSpool { get; set; }
+        public bool EnteredMemoryHold { get; set; }
+        public string? PalletCode { get; set; }
     }
 
     private sealed class CollectOutcome

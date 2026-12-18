@@ -1,9 +1,12 @@
 @page "/alarms"
 @attribute [Authorize]
 @implements IDisposable
+@using System.Text.RegularExpressions
 @using DataTrace.Application.Alarms
 @using DataTrace.Application.Configuration
 @using DataTrace.Domain.Constants
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IAlarmIncidents Incidents
 @inject ILineAlarmBoard Board
@@ -13,14 +16,14 @@
 @inject NavigationManager Nav
 @inject IDialogService Dialogs
 
-<PageHeader Title="报警中心" HelpRoute="alarms" Busy="@_refreshing"
-            Description="工站配置的设备报警置顶优先处置；系统规则报警在下方。还没人接手的会一直留着并在顶部响铃。静音只关本机声音。">
+<PageHeader Title="@PageTitles.Alarms" HelpRoute="alarms" Busy="@_refreshing"
+            Description="@PageDescriptions.Alarms">
     <ChildContent>
         @* 状态计数只在下方「按状态查看」出现一次；页头只保留更紧急的红色提醒，
            否则同一待办数会在页头、分区与操作条上反复出现。 *@
         @if (_loadError is null && UrgentOpenCount > 0)
         {
-            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" Class="@SummaryChipClass(current: true, urgent: true)" OnClick="@(() => SetView(AlarmView.Current))" title="紧急仍在发生">
+            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled" Class="@SummaryChipClass(current: true, urgent: true)" OnClick="@(() => SetView(AlarmView.Current))" title="近 24 小时仍在发生的紧急报警">
                 紧急 @UrgentOpenCount
             </MudChip>
         }
@@ -127,7 +130,177 @@ else
         @_viewDescription；设备报警与系统规则分两区显示。工站、类型和“我的已接手”筛选会同步作用于计数与列表。最近已解除只查询最新 30 条。
     </MudText>
 </section>
+<section class="dt-alarms-groups mb-2" aria-label="报警分组">
+    <MudText Typo="Typo.subtitle2" Class="mb-1">按分组查看</MudText>
+    <div role="group" aria-label="报警状态分组" class="d-flex flex-wrap gap-2">
+        <MudButton Size="Size.Small" Variant="@GroupVariant(AlarmGroupFilter.CurrentActive)" Color="@GroupColor(AlarmGroupFilter.CurrentActive)"
+                   aria-pressed="@GroupPressed(AlarmGroupFilter.CurrentActive)" OnClick="@(() => SetGroup(AlarmGroupFilter.CurrentActive))">
+            当前有效 (@CurrentActiveGroupCount)
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="@GroupVariant(AlarmGroupFilter.Recovered)" Color="@GroupColor(AlarmGroupFilter.Recovered)"
+                   aria-pressed="@GroupPressed(AlarmGroupFilter.Recovered)" OnClick="@(() => SetGroup(AlarmGroupFilter.Recovered))">
+            已恢复 (@RecoveredGroupCount)
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="@GroupVariant(AlarmGroupFilter.NeedsOwner)" Color="@GroupColor(AlarmGroupFilter.NeedsOwner)"
+                   aria-pressed="@GroupPressed(AlarmGroupFilter.NeedsOwner)" OnClick="@(() => SetGroup(AlarmGroupFilter.NeedsOwner))">
+            待接手 (@NeedsOwnerGroupCount)
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="@GroupVariant(AlarmGroupFilter.Closed)" Color="@GroupColor(AlarmGroupFilter.Closed)"
+                   aria-pressed="@GroupPressed(AlarmGroupFilter.Closed)" OnClick="@(() => SetGroup(AlarmGroupFilter.Closed))">
+            已关闭 (@ClosedGroupCount)
+        </MudButton>
+        @if (_groupFilter != AlarmGroupFilter.All)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FilterAltOff"
+                       OnClick="@(() => SetGroup(AlarmGroupFilter.All))">全部分组</MudButton>
+        }
+    </div>
+    @if (StaleUrgentOpenCount > 0)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted mt-1">
+            另有 @StaleUrgentOpenCount 条超过 24 小时的未解除紧急报警，不计入顶部摘要，按最近发生时间排在列表后面。
+        </MudText>
+    }
+</section>
 </div>
+@if (_evidence is { } evidence)
+{
+    <MudPaper Class="dt-alarm-evidence mb-3 pa-3" Outlined="true" role="region" aria-label="报警证据">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1" Class="mb-0">报警证据</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(evidence.Kind)">@PriorityText(evidence.Kind)</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@SeverityColor(evidence.Severity)">@SeverityText(evidence)</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(evidence)">@StatusText(evidence)</MudChip>
+            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Close"
+                       Class="ms-auto" OnClick="CloseEvidence">关闭证据</MudButton>
+        </div>
+        <div class="dt-alarm-evidence-grid">
+            <div><span class="dt-evidence-label">报警内容</span><span class="dt-evidence-value">@evidence.Message</span></div>
+            <div><span class="dt-evidence-label">报警类型</span><span class="dt-evidence-value">@KindText(evidence.Kind)</span></div>
+            <div><span class="dt-evidence-label">关联工站</span><span class="dt-evidence-value">@StationSectionTitle(StationOf(evidence))</span></div>
+            <div><span class="dt-evidence-label">关联托盘</span><span class="dt-evidence-value">@PalletOf(evidence)</span></div>
+            <div><span class="dt-evidence-label">发生时间</span><span class="dt-evidence-value">@When(evidence.RaisedAt)</span></div>
+            <div><span class="dt-evidence-label">持续时间</span><span class="dt-evidence-value">@DurationText(evidence, _now)</span></div>
+            <div><span class="dt-evidence-label">发生次数</span><span class="dt-evidence-value">@OccurrenceCount(evidence) 次</span></div>
+            <div><span class="dt-evidence-label">恢复时间</span><span class="dt-evidence-value">@When(evidence.ClearedAt)</span></div>
+            <div><span class="dt-evidence-label">接手人</span><span class="dt-evidence-value">@OwnerText(evidence)</span></div>
+            <div><span class="dt-evidence-label">报警标识</span><span class="dt-evidence-value"><code>@evidence.Key</code></span></div>
+            <div><span class="dt-evidence-label">关闭</span><span class="dt-evidence-value">@When(evidence.ClosedAt) @(evidence.ClosedBy is null ? "" : "／" + evidence.ClosedBy) @(evidence.CloseReason is null ? "" : "：" + evidence.CloseReason)</span></div>
+            <div><span class="dt-evidence-label">去重键</span><span class="dt-evidence-value">@(evidence.DedupKey ?? "—")</span></div>
+            <div><span class="dt-evidence-label">设备状态</span><span class="dt-evidence-value">@(evidence.DeviceState ?? "—")</span></div>
+            <div><span class="dt-evidence-label">原始证据</span><span class="dt-evidence-value">@evidence.EvidenceCount 条</span></div>
+            <div><span class="dt-evidence-label">关联采集记录</span><span class="dt-evidence-value">@(evidence.CollectRecordMonthKey is null ? "—" : $"{evidence.CollectRecordMonthKey} / #{evidence.CollectRecordId}")</span></div>
+            <div>
+                <span class="dt-evidence-label">关联质量异常单</span>
+                <span class="dt-evidence-value">
+                    @if (evidence.QualityIncidentId is { } qualityIncidentId)
+                    {
+                        <MudLink Href="@($"/quality/incidents/{qualityIncidentId}")">#{qualityIncidentId}</MudLink>
+                    }
+                    else
+                    {
+                        <span>—</span>
+                    }
+                </span>
+            </div>
+        </div>
+        @if (_evidenceTransitions.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">生命周期审计</MudText>
+            <div class="dt-alarm-transitions">
+                @foreach (var transition in _evidenceTransitions)
+                {
+                    <div class="dt-alarm-transition">
+                        <span>@When(transition.OccurredAt)</span>
+                        <span>@AlarmLabels.IncidentStatusText(transition.FromStatus) → @AlarmLabels.IncidentStatusText(transition.ToStatus)</span>
+                        <span>@transition.Actor</span>
+                        <span>@(string.IsNullOrWhiteSpace(transition.Reason) ? transition.Trigger : transition.Reason)</span>
+                        @if (!string.IsNullOrWhiteSpace(transition.DeviceState))
+                        {
+                            <span>设备：@transition.DeviceState</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        @if (_evidenceEvidences.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">原始发生证据</MudText>
+            <div class="dt-alarm-occurrences">
+                @foreach (var occurrence in _evidenceEvidences)
+                {
+                    <div class="dt-alarm-occurrence">
+                        <span>第 @occurrence.OccurrenceIndex 次</span>
+                        <span>@When(occurrence.OccurredAt)</span>
+                        <span>@occurrence.Message</span>
+                        @if (!string.IsNullOrWhiteSpace(occurrence.RawValue))
+                        {
+                            <span>原始值：@occurrence.RawValue</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+        <div class="d-flex flex-wrap gap-2 mt-2">
+            @{ var evidenceAction = ActionFor(evidence); }
+            @if (evidenceAction.Href is not null)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" EndIcon="@Icons.Material.Filled.ChevronRight"
+                           Href="@evidenceAction.Href">@evidenceAction.Label</MudButton>
+            }
+            @if (_canTake)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning"
+                           StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(evidence)">创建质量异常</MudButton>
+            }
+        </div>
+    </MudPaper>
+}
+@if (_disposition is { } target)
+{
+    <MudPaper Class="dt-alarm-disposition mb-3 pa-3" Outlined="true" role="region" aria-label="报警处置">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1" Class="mb-0">报警处置</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(target)">@StatusText(target)</MudChip>
+            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Close"
+                       Class="ms-auto" OnClick="CloseDisposition">关闭处置</MudButton>
+        </div>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-2">@target.Message（操作人：@(_actor ?? "—")）</MudText>
+        <div class="d-flex flex-wrap gap-2 mb-2">
+            @if (CanInvestigate(target))
+            {
+                <MudButton Size="Size.Small" Variant="@(_dispositionAction == DispositionAction.Investigate ? Variant.Filled : Variant.Outlined)"
+                           Color="Color.Info" OnClick="@(() => SelectDisposition(DispositionAction.Investigate))">开始处理</MudButton>
+            }
+            @if (CanEscalate(target))
+            {
+                <MudButton Size="Size.Small" Variant="@(_dispositionAction == DispositionAction.Escalate ? Variant.Filled : Variant.Outlined)"
+                           Color="Color.Warning" OnClick="@(() => SelectDisposition(DispositionAction.Escalate))">升级</MudButton>
+            }
+            @if (CanSuppress(target))
+            {
+                <MudButton Size="Size.Small" Variant="@(_dispositionAction == DispositionAction.Suppress ? Variant.Filled : Variant.Outlined)"
+                           Color="Color.Warning" OnClick="@(() => SelectDisposition(DispositionAction.Suppress))">抑制</MudButton>
+            }
+            @if (CanClose(target))
+            {
+                <MudButton Size="Size.Small" Variant="@(_dispositionAction == DispositionAction.Close ? Variant.Filled : Variant.Outlined)"
+                           Color="Color.Success" OnClick="@(() => SelectDisposition(DispositionAction.Close))">关闭报警</MudButton>
+            }
+        </div>
+        <MudTextField T="string" @bind-Value="_dispositionReason" Label="操作原因" Lines="1" Class="mb-2" />
+        @if (_dispositionAction == DispositionAction.Suppress)
+        {
+            <MudNumericField T="int" @bind-Value="_suppressHours" Label="抑制小时数" Min="1" Max="720" Class="mb-2" />
+            @if (IsEngineerOnly(target))
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted mb-2">工程师单次抑制不超过 24 小时。</MudText>
+            }
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_working"
+                   OnClick="SubmitDispositionAsync">@(_working ? "处置中…" : "确认处置")</MudButton>
+    </MudPaper>
+}
 @if (VisibleAttentionCount == 0 && FilteredRecent.Count == 0 && _attention.Count + _recent.Count > 0)
 {
     <div class="dt-empty-hint dt-alarms-empty mb-3">
@@ -155,7 +328,7 @@ else
         <header class="dt-alarms-region-head">
             <div class="dt-alarms-region-titles">
                 <div class="dt-hint-title">
-                    <MudText Typo="Typo.h6" Class="dt-alarms-region-title mb-0">设备报警</MudText>
+                    <UiSectionTitle Title="设备报警" Class="dt-alarms-region-title mb-0" />
                     <InfoHint Topic="HelpTexts.AlarmScope" />
                 </div>
                 <MudText Typo="Typo.caption" Class="dt-alarms-region-sub">工站配置限值 · 优先处置</MudText>
@@ -198,7 +371,7 @@ else
                                    StartIcon="@(_workingBatch == "device" ? Icons.Material.Filled.Sync : Icons.Material.Filled.DoneAll)"
                                    OnClick="@(() => TakeMany(device: true))"
                                    aria-label="批量接手本区设备报警">
-                            @(_workingBatch == "device" ? "批量接手中…" : $"批量接手本区 {DeviceNeedsOwner.Count} 条")
+                            @(_workingBatch == "device" ? "批量接手中…" : BatchButtonText(DeviceNeedsOwner.Count))
                         </MudButton>
                     </div>
                 }
@@ -232,11 +405,18 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }
                             <div class="dt-alarm-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                       OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                            @if (MayDispose(context))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                           OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                            }
                             @if (action.Href is not null)
                             {
                                 <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
@@ -304,12 +484,19 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="接手人">@OwnerText(context)</MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }
                             <div class="dt-alarm-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                       OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                            @if (MayDispose(context))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                           OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                            }
                             @if (action.Href is not null)
                             {
                                 <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
@@ -393,7 +580,7 @@ else
                                    StartIcon="@(_workingBatch == "system" ? Icons.Material.Filled.Sync : Icons.Material.Filled.DoneAll)"
                                    OnClick="@(() => TakeMany(device: false))"
                                    aria-label="批量接手本区系统规则报警">
-                            @(_workingBatch == "system" ? "批量接手中…" : $"批量接手本区 {SystemNeedsOwner.Count} 条")
+                            @(_workingBatch == "system" ? "批量接手中…" : BatchButtonText(SystemNeedsOwner.Count))
                         </MudButton>
                     </div>
                 }
@@ -427,11 +614,18 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }
                             <div class="dt-alarm-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                       OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                            @if (MayDispose(context))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                           OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                            }
                             @if (action.Href is not null)
                             {
                                 <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
@@ -441,9 +635,9 @@ else
                             {
                                 <MudText Typo="Typo.caption" Class="dt-muted">需要工程师或管理员</MudText>
                             }
-                            @if (_canTake && context.Kind == LineAlarmKind.ConsecutiveNg)
+                            @if (_canTake)
                             {
-                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context.Id)">建质量异常</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context)">创建质量异常</MudButton>
                             }
                             </div>
                         </MudTd>
@@ -499,12 +693,19 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="接手人">@OwnerText(context)</MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }
                             <div class="dt-alarm-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                       OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                            @if (MayDispose(context))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                           OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                            }
                             @if (action.Href is not null)
                             {
                                 <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
@@ -514,9 +715,9 @@ else
                             {
                                 <MudText Typo="Typo.caption" Class="dt-muted">需要工程师或管理员</MudText>
                             }
-                            @if (_canTake && context.Kind == LineAlarmKind.ConsecutiveNg)
+                            @if (_canTake)
                             {
-                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context.Id)">建质量异常</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context)">创建质量异常</MudButton>
                             }
                             </div>
                         </MudTd>
@@ -596,9 +797,17 @@ else
                     <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                     <MudTd DataLabel="解除"><span class="dt-alarm-time">@When(context.ClearedAt)</span></MudTd>
                     <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                    <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span></div></MudTd>
+                    <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                     <MudTd DataLabel="接手">@OwnerText(context)</MudTd>
-                    <MudTd DataLabel="处置"></MudTd>
+                    <MudTd DataLabel="处置">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                   OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                        @if (MayDispose(context))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                       OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                        }
+                    </MudTd>
                 </RowTemplate>
             </MudTable>
                 </section>
@@ -633,13 +842,22 @@ else
                     <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                     <MudTd DataLabel="解除"><span class="dt-alarm-time">@When(context.ClearedAt)</span></MudTd>
                     <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                    <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span></div></MudTd>
+                    <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
                     <MudTd DataLabel="接手">@OwnerText(context)</MudTd>
                     <MudTd DataLabel="处置">
-                        @if (_canTake && context.Kind == LineAlarmKind.ConsecutiveNg)
-                        {
-                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context.Id)">建质量异常</MudButton>
-                        }
+                        <div class="dt-alarm-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.FactCheck"
+                                       OnClick="@(() => ShowEvidence(context))">查看证据</MudButton>
+                            @if (MayDispose(context))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Build"
+                                           OnClick="@(() => OpenDisposition(context))">处置</MudButton>
+                            }
+                            @if (_canTake)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" StartIcon="@Icons.Material.Filled.ReportProblem" Href="@CreateQualityIncidentUrl(context)">创建质量异常</MudButton>
+                            }
+                        </div>
                     </MudTd>
                 </RowTemplate>
             </MudTable>
@@ -661,7 +879,11 @@ else
 
 @code {
     private const int PageSize = 25;
+    private const int MaxBatchSize = 50;
+    private static readonly TimeSpan SummaryRecentWindow = TimeSpan.FromHours(24);
     private enum AlarmView { All, Current, RecoveredUnowned, AcknowledgedOrResolved }
+    private enum AlarmGroupFilter { All, CurrentActive, Recovered, NeedsOwner, Closed }
+    private enum DispositionAction { Investigate, Close, Suppress, Escalate }
 
     private IReadOnlyList<AlarmIncidentDraft> _attention = [];
     private IReadOnlyList<AlarmIncidentDraft> _recent = [];
@@ -670,6 +892,8 @@ else
     private LineAlarmKind? _kindFilter;
     private bool _mineOnly;
     private AlarmView _alarmView = AlarmView.All;
+    private AlarmGroupFilter _groupFilter = AlarmGroupFilter.All;
+    private AlarmIncidentDraft? _evidence;
     private int _needsOwnerPage = 1;
     private int _acknowledgedPage = 1;
     private int _recentPage = 1;
@@ -685,18 +909,37 @@ else
 
     [SupplyParameterFromQuery(Name = "mine")] public int? MineQuery { get; set; }
 
+    [SupplyParameterFromQuery(Name = "group")] public string? GroupQuery { get; set; }
+
     [SupplyParameterFromQuery(Name = "page")] public int? PageQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "ack")] public int? AckPageQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "recent")] public int? RecentPageQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "dpage")] public int? DevicePageQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "dack")] public int? DeviceAckPageQuery { get; set; }
     private string? _actor;
     private DateTime _now = DateTime.Now;
+    private IReadOnlyList<string> _roles = [];
+    private IReadOnlyList<AlarmIncidentTransition> _evidenceTransitions = [];
+    private IReadOnlyList<AlarmOccurrenceEvidence> _evidenceEvidences = [];
+    private AlarmIncidentDraft? _disposition;
+    private DispositionAction _dispositionAction = DispositionAction.Investigate;
+    private string _dispositionReason = "";
+    private int _suppressHours = 1;
     private readonly CancellationTokenSource _durationCts = new();
     private IReadOnlyList<AlarmIncidentDraft> FilteredAttention => _attention.Where(Matches).ToList();
     private IReadOnlyList<AlarmIncidentDraft> FilteredRecent => ShowRecent
         ? SortByPriority(_recent.Where(Matches))
         : [];
+    private IReadOnlyList<AlarmIncidentDraft> BaseAttention => _attention.Where(MatchesBase).ToList();
+    private IReadOnlyList<AlarmIncidentDraft> BaseRecent => _recent.Where(MatchesBase).ToList();
+    private int CurrentActiveGroupCount => BaseAttention.Count(item => item.StillActive);
+    private int RecoveredGroupCount => BaseAttention.Count(item => !item.StillActive) + BaseRecent.Count;
+    private int NeedsOwnerGroupCount => BaseAttention.Count(item => item.NeedsOwner);
+    private int ClosedGroupCount => BaseRecent.Count(item => !item.NeedsOwner && !item.StillActive);
     private IReadOnlyList<AlarmIncidentDraft> NeedsOwner => SortByPriority(FilteredAttention.Where(item =>
         item.NeedsOwner && (_alarmView switch
         {
@@ -824,15 +1067,26 @@ else
         => items.GroupBy(StationOf);
 
 
-    private bool Matches(AlarmIncidentDraft item)
+    private bool Matches(AlarmIncidentDraft item) => MatchesBase(item) && MatchesGroup(item);
+
+    private bool MatchesBase(AlarmIncidentDraft item)
         => (_stationFilter is null || StationOf(item) == _stationFilter)
            && (_kindFilter is null || item.Kind == _kindFilter)
            && (!_mineOnly || item.AcknowledgedAt is not null && !string.IsNullOrEmpty(_actor)
                && string.Equals(item.AcknowledgedBy, _actor, StringComparison.OrdinalIgnoreCase));
 
+    private bool MatchesGroup(AlarmIncidentDraft item) => _groupFilter switch
+    {
+        AlarmGroupFilter.CurrentActive => item.StillActive,
+        AlarmGroupFilter.Recovered => !item.StillActive,
+        AlarmGroupFilter.NeedsOwner => item.NeedsOwner,
+        AlarmGroupFilter.Closed => !item.NeedsOwner && !item.StillActive,
+        _ => true
+    };
+
+    /// <summary>默认先按严重度、再按最近发生时间降序；旧报警不会长期压在顶部。</summary>
     private IReadOnlyList<AlarmIncidentDraft> SortByPriority(IEnumerable<AlarmIncidentDraft> items)
-        => items.OrderBy(StationSortKey)
-            .ThenByDescending(item => PriorityRank(item.Kind))
+        => items.OrderByDescending(item => PriorityRank(item.Kind))
             .ThenByDescending(item => item.RaisedAt)
             .ThenByDescending(item => item.Id)
             .ToList();
@@ -846,22 +1100,36 @@ else
         _ => 1
     };
 
-    private static string PriorityText(LineAlarmKind kind) => PriorityRank(kind) switch
-    {
-        3 => "紧急",
-        2 => "高",
-        _ => "提示"
-    };
+    private static string PriorityText(LineAlarmKind kind) => AlarmLabels.PriorityText(PriorityRank(kind));
 
     private Variant ViewVariant(AlarmView view) => _alarmView == view ? Variant.Filled : Variant.Outlined;
     private Color ViewColor(AlarmView view) => _alarmView == view ? Color.Primary : Color.Default;
     private string ViewPressed(AlarmView view) => _alarmView == view ? "true" : "false";
+    private Variant GroupVariant(AlarmGroupFilter group) => _groupFilter == group ? Variant.Filled : Variant.Outlined;
+    private Color GroupColor(AlarmGroupFilter group) => _groupFilter == group ? Color.Secondary : Color.Default;
+    private string GroupPressed(AlarmGroupFilter group) => _groupFilter == group ? "true" : "false";
 
     private void SetView(AlarmView view)
     {
         _alarmView = view;
+        _groupFilter = AlarmGroupFilter.All;
         // 切到「已接手／已解除」时自动展开归档，否则现场要点两次。
         if (view == AlarmView.AcknowledgedOrResolved)
+        {
+            _archiveExpanded = true;
+        }
+        ResetPages();
+        SyncUrl();
+    }
+
+    private void SetGroup(AlarmGroupFilter group)
+    {
+        _groupFilter = group;
+        if (group != AlarmGroupFilter.All)
+        {
+            _alarmView = AlarmView.All;
+        }
+        if (group == AlarmGroupFilter.Closed)
         {
             _archiveExpanded = true;
         }
@@ -900,6 +1168,7 @@ else
         _stationFilter = null;
         _kindFilter = null;
         _mineOnly = false;
+        _groupFilter = AlarmGroupFilter.All;
         ResetPages();
         SyncUrl();
     }
@@ -948,6 +1217,11 @@ else
             parts.Add("mine=1");
         }
 
+        if (_groupFilter != AlarmGroupFilter.All)
+        {
+            parts.Add($"group={_groupFilter}");
+        }
+
         if (_needsOwnerPage > 1)
         {
             parts.Add($"page={_needsOwnerPage}");
@@ -963,6 +1237,16 @@ else
             parts.Add($"recent={_recentPage}");
         }
 
+        if (_deviceNeedsPage > 1)
+        {
+            parts.Add($"dpage={_deviceNeedsPage}");
+        }
+
+        if (_deviceAckPage > 1)
+        {
+            parts.Add($"dack={_deviceAckPage}");
+        }
+
         return parts.Count == 0 ? "alarms" : $"alarms?{string.Join("&", parts)}";
     }
 
@@ -975,8 +1259,8 @@ else
 
     private Task SetNeedsOwnerPage(int page) { _needsOwnerPage = PageNumber(SystemNeedsOwner.Count, page); SyncUrl(); return Task.CompletedTask; }
     private Task SetAcknowledgedPage(int page) { _acknowledgedPage = PageNumber(SystemAcknowledgedOpen.Count, page); SyncUrl(); return Task.CompletedTask; }
-    private Task SetDeviceNeedsPage(int page) { _deviceNeedsPage = PageNumber(DeviceNeedsOwner.Count, page); return Task.CompletedTask; }
-    private Task SetDeviceAckPage(int page) { _deviceAckPage = PageNumber(DeviceAcknowledgedOpen.Count, page); return Task.CompletedTask; }
+    private Task SetDeviceNeedsPage(int page) { _deviceNeedsPage = PageNumber(DeviceNeedsOwner.Count, page); SyncUrl(); return Task.CompletedTask; }
+    private Task SetDeviceAckPage(int page) { _deviceAckPage = PageNumber(DeviceAcknowledgedOpen.Count, page); SyncUrl(); return Task.CompletedTask; }
     private Task SetRecentPage(int page) { _recentPage = PageNumber(FilteredRecent.Count, page); SyncUrl(); return Task.CompletedTask; }
 
     private static string DurationText(AlarmIncidentDraft item, DateTime now)
@@ -1030,17 +1314,25 @@ else
         }
 
         _mineOnly = MineQuery == 1;
+        if (Enum.TryParse<AlarmGroupFilter>(GroupQuery, ignoreCase: true, out var group))
+        {
+            _groupFilter = group;
+            if (group == AlarmGroupFilter.Closed) _archiveExpanded = true;
+        }
         _needsOwnerPage = PageQuery is > 0 ? PageQuery.Value : 1;
         _acknowledgedPage = AckPageQuery is > 0 ? AckPageQuery.Value : 1;
         _recentPage = RecentPageQuery is > 0 ? RecentPageQuery.Value : 1;
+        _deviceNeedsPage = DevicePageQuery is > 0 ? DevicePageQuery.Value : 1;
+        _deviceAckPage = DeviceAckPageQuery is > 0 ? DeviceAckPageQuery.Value : 1;
 
         var user = (await Auth.GetAuthenticationStateAsync()).User;
         _actor = user.Identity?.Name;
         try { _stations = (await Config.GetSnapshotAsync()).Stations; }
         catch (Exception) { _stations = []; }
-        _canTake = user.IsInRole(AppRoles.Administrator)
-                   || user.IsInRole(AppRoles.Engineer)
-                   || user.IsInRole(AppRoles.Operator);
+        _roles = new[] { AppRoles.Administrator, AppRoles.Engineer, AppRoles.Operator, AppRoles.Viewer }
+            .Where(user.IsInRole)
+            .ToArray();
+        _canTake = AlarmPermissions.MayAttempt(AlarmOperation.Acknowledge, _roles);
         _canDiagnose = user.IsInRole(AppRoles.Administrator) || user.IsInRole(AppRoles.Engineer);
         Board.Changed += OnChanged;
         await Reload(pushBoard: false);
@@ -1078,14 +1370,14 @@ else
 
             if (result.AuditError is { } auditError)
             {
-                Toast.Add($"操作已完成，但审计记录失败：{auditError}", Severity.Warning);
+                Toast.Add(ErrorMessages.CompletedButAuditRecordFailed(auditError), Severity.Warning);
             }
 
             await Reload(pushBoard: true);
         }
         catch (Exception ex)
         {
-            Toast.Add($"接手失败：{ex.Message}", Severity.Error);
+            Toast.Add($"接手失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1101,16 +1393,22 @@ else
             return;
         }
 
-        var items = device ? DeviceNeedsOwner : SystemNeedsOwner;
-        if (items.Count == 0)
+        var allItems = device ? DeviceNeedsOwner : SystemNeedsOwner;
+        if (allItems.Count == 0)
         {
             return;
         }
 
+        // 批量操作只覆盖当前筛选范围，并限制单次上限，避免误接手大量历史报警。
+        var items = allItems.Take(MaxBatchSize).ToList();
+        var truncated = allItems.Count > items.Count;
         var label = device ? "设备报警" : "系统规则报警";
+        var scopeNote = truncated
+            ? $"当前筛选下本区共 {allItems.Count} 条，本次只处理前 {items.Count} 条（单次上限 {MaxBatchSize} 条）。"
+            : $"将接手当前筛选下本区的 {items.Count} 条{label}。";
         var confirmed = await Dialogs.ConfirmDangerAsync(
             $"批量接手{label}",
-            $"将接手当前筛选下本区的 {items.Count} 条{label}。已有人接手的会跳过；接手后仍未解除的会留在「已接手，尚未解除」。",
+            $"{scopeNote}已有人接手的会跳过；接手后仍未解除的会留在「已接手，尚未解除」。本次操作会写入审计日志。",
             acknowledge: $"我确认接手这 {items.Count} 条{label}",
             yesText: "批量接手",
             cancelText: "取消");
@@ -1147,14 +1445,14 @@ else
 
             if (result.AuditError is { } auditError)
             {
-                Toast.Add($"操作已完成，但审计记录失败：{auditError}", Severity.Warning);
+                Toast.Add(ErrorMessages.CompletedButAuditRecordFailed(auditError), Severity.Warning);
             }
 
             await Reload(pushBoard: true);
         }
         catch (Exception ex)
         {
-            Toast.Add($"批量接手失败：{ex.Message}", Severity.Error);
+            Toast.Add($"批量接手失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1175,6 +1473,10 @@ else
         {
             _attention = await Incidents.ListAttentionAsync();
             _recent = await Incidents.ListRecentClosedAsync(30);
+            if (_evidence is { } evidence)
+            {
+                _evidence = _attention.Concat(_recent).FirstOrDefault(item => item.Id == evidence.Id);
+            }
             _loadError = null;
             if (pushBoard)
             {
@@ -1185,7 +1487,7 @@ else
         {
             // 不清空上一次读到的数据：清空之后"最近结束"那半屏会渲染成「还没有已经接手并解除的报警」，
             // 与错误提示同屏自相矛盾，把一次读取故障说成了"确实没有报警"。错误面板已经盖住整页。
-            _loadError = $"报警加载失败：{ex.Message}";
+            _loadError = $"报警加载失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -1199,32 +1501,69 @@ else
             item.Kind,
             item.StillActive ? item.Message : item.Message + "（已恢复，仍待接手）");
 
-    private static string KindText(LineAlarmKind kind) => kind switch
-    {
-        LineAlarmKind.HeartbeatStale => "采集心跳",
-        LineAlarmKind.MesBacklog => "MES 积压",
-        LineAlarmKind.ConsecutiveNg => "连续不合格",
-        LineAlarmKind.StationFault => "工站故障",
-        LineAlarmKind.SpoolBacklog => "补传积压",
-        LineAlarmKind.ConsecutiveProcess => "连续采集失败",
-        LineAlarmKind.SessionSuperseded => "托盘被盖掉",
-        LineAlarmKind.ConsecutiveWarning => "连续预警",
-        LineAlarmKind.ProcessDrift => "过程漂移",
-        LineAlarmKind.OpenSession => "在制超时",
-        LineAlarmKind.DiskLow => "磁盘空间",
-        LineAlarmKind.CustomDevice => "设备报警",
-        _ => kind.ToString()
-    };
+    private static string BatchButtonText(int count)
+        => count > MaxBatchSize
+            ? $"批量接手本区前 {MaxBatchSize} 条（共 {count} 条）"
+            : $"批量接手本区 {count} 条";
 
-    private static string StatusText(AlarmIncidentDraft item)
+    private static string PalletOf(AlarmIncidentDraft item)
     {
-        if (item.NeedsOwner)
+        var match = Regex.Match(item.Message, @"托盘\s*([^\s（(，,]+)");
+        if (match.Success)
         {
-            return item.StillActive ? "待接手" : "已恢复，待接手";
+            return match.Groups[1].Value;
         }
 
-        return "已接手，尚未解除";
+        var parts = item.Key.Split(':');
+        if (parts.Length >= 2 && string.Equals(parts[0], "open", StringComparison.Ordinal)
+            && !long.TryParse(parts[1], out _))
+        {
+            return parts[1];
+        }
+
+        return "—";
     }
+
+    private static int OccurrenceCount(AlarmIncidentDraft item) => Math.Max(1, item.OccurrenceCount);
+
+    private async Task ShowEvidence(AlarmIncidentDraft item)
+    {
+        _evidence = item;
+        _evidenceTransitions = [];
+        _evidenceEvidences = [];
+        try
+        {
+            _evidenceTransitions = await Incidents.ListTransitionsAsync(item.Id);
+            _evidenceEvidences = await Incidents.ListEvidencesAsync(item.Id);
+        }
+        catch (Exception)
+        {
+            // 审计读取失败不遮挡报警本身；列表为空时仍可查看当前记录字段。
+        }
+    }
+
+    private void CloseEvidence()
+    {
+        _evidence = null;
+        _evidenceTransitions = [];
+        _evidenceEvidences = [];
+    }
+
+    private static string KindText(LineAlarmKind kind)
+        => AlarmLabels.LineAlarmKindText(kind.ToString());
+
+    private static string StatusText(AlarmIncidentDraft item)
+        => AlarmLabels.IncidentStatusText(item.Status, item.NeedsOwner);
+
+    private static string SeverityText(AlarmIncidentDraft item)
+        => AlarmLabels.SeverityText(item.Severity);
+
+    private static Color SeverityColor(AlarmSeverity severity) => severity switch
+    {
+        AlarmSeverity.Critical => Color.Error,
+        AlarmSeverity.High => Color.Warning,
+        _ => Color.Default
+    };
 
     private static string OwnerText(AlarmIncidentDraft item)
         => item.AcknowledgedBy is null ? "—" : $"{item.AcknowledgedBy} {When(item.AcknowledgedAt)}";
@@ -1259,14 +1598,20 @@ else
         };
     }
 
-    private static string CreateQualityIncidentUrl(long alarmId)
-        => $"/quality/incidents/new?alarmId={alarmId}";
+    private static string CreateQualityIncidentUrl(AlarmIncidentDraft item)
+        => item.Kind == LineAlarmKind.ConsecutiveNg
+            ? $"/quality/incidents/new?alarmId={item.Id}"
+            : "/quality/incidents/new";
 
     private static string When(DateTime? time)
         => time?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—";
 
 
-    private int UrgentOpenCount => FilteredAttention.Count(item => PriorityRank(item.Kind) >= 3 && item.StillActive);
+    private int UrgentOpenCount => FilteredAttention.Count(item =>
+        PriorityRank(item.Kind) >= 3 && item.StillActive && _now - item.RaisedAt <= SummaryRecentWindow);
+
+    private int StaleUrgentOpenCount => FilteredAttention.Count(item =>
+        PriorityRank(item.Kind) >= 3 && item.StillActive && _now - item.RaisedAt > SummaryRecentWindow);
 
     private bool HasActiveFilters => _stationFilter is not null || _kindFilter is not null || _mineOnly;
 
@@ -1277,14 +1622,133 @@ else
         _ => Color.Default
     };
 
-    private static Color StatusColor(AlarmIncidentDraft item)
+    private static Color StatusColor(AlarmIncidentDraft item) => item.Status switch
     {
-        if (item.NeedsOwner)
+        AlarmIncidentState.Raised or AlarmIncidentState.Escalated => Color.Error,
+        AlarmIncidentState.Acknowledged or AlarmIncidentState.Investigating => Color.Warning,
+        AlarmIncidentState.Recovered => item.NeedsOwner ? Color.Warning : Color.Info,
+        AlarmIncidentState.Suppressed => Color.Dark,
+        _ => Color.Default
+    };
+
+    private AlarmPermissionFacts PermissionFacts(AlarmIncidentDraft item, bool hasReason) => new()
+    {
+        Actor = _actor ?? "",
+        AcknowledgedBy = item.AcknowledgedBy,
+        Status = item.Status,
+        HasReason = hasReason,
+        SuppressFor = TimeSpan.FromHours(Math.Clamp(_suppressHours, 1, 720))
+    };
+
+    private bool CanInvestigate(AlarmIncidentDraft item)
+        => item.Status == AlarmIncidentState.Acknowledged
+           && AlarmPermissions.MayAttempt(AlarmOperation.Acknowledge, _roles);
+
+    private bool CanEscalate(AlarmIncidentDraft item)
+        => item.Status is AlarmIncidentState.Raised or AlarmIncidentState.Acknowledged or AlarmIncidentState.Investigating
+           && AlarmPermissions.MayAttempt(AlarmOperation.Acknowledge, _roles);
+
+    private bool CanSuppress(AlarmIncidentDraft item)
+        => item.Status is AlarmIncidentState.Raised or AlarmIncidentState.Acknowledged
+               or AlarmIncidentState.Investigating or AlarmIncidentState.Escalated
+           && AlarmPermissions.MayAttempt(AlarmOperation.Suppress, _roles);
+
+    private bool CanClose(AlarmIncidentDraft item)
+        => item.Status is AlarmIncidentState.Recovered or AlarmIncidentState.Suppressed
+           && AlarmPermissions.Evaluate(AlarmOperation.Close, _roles, PermissionFacts(item, hasReason: true)).Allowed;
+
+    private bool MayDispose(AlarmIncidentDraft item)
+        => CanInvestigate(item) || CanEscalate(item) || CanSuppress(item) || CanClose(item);
+
+    private bool IsEngineerOnly(AlarmIncidentDraft item)
+        => !_roles.Contains(AppRoles.Administrator, StringComparer.Ordinal)
+           && _roles.Contains(AppRoles.Engineer, StringComparer.Ordinal);
+
+    private void OpenDisposition(AlarmIncidentDraft item)
+    {
+        _disposition = item;
+        _dispositionReason = "";
+        _suppressHours = 1;
+        _dispositionAction = CanInvestigate(item) ? DispositionAction.Investigate
+            : CanClose(item) ? DispositionAction.Close
+            : CanEscalate(item) ? DispositionAction.Escalate
+            : DispositionAction.Suppress;
+    }
+
+    private void CloseDisposition()
+    {
+        _disposition = null;
+        _dispositionReason = "";
+    }
+
+    private void SelectDisposition(DispositionAction action) => _dispositionAction = action;
+
+    private async Task SubmitDispositionAsync()
+    {
+        if (_disposition is not { } item || _working)
         {
-            return item.StillActive ? Color.Error : Color.Warning;
+            return;
         }
 
-        return Color.Info;
+        var reason = _dispositionReason.Trim();
+        if (_dispositionAction != DispositionAction.Investigate && string.IsNullOrWhiteSpace(reason))
+        {
+            Toast.Add("请填写操作原因", Severity.Warning);
+            return;
+        }
+
+        _working = true;
+        _workingId = item.Id;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var result = _dispositionAction switch
+            {
+                DispositionAction.Investigate => await Incidents.InvestigateAsync(item.Id, actor, string.IsNullOrWhiteSpace(reason) ? null : reason),
+                DispositionAction.Close => await Incidents.CloseAsync(item.Id, actor, reason,
+                    item.DeviceState, item.CollectRecordMonthKey, item.CollectRecordId, item.QualityIncidentId),
+                DispositionAction.Suppress => await Incidents.SuppressAsync(item.Id, actor, reason,
+                    TimeSpan.FromHours(Math.Clamp(_suppressHours, 1, 720)),
+                    item.DeviceState, item.CollectRecordMonthKey, item.CollectRecordId, item.QualityIncidentId),
+                _ => await Incidents.EscalateAsync(item.Id, actor, reason,
+                    item.DeviceState, item.CollectRecordMonthKey, item.CollectRecordId, item.QualityIncidentId)
+            };
+
+            if (!result.Found)
+            {
+                Toast.Add("这条报警已经不在", Severity.Warning);
+            }
+            else if (!result.Changed)
+            {
+                Toast.Add(result.Message ?? "报警状态未变化", Severity.Info);
+            }
+            else
+            {
+                Toast.Add("报警已处置", Severity.Success);
+            }
+
+            if (result.AuditError is { } auditError)
+            {
+                Toast.Add(ErrorMessages.CompletedButAuditRecordFailed(auditError), Severity.Warning);
+            }
+
+            _disposition = null;
+            _dispositionReason = "";
+            await Reload(pushBoard: true);
+        }
+        catch (AlarmPermissionDeniedException ex)
+        {
+            Toast.Add($"无权处置：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"处置失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _working = false;
+            _workingId = null;
+        }
     }
 
     private void ClearStationFilter()

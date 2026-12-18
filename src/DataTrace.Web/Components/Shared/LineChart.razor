@@ -17,51 +17,88 @@
     </div>
 }
 
-<div class="dt-chart-box">
-    @if (_plots.Count == 0)
+<div class="dt-chart-box @(Stale ? "dt-chart-box--stale" : null)" aria-busy="@(Loading ? "true" : null)">
+    @if (Loading)
+    {
+        <div class="dt-chart-state dt-chart-state--loading" role="status" aria-live="polite">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="dt-chart-loading-bar" />
+            <MudText Typo="Typo.caption" Class="dt-muted">@LoadingText</MudText>
+        </div>
+    }
+    @if (Stale)
+    {
+        <div class="dt-chart-state dt-chart-state--stale" role="status">
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                <strong>@StaleText</strong> @ChartTexts.StaleHint
+            </MudAlert>
+        </div>
+    }
+    @if (HasAbnormalData)
+    {
+        <div class="dt-chart-state dt-chart-state--abnormal" role="alert">
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined">
+                <strong>@AbnormalText</strong> @AbnormalMessage
+            </MudAlert>
+        </div>
+    }
+    @if (_plots.Count == 0 && !Loading)
     {
         <MudText Typo="Typo.body2" Class="dt-muted py-3">@EmptyText</MudText>
     }
-    <div @ref="_chartElement" class="dt-chart" style="@ChartStyle"
+    <div @ref="_chartElement" class="@ChartCssClass" style="@ChartStyle"
          tabindex="@(ShowAxis ? "0" : null)"
          role="img" aria-label="@ChartAccessibilityLabel"
-         aria-keyshortcuts="@(ShowAxis ? "ArrowLeft ArrowRight Escape" : null)"
+         aria-keyshortcuts="@(ShowAxis && _plots.Count > 0 ? "ArrowLeft ArrowRight Home End PageUp PageDown Escape" : null)"
+         aria-describedby="@(ShowAxis && _plots.Count > 0 ? _guidanceId : null)"
          hidden="@(_plots.Count == 0)"></div>
     @if (ShowAxis && _plots.Count > 0)
     {
-        <MudText Typo="Typo.caption" Class="dt-muted">
+        <MudText id="@_guidanceId" Typo="Typo.caption" Class="dt-muted">
             @ChartGuidance
         </MudText>
-        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleDataTable"
-                   aria-expanded="@(_showDataTable ? "true" : "false")" aria-controls="@_dataTableId">
-            @(_showDataTable ? "收起数值表" : $"展开数值表（{DisplayedPointCount} 个图表采样点）")
-        </MudButton>
-        @if (_showDataTable)
+        @if (ShowDataTable)
         {
-            <div class="table-responsive">
-                <table id="@_dataTableId" class="mud-table-root" aria-label="图表采样点数值表">
-                    <caption>图表实际绘制的采样点。密集数据按极值保留策略抽稀，原始数据请使用对应的数据导出功能。</caption>
-                    <thead>
-                        <tr>
-                            <th scope="col">原始点序号</th>
-                            <th scope="col">@SeriesAxisName</th>
-                            <th scope="col">序列</th>
-                            <th scope="col">数值</th>
-                        </tr>
-                    </thead>
-                    <tbody>
-                        @foreach (var point in DataTablePoints())
-                        {
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleDataTable"
+                       aria-expanded="@(_showDataTable ? "true" : "false")" aria-controls="@_dataTableId">
+                @(_showDataTable ? ChartTexts.CollapseDataTable : $"{ChartTexts.ExpandDataTable}（{DisplayedPointCount} 个图表采样点）")
+            </MudButton>
+            @if (_showDataTable)
+            {
+                <div class="table-responsive">
+                    <table id="@_dataTableId" class="mud-table-root" aria-label="@AccessibilityLabels.ChartDataTable">
+                        <caption>
+                            @ChartTexts.DataTableCaption
+                            @if (Stale)
+                            {
+                                @ChartTexts.TableStaleNote
+                            }
+                            @if (HasAbnormalData)
+                            {
+                                @ChartTexts.TableAbnormalNote
+                            }
+                        </caption>
+                        <thead>
                             <tr>
-                                <td>@point.SourceIndex</td>
-                                <td>@point.XText</td>
-                                <td>@point.SeriesName</td>
-                                <td>@point.ValueText</td>
+                                <th scope="col">原始点序号</th>
+                                <th scope="col">@SeriesAxisName</th>
+                                <th scope="col">序列</th>
+                                <th scope="col">数值</th>
                             </tr>
-                        }
-                    </tbody>
-                </table>
-            </div>
+                        </thead>
+                        <tbody>
+                            @foreach (var point in DataTablePoints())
+                            {
+                                <tr>
+                                    <td>@point.SourceIndex</td>
+                                    <td>@point.XText</td>
+                                    <td>@point.SeriesName</td>
+                                    <td>@point.ValueText</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
+            }
         }
     }
 </div>
@@ -94,6 +131,22 @@
 
     [Parameter] public string EmptyText { get; set; } = "暂无曲线数据";
 
+    /// <summary>是否显示可展开的数值表；迷你图通常不需要。</summary>
+    [Parameter] public bool ShowDataTable { get; set; } = true;
+
+    /// <summary>加载中：显示加载指示，不清空已有曲线（刷新场景可保留旧图并标注加载中）。</summary>
+    [Parameter] public bool Loading { get; set; }
+
+    /// <summary>数据过期：保留最后一次曲线，但以警示样式明确标注。</summary>
+    [Parameter] public bool Stale { get; set; }
+
+    /// <summary>调用方已知的数据异常说明（如解析失败、统计失败）；非有限数值会自动识别为异常。</summary>
+    [Parameter] public string? DataIssue { get; set; }
+
+    [Parameter] public string LoadingText { get; set; } = ChartTexts.Loading;
+    [Parameter] public string StaleText { get; set; } = ChartTexts.Stale;
+    [Parameter] public string AbnormalText { get; set; } = ChartTexts.Abnormal;
+
     /// <summary>完整时间戳仅在调用方提供真实采集时间时启用；否则横轴仍按实际 X 值或采样序号。</summary>
     [Parameter] public bool EnableZoom { get; set; } = true;
 
@@ -104,7 +157,7 @@
     [Parameter] public string? ConnectGroup { get; set; }
 
     /// <summary>模块地址带版本：脚本更新后浏览器不会继续用旧模块；测试也引用同一常量。</summary>
-    public const string ModulePath = "./js/echarts-line-chart.js?v=20261025-readout2";
+    public const string ModulePath = "./js/echarts-line-chart.js?v=20261219-chart-states";
 
     private readonly List<Plot> _plots = [];
     private ElementReference _chartElement;
@@ -117,14 +170,83 @@
     private bool _timeAxis;
     private bool _showDataTable;
     private readonly string _dataTableId = $"dt-chart-data-{Guid.NewGuid():N}";
+    private readonly string _guidanceId = $"dt-chart-guide-{Guid.NewGuid():N}";
 
     private string ChartStyle => ShowAxis
         ? $"aspect-ratio:{Math.Max(1, ViewWidth)} / {Math.Max(1, Height)}"
         : $"height:{Math.Max(1, Height)}px";
 
-    private string ChartAccessibilityLabel => _plots.Count == 0
-        ? EmptyText
-        : $"{SeriesAxisName}{(_plots.Any(plot => plot.IsDiscrete) ? " 离散状态阶梯图" : " 折线图")}：{string.Join("、", _plots.Select(plot => plot.Name))}";
+    private string ChartCssClass => string.Join(" ",
+        new[] { "dt-chart", Stale ? "dt-chart--stale" : null, HasAbnormalData ? "dt-chart--abnormal" : null }
+            .Where(name => !string.IsNullOrEmpty(name)));
+
+    private string? SingleUnit
+    {
+        get
+        {
+            var units = _plots
+                .Select(plot => plot.Unit)
+                .Where(unit => !string.IsNullOrWhiteSpace(unit))
+                .Select(unit => unit!.Trim())
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+            return units.Count == 1 ? units[0] : null;
+        }
+    }
+
+    private int InvalidPointCount => _plots.Sum(plot => plot.InvalidCount);
+
+    private bool HasAbnormalData => !string.IsNullOrWhiteSpace(DataIssue) || InvalidPointCount > 0;
+
+    private string AbnormalMessage
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(DataIssue))
+            {
+                parts.Add(DataIssue.Trim());
+            }
+
+            if (InvalidPointCount > 0)
+            {
+                parts.Add(_plots.Any(plot => plot.ValidCount > 0)
+                    ? ChartTexts.InvalidPoints(InvalidPointCount)
+                    : ChartTexts.AllInvalid);
+            }
+
+            return string.Join(" ", parts);
+        }
+    }
+
+    private string ChartAccessibilityLabel
+    {
+        get
+        {
+            if (_plots.Count == 0)
+            {
+                return Loading ? LoadingText : EmptyText;
+            }
+
+            var label = $"{SeriesAxisName}{(_plots.Any(plot => plot.IsDiscrete) ? " 离散状态阶梯图" : " 折线图")}：{string.Join("、", _plots.Select(plot => plot.Name))}";
+            if (SingleUnit is { } unit)
+            {
+                label += $"（单位：{unit}）";
+            }
+
+            if (Stale)
+            {
+                label += $"（{StaleText}）";
+            }
+
+            if (HasAbnormalData)
+            {
+                label += $"（{AbnormalText}）";
+            }
+
+            return label;
+        }
+    }
 
     private int DisplayedPointCount => _plots.Sum(plot => plot.X.Length);
 
@@ -136,12 +258,12 @@
             var axisHint = _timeAxis
                 ? "横轴使用实际采集时间"
                 : $"{SeriesAxisName}为横轴";
-            var zoomHint = EnableZoom ? "可用滚轮或图下滑块缩放" : "";
+            var zoomHint = EnableZoom ? "可用滚轮、双指捏合、图下滑块或 + / - 键缩放（0 复位）" : "";
             var discreteHint = _plots.Any(plot => plot.IsDiscrete) ? "；离散状态以阶梯线表示" : "";
             var samplingHint = sampled > 0
                 ? $"；密集数据已抽稀，按区段保留极值（原始 {_plots.Sum(plot => plot.SourceCount)} 点，图表显示 {DisplayedPointCount} 点）"
                 : "";
-            return $"{axisHint}{(zoomHint.Length > 0 ? "；" + zoomHint : "")}{discreteHint}{samplingHint}。点击图表固定读数，聚焦后可用左右方向键逐点查看、Esc 取消；数值表适合触屏和键盘通读。";
+            return $"{axisHint}{(zoomHint.Length > 0 ? "；" + zoomHint : "")}{discreteHint}{samplingHint}。点击图表固定读数，触屏可左右拖动逐点查看；聚焦后可用方向键 / Home / End / PageUp / PageDown 逐点查看、Esc 取消；数值表适合触屏和键盘通读。";
         }
     }
 
@@ -220,6 +342,10 @@
             annotated = _annotated,
             showPoints = ShowPoints,
             enableZoom = EnableZoom,
+            yAxisName = SingleUnit ?? "",
+            loading = Loading,
+            stale = Stale,
+            abnormal = HasAbnormalData,
             xType = _timeAxis ? "time" : "value",
             connectGroup = ConnectGroup,
             xMin = _xMin,
@@ -248,6 +374,7 @@
     private Plot Prepare(LineSeries series, bool useTimeAxis)
     {
         var values = series.Values;
+        var (validCount, invalidCount) = CountValidity(values);
         if (useTimeAxis && series.TimeValues is { } times)
         {
             var timeIndices = ChartUtil.SampleIndices(values, MaxPoints);
@@ -256,7 +383,7 @@
             var ys = timeIndices.Select(index => values[index]).ToArray();
             var (min, max) = ChartUtil.Range(values);
             return new Plot(series.Name, series.Color, series.Unit, xs, ys, min, max, false,
-                timeIndices, sampledTimes, series.IsDiscrete, values.Length);
+                timeIndices, sampledTimes, series.IsDiscrete, values.Length, validCount, invalidCount);
         }
 
         // 自带数值 X 轴（如位移曲线）时按它抽稀；X 列比数据短就退回采样序号。
@@ -268,7 +395,7 @@
             var ys = customIndices.Select(index => values[index]).ToArray();
             var (min, max) = ChartUtil.Range(values);
             return new Plot(series.Name, series.Color, series.Unit, xs, ys, min, max, false,
-                customIndices, null, series.IsDiscrete, values.Length);
+                customIndices, null, series.IsDiscrete, values.Length, validCount, invalidCount);
         }
 
         var (rangeMin, rangeMax) = ChartUtil.Range(values);
@@ -276,7 +403,21 @@
         var indexX = sampleIndices.Select(index => (double)index).ToArray();
         var indexY = sampleIndices.Select(index => values[index]).ToArray();
         return new Plot(series.Name, series.Color, series.Unit, indexX, indexY, rangeMin, rangeMax, true,
-            sampleIndices, null, series.IsDiscrete, values.Length);
+            sampleIndices, null, series.IsDiscrete, values.Length, validCount, invalidCount);
+    }
+
+    private static (int Valid, int Invalid) CountValidity(float[] values)
+    {
+        var valid = 0;
+        for (var i = 0; i < values.Length; i++)
+        {
+            if (float.IsFinite(values[i]))
+            {
+                valid++;
+            }
+        }
+
+        return (valid, values.Length - valid);
     }
 
     private object[] BuildPoints(Plot plot)
@@ -286,9 +427,17 @@
         {
             var unit = string.IsNullOrEmpty(plot.Unit) ? "" : " " + plot.Unit;
             var xText = XText(plot, i);
-            var tooltip = $"{SeriesAxisName} {xText} → {plot.Name} {ChartUtil.Label(plot.Y[i])}{unit}";
+            var yValue = plot.Y[i];
+            var finite = float.IsFinite(yValue);
+            var tooltip = finite
+                ? $"{SeriesAxisName} {xText} → {plot.Name} {ChartUtil.Label(yValue)}{unit}"
+                : $"{SeriesAxisName} {xText} → {plot.Name} {ChartTexts.InvalidPoint}";
             var xValue = plot.TimeValues is null ? (object)plot.X[i] : ToUnixMilliseconds(plot.TimeValues[i]);
-            points[i] = new { value = new[] { xValue, (object)plot.Y[i] }, tip = tooltip };
+            points[i] = new
+            {
+                value = new object?[] { xValue, finite ? yValue : null },
+                tip = tooltip
+            };
         }
 
         return points;
@@ -305,11 +454,17 @@
         {
             for (var i = 0; i < plot.X.Length; i++)
             {
+                var yValue = plot.Y[i];
+                var valueText = float.IsFinite(yValue)
+                    ? string.IsNullOrEmpty(plot.Unit)
+                        ? ChartUtil.Label(yValue)
+                        : $"{ChartUtil.Label(yValue)} {plot.Unit}"
+                    : ChartTexts.InvalidPoint;
                 yield return new DataTablePoint(
                     plot.SourceIndices[i] + 1,
                     XText(plot, i),
                     plot.Name,
-                    string.IsNullOrEmpty(plot.Unit) ? ChartUtil.Label(plot.Y[i]) : $"{ChartUtil.Label(plot.Y[i])} {plot.Unit}");
+                    valueText);
             }
         }
     }
@@ -338,5 +493,7 @@
         int[] SourceIndices,
         DateTime[]? TimeValues,
         bool IsDiscrete,
-        int SourceCount);
+        int SourceCount,
+        int ValidCount,
+        int InvalidCount);
 }

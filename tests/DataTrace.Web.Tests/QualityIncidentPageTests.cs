@@ -1,3 +1,4 @@
+using System.Text.Json;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Identity;
@@ -87,7 +88,7 @@ public class QualityIncidentPageTests : WebTestBase
         Assert.Contains("结束日期", cut.Markup);
         Assert.DoesNotContain("采集记录 ID", cut.Markup);
         Assert.DoesNotContain("记录月份", cut.Markup);
-        Assert.DoesNotContain("创建异常单", cut.Markup);
+        Assert.Contains("创建异常单", cut.Markup);
         Assert.NotNull(cut.FindComponent<Microsoft.AspNetCore.Components.Routing.NavigationLock>());
         _collect.Verify(query => query.GetRecordAsync(It.IsAny<string>(), It.IsAny<long>(), It.IsAny<CancellationToken>()), Times.Never);
     }
@@ -174,17 +175,17 @@ public class QualityIncidentPageTests : WebTestBase
         var cut = Context.Render<QualityIncidents>();
 
         Assert.Contains("我的待办", cut.Markup);
-        Assert.Contains("未接手", cut.Markup);
+        Assert.Contains("待接手", cut.Markup);
         Assert.Contains("待复核", cut.Markup);
         Assert.Contains("处置状态", cut.Markup);
         Assert.Contains("目前还没有质量异常单", cut.Markup);
         var queue = cut.Find("[role='group'][aria-label='质量异常工作队列']");
         Assert.Equal("true", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("全部异常")).GetAttribute("aria-pressed"));
-        Assert.Equal("false", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("未接手")).GetAttribute("aria-pressed"));
+        Assert.Equal("false", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("待接手")).GetAttribute("aria-pressed"));
 
-        ClickButton(cut, "未接手");
+        ClickButton(cut, "待接手");
 
-        Assert.Equal("true", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("未接手")).GetAttribute("aria-pressed"));
+        Assert.Equal("true", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("待接手")).GetAttribute("aria-pressed"));
         Assert.Equal("false", queue.QuerySelectorAll("button").Single(button => button.TextContent.Contains("全部异常")).GetAttribute("aria-pressed"));
         Assert.Contains("选择记录并建单", cut.Markup);
     }
@@ -263,7 +264,7 @@ public class QualityIncidentPageTests : WebTestBase
         RenderPopoverHost();
 
         var cut = Context.Render<QualityIncidents>();
-        ClickButton(cut, "未接手");
+        ClickButton(cut, "待接手");
 
         Assert.Contains("QI-UNASSIGNED", cut.Markup);
         Assert.DoesNotContain("QI-ASSIGNED", cut.Markup);
@@ -289,6 +290,7 @@ public class QualityIncidentPageTests : WebTestBase
                 Title = "压力超限",
                 Description = "验证选择器测试",
                 Status = QualityIncidentStatus.InProgress,
+                WorkflowStep = QualityWorkflowStep.EffectivenessVerification,
                 Owner = "admin",
                 CreatedBy = "admin",
                 CreatedAt = new DateTime(2026, 10, 8, 10, 0, 0),
@@ -446,7 +448,7 @@ public class QualityIncidentPageTests : WebTestBase
     }
 
     [Fact]
-    public void Create_uses_source_evidence_and_rejects_a_partial_scope()
+    public async Task Create_uses_source_evidence_and_rejects_a_partial_scope()
     {
         const string monthKey = "202610";
         const long recordId = 81;
@@ -474,13 +476,23 @@ public class QualityIncidentPageTests : WebTestBase
         var cut = Context.Render<QualityIncidentNew>();
         TypeInto(cut, "异常标题", "ST020压力超限");
         TypeInto(cut, "异常描述", "记录详情创建的处置单");
-        TypeInto(cut, "开始时间", "2026-10-08 09:00");
+        await cut.InvokeAsync(() => cut.FindComponents<MudDatePicker>()
+            .Single(picker => picker.Instance.Label == "排查开始日期")
+            .Instance.DateChanged.InvokeAsync(new DateTime(2026, 10, 8)));
+        await cut.InvokeAsync(() => cut.FindComponents<MudTimePicker>()
+            .Single(picker => picker.Instance.Label == "排查开始时间")
+            .Instance.TimeChanged.InvokeAsync(new TimeSpan(9, 0, 0)));
         cut.Find("form").TriggerEvent("onsubmit", new EventArgs());
 
         Assert.Contains("必须同时填写开始和结束时间", cut.Markup);
         _incidents.Verify(service => service.CreateAsync(It.IsAny<CreateQualityIncidentRequest>(), It.IsAny<QualityIncidentActor>(), It.IsAny<CancellationToken>()), Times.Never);
 
-        TypeInto(cut, "结束时间", "2026-10-08 11:00");
+        await cut.InvokeAsync(() => cut.FindComponents<MudDatePicker>()
+            .Single(picker => picker.Instance.Label == "排查结束日期")
+            .Instance.DateChanged.InvokeAsync(new DateTime(2026, 10, 8)));
+        await cut.InvokeAsync(() => cut.FindComponents<MudTimePicker>()
+            .Single(picker => picker.Instance.Label == "排查结束时间")
+            .Instance.TimeChanged.InvokeAsync(new TimeSpan(11, 0, 0)));
         cut.Find("form").TriggerEvent("onsubmit", new EventArgs());
 
         _incidents.Verify(service => service.CreateAsync(
@@ -503,10 +515,236 @@ public class QualityIncidentPageTests : WebTestBase
         var cut = Context.Render<QualityIncidents>();
         cut.WaitForAssertion(() => Assert.Contains("QI-20261008-000007", cut.Markup));
 
-        cut.FindAll("button").First(button => button.TextContent.Contains("未接手")).Click();
+        cut.FindAll("button").First(button => button.TextContent.Contains("待接手")).Click();
 
         cut.WaitForAssertion(() => Assert.Contains("queue=unassigned",
             Context.Services.GetRequiredService<NavigationManager>().Uri));
+    }
+
+    [Fact]
+    public async Task Workbench_risk_views_show_counts_and_select_near_timeout_queue()
+    {
+        var now = DateTime.Now;
+        var item = new QualityIncidentListItem
+        {
+            Id = 9,
+            IncidentNumber = "QI-HOT",
+            Title = "即将超时异常",
+            StationCode = "ST020",
+            RecipeCode = "MODEL-A",
+            Severity = QualityIncidentSeverity.High,
+            Status = QualityIncidentStatus.InProgress,
+            Owner = "operator",
+            CreatedAt = now.AddHours(-7),
+            UpdatedAt = now,
+            Version = 1,
+            EvidenceCount = 1,
+            WorkflowStep = QualityWorkflowStep.RootCauseAnalysis,
+            DueAt = now.AddHours(1),
+            IsNearTimeout = true
+        };
+        QualityIncidentWorkbenchQuery? lastQuery = null;
+        var result = new QualityIncidentWorkbenchResult
+        {
+            Counts = new QualityIncidentWorkbenchCounts
+            {
+                MyTodo = 1,
+                Unassigned = 2,
+                PendingReview = 0,
+                NearTimeout = 1,
+                Overdue = 0,
+                Duplicate = 3,
+                HighFrequencyStation = 4,
+                HighFrequencyRecipe = 5
+            },
+            Stations =
+            [
+                new QualityIncidentFrequencyGroup { Key = "ST020", Label = "ST020", Total = 4, OpenCount = 4, LatestAt = now }
+            ],
+            Recipes =
+            [
+                new QualityIncidentFrequencyGroup { Key = "MODEL-A", Label = "MODEL-A", Total = 5, OpenCount = 5, LatestAt = now }
+            ],
+            Items = new QualityIncidentListResult { Items = [item], Total = 1 }
+        };
+        _incidents.Setup(service => service.GetWorkbenchAsync(
+                It.IsAny<QualityIncidentWorkbenchQuery>(), It.IsAny<CancellationToken>()))
+            .Returns((QualityIncidentWorkbenchQuery query, CancellationToken _) =>
+            {
+                lastQuery = query;
+                return Task.FromResult(result);
+            });
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        var cut = Context.Render<QualityIncidents>();
+        cut.WaitForAssertion(() => Assert.Contains("即将超时 1", cut.Markup));
+        Assert.Contains("我的待办 1", cut.Markup);
+        Assert.Contains("待接手 2", cut.Markup);
+        Assert.Contains("重复发生 3", cut.Markup);
+        Assert.Contains("同一工站高频异常 4", cut.Markup);
+        Assert.Contains("同一配方高频异常 5", cut.Markup);
+        Assert.Contains("近 30 天高频", cut.Markup);
+        Assert.Contains("工站 ST020 · 4 张", cut.Markup);
+        Assert.Contains("型号 MODEL-A · 5 张", cut.Markup);
+
+        ClickButton(cut, "即将超时");
+
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        cut.WaitForAssertion(() => Assert.Contains("queue=timeout", nav.Uri));
+        Assert.Equal(QualityIncidentWorkbenchView.NearTimeout, lastQuery?.View);
+        Assert.Contains("QI-HOT", cut.Markup);
+        Assert.Contains("即将超时 ·", cut.Markup);
+    }
+
+    [Fact]
+    public void Detail_shows_nine_step_workflow_required_fields_and_related_alarms()
+    {
+        const long incidentId = 55;
+        const long alarmId = 93;
+        var details = new QualityIncidentDetails
+        {
+            Incident = new QualityIncident
+            {
+                Id = incidentId,
+                IncidentNumber = "QI-20261008-000055",
+                Title = "压力超限",
+                Description = "根因分析步骤测试",
+                Status = QualityIncidentStatus.InProgress,
+                WorkflowStep = QualityWorkflowStep.RootCauseAnalysis,
+                Owner = "admin",
+                CreatedBy = "admin",
+                StationId = 2,
+                StationCode = "ST020",
+                RecipeCode = "MODEL-A",
+                CreatedAt = DateTime.Today,
+                UpdatedAt = DateTime.Today,
+                Version = 3
+            },
+            Evidence = [],
+            Activities = []
+        };
+        _incidents.Setup(service => service.GetAsync(incidentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(details);
+        _incidents.Setup(service => service.GetRelatedAlarmsAsync(incidentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new List<QualityIncidentRelatedAlarm>
+            {
+                new()
+                {
+                    Id = alarmId,
+                    Kind = nameof(LineAlarmKind.ConsecutiveNg),
+                    Message = "ST020 连续 3 件 NG",
+                    Status = "Raised",
+                    RaisedAt = DateTime.Today.AddMinutes(-5),
+                    IsSource = true
+                }
+            });
+        _role = AppRoles.Operator;
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        var cut = Context.Render<QualityIncidentDetail>(parameters => parameters.Add(page => page.Id, incidentId));
+
+        var progress = cut.Find("[aria-label='标准工作流进度']");
+        Assert.Equal(9, progress.QuerySelectorAll("li.dt-progress-step").Length);
+        Assert.Contains("当前步骤「根因分析」必填：原因分类、根因分析", cut.Markup);
+        var alarms = cut.Find("[aria-label='相关报警']");
+        Assert.Contains("ST020 连续 3 件 NG", alarms.TextContent);
+        Assert.Contains("源报警", alarms.TextContent);
+        Assert.Equal("1 条", alarms.QuerySelector(".mud-chip")?.TextContent.Trim());
+        Assert.Contains("保存根因分析", cut.Markup);
+        Assert.DoesNotContain("记录措施", cut.Markup);
+        _incidents.Verify(service => service.GetRelatedAlarmsAsync(incidentId, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Create_page_saves_draft_with_step_evidence_operator_and_last_edited_time()
+    {
+        const string monthKey = "202610";
+        const long recordId = 83;
+        _collect.Setup(query => query.GetRecordAsync(monthKey, recordId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CollectRecord
+            {
+                Id = recordId,
+                SerialNo = "SN-83",
+                PalletCode = "PALLET-83",
+                StationId = 2,
+                StationCode = "ST020",
+                RecipeCode = "MODEL-A",
+                TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0),
+                Judgement = Judgement.Ng
+            });
+        Context.JSInterop.Setup<bool>("dtIncidentDraft.set", _ => true).SetResult(true);
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var cut = Context.Render<QualityIncidentNew>();
+        cut.WaitForAssertion(() => Assert.Contains("已选择源记录：SN-83", cut.Markup));
+        TypeInto(cut, "异常标题", "草稿标题");
+        TypeInto(cut, "异常描述", "草稿描述");
+        var save = cut.FindAll("button").Single(button => button.TextContent.Contains("保存草稿"));
+        await save.ClickAsync();
+        cut.WaitForAssertion(() => Assert.Contains("草稿已保存到本机浏览器", Toast.Messages));
+
+        var invocation = Context.JSInterop.Invocations["dtIncidentDraft.set"].Last();
+        Assert.Equal($"{monthKey}/{recordId}/", invocation.Arguments[0]);
+        using var payload = JsonDocument.Parse((string)invocation.Arguments[1]!);
+        Assert.Equal("草稿标题", payload.RootElement.GetProperty("Title").GetString());
+        Assert.Equal("草稿描述", payload.RootElement.GetProperty("Description").GetString());
+        Assert.Equal((int)QualityWorkflowStep.EvidenceSelected, payload.RootElement.GetProperty("CurrentStep").GetInt32());
+        Assert.Equal("SN-83", payload.RootElement.GetProperty("SelectedEvidence").GetProperty("SerialNo").GetString());
+        Assert.Equal("admin", payload.RootElement.GetProperty("Operator").GetString());
+        Assert.NotEqual(default, payload.RootElement.GetProperty("LastEditedAt").GetDateTime());
+        Assert.NotEqual(default, payload.RootElement.GetProperty("SavedAt").GetDateTime());
+    }
+
+    [Fact]
+    public void Create_page_restores_saved_draft_with_step_operator_and_last_edited_time()
+    {
+        const string monthKey = "202610";
+        const long recordId = 84;
+        _collect.Setup(query => query.GetRecordAsync(monthKey, recordId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CollectRecord
+            {
+                Id = recordId,
+                SerialNo = "SN-84",
+                PalletCode = "PALLET-84",
+                StationId = 2,
+                StationCode = "ST020",
+                RecipeCode = "MODEL-A",
+                TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0),
+                Judgement = Judgement.Ng
+            });
+        var savedAt = new DateTime(2026, 10, 8, 10, 30, 0);
+        var json = JsonSerializer.Serialize(new
+        {
+            Title = "恢复标题",
+            Description = "恢复描述",
+            Severity = (int)QualityIncidentSeverity.High,
+            CurrentStep = (int)QualityWorkflowStep.EvidenceSelected,
+            SelectedEvidence = new { SerialNo = "SN-84", PalletCode = "PALLET-84", StationCode = "ST020" },
+            Operator = "operator",
+            LastEditedAt = savedAt,
+            SavedAt = savedAt
+        });
+        Context.JSInterop.Setup<string>("dtIncidentDraft.get", _ => true).SetResult(json);
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var cut = Context.Render<QualityIncidentNew>();
+
+        cut.WaitForAssertion(() => Assert.Contains(Toast.Messages,
+            message => message.Contains("已恢复草稿") && message.Contains("步骤：选择证据")
+                       && message.Contains("operator") && message.Contains("10-08 10:30")));
+        Assert.Equal("恢复标题", InputForLabel(cut, "异常标题").GetAttribute("value"));
+        Assert.Equal("恢复描述", InputForLabel(cut, "异常描述").GetAttribute("value"));
+        Assert.Contains("草稿已保存于", cut.Markup);
     }
 
     private void RegisterServices()

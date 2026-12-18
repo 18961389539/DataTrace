@@ -68,16 +68,215 @@ partial class DatabaseSeeder
                 "Id" INTEGER NOT NULL CONSTRAINT "PK_AlarmIncidents" PRIMARY KEY AUTOINCREMENT,
                 "Key" TEXT NOT NULL,
                 "Kind" INTEGER NOT NULL,
+                "Severity" INTEGER NOT NULL DEFAULT 0,
+                "Status" INTEGER NOT NULL DEFAULT 0,
                 "Message" TEXT NOT NULL,
                 "RaisedAt" TEXT NOT NULL,
+                "LastOccurredAt" TEXT NULL,
+                "OccurrenceCount" INTEGER NOT NULL DEFAULT 1,
+                "DedupKey" TEXT NULL,
+                "OccurrenceWindowStart" TEXT NULL,
+                "OccurrenceWindowEnd" TEXT NULL,
+                "StationId" INTEGER NULL,
+                "TagDefinitionId" INTEGER NULL,
+                "RecipeCode" TEXT NULL,
+                "DeviceId" TEXT NULL,
+                "DeviceState" TEXT NULL,
                 "AcknowledgedAt" TEXT NULL,
                 "AcknowledgedBy" TEXT NULL,
-                "ClearedAt" TEXT NULL
+                "InvestigatingAt" TEXT NULL,
+                "InvestigatingBy" TEXT NULL,
+                "ClearedAt" TEXT NULL,
+                "SuppressedAt" TEXT NULL,
+                "SuppressedBy" TEXT NULL,
+                "SuppressReason" TEXT NULL,
+                "SuppressedUntil" TEXT NULL,
+                "EscalatedAt" TEXT NULL,
+                "EscalatedBy" TEXT NULL,
+                "EscalationReason" TEXT NULL,
+                "EscalationLevel" INTEGER NOT NULL DEFAULT 0,
+                "ClosedAt" TEXT NULL,
+                "ClosedBy" TEXT NULL,
+                "CloseReason" TEXT NULL,
+                "CollectRecordMonthKey" TEXT NULL,
+                "CollectRecordId" INTEGER NULL,
+                "QualityIncidentId" INTEGER NULL
+            )
+            """,
+            cancellationToken).ConfigureAwait(false);
+
+        // 旧库升级：补齐七态状态机、去重与审计需要的列。
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "Severity",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "Severity" INTEGER NOT NULL DEFAULT 0""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "Status",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "Status" INTEGER NOT NULL DEFAULT 0""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "LastOccurredAt",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "LastOccurredAt" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "OccurrenceCount",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "OccurrenceCount" INTEGER NOT NULL DEFAULT 1""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "DedupKey",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "DedupKey" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "OccurrenceWindowStart",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "OccurrenceWindowStart" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "OccurrenceWindowEnd",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "OccurrenceWindowEnd" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "StationId",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "StationId" INTEGER NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "TagDefinitionId",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "TagDefinitionId" INTEGER NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "RecipeCode",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "RecipeCode" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "DeviceId",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "DeviceId" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "DeviceState",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "DeviceState" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "InvestigatingAt",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "InvestigatingAt" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "InvestigatingBy",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "InvestigatingBy" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "SuppressedAt",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "SuppressedAt" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "SuppressedBy",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "SuppressedBy" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "SuppressReason",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "SuppressReason" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "SuppressedUntil",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "SuppressedUntil" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "EscalatedAt",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "EscalatedAt" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "EscalatedBy",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "EscalatedBy" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "EscalationReason",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "EscalationReason" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "EscalationLevel",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "EscalationLevel" INTEGER NOT NULL DEFAULT 0""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "ClosedAt",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "ClosedAt" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "ClosedBy",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "ClosedBy" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "CloseReason",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "CloseReason" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "CollectRecordMonthKey",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "CollectRecordMonthKey" TEXT NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "CollectRecordId",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "CollectRecordId" INTEGER NULL""",
+            cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "AlarmIncidents", "QualityIncidentId",
+            """ALTER TABLE "AlarmIncidents" ADD COLUMN "QualityIncidentId" INTEGER NULL""",
+            cancellationToken).ConfigureAwait(false);
+
+        // 旧行没有显式状态：按时间戳推导一次，之后新流转都由状态机写 Status。
+        await _db.Database.ExecuteSqlRawAsync(
+            """
+            UPDATE "AlarmIncidents"
+               SET "Status" = CASE
+                    WHEN "ClosedAt" IS NOT NULL THEN 4
+                    WHEN "SuppressedAt" IS NOT NULL THEN 5
+                    WHEN "EscalatedAt" IS NOT NULL THEN 6
+                    WHEN "AcknowledgedAt" IS NOT NULL AND "ClearedAt" IS NOT NULL THEN 3
+                    WHEN "ClearedAt" IS NOT NULL THEN 3
+                    WHEN "AcknowledgedAt" IS NOT NULL THEN 1
+                    ELSE 0 END
+             WHERE "Status" = 0
+               AND ("ClosedAt" IS NOT NULL OR "SuppressedAt" IS NOT NULL OR "EscalatedAt" IS NOT NULL
+                    OR "ClearedAt" IS NOT NULL OR "AcknowledgedAt" IS NOT NULL)
+            """,
+            cancellationToken).ConfigureAwait(false);
+
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidents_RaisedAt" ON "AlarmIncidents" ("RaisedAt")""",
+            cancellationToken).ConfigureAwait(false);
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidents_DedupKey" ON "AlarmIncidents" ("DedupKey")""",
+            cancellationToken).ConfigureAwait(false);
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidents_Key" ON "AlarmIncidents" ("Key")""",
+            cancellationToken).ConfigureAwait(false);
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidents_Status_RaisedAt" ON "AlarmIncidents" ("Status", "RaisedAt")""",
+            cancellationToken).ConfigureAwait(false);
+
+        await _db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "AlarmIncidentTransitions" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_AlarmIncidentTransitions" PRIMARY KEY AUTOINCREMENT,
+                "IncidentId" INTEGER NOT NULL,
+                "FromStatus" INTEGER NOT NULL,
+                "ToStatus" INTEGER NOT NULL,
+                "Trigger" TEXT NOT NULL,
+                "Actor" TEXT NOT NULL,
+                "OccurredAt" TEXT NOT NULL,
+                "Reason" TEXT NULL,
+                "DeviceState" TEXT NULL,
+                "CollectRecordMonthKey" TEXT NULL,
+                "CollectRecordId" INTEGER NULL,
+                "QualityIncidentId" INTEGER NULL,
+                "Source" TEXT NOT NULL,
+                CONSTRAINT "FK_AlarmIncidentTransitions_AlarmIncidents_IncidentId"
+                    FOREIGN KEY ("IncidentId") REFERENCES "AlarmIncidents" ("Id") ON DELETE CASCADE
             )
             """,
             cancellationToken).ConfigureAwait(false);
         await _db.Database.ExecuteSqlRawAsync(
-            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidents_RaisedAt" ON "AlarmIncidents" ("RaisedAt")""",
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmIncidentTransitions_IncidentId_OccurredAt" ON "AlarmIncidentTransitions" ("IncidentId", "OccurredAt")""",
+            cancellationToken).ConfigureAwait(false);
+
+        await _db.Database.ExecuteSqlRawAsync(
+            """
+            CREATE TABLE IF NOT EXISTS "AlarmOccurrenceEvidences" (
+                "Id" INTEGER NOT NULL CONSTRAINT "PK_AlarmOccurrenceEvidences" PRIMARY KEY AUTOINCREMENT,
+                "IncidentId" INTEGER NOT NULL,
+                "OccurrenceIndex" INTEGER NOT NULL,
+                "OccurredAt" TEXT NOT NULL,
+                "Kind" INTEGER NOT NULL,
+                "Message" TEXT NOT NULL,
+                "DedupKey" TEXT NULL,
+                "WindowStart" TEXT NULL,
+                "WindowEnd" TEXT NULL,
+                "StationId" INTEGER NULL,
+                "TagDefinitionId" INTEGER NULL,
+                "RecipeCode" TEXT NULL,
+                "DeviceId" TEXT NULL,
+                "DeviceState" TEXT NULL,
+                "RawValue" TEXT NULL,
+                "CollectRecordMonthKey" TEXT NULL,
+                "CollectRecordId" INTEGER NULL,
+                CONSTRAINT "FK_AlarmOccurrenceEvidences_AlarmIncidents_IncidentId"
+                    FOREIGN KEY ("IncidentId") REFERENCES "AlarmIncidents" ("Id") ON DELETE CASCADE
+            )
+            """,
+            cancellationToken).ConfigureAwait(false);
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE INDEX IF NOT EXISTS "IX_AlarmOccurrenceEvidences_IncidentId_OccurredAt" ON "AlarmOccurrenceEvidences" ("IncidentId", "OccurredAt")""",
+            cancellationToken).ConfigureAwait(false);
+        await _db.Database.ExecuteSqlRawAsync(
+            """CREATE UNIQUE INDEX IF NOT EXISTS "IX_AlarmOccurrenceEvidences_IncidentId_OccurrenceIndex" ON "AlarmOccurrenceEvidences" ("IncidentId", "OccurrenceIndex")""",
             cancellationToken).ConfigureAwait(false);
     }
 
@@ -103,7 +302,28 @@ partial class DatabaseSeeder
                 "Owner" TEXT NULL,
                 "CreatedAt" TEXT NOT NULL,
                 "UpdatedAt" TEXT NOT NULL,
-                "Version" INTEGER NOT NULL
+                "Version" INTEGER NOT NULL,
+                "WorkflowStep" INTEGER NOT NULL DEFAULT 0,
+                "StepUpdatedAt" TEXT NULL,
+                "TemporaryMeasures" TEXT NULL,
+                "TemporaryMeasuresAt" TEXT NULL,
+                "TemporaryMeasuresBy" TEXT NULL,
+                "RootCauseCategory" TEXT NULL,
+                "RootCauseAnalysis" TEXT NULL,
+                "RootCauseAnalyzedAt" TEXT NULL,
+                "RootCauseAnalyzedBy" TEXT NULL,
+                "CorrectiveActions" TEXT NULL,
+                "CorrectiveActionDueAt" TEXT NULL,
+                "CorrectiveActionsAt" TEXT NULL,
+                "CorrectiveActionsBy" TEXT NULL,
+                "VerificationResult" TEXT NULL,
+                "VerifiedAt" TEXT NULL,
+                "VerifiedBy" TEXT NULL,
+                "ReviewedAt" TEXT NULL,
+                "ReviewedBy" TEXT NULL,
+                "ClosedAt" TEXT NULL,
+                "ClosedBy" TEXT NULL,
+                "CloseReason" TEXT NULL
             )
             """,
             cancellationToken).ConfigureAwait(false);
@@ -147,6 +367,48 @@ partial class DatabaseSeeder
             )
             """,
             cancellationToken).ConfigureAwait(false);
+        // 旧库升级：补齐九步工作流所需列，并按原 4 态回填当前步骤。
+        foreach (var (column, ddl) in new (string Column, string Ddl)[]
+        {
+            ("WorkflowStep", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"WorkflowStep\" INTEGER NOT NULL DEFAULT 0"),
+            ("StepUpdatedAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"StepUpdatedAt\" TEXT NULL"),
+            ("TemporaryMeasures", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"TemporaryMeasures\" TEXT NULL"),
+            ("TemporaryMeasuresAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"TemporaryMeasuresAt\" TEXT NULL"),
+            ("TemporaryMeasuresBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"TemporaryMeasuresBy\" TEXT NULL"),
+            ("RootCauseCategory", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"RootCauseCategory\" TEXT NULL"),
+            ("RootCauseAnalysis", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"RootCauseAnalysis\" TEXT NULL"),
+            ("RootCauseAnalyzedAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"RootCauseAnalyzedAt\" TEXT NULL"),
+            ("RootCauseAnalyzedBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"RootCauseAnalyzedBy\" TEXT NULL"),
+            ("CorrectiveActions", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"CorrectiveActions\" TEXT NULL"),
+            ("CorrectiveActionDueAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"CorrectiveActionDueAt\" TEXT NULL"),
+            ("CorrectiveActionsAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"CorrectiveActionsAt\" TEXT NULL"),
+            ("CorrectiveActionsBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"CorrectiveActionsBy\" TEXT NULL"),
+            ("VerificationResult", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"VerificationResult\" TEXT NULL"),
+            ("VerifiedAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"VerifiedAt\" TEXT NULL"),
+            ("VerifiedBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"VerifiedBy\" TEXT NULL"),
+            ("ReviewedAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"ReviewedAt\" TEXT NULL"),
+            ("ReviewedBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"ReviewedBy\" TEXT NULL"),
+            ("ClosedAt", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"ClosedAt\" TEXT NULL"),
+            ("ClosedBy", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"ClosedBy\" TEXT NULL"),
+            ("CloseReason", "ALTER TABLE \"QualityIncidents\" ADD COLUMN \"CloseReason\" TEXT NULL")
+        })
+        {
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "QualityIncidents", column, ddl, cancellationToken).ConfigureAwait(false);
+        }
+
+        await _db.Database.ExecuteSqlRawAsync(
+            """
+            UPDATE "QualityIncidents"
+               SET "WorkflowStep" = CASE "Status"
+                    WHEN 3 THEN 8
+                    WHEN 2 THEN 7
+                    WHEN 1 THEN 3
+                    ELSE 2
+                   END
+             WHERE "WorkflowStep" = 0
+            """,
+            cancellationToken).ConfigureAwait(false);
+
         await _db.Database.ExecuteSqlRawAsync(
             """
             CREATE UNIQUE INDEX IF NOT EXISTS "IX_QualityIncidents_IncidentNumber"

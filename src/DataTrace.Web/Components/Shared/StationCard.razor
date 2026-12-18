@@ -31,14 +31,14 @@
                     @if (HasLastCadence)
                     {
                         <div class="dt-station-meta">
-                            <span class="dt-station-meta-label">上次节拍</span>
+                            <span class="dt-station-meta-label">上次采集耗时</span>
                             <span class="dt-station-meta-value">@CadenceText</span>
                         </div>
                     }
                     @if (HasLastGap)
                     {
                         <div class="dt-station-meta">
-                            <span class="dt-station-meta-label">上次间隔</span>
+                            <span class="dt-station-meta-label">上次产品间隔</span>
                             <span class="dt-station-meta-value">@ProductGapText</span>
                         </div>
                     }
@@ -83,7 +83,7 @@
                 }
             </div>
         </div>
-        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="dt-station-chips">
+        <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="dt-station-chips flex-wrap">
             @* 双状态：左芯片是工站运行状态（采集中/空闲/故障），右芯片是最近一次产品判定（OK/NG/未判定）。
                两者语义独立 —— 采集中不等于 NG，故障也不代表上一件被判废。左边框只跟左芯片。 *@
             <MudChip T="string" Size="Size.Small" Color="@StateColor" Icon="@StateIcon"
@@ -95,6 +95,8 @@
                              Icon="@OutcomeIcon" Class="@OutcomeChipClass">@OutcomeLabel</MudChip>
                 </MudTooltip>
             }
+            <span class="dt-data-state dt-data-state--@DataStateClass"
+                  aria-label="@($"数据状态：{DataStateLabel}")">@DataStateLabel</span>
             @if (OpenAlarmCount > 0)
             {
                 <span @onclick:stopPropagation="true" @onkeydown:stopPropagation="true">
@@ -236,6 +238,11 @@
                                              Icon="@Icons.Material.Filled.Rule">未判定</MudChip>
                                 </MudTooltip>
                             }
+                            @if (DataStale)
+                            {
+                                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined" Class="ml-1"
+                                         Icon="@Icons.Material.Filled.Schedule">过期</MudChip>
+                            }
                         </span>
                         <span class="dash-tag-value dt-flash" @key="@tag.Display">@tag.Display @tag.Unit</span>
                         <div class="dt-tag-spec">规格 @SpecText(tag)</div>
@@ -294,7 +301,7 @@
                             else
                             {
                                 <StationSparkChart CurveName="@curve.Name" Values="curve.Values" Height="160" ShowAxis="true"
-                                                   Tone="@CurveTone(curve)"
+                                                   Tone="@CurveTone(curve)" Stale="@DataStale"
                                                    VersionKey="@($"{Station.LastMonthKey}:{Station.LastRecordId}:{curve.Key}")" />
                             }
                             @if (curve.Judgement == Judgement.Ng && !string.IsNullOrEmpty(curve.JudgementReason))
@@ -345,6 +352,9 @@
     /// <summary>本班该工站的 OK/NG 记录数；null 表示统计不可用，卡片不显示这一项。</summary>
     [Parameter] public StationJudgementCount? ShiftCounts { get; set; }
 
+    /// <summary>采集心跳超时或采集已暂停：卡片数据标为「过期」，不再当作正常。</summary>
+    [Parameter] public bool DataStale { get; set; }
+
     /// <summary>该工站当前板上未解除报警条数；0 不显示提示。</summary>
     [Parameter] public int OpenAlarmCount { get; set; }
 
@@ -391,6 +401,7 @@
     {
         get
         {
+            if (DataStale) return "数据过期";
             var parts = new List<string>();
             if (OutOfLimitCount > 0) parts.Add($"超限 {OutOfLimitCount}");
             if (WarningCount > 0) parts.Add($"预警 {WarningCount}");
@@ -400,6 +411,36 @@
                 : $"点位异常：{string.Join(" · ", parts)}";
         }
     }
+
+    /// <summary>工站数据五态：正常 / 未配置 / 无数据 / 过期 / 异常，分别显示。</summary>
+    private string DataStateLabel
+    {
+        get
+        {
+            if (DataStale) return "过期";
+            if (Station.State == StationRuntimeState.Fault
+                || Station.LastJudgement == Judgement.Ng
+                || OutOfLimitCount > 0
+                || WarningCount > 0
+                || OpenAlarmCount > 0
+                || !string.IsNullOrEmpty(Station.LastError)
+                || (Station.LastWriteBackAttempts > 0 && !Station.LastWriteBackOk))
+                return "异常";
+            if (Station.LastTags.Count == 0 && Station.LastCurves.Count == 0) return "无数据";
+            if (Station.LastTags.Count > 0 && Station.LastTags.All(IsNoData)) return "无数据";
+            if (Station.LastTags.Count > 0 && UnjudgedCount == Station.LastTags.Count) return "未配置";
+            return "正常";
+        }
+    }
+
+    private string DataStateClass => DataStateLabel switch
+    {
+        "过期" => "stale",
+        "异常" => "abnormal",
+        "无数据" => "nodata",
+        "未配置" => "unconfigured",
+        _ => "normal"
+    };
 
     protected override void OnParametersSet()
     {
@@ -472,8 +513,8 @@
     private static int OverviewIssueRank(StationLiveTag tag)
         => tag.OutOfLimit ? 3 : tag.Warning ? 2 : IsNoData(tag) ? 1 : 0;
 
-    private static string OverviewTagClass(StationLiveTag tag)
-        => OverviewIssueRank(tag) switch
+    private string OverviewTagClass(StationLiveTag tag)
+        => DataStale ? "stale" : OverviewIssueRank(tag) switch
         {
             3 => "out",
             2 => "warn",
@@ -481,8 +522,9 @@
             _ => "normal"
         };
 
-    private static string OverviewTagState(StationLiveTag tag)
-        => tag.OutOfLimit ? "超限"
+    private string OverviewTagState(StationLiveTag tag)
+        => DataStale ? "过期"
+            : tag.OutOfLimit ? "超限"
             : tag.Warning ? "预警"
             : IsNoData(tag) ? "无数据"
             : IsUnjudged(tag) ? "未判定"
@@ -556,6 +598,7 @@
         get
         {
             if (Station.LastTags.Count == 0) return IsIdleEmpty ? "" : "暂无参数数据";
+            if (DataStale) return $"参数 {Station.LastTags.Count} 项：数据过期";
             var parts = new List<string>();
             if (OutOfLimitCount > 0) parts.Add($"超限 {OutOfLimitCount}");
             if (WarningCount > 0) parts.Add($"预警 {WarningCount}");
@@ -605,12 +648,12 @@
             // 停用态用 Color.Default 而不是 Color.Dark：暗色主题下卡片底色本身就很深，
             // Dark 底 + 深字的胶囊几乎和卡片融成一块，看不出这里有个状态。
             if (Station.State == StationRuntimeState.Disabled)
-                return new("disabled", "停用", Color.Default, Icons.Material.Filled.Block);
+                return new("disabled", DisplayLabels.StationRuntimeStateText(Station.State), Color.Default, Icons.Material.Filled.Block);
             if (Station.State == StationRuntimeState.Fault)
-                return new("fault", "故障", Color.Error, Icons.Material.Filled.Report);
+                return new("fault", DisplayLabels.StationRuntimeStateText(Station.State), Color.Error, Icons.Material.Filled.Report);
             if (Station.State == StationRuntimeState.Busy)
-                return new("busy", "采集中", Color.Info, Icons.Material.Filled.Sync);
-            return new("idle", "空闲", Color.Default, Icons.Material.Filled.PauseCircleOutline);
+                return new("busy", DisplayLabels.StationRuntimeStateText(Station.State), Color.Info, Icons.Material.Filled.Sync);
+            return new("idle", DisplayLabels.StationRuntimeStateText(Station.State), Color.Default, Icons.Material.Filled.PauseCircleOutline);
         }
     }
 
@@ -711,6 +754,7 @@
         sb.Append(Station.StationCode).Append('|')
           .Append(Station.StationName).Append('|')
           .Append(Compact).Append('|')
+          .Append(DataStale).Append('|')
           .Append(_showAll).Append('|')
           .Append(Station.LastMonthKey).Append('|')
           .Append(Station.LastCompleteTime).Append('|')

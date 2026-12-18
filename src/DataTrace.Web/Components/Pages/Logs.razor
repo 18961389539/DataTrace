@@ -5,12 +5,14 @@
 @using DataTrace.Web.Components.Shared
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
+@using System.Text.Encodings.Web
+@using System.Text.Json
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider AuthState
 @inject IJSRuntime Js
 @inject DtToast Toast
 
-<PageHeader Title="审计日志" HelpRoute="logs" Busy="_loading">
+<PageHeader Title="@PageTitles.Logs" HelpRoute="logs" Busy="_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">命中 @_total</MudChip>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">每页 @_pageSize</MudChip>
@@ -41,19 +43,31 @@
 
 <div class="dt-page-toolbar" aria-label="审计筛选"><MudPaper Class="dt-filter-card mb-0" Elevation="0" Outlined="true">
     <MudGrid Class="dt-filters">
-        <MudItem xs="12" sm="6" md="6">
+        <MudItem xs="12" sm="6" md="3">
             <MudTextField @bind-Value="_keyword" @bind-Value:after="OnFilterChanged" Label="关键字"
-                          Placeholder="用户 / 对象 / 键 / 变更 / 来源 / 追踪 ID"
+                          Placeholder="用户 / 对象 / 键 / 变更 / 来源 / TraceId"
                           Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
             <InfoHint Topic="HelpTexts.LogKeyword" />
         </MudItem>
-        <MudItem xs="12" sm="6" md="6">
+        <MudItem xs="12" sm="6" md="3">
+            <MudTextField @bind-Value="_serialNumber" @bind-Value:after="OnFilterChanged" Label="流水号"
+                          Placeholder="产品流水号 / 序列号" Immediate="true" Clearable="true" />
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
+            <MudTextField @bind-Value="_station" @bind-Value:after="OnFilterChanged" Label="工站"
+                          Placeholder="工站编码或名称" Immediate="true" Clearable="true" />
+        </MudItem>
+        <MudItem xs="12" sm="6" md="3">
             <MudSelect T="string" @bind-Value="_action" @bind-Value:after="OnFilterChanged" Label="动作" Clearable="true">
                 @foreach (var action in _actions)
                 {
                     <MudSelectItem T="string" Value="@action">@DisplayLabels.AuditAction(action)</MudSelectItem>
                 }
             </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="6">
+            <MudTextField @bind-Value="_correlationId" @bind-Value:after="OnFilterChanged" Label="TraceId"
+                          Placeholder="粘贴完整 TraceId（关联 ID）" Immediate="true" Clearable="true" />
         </MudItem>
     </MudGrid>
 
@@ -84,10 +98,6 @@
             <MudItem xs="12" sm="6" md="4">
                 <MudTextField @bind-Value="_source" @bind-Value:after="OnFilterChanged" Label="来源"
                               Placeholder="按来源名称匹配" Immediate="true" Clearable="true" />
-            </MudItem>
-            <MudItem xs="12" sm="6" md="4">
-                <MudTextField @bind-Value="_correlationId" @bind-Value:after="OnFilterChanged" Label="关联 ID"
-                              Placeholder="粘贴完整关联 ID" Immediate="true" Clearable="true" />
             </MudItem>
         </MudGrid>
     </div>
@@ -126,7 +136,7 @@
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
                 @filter.Label
                 <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close"
-                               aria-label="@($"移除筛选条件：{filter.Label}")"
+                               aria-label="@AccessibilityLabels.RemoveFilter(filter.Label)"
                                OnClick="@(() => ClearOneAsync(filter.Clear))" />
             </MudChip>
         }
@@ -259,6 +269,9 @@
                 <MudIcon Icon="@(_expanded.Contains(item.Id) ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
                          Size="Size.Small" />
             </button>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Class="pa-0"
+                       StartIcon="@Icons.Material.Filled.FileDownload"
+                       OnClick="@(() => DownloadContextAsync(item))">下载上下文</MudButton>
         </MudTd>
     </RowTemplate>
     <ChildRowContent Context="item">
@@ -288,7 +301,7 @@
                             <span><b>结果：</b>@OutcomeLabel(item.Outcome)</span>
                             <span><b>来源 IP：</b>@(item.SourceIp ?? "未提供")</span>
                             <span class="dt-audit-trace-id">
-                                <b>关联 ID：</b>
+                                <b>TraceId：</b>
                                 @if (!string.IsNullOrWhiteSpace(item.CorrelationId))
                                 {
                                     <code>@item.CorrelationId</code>
@@ -323,20 +336,18 @@
         @if (_loadFailed)
         {
             @* 失败时结果已在 catch 里清空，沿用「没有符合条件的日志」会把故障说成空数据。 *@
-            <div class="dt-empty-hint">
-                <MudText Class="dt-text-error">加载日志失败，结果已清空。</MudText>
-                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
-                           StartIcon="@Icons.Material.Filled.Refresh" Class="mt-2"
-                           OnClick="@(() => Reload())">
-                    重试
-                </MudButton>
-            </div>
+            <UiStatePanel State="error" Title="加载日志失败，结果已清空。"
+                          Description="请检查存储状态后重试；若问题持续请联系管理员。"
+                          OnRetry="@(() => Reload())" Class="dt-empty-hint" />
+        }
+        else if (_loading)
+        {
+            <UiStatePanel State="loading" Title="正在加载…" Compact="true" Class="dt-empty-hint" />
         }
         else
         {
-            <MudText Class="dt-muted py-4">
-                @(_loading ? "正在加载…" : "没有符合条件的日志，可清空关键字或放宽时间范围。")
-            </MudText>
+            <UiStatePanel State="empty" Title="没有符合条件的日志，可清空关键字或放宽时间范围。"
+                          Icon="@Icons.Material.Outlined.FilterAltOff" Compact="true" Class="dt-empty-hint" />
         }
     </NoRecordsContent>
 </MudTable>
@@ -375,6 +386,8 @@
         string? Outcome,
         string? Source,
         string? CorrelationId,
+        string? SerialNumber,
+        string? Station,
         bool NewestFirst,
         long IdAtMost);
 
@@ -392,6 +405,8 @@
     private string _entityType = "";
     private string _outcome = "";
     private string? _source;
+    private string? _serialNumber;
+    private string? _station;
     private string? _correlationId;
     private DateTime? _from;
     private DateTime? _to;
@@ -426,6 +441,8 @@
         || !string.IsNullOrWhiteSpace(_entityType)
         || !string.IsNullOrWhiteSpace(_outcome)
         || !string.IsNullOrWhiteSpace(_source)
+        || !string.IsNullOrWhiteSpace(_serialNumber)
+        || !string.IsNullOrWhiteSpace(_station)
         || !string.IsNullOrWhiteSpace(_correlationId)
         || _from is not null
         || _to is not null;
@@ -444,7 +461,9 @@
             if (!string.IsNullOrWhiteSpace(_entityType)) list.Add(new($"对象 {DisplayLabels.EntityType(_entityType)}", () => _entityType = ""));
             if (!string.IsNullOrWhiteSpace(_outcome)) list.Add(new($"结果 {OutcomeLabel(_outcome)}", () => _outcome = ""));
             if (!string.IsNullOrWhiteSpace(_source)) list.Add(new($"来源 {_source}", () => _source = null));
-            if (!string.IsNullOrWhiteSpace(_correlationId)) list.Add(new($"关联 ID {_correlationId}", () => _correlationId = null));
+            if (!string.IsNullOrWhiteSpace(_serialNumber)) list.Add(new($"流水号 {_serialNumber}", () => _serialNumber = null));
+            if (!string.IsNullOrWhiteSpace(_station)) list.Add(new($"工站 {_station}", () => _station = null));
+            if (!string.IsNullOrWhiteSpace(_correlationId)) list.Add(new($"TraceId {_correlationId}", () => _correlationId = null));
             if (_from is not null || _to is not null)
             {
                 list.Add(new(DateRangeFilter.Format(_from, _to), () =>
@@ -462,8 +481,7 @@
         (!string.IsNullOrWhiteSpace(_user) ? 1 : 0)
         + (!string.IsNullOrWhiteSpace(_entityType) ? 1 : 0)
         + (!string.IsNullOrWhiteSpace(_outcome) ? 1 : 0)
-        + (!string.IsNullOrWhiteSpace(_source) ? 1 : 0)
-        + (!string.IsNullOrWhiteSpace(_correlationId) ? 1 : 0);
+        + (!string.IsNullOrWhiteSpace(_source) ? 1 : 0);
 
     protected override async Task OnInitializedAsync()
     {
@@ -566,6 +584,8 @@
         _entityType = "";
         _outcome = "";
         _source = null;
+        _serialNumber = null;
+        _station = null;
         _correlationId = null;
         _from = null;
         _to = null;
@@ -651,7 +671,7 @@
         {
             if (version == _timelineLoadVersion)
             {
-                _timelineError = $"关联时间线加载失败：{ex.Message}";
+                _timelineError = $"关联时间线加载失败：{ErrorMessages.ToUserMessage(ex)}";
             }
         }
         finally
@@ -730,6 +750,8 @@
                 entityType: string.IsNullOrWhiteSpace(_entityType) ? null : _entityType,
                 outcome: string.IsNullOrWhiteSpace(_outcome) ? null : _outcome,
                 source: string.IsNullOrWhiteSpace(_source) ? null : _source,
+                serialNumber: string.IsNullOrWhiteSpace(_serialNumber) ? null : _serialNumber,
+                station: string.IsNullOrWhiteSpace(_station) ? null : _station,
                 correlationId: string.IsNullOrWhiteSpace(_correlationId) ? null : _correlationId,
                 newestFirst: _newestFirst,
                 cancellationToken: cancellationToken);
@@ -752,7 +774,7 @@
             _total = 0;
             _pages = 1;
             _loadFailed = true;
-            Toast.Add($"加载日志失败：{ex.Message}", Severity.Error);
+            Toast.Add($"加载日志失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -876,6 +898,8 @@
                 string.IsNullOrWhiteSpace(_outcome) ? null : _outcome,
                 string.IsNullOrWhiteSpace(_source) ? null : _source,
                 string.IsNullOrWhiteSpace(_correlationId) ? null : _correlationId,
+                string.IsNullOrWhiteSpace(_serialNumber) ? null : _serialNumber,
+                string.IsNullOrWhiteSpace(_station) ? null : _station,
                 _newestFirst,
                 idAtMost);
             exportSummary = ExportSummary(request, 0);
@@ -899,9 +923,22 @@
                 };
                 var batch = await QueryExportBatchAsync(0, request);
                 _exportTotal = batch.Total;
+                var metadata = await CsvExportMetadataFactory.CreateAsync(
+                    config: null,
+                    DateTime.Now,
+                    request.From is null && request.To is null
+                        ? "全部时间"
+                        : CsvExportMetadataFactory.RangeText(request.From, request.To),
+                    AuditExportFilterDescription(request),
+                    request.NewestFirst ? "时间 降序" : "时间 升序",
+                    "不适用",
+                    (int)Math.Min(batch.Total, int.MaxValue),
+                    (int)Math.Min(batch.Total, int.MaxValue),
+                    truncated: false);
 
                 await using (var writer = new StreamWriter(file, new System.Text.UTF8Encoding(true), 64 * 1024, leaveOpen: true))
                 {
+                    await writer.WriteAsync(CsvExporter.BuildMetadataBlock(metadata));
                     await writer.WriteLineAsync(CsvExporter.BuildRow(headers));
                     var skip = 0;
                     while (batch.Items.Count > 0)
@@ -953,8 +990,8 @@
             await TryWriteExportAuditAsync(
                 exportId,
                 "Failure",
-                $"{exportSummary}; error={ex.Message}");
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+                $"{exportSummary}; error={ErrorMessages.ToUserMessage(ex)}");
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -975,10 +1012,26 @@
         }
     }
 
+    private static string AuditExportFilterDescription(AuditExportRequest request)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(request.Keyword)) parts.Add($"关键词={request.Keyword}");
+        if (!string.IsNullOrWhiteSpace(request.Action)) parts.Add($"动作={DisplayLabels.AuditAction(request.Action)}");
+        if (!string.IsNullOrWhiteSpace(request.EntityType)) parts.Add($"对象={DisplayLabels.EntityType(request.EntityType)}");
+        if (!string.IsNullOrWhiteSpace(request.User)) parts.Add($"用户={request.User}");
+        if (!string.IsNullOrWhiteSpace(request.Outcome)) parts.Add($"结果={request.Outcome}");
+        if (!string.IsNullOrWhiteSpace(request.Source)) parts.Add($"来源={request.Source}");
+        if (!string.IsNullOrWhiteSpace(request.SerialNumber)) parts.Add($"流水号={request.SerialNumber}");
+        if (!string.IsNullOrWhiteSpace(request.Station)) parts.Add($"工站={request.Station}");
+        if (!string.IsNullOrWhiteSpace(request.CorrelationId)) parts.Add($"TraceId={request.CorrelationId}");
+        return parts.Count == 0 ? "无" : string.Join("; ", parts);
+    }
+
     private static string ExportSummary(AuditExportRequest request, long rows)
         => $"rows={rows}; from={request.From?.ToString("O") ?? "*"}; to={request.To?.ToString("O") ?? "*"}; " +
            $"action={request.Action ?? "*"}; user={request.User ?? "*"}; entity={request.EntityType ?? "*"}; " +
            $"outcome={request.Outcome ?? "*"}; source={request.Source ?? "*"}; " +
+           $"serialNumber={request.SerialNumber ?? "*"}; station={request.Station ?? "*"}; " +
            $"correlationId={request.CorrelationId ?? "*"}; keywordApplied={!string.IsNullOrWhiteSpace(request.Keyword)}; " +
            $"order={(request.NewestFirst ? "newest-first" : "oldest-first")}; idAtMost={request.IdAtMost}";
 
@@ -1000,7 +1053,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"导出行为已执行，但审计留痕失败：{ex.Message}", Severity.Warning);
+            Toast.Add($"导出行为已执行，但审计留痕失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Warning);
         }
     }
 
@@ -1018,7 +1071,77 @@
             entityType: request.EntityType,
             outcome: request.Outcome,
             source: request.Source,
+            serialNumber: request.SerialNumber,
+            station: request.Station,
             correlationId: request.CorrelationId,
             idAtMost: request.IdAtMost,
             newestFirst: request.NewestFirst);
+
+    /// <summary>
+    /// 下载单条日志的上下文：焦点日志 + 同一 TraceId 的全部关联操作，附带当前筛选条件，便于离线复核。
+    /// </summary>
+    private async Task DownloadContextAsync(AuditLog item)
+    {
+        try
+        {
+            IReadOnlyList<AuditLog> related;
+            if (!string.IsNullOrWhiteSpace(item.CorrelationId))
+            {
+                var (items, _) = await Audit.QueryAsync(
+                    correlationId: item.CorrelationId,
+                    take: TimelineCap,
+                    newestFirst: false);
+                related = items ?? [];
+            }
+            else
+            {
+                related = [];
+            }
+
+            if (related.All(entry => entry.Id != item.Id))
+            {
+                related = related.Append(item).OrderBy(entry => entry.Time).ThenBy(entry => entry.Id).ToList();
+            }
+
+            var user = (await AuthState.GetAuthenticationStateAsync()).User.Identity?.Name ?? "unknown";
+            var payload = new
+            {
+                exportedAt = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss"),
+                exportedBy = user,
+                filters = ActiveFilterList.Select(filter => filter.Label).ToList(),
+                focus = ContextEntry(item),
+                related = related.Select(ContextEntry).ToList()
+            };
+            var json = JsonSerializer.Serialize(payload, new JsonSerializerOptions
+            {
+                WriteIndented = true,
+                Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+            });
+            var fileName = $"datatrace_log_context_{item.Id}_{DateTime.Now:yyyyMMdd_HHmmss}.json";
+            await Js.InvokeVoidAsync("dtDownload", fileName, Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(json)), "application/json");
+            Toast.Add($"已下载日志 #{item.Id} 的上下文（{related.Count} 条）", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"下载上下文失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+    }
+
+    private static object ContextEntry(AuditLog item) => new
+    {
+        id = item.Id,
+        time = item.Time.ToString("yyyy-MM-dd HH:mm:ss"),
+        userName = item.UserName,
+        action = item.Action,
+        actionLabel = DisplayLabels.AuditAction(item.Action),
+        entityType = item.EntityType,
+        entityTypeLabel = DisplayLabels.EntityType(item.EntityType),
+        entityKey = item.EntityKey,
+        outcome = item.Outcome,
+        source = item.Source,
+        sourceIp = item.SourceIp,
+        correlationId = item.CorrelationId,
+        oldValue = item.OldValue,
+        newValue = item.NewValue
+    };
 }

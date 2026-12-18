@@ -5,7 +5,7 @@ using System.Text.Json;
 using DataTrace.Application.Configuration;
 using DataTrace.Domain.Entities;
 using DataTrace.Infrastructure.Backup;
-using DataTrace.Shared;
+using DataTrace.Export;
 using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Infrastructure.Persistence;

@@ -5,7 +5,7 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
                  Color="@FreshnessColor" Icon="@FreshnessIcon" aria-label="@AccessibleText">
             @FreshnessText
-            <span class="dt-live-cadence-secondary">· 节拍 @CadenceText</span>
+            <span class="dt-live-cadence-secondary">· 最近完成 @CadenceText</span>
         </MudChip>
     </ChildContent>
     <TooltipContent>
@@ -22,7 +22,7 @@
 
     private DateTime _now = DateTime.Now;
     private Timer? _timer;
-    private string AccessibleText => $"{FreshnessText}；最近工站节拍 {CadenceText}";
+    private string AccessibleText => $"{FreshnessText}；最近工站完成 {CadenceText}";
 
     protected override void OnInitialized()
     {
@@ -37,7 +37,7 @@
     {
         get
         {
-            if (LastBeat is null) return "尚无节拍";
+            if (LastBeat is null) return "尚无完成记录";
             var span = _now - LastBeat.Value;
             if (span.TotalSeconds < 5) return "刚刚";
             if (span.TotalSeconds < 60) return $"{(int)span.TotalSeconds} 秒前";

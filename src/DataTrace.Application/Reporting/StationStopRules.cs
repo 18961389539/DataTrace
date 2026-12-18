@@ -29,8 +29,10 @@ public sealed class ShiftStopSummary
     public string Brief { get; init; } = "—";
 }
 
-public sealed class ShiftStopReport
+public sealed class ShiftStopReport : IReportResultMetadata
 {
+    public ReportFreshness? Freshness { get; set; }
+
     public IReadOnlyList<ShiftStopSummary> ByShift { get; init; } = [];
 }
 

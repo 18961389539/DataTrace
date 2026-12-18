@@ -4,6 +4,7 @@
 @using System.Globalization
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Reporting
+@using DataTrace.Domain
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Domain.Enums
@@ -12,6 +13,7 @@
 @inject ISpcService SpcService
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
+@inject CustomerBrandingStore Branding
 @inject IRuntimeStore Store
 @using DataTrace.Application.Runtime
 @using DataTrace.Web.Services
@@ -21,8 +23,9 @@
 @inject DtToast Toast
 @inject IJSRuntime Js
 @inject NavigationManager Nav
+@inject IServiceProvider Services
 
-<PageHeader Title="报表" HelpRoute="reports" Busy="_loading">
+<PageHeader Title="@PageTitles.Reports" HelpRoute="reports" Busy="_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@DateRangeFilter.Format(_from, _to)</MudChip>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_fpy.Sum(x => x.Total) 条</MudChip>
@@ -37,6 +40,21 @@
     @if (_loading)
     {
         <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+    }
+    @if (_freshness is { } freshness && freshness.IsStale(DateTime.Now, _configVersion))
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+            当前显示的是过期数据（缓存于 @freshness.CachedAt.ToString("HH:mm:ss")，配置 v@freshness.ConfigVersion），请刷新报表重新计算。
+        </MudAlert>
+    }
+    @if (_exportingPdf)
+    {
+        <div class="mb-2" aria-live="polite">
+            <MudProgressLinear Value="@_exportProgressPercent" Color="Color.Primary" Class="mb-1" />
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                @(_exportIsBackground ? "后台生成：" : "")@_exportProgressStage @(_exportProgressPercent > 0 ? $"（{_exportProgressPercent}%）" : "")
+            </MudText>
+        </div>
     }
     <form @onsubmit="OnSubmit" @onsubmit:preventDefault="true">
         <DateRangeFilter @bind-From="_from" @bind-To="_to" OnRangeChanged="Load" IncludeShifts="true"
@@ -105,13 +123,42 @@
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
                 @filter.Label
                 <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close"
-                               aria-label="@($"移除筛选条件：{filter.Label}")"
+                               aria-label="@AccessibilityLabels.RemoveFilter(filter.Label)"
                                OnClick="@(() => ClearOneAsync(filter.Clear))" />
             </MudChip>
         }
         <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearAllFiltersAsync">清空全部</MudButton>
     </div>
 }
+
+<section class="dt-report-kpi mb-3" aria-label="KPI 区">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
+        <MudText Typo="Typo.subtitle1">KPI 区</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            @_reportTemplate.EffectiveFactory · @_reportTemplate.EffectiveEquipment
+        </MudText>
+        <MudSpacer />
+        @if (CurrentStatisticsVersion is { } statisticsVersion && !statisticsVersion.IsEmpty)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted dt-nums">
+                统计版本 · 公式 @statisticsVersion.FormulaVersion · 算法 @statisticsVersion.AlgorithmVersion · 参数 @statisticsVersion.ParameterVersion · 计算于 @statisticsVersion.CalculatedAt.ToString("yyyy-MM-dd HH:mm:ss") · 原始样本 @statisticsVersion.RawSampleRange
+            </MudText>
+        }
+    </MudStack>
+    @if (KpiMetrics.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">当前条件下暂无指标结果</MudText>
+    }
+    else
+    {
+        <div class="dt-report-kpi-grid">
+            @foreach (var metric in KpiMetrics)
+            {
+                <ReportMetricCard Metric="metric" />
+            }
+        </div>
+    }
+</section>
 
 <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-3">
     <MudTabPanel Text="直通率">
@@ -122,7 +169,7 @@
         <MudGrid>
             <MudItem xs="12" xl="7">
                 <MudPaper Class="pa-4 dt-fill">
-                    <MudText Typo="Typo.h6" Class="mb-1">直通率</MudText>
+                    <UiSectionTitle Title="直通率" Class="mb-1" />
                     <MudText Typo="Typo.caption" Class="dt-muted mb-2">
                         每一行是一个班次，件数是这一班走出末站的件。任一站不合格，整件算不合格。末站完成时刻要落在所选日期里。
                     </MudText>
@@ -311,7 +358,7 @@
 
             <MudItem xs="12" xl="5">
                 <MudPaper Class="pa-4 dt-fill">
-                    <MudText Typo="Typo.h6" Class="mb-2">不良 Top N <InfoHint Topic="HelpTexts.IssueShare" /></MudText>
+                    <UiSectionTitle Title="不良 Top N" Class="mb-2"><InfoHint Topic="HelpTexts.IssueShare" /></UiSectionTitle>
                     <IssueTopTable Items="_defects.Items" Loading="_loading" Share="DefectShare"
                                    ItemHref="DefectQueryUrl"
                                    EmptyText="区间内没有不良记录，工站状态良好。" />
@@ -333,12 +380,18 @@
                             区间共 @_defects.MissingTotal 次没读到数。这些次数不在上面的超规格榜里。
                         </MudText>
                     }
+                    @if (_defects.Items.Count > 0)
+                    {
+                        <div class="mt-3">
+                            <ReportParetoChart Items="_defects.Items" Total="_defects.Total" />
+                        </div>
+                    }
                 </MudPaper>
             </MudItem>
 
             <MudItem xs="12">
                 <MudPaper Class="pa-4">
-                    <MudText Typo="Typo.h6" Class="mb-2">按产品型号 <InfoHint Topic="HelpTexts.RecipeScope" /></MudText>
+                    <UiSectionTitle Title="按产品型号" Class="mb-2"><InfoHint Topic="HelpTexts.RecipeScope" /></UiSectionTitle>
                     <MudTable Items="_byRecipe" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Loading="_loading">
                         <HeaderContent>
                             <MudTh>型号</MudTh>
@@ -398,7 +451,7 @@
             <MudItem xs="12">
                 <MudPaper Class="pa-4">
                     <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
-                        <MudText Typo="Typo.h6">预警 Top N <InfoHint Topic="HelpTexts.LimitThreeTiers" /></MudText>
+                        <UiSectionTitle Title="预警 Top N"><InfoHint Topic="HelpTexts.LimitThreeTiers" /></UiSectionTitle>
                         <MudSpacer />
                         <MudText Typo="Typo.caption" Class="dt-muted">
                             落在黄区、尚未判废。这里先热起来，说明趋势正在往限值漂。
@@ -423,13 +476,13 @@
                            IsDiscrete="SelectedTagIsDiscrete" LoadFailed="_loadFailed" TrendFailed="_trendFailed" Loading="_trendLoading"
                            Points="_trend" Series="_trendSeries" Average="@_trendAverage" Minimum="@_trendMin"
                            Maximum="@_trendMax" RangeText="@_trendRangeText" FromText="@_trendFromText"
-                           ToText="@_trendToText" OnTagChanged="OnTagChanged" OnExport="ExportTrend" />
+                           ToText="@_trendToText" MetricResults="_trendMetrics" OnTagChanged="OnTagChanged" OnExport="ExportTrend" />
     </MudTabPanel>
     <MudTabPanel Text="过程能力">
         @* 与「参数趋势」共用上方筛选里的工站，以及本页选中的点位（见趋势页签）。 *@
 <MudPaper Class="pa-4">
             <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
-                <MudText Typo="Typo.h6">过程能力</MudText>
+                <UiSectionTitle Title="过程能力" />
                 <MudSelect T="int" Value="_tagId" ValueChanged="OnTagChanged" Dense="true" Label="点位"
                            Disabled="_loading" Style="min-width:220px" Class="ml-2">
                     @foreach (var tag in _tags)
@@ -477,6 +530,28 @@
                     <MudText Typo="Typo.caption" Class="dt-text-warning mb-2">
                         采样点超过单次上限，过程能力同样只统计最近 @SystemDefaults.TrendSampleLimit 点。
                     </MudText>
+                }
+
+                @if (_spc.Statistics is { } spcStatistics && !spcStatistics.IsEmpty)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted dt-nums mb-2">
+                        统计版本 · 公式 @spcStatistics.FormulaVersion · 算法 @spcStatistics.AlgorithmVersion · 参数 @spcStatistics.ParameterVersion · 计算于 @spcStatistics.CalculatedAt.ToString("yyyy-MM-dd HH:mm:ss") · 原始样本 @spcStatistics.RawSampleRange
+                    </MudText>
+                }
+                @if (_spc.Metrics.Count > 0)
+                {
+                    <details class="dt-report-caliber-details mb-3">
+                        <summary>过程能力统计口径</summary>
+                        <dl class="dt-report-caliber">
+                            @foreach (var metric in _spc.Metrics)
+                            {
+                                <div>
+                                    <dt>@metric.Name</dt>
+                                    <dd>样本 @metric.SampleCount · 排除 @metric.Metadata.ExcludedCount · 缺失 @metric.Metadata.MissingCount · 异常 @metric.Metadata.AbnormalCount · 公式 @metric.Metadata.Formula · 配方 @metric.Metadata.RecipeVersion · 版本 @metric.Metadata.Version.FormulaVersion / @metric.Metadata.Version.AlgorithmVersion / @metric.Metadata.Version.ParameterVersion</dd>
+                                </div>
+                            }
+                        </dl>
+                    </details>
                 }
 
                 @if (_spc.SpecChangedInWindow)
@@ -699,6 +774,12 @@
 private IssueTopReport _defects = new();
     private IssueTopReport _warnings = new();
     private ProcessCapabilityReport? _spc;
+    private IReadOnlyList<MetricResult> _yieldMetrics = [];
+    private IReadOnlyList<MetricResult> _defectMetrics = [];
+    private IReadOnlyList<MetricResult> _warningMetrics = [];
+    private IReadOnlyList<MetricResult> _trendMetrics = [];
+    private StatisticsVersion? _statisticsVersion;
+    private ReportTemplate _reportTemplate = ReportTemplate.Default;
 
     /// <summary>与 _spc.Segments 一一对应的控制图序列：分段之后每段各画一张图。</summary>
     private IReadOnlyList<IReadOnlyList<LineSeries>> _spcCharts = [];
@@ -713,6 +794,8 @@ private IssueTopReport _defects = new();
     private bool _loading;
     private bool _loadPending;
     private bool _canExport;
+    private int _configVersion;
+    private ReportFreshness? _freshness;
 
     /// <summary>冻结/解除控制限的角色门槛：写的是点位配置，与配置写入同一档。</summary>
     private bool _canEditSpc;
@@ -764,6 +847,7 @@ private IssueTopReport _defects = new();
         // 冻结控制限是配置写入（写点位定义），角色门槛与导出同一档。
         _canEditSpc = _canExport;
 
+        LoadReportTemplate();
         ApplyQueryParameters();
         // 工站列表与型号列表都取自同一份配置快照：它按版本号在本电路内缓存，
         // 分头调 GetStationsAsync / GetRecipesAsync 等于把同一批表读两遍、后面 SpcService 再读第三遍。
@@ -771,6 +855,7 @@ private IssueTopReport _defects = new();
         _stations = snapshot.Stations;
         _shiftSettings = snapshot.Settings;
         _knownRecipes = snapshot.Recipes;
+        _configVersion = snapshot.Version;
         RefreshTags();
         ApplyTagQuery();
         await Load();
@@ -1127,9 +1212,25 @@ private async Task OnStationChanged(int? stationId)
                 _pieceDrag = throughput.Drag;
                 _pieceFirstNg = throughput.FirstNg;
                 _pieceClearance = throughput.Clearance;
+                _freshness = throughput.Freshness;
+                if (_freshness is not null)
+                {
+                    _configVersion = _freshness.ConfigVersion;
+                }
                 _stops = (await stopTask).ByShift.ToDictionary(row => row.ShiftStart);
                 _defects = await defectsTask;
                 _warnings = await warningsTask;
+                var metricContext = CurrentMetricContext();
+                _yieldMetrics = throughput.Metrics.Count > 0
+                    ? throughput.Metrics
+                    : [BuildFallbackYieldMetric(metricContext)];
+                _defectMetrics = _defects.Metrics.Count > 0
+                    ? _defects.Metrics
+                    : [BuildFallbackIssueMetric(_defects, metricContext, warning: false)];
+                _warningMetrics = _warnings.Metrics.Count > 0
+                    ? _warnings.Metrics
+                    : [BuildFallbackIssueMetric(_warnings, metricContext, warning: true)];
+                _statisticsVersion = throughput.Statistics ?? _yieldMetrics.FirstOrDefault()?.Metadata.Version;
 
                 // 趋势与过程能力属于另外两个页签，进入本页时用户看的是「直通率」：
                 // 那条 2 万点的窄投影（实测 ~170 ms）不该挡在首屏前面，首屏之后再由
@@ -1149,7 +1250,7 @@ private async Task OnStationChanged(int? stationId)
             // Query 页失败时本来就会清 _items/_total，两页不该不一致。
             ClearResults();
             _loadFailed = true;
-            Toast.Add($"统计失败：{ex.Message}", Severity.Error);
+            Toast.Add($"统计失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1264,7 +1365,7 @@ private async Task OnStationChanged(int? stationId)
         {
             if (version == _shiftPiecesLoadVersion)
             {
-                _shiftPiecesError = $"成品明细加载失败：{ex.Message}";
+                _shiftPiecesError = $"成品明细加载失败：{ErrorMessages.ToUserMessage(ex)}";
             }
         }
         finally
@@ -1309,6 +1410,11 @@ private async Task OnStationChanged(int? stationId)
         _stops = [];
         _defects = new();
         _warnings = new();
+        _yieldMetrics = [];
+        _defectMetrics = [];
+        _warningMetrics = [];
+        _statisticsVersion = null;
+        _freshness = null;
         ClearTrend();
     }
 
@@ -1334,6 +1440,7 @@ private async Task OnStationChanged(int? stationId)
         _trend = [];
         _trendTruncated = false;
         _trendSeries = [];
+        _trendMetrics = [];
         _trendAverage = _trendMin = _trendMax = "-";
         _trendRangeText = _trendFromText = _trendToText = "";
         _trendLoaded = false;
@@ -1382,6 +1489,10 @@ private async Task OnStationChanged(int? stationId)
             _trend = _trendTruncated ? points.TakeLast(SystemDefaults.TrendSampleLimit).ToList() : points;
             _trendSeries = BuildTrendSeries();
             RefreshTrendStats();
+            var trendTag = _tags.FirstOrDefault(t => t.Id == tagId);
+            _trendMetrics = trendTag is null || _trend.Count == 0
+                ? []
+                : ReportMetricFactory.Trend(trendTag, _trend, SelectedTagIsDiscrete, CurrentMetricContext());
 
             // 过程能力与趋势是同一点位、同一区间、同一批 2 万点：拿趋势那批（它自带落库规格限）
             // 交给统计服务算，不再让它自己查一遍 —— 那是同一条窄投影跑两次。
@@ -1398,7 +1509,7 @@ private async Task OnStationChanged(int? stationId)
             // 与整页失败同一套说法：清掉再报，别让上一轮的图配着新条件的标题。
             ClearTrend();
             _trendFailed = true;
-            Toast.Add($"统计失败：{ex.Message}", Severity.Error);
+            Toast.Add($"统计失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1457,6 +1568,96 @@ private async Task OnStationChanged(int? stationId)
         return judged == 0 ? 0 : (double)_fpy.Sum(x => x.Ok) / judged;
     }
 
+    /// <summary>首屏 KPI 区：平均直通率、不良 Top N 与预警 Top N，统一走 MetricResult 模型。</summary>
+    private IReadOnlyList<MetricResult> KpiMetrics =>
+        [.. _yieldMetrics, .. _defectMetrics, .. _warningMetrics];
+
+    private StatisticsVersion? CurrentStatisticsVersion
+        => _statisticsVersion ?? _spc?.Statistics ?? _yieldMetrics.FirstOrDefault()?.Metadata.Version;
+
+    /// <summary>页面侧统计口径上下文：区间、班次、型号与配置版本与统计服务同源。</summary>
+    private MetricContext CurrentMetricContext()
+    {
+        var from = DateRangeFilter.QueryStart(_from);
+        var to = DateRangeFilter.QueryEnd(_to);
+        var now = DateTime.Now;
+        return new MetricContext(
+            from,
+            to,
+            _freshness?.ConfigVersion ?? _configVersion,
+            _shiftSettings.ShiftStartHour,
+            _shiftSettings.ShiftLengthHours,
+            ToRecipeQueryArg(),
+            new DateTimeOffset(now),
+            _freshness is { } freshness && freshness.IsStale(now, _configVersion));
+    }
+
+    /// <summary>
+    /// 从品牌配置装载报告模板：客户 Logo、工厂名称、设备名称与自定义页脚。
+    /// KPI 区标题与 PDF 标题区/页脚读同一份模板；Logo 文件缺失或读取失败时退回纯文字标题。
+    /// </summary>
+    private void LoadReportTemplate()
+    {
+        var snapshot = Branding.GetSnapshot();
+        byte[]? logo = null;
+        if (!string.IsNullOrWhiteSpace(snapshot.LogoPath))
+        {
+            try
+            {
+                var name = snapshot.LogoPath.Trim().Replace('\\', '/');
+                if (name.StartsWith("branding/", StringComparison.OrdinalIgnoreCase))
+                {
+                    name = name["branding/".Length..];
+                }
+
+                name = name.TrimStart('/');
+                if (name.Length > 0 && !name.Contains("..", StringComparison.Ordinal))
+                {
+                    var file = Path.Combine(Branding.BrandingDirectory, name);
+                    if (File.Exists(file))
+                    {
+                        logo = File.ReadAllBytes(file);
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                logo = null;
+            }
+        }
+
+        _reportTemplate = new ReportTemplate
+        {
+            CustomerLogo = logo,
+            CustomerName = snapshot.EffectiveSiteName,
+            FactoryName = snapshot.EffectiveSiteName,
+            EquipmentName = snapshot.EffectiveEquipmentName,
+            FooterText = snapshot.EffectiveReportFooter
+        };
+    }
+
+    /// <summary>统计服务未附带指标时的兜底：用页面已取到的班次汇总按同一公式构造。</summary>
+    private MetricResult BuildFallbackYieldMetric(MetricContext context)
+        => ReportMetricFactory.PieceYield(
+            context,
+            _fpy.Sum(x => x.Ok),
+            _fpy.Sum(x => x.Ng),
+            _fpy.Sum(x => x.None),
+            _fpy.Sum(x => x.QualityNg),
+            _fpy.Sum(x => x.CollectNg));
+
+    private static MetricResult BuildFallbackIssueMetric(IssueTopReport report, MetricContext context, bool warning)
+        => ReportMetricFactory.IssueTop(
+            context,
+            warning ? "预警 Top N 次数" : "不良 Top N 次数",
+            warning ? "issue.warning.total" : "issue.defect.total",
+            warning
+                ? "预警次数 = 落入预警带、尚未判废的采集读数次数（同一读数只计一次）"
+                : "不良次数 = 越过规格红线且读到数值的采集读数次数（同一读数只计一次）",
+            report.Total,
+            report.MissingTotal,
+            warning);
+
     private double DefectShare(int count)
         => _defects.Total == 0 ? 0 : (double)count / _defects.Total;
 
@@ -1475,11 +1676,60 @@ private async Task OnStationChanged(int? stationId)
 
     /// <summary>PDF 报告生成中：同一时刻只允许一次，期间按钮禁用。</summary>
     private bool _exportingPdf;
+    private bool _exportIsBackground;
+    private int _exportProgressPercent;
+    private string _exportProgressStage = "";
+
+    private void UpdateExportProgress(ReportExportProgress progress)
+    {
+        _exportProgressPercent = Math.Clamp(progress.Percent, 0, 100);
+        _exportProgressStage = progress.Stage;
+    }
+
+    /// <summary>
+    /// 导出时的完整查询上下文：导出任务、PDF 文档与审计都用这一份快照，
+    /// 避免下载期间用户改筛选导致“文件内容与记录条件对不上”。
+    /// </summary>
+    private async Task<ReportExportContext> BuildExportContextAsync(string reportKind)
+    {
+        var auth = await Auth.GetAuthenticationStateAsync();
+        var tag = _tags.FirstOrDefault(t => t.Id == _tagId);
+        var recipeText = _recipeFilter switch
+        {
+            null => "全部型号",
+            "" => "未选型号",
+            var code => FormatRecipeRow(code.Trim())
+        };
+        return new ReportExportContext
+        {
+            ReportKind = reportKind,
+            From = DateRangeFilter.QueryStart(_from),
+            To = DateRangeFilter.QueryEnd(_to),
+            StationId = _stationId,
+            StationText = _stationId is { } stationId ? StationLabel(stationId) : "全部工站",
+            RecipeCode = _recipeFilter,
+            RecipeText = recipeText,
+            TagId = tag?.Id ?? (_tagId > 0 ? _tagId : null),
+            TagText = tag?.Name ?? "",
+            ConfigVersion = _configVersion,
+            RequestedBy = auth.User.Identity?.Name ?? "",
+            RequestedAt = DateTime.Now,
+            QueryUrl = Nav.Uri,
+            Extra = new Dictionary<string, string>(StringComparer.Ordinal)
+            {
+                ["shiftStartHour"] = _shiftSettings.ShiftStartHour.ToString(CultureInfo.InvariantCulture),
+                ["shiftLengthHours"] = _shiftSettings.ShiftLengthHours.ToString(CultureInfo.InvariantCulture),
+                ["reportTemplate"] = $"{_reportTemplate.EffectiveTitle}|{_reportTemplate.EffectiveFactory}|{_reportTemplate.EffectiveEquipment}|{_reportTemplate.EffectiveFooter}",
+                ["statisticsVersion"] = CurrentStatisticsVersion?.CacheTag ?? ""
+            }
+        };
+    }
 
     /// <summary>
     /// 整份报表导出为 PDF：直通率、型号汇总、不良与预警榜是首屏已有数据；
     /// 趋势与过程能力用户可能没开过页签，生成前按需补取（失败不阻断，
     /// LoadTrendAsync 自己会把原因报出来，PDF 只是少两节）。
+    /// 大报表交给后台导出队列并轮询进度，所有导出都受并发数与内存配额约束。
     /// </summary>
     private async Task ExportPdfReport()
     {
@@ -1490,7 +1740,7 @@ private async Task OnStationChanged(int? stationId)
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出报表（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("报表"), Severity.Warning);
             return;
         }
 
@@ -1500,42 +1750,166 @@ private async Task OnStationChanged(int? stationId)
         }
 
         _exportingPdf = true;
+        _exportIsBackground = false;
+        _exportProgressPercent = 0;
+        _exportProgressStage = "准备导出上下文";
         try
         {
-            var model = await BuildPdfModelAsync();
-            var pdf = ReportPdfBuilder.Build(model);
-            await Js.InvokeVoidAsync("dtDownload", ReportPdfBuilder.FileName(),
-                Convert.ToBase64String(pdf), "application/pdf");
-        }
-        catch (Exception ex)
-        {
-            // 与导出 CSV 同一套口径：JS 互操失败不能断掉整条 circuit。
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
-            return;
+            var context = await BuildExportContextAsync("ReportPdf");
+            var model = await BuildPdfModelAsync(context, "");
+            var estimatedRows = _fpy.Sum(x => x.Total) + _trend.Count;
+            var queue = Services.GetService<IReportExportQueue>();
+            ReportExportResult? result = null;
+            string? failure = null;
+
+            if (queue is null)
+            {
+                // 测试/嵌入场景没有导出队列时退回同步生成；生产环境始终走队列统一限流。
+                _exportProgressPercent = 50;
+                _exportProgressStage = "正在生成 PDF";
+                var generation = ReportExportGeneration.Create(context, DateTime.Now, "");
+                var pdf = ReportPdfBuilder.Build(model with
+                {
+                    GenerationVersion = generation,
+                    GeneratedAt = DateTime.Now,
+                    ConfigVersion = context.ConfigVersion,
+                    QueryContextText = context.Describe()
+                });
+                result = new ReportExportResult("inline", ReportPdfBuilder.FileName(), generation, context, pdf);
+                _exportProgressPercent = 100;
+                _exportProgressStage = "导出完成";
+            }
+            else
+            {
+                var background = queue.IsLargeReport(estimatedRows);
+                _exportIsBackground = background;
+                var request = new ReportExportRequest
+                {
+                    Context = context,
+                    FileName = ReportPdfBuilder.FileName(),
+                    EstimatedRows = (int)Math.Min(int.MaxValue, estimatedRows),
+                    Background = background
+                };
+                var submitted = await queue.SubmitAsync(
+                    request,
+                    (item, progress, cancellationToken) =>
+                    {
+                        progress.Report(new ReportExportProgress(25, "准备 PDF 模板", DateTime.Now));
+                        var built = model with
+                        {
+                            GenerationVersion = item.GenerationVersion,
+                            GeneratedAt = DateTime.Now,
+                            ConfigVersion = context.ConfigVersion,
+                            QueryContextText = context.Describe()
+                        };
+                        progress.Report(new ReportExportProgress(45, "正在渲染 PDF", DateTime.Now));
+                        cancellationToken.ThrowIfCancellationRequested();
+                        var bytes = ReportPdfBuilder.Build(built);
+                        progress.Report(new ReportExportProgress(90, "正在整理导出文件", DateTime.Now));
+                        return Task.FromResult(bytes);
+                    });
+
+                if (submitted.State == ReportExportState.Rejected)
+                {
+                    failure = submitted.Error ?? "当前导出任务较多，请稍后再试";
+                }
+                else if (background)
+                {
+                    var job = submitted;
+                    while (job is { State: ReportExportState.Queued or ReportExportState.Running })
+                    {
+                        UpdateExportProgress(job.Progress);
+                        if (_disposed)
+                        {
+                            return;
+                        }
+
+                        await InvokeAsync(StateHasChanged);
+                        await Task.Delay(100);
+                        job = queue.GetJobForUser(job.JobId, context.RequestedBy);
+                    }
+
+                    if (job is null)
+                    {
+                        failure = "导出任务已失效";
+                    }
+                    else if (job.State == ReportExportState.Completed)
+                    {
+                        UpdateExportProgress(job.Progress);
+                        if (queue.TryTakeResult(job.JobId, context.RequestedBy, out var taken) && taken is not null)
+                        {
+                            result = taken;
+                        }
+                        else
+                        {
+                            failure = "导出结果已被取走或已过期";
+                        }
+                    }
+                    else
+                    {
+                        failure = job.Error ?? "导出失败";
+                    }
+                }
+                else if (submitted.State == ReportExportState.Completed)
+                {
+                    UpdateExportProgress(submitted.Progress);
+                    if (queue.TryTakeResult(submitted.JobId, context.RequestedBy, out var taken) && taken is not null)
+                    {
+                        result = taken;
+                    }
+                    else
+                    {
+                        failure = "导出结果已被取走或已过期";
+                    }
+                }
+                else
+                {
+                    failure = submitted.Error ?? "导出失败";
+                }
+            }
+
+            if (result is null)
+            {
+                Toast.Add(ErrorMessages.ExportFailed(failure ?? "导出失败"), Severity.Error);
+                return;
+            }
+
+            _exportProgressPercent = 100;
+            _exportProgressStage = "正在下载导出文件";
+            try
+            {
+                await Js.InvokeVoidAsync("dtDownload", ReportPdfBuilder.FileName(),
+                    Convert.ToBase64String(result.Content), "application/pdf");
+            }
+            catch (Exception ex)
+            {
+                // 与导出 CSV 同一套口径：JS 互操失败不能断掉整条 circuit。
+                Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
+                return;
+            }
+
+            var message = "已导出 PDF 报告";
+
+            // 文件已经下载完了：审计写库失败不能报成"导出失败"，现场会以为没导出去而重导。
+            try
+            {
+                await WritePdfExportAuditAsync(result.Context, result.GenerationVersion, result.Content.Length);
+                Toast.Add(message, Severity.Success);
+            }
+            catch (Exception ex)
+            {
+                Toast.Add(ErrorMessages.AuditWriteFailedAfter(message, ErrorMessages.ToUserMessage(ex)), Severity.Warning);
+            }
         }
         finally
         {
             _exportingPdf = false;
         }
-
-        var message = "已导出 PDF 报告";
-
-        // 文件已经下载完了：审计写库失败不能报成"导出失败"，现场会以为没导出去而重导。
-        try
-        {
-            await WritePdfExportAuditAsync();
-            Toast.Add(message, Severity.Success);
-        }
-        catch (Exception ex)
-        {
-            Toast.Add($"{message}，但审计记录写入失败：{ex.Message}", Severity.Warning);
-        }
     }
 
     /// <summary>把页面当前状态映射成排版就绪的 PDF 模型。口径一律与屏显相同（同一批字段、同一套格式串）。</summary>
-    private async Task<ReportPdfModel> BuildPdfModelAsync()
+    private Task<ReportPdfModel> BuildPdfModelAsync(ReportExportContext context, string generationVersion)
     {
-        var auth = await Auth.GetAuthenticationStateAsync();
         var totalNg = _fpy.Sum(x => x.Ng);
         var tag = _tags.FirstOrDefault(t => t.Id == _tagId);
 
@@ -1574,18 +1948,16 @@ private async Task OnStationChanged(int? stationId)
                 [.. _trend.Select(p => new ReportPdfModel.TrendSample(p.Time, p.Value))]);
         }
 
-        return new ReportPdfModel
+        return Task.FromResult(new ReportPdfModel
         {
-            GeneratedAt = DateTime.Now,
-            GeneratedBy = auth.User.Identity?.Name ?? "",
+            GeneratedAt = context.RequestedAt,
+            GeneratedBy = context.RequestedBy,
+            GenerationVersion = generationVersion,
+            ConfigVersion = context.ConfigVersion,
+            QueryContextText = context.Describe(),
             RangeText = DateRangeFilter.Format(_from, _to),
-            StationText = _stationId is { } stationId ? StationLabel(stationId) : "全部工站",
-            RecipeText = _recipeFilter switch
-            {
-                null => "全部型号",
-                "" => "未选型号",
-                var code => FormatRecipeRow(code.Trim())
-            },
+            StationText = context.StationText,
+            RecipeText = context.RecipeText,
             TotalRecords = _fpy.Sum(x => x.Total),
             YieldRows = [.. _fpy.Select(x => new ReportPdfModel.YieldRow(
                 string.IsNullOrEmpty(x.ShiftLabel) ? x.Day.ToString("yyyy-MM-dd HH:mm") : x.ShiftLabel,
@@ -1605,8 +1977,11 @@ private async Task OnStationChanged(int? stationId)
             WarningRows = [.. _warnings.Items.Select(i => new ReportPdfModel.IssueRow(i.Name, i.Count, WarningShare(i.Count)))],
             WarningTotal = _warnings.Total,
             Capability = capability,
-            Trend = trend
-        };
+            Trend = trend,
+            Template = _reportTemplate,
+            Metrics = [.. _yieldMetrics, .. _defectMetrics, .. _warningMetrics],
+            StatisticsText = CurrentStatisticsVersion?.Describe() ?? ""
+        });
     }
 
     /// <summary>结论着色与 <see cref="VerdictColor"/> 同一套阈值，只是换成了 PDF 用的十六进制。</summary>
@@ -1618,10 +1993,13 @@ private async Task OnStationChanged(int? stationId)
         _ => ""
     };
 
-    private async Task WritePdfExportAuditAsync()
+    private async Task WritePdfExportAuditAsync(ReportExportContext context, string generationVersion, int bytes)
     {
-        var auth = await Auth.GetAuthenticationStateAsync();
-        var user = auth.User.Identity?.Name ?? "";
+        // 键放"导的是哪个区间"，条件与包含的节放变更列：与导出趋势、查询页的写法一致。
+        var key = $"{DateRangeFilter.StartOf(_from):yyyy-MM-dd}~{DateRangeFilter.StartOf(_to):yyyy-MM-dd}";
+        var sections = "yield,recipe,issues"
+            + (_spc is not null ? ",spc" : "")
+            + (_trend.Count > 0 ? ",trend" : "");
         var recipe = _recipeFilter switch
         {
             null => "全部",
@@ -1629,15 +2007,12 @@ private async Task OnStationChanged(int? stationId)
             var code => code.Trim()
         };
         var tag = _tags.FirstOrDefault(t => t.Id == _tagId);
-        // 键放"导的是哪个区间"，条件与包含的节放变更列：与导出趋势、查询页的写法一致。
-        var key = $"{DateRangeFilter.StartOf(_from):yyyy-MM-dd}~{DateRangeFilter.StartOf(_to):yyyy-MM-dd}";
-        var sections = "yield,recipe,issues"
-            + (_spc is not null ? ",spc" : "")
-            + (_trend.Count > 0 ? ",trend" : "");
+        // 兼容原有摘要字段顺序，并追加完整查询上下文与生成版本，事后可还原导出条件。
         var summary =
-            $"station={_stationId?.ToString() ?? "全部"};tag={tag?.Name ?? "-"};" +
-            $"recipe={recipe};sections={sections};records={_fpy.Sum(x => x.Total)}";
-        await Audit.WriteAsync(user, "Export", "ReportPdf", key, null, summary);
+            $"station={_stationId?.ToString() ?? "全部"};tag={tag?.Name ?? "-"};recipe={recipe};" +
+            $"sections={sections};records={_fpy.Sum(x => x.Total)};" +
+            $"context={{{context.Describe()}}};generationVersion={generationVersion};bytes={bytes}";
+        await Audit.WriteAsync(context.RequestedBy, "Export", "ReportPdf", key, null, summary);
     }
 
     private bool _exporting;
@@ -1651,7 +2026,7 @@ private async Task OnStationChanged(int? stationId)
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出报表数据（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("报表数据"), Severity.Warning);
             return;
         }
 
@@ -1684,13 +2059,32 @@ private async Task OnStationChanged(int? stationId)
                 p.Value.ToString("0.####", CultureInfo.InvariantCulture),
                 p.PalletCode
             });
-            var csv = CsvExporter.Build(["时间", "数值", "托盘码"], rows);
+            var exportedAt = DateTime.Now;
+            var tagName = _tags.FirstOrDefault(t => t.Id == _tagId)?.Name ?? _tagId.ToString();
+            var stationName = _stationId is null ? "全部工站" : StationFilterText(_stationId);
+            var recipeText = _recipeFilter switch
+            {
+                null => "全部型号",
+                "" => "未选型号",
+                var code => FormatRecipeRow(code.Trim())
+            };
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                Config,
+                exportedAt,
+                CsvExportMetadataFactory.RangeText(DateRangeFilter.QueryStart(_from), DateRangeFilter.QueryEnd(_to)),
+                $"工站={stationName}; 点位={tagName}",
+                "时间 升序",
+                recipeText,
+                _trendTruncated ? null : count,
+                count,
+                _trendTruncated);
+            var csv = CsvExporter.BuildWithMetadata(metadata, ["时间", "数值", "托盘码"], rows);
             await Js.InvokeVoidAsync("dtDownload", CsvExporter.FileName("datatrace_trend"), CsvExporter.ToBase64(csv));
         }
         catch (Exception ex)
         {
             // JS 互操失败（连接断了、浏览器拦下下载）抛出去会断掉整条 circuit，页面直接卡死。
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
             return;
         }
         finally
@@ -1708,7 +2102,7 @@ private async Task OnStationChanged(int? stationId)
         }
         catch (Exception ex)
         {
-            Toast.Add($"{message}，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditWriteFailedAfter(message, ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 
@@ -1998,13 +2392,14 @@ private async Task OnStationChanged(int? stationId)
                 "TagDefinition",
                 $"{clone.Name}（SPC 设置）",
                 DescribeControlLimits(tag),
-                DescribeControlLimits(clone)));
+                DescribeControlLimits(clone),
+                ExpectedVersion: snapshot.Version));
             Toast.Add($"{what}已保存并生效", Severity.Success);
             await Load();
         }
         catch (Exception ex)
         {
-            Toast.Add($"{what}失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ActionFailed(what, ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {

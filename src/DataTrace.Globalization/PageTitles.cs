@@ -1,0 +1,128 @@
+namespace DataTrace.Globalization;
+
+/// <summary>
+/// 页面标题、页头说明与导航文案的唯一出处。
+/// 页面、面包屑、权限不足页和导航菜单都从这里取字，避免同一页面在多处叫不同名字。
+/// </summary>
+public static class PageTitles
+{
+    public const string AppName = "DataTrace";
+
+    public const string Dashboard = "实时看板";
+    public const string Alarms = "报警中心";
+    public const string Query = "数据查询";
+    public const string QueryDetail = "数据查询 / 记录明细";
+    public const string Reports = "报表";
+    public const string Simulate = "PLC 仿真";
+    public const string CurveBaseline = "波形基线";
+    public const string PlcConfig = "PLC 连接";
+    public const string Stations = "工站配置";
+    public const string Recipes = "产品型号";
+    public const string WorkOrders = "工单管理";
+    public const string Settings = "系统设置";
+    public const string Users = "用户";
+    public const string Logs = "审计日志";
+    public const string McpTokens = "MCP 令牌";
+    public const string Diagnostics = "运行诊断";
+    public const string RecordDetail = "记录明细";
+    public const string QualityIncidents = "异常处置台";
+    public const string QualityIncidentDetail = "质量异常详情";
+    public const string NewQualityIncident = "新建质量异常单";
+    public const string QualityIncidentClosedReport = "结案报表";
+    public const string ChangePassword = "修改密码";
+    public const string Login = "登录";
+    public const string Denied = "权限不足";
+    public const string NotFound = "页面不存在";
+    public const string Error = "系统发生错误";
+
+    /// <summary>
+    /// 路由相对路径 → 页面中文名。
+    /// 未知路径返回 null，由调用方决定兜底文案；<b>null 入参也返回 null</b> ——
+    /// "压根没给路径"（比如 /denied 没带 ReturnUrl）不等于"访问的是根路径"，
+    /// 否则权限不足页会说"你想打开的「实时看板」"。
+    /// </summary>
+    public static string? ByRoute(string? relativePath)
+    {
+        if (relativePath is null)
+        {
+            return null;
+        }
+
+        var path = relativePath.Split('?')[0].Trim('/').ToLowerInvariant();
+        if (path.Length == 0)
+        {
+            return Dashboard;
+        }
+
+        if (path.StartsWith("query"))
+        {
+            return path.Length > 5 ? QueryDetail : Query;
+        }
+
+        return path switch
+        {
+            "reports" => Reports,
+            "simulate" => Simulate,
+            "curve-baseline" => CurveBaseline,
+            "config/plc" => PlcConfig,
+            "config/stations" => Stations,
+            "config/recipes" => Recipes,
+            "config/workorders" => WorkOrders,
+            "config/settings" => Settings,
+            "config/mcp-tokens" => McpTokens,
+            "users" => Users,
+            "logs" => Logs,
+            "alarms" => "报警",
+            "diagnostics" => Diagnostics,
+            "record" => RecordDetail,
+            "quality/incidents" => QualityIncidents,
+            "not-found" => NotFound,
+            _ => null
+        };
+    }
+
+    /// <summary>浏览器标签页标题：页面名 · 站点名。</summary>
+    public static string DocumentTitle(string title, string? siteName = null)
+        => string.IsNullOrWhiteSpace(title)
+            ? string.IsNullOrWhiteSpace(siteName) ? AppName : siteName
+            : $"{title} · {(string.IsNullOrWhiteSpace(siteName) ? AppName : siteName)}";
+}
+
+/// <summary>页头标题下方的一句话说明。</summary>
+public static class PageDescriptions
+{
+    public const string Alarms = "工站配置的设备报警置顶优先处置；系统规则报警在下方。还没人接手的会一直留着并在顶部响铃。静音只关本机声音。";
+    public const string CurveBaseline = "用较早的 OK 波形建基线，最近样本独立评估";
+    public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
+    public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";
+    public const string NewQualityIncident = "异常单记录调查与处置，不会修改原始采集判定。";
+    public const string QualityIncidentClosedReport = "已关闭质量异常单的原因分类、措施与复核汇总。";
+    public const string QualityIncidentDetail = "质量异常的证据、处理过程与复核结论。";
+    public const string QualityIncidents = "从异常证据到复核关闭的处置记录。";
+    public const string Recipes = "同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。";
+    public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";
+    public const string Stations = "先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。";
+    public const string WorkOrders = "维护生产工单档案：单号、型号、计划数量、状态与计划起止。工单不参与采集判定，也不会下发 PLC。";
+}
+
+/// <summary>导航分组、角标与底部提示文案。</summary>
+public static class NavigationTexts
+{
+    public const string GroupOperation = "运行监控";
+    public const string GroupProduction = "生产数据";
+    public const string GroupConfig = "现场配置";
+    public const string GroupTools = "运维工具";
+    public const string QualityNav = "异常处置";
+
+    public const string FooterEngineer = "配置改动即时下发给采集器";
+    public const string FooterOperator = "有待接手报警或异常单时，角标会提醒";
+    public const string FooterViewer = "当前为访客视图";
+    public const string FooterGuest = "登录后可查看产线状态";
+    public const string ViewerNote = "访客可查看看板与查询，不能改配置或接手报警。";
+
+    public static string PendingTakeover(int count) => $"待接手 {count}";
+    public static string MyTodos(int count) => $"我的待办 {count}";
+    public static string MyTodosAria(int count) => $"{count} 张我的待办异常单";
+    public static string DiagnosticsAttention(int count) => $"需关注 {count}";
+    public static string DiagnosticsAttentionAria(int count) => $"运行诊断需关注 {count}";
+}

@@ -17,8 +17,8 @@
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider Auth
 
-<PageHeader Title="PLC 仿真"
-            Description="模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。"
+<PageHeader Title="@PageTitles.Simulate"
+            Description="@PageDescriptions.Simulate"
             HelpRoute="simulate"
             Busy="@_busy">
     <ChildContent>
@@ -298,7 +298,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"审计记录失败：{ex.Message}", Severity.Warning);
+            Toast.Add(ErrorMessages.AuditRecordFailed(ErrorMessages.ToUserMessage(ex)), Severity.Warning);
         }
     }
 
@@ -344,7 +344,8 @@
         try
         {
             // 快照是全局共享的只读实例：先克隆再打补丁，避免改到共享对象上（见 IConfigRepository.GetSnapshotAsync）。
-            var settings = (await Config.GetSnapshotAsync()).Settings.Clone();
+            var snapshot = await Config.GetSnapshotAsync();
+            var settings = snapshot.Settings.Clone();
             var oldValues = SummarizeOptions(settings);
             settings.SimulatorAutoRun = _auto;
             if (includeOptions)
@@ -357,7 +358,8 @@
             var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
             // 配置写入与审计同一个事务：失败即回滚并抛异常，由调用方的 catch 按"未保存"报告。
             await Changes.SaveSettingsAsync(settings, new ConfigAudit(
-                user, auditAction, "LineSimulator", "simulator", oldValues, SummarizeOptions(settings)));
+                user, auditAction, "LineSimulator", "simulator", oldValues, SummarizeOptions(settings),
+                ExpectedVersion: snapshot.Version));
 
             if (includeOptions)
             {
@@ -376,11 +378,11 @@
         catch (Exception ex)
         {
             // 配置库写入失败如果抛给 Blazor，整条 circuit 会断掉，现场只看到页面卡死。
-            await AuditSafe(auditAction, "simulator", null, $"save failed; {ex.Message}", "Failure");
+            await AuditSafe(auditAction, "simulator", null, $"save failed; {ErrorMessages.ToUserMessage(ex)}", "Failure");
             Toast.Add(
                 includeOptions
-                    ? $"保存仿真参数失败：{ex.Message}"
-                    : $"自动跑线配置保存失败，运行状态未改变：{ex.Message}",
+                    ? $"保存仿真参数失败：{ErrorMessages.ToUserMessage(ex)}"
+                    : $"自动跑线配置保存失败，运行状态未改变：{ErrorMessages.ToUserMessage(ex)}",
                 Severity.Error);
             return false;
         }
@@ -446,8 +448,8 @@
         }
         catch (Exception ex)
         {
-            await AuditSafe("RunPallet", _pallet.Trim(), null, $"failed; {ex.Message}", "Failure");
-            Toast.Add(ex.Message, Severity.Error);
+            await AuditSafe("RunPallet", _pallet.Trim(), null, $"failed; {ErrorMessages.ToUserMessage(ex)}", "Failure");
+            Toast.Add(ErrorMessages.ToUserMessage(ex), Severity.Error);
         }
         finally
         {
@@ -501,8 +503,8 @@
         catch (Exception ex)
         {
             await AuditSafe("TriggerStation", $"{station.Code}/{_pallet.Trim()}", null,
-                $"trigger failed; {ex.Message}", "Failure");
-            Toast.Add($"触发 {station.Code} 失败：{ex.Message}", Severity.Error);
+                $"trigger failed; {ErrorMessages.ToUserMessage(ex)}", "Failure");
+            Toast.Add($"触发 {station.Code} 失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {

@@ -3,11 +3,11 @@
 
 @if (_canInstall)
 {
-    <MudTooltip Text="安装 DataTrace 桌面应用">
+    <MudTooltip Text="@AccessibilityLabels.InstallAppTooltip">
         <MudIconButton Icon="@Icons.Material.Filled.GetApp"
                        Color="Color.Inherit"
                        OnClick="InstallAsync"
-                       aria-label="安装 DataTrace 应用" />
+                       aria-label="@AccessibilityLabels.InstallApp" />
     </MudTooltip>
 }
 

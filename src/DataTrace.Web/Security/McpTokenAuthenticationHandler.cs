@@ -1,6 +1,8 @@
 using System.Globalization;
 using System.Security.Claims;
 using System.Text.Encodings.Web;
+using System.Text.Json;
+using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Infrastructure.Identity;
 using DataTrace.Mcp;
@@ -23,7 +25,8 @@ public sealed class McpTokenAuthenticationHandler(
     ILoggerFactory logger,
     UrlEncoder encoder,
     IMcpTokenStore tokens,
-    UserManager<ApplicationUser> users)
+    UserManager<ApplicationUser> users,
+    IAuditLogger audit)
     : AuthenticationHandler<McpTokenAuthenticationOptions>(options, logger, encoder)
 {
     protected override async Task<AuthenticateResult> HandleAuthenticateAsync()
@@ -35,15 +38,18 @@ public sealed class McpTokenAuthenticationHandler(
         }
 
         var plaintext = header["Bearer ".Length..].Trim();
-        var token = await tokens.ValidateAsync(plaintext, Context.RequestAborted).ConfigureAwait(false);
+        var sourceIp = Context.Connection.RemoteIpAddress?.ToString();
+        var token = await tokens.ValidateAsync(plaintext, sourceIp, Context.RequestAborted).ConfigureAwait(false);
         if (token is null)
         {
+            await AuditFailureAsync("invalid_token").ConfigureAwait(false);
             return AuthenticateResult.Fail("invalid_token");
         }
 
         var user = await users.FindByNameAsync(token.UserName).ConfigureAwait(false);
-        if (user is null || await users.IsLockedOutAsync(user).ConfigureAwait(false))
+        if (user is null || user.IsDisabled || await users.IsLockedOutAsync(user).ConfigureAwait(false))
         {
+            await AuditFailureAsync("user_unavailable").ConfigureAwait(false);
             return AuthenticateResult.Fail("user_unavailable");
         }
 
@@ -65,5 +71,28 @@ public sealed class McpTokenAuthenticationHandler(
         var identity = new ClaimsIdentity(claims, Scheme.Name, ClaimTypes.Name, ClaimTypes.Role);
         return AuthenticateResult.Success(
             new AuthenticationTicket(new ClaimsPrincipal(identity), Scheme.Name));
+    }
+
+    private async Task AuditFailureAsync(string reason)
+    {
+        try
+        {
+            await audit.WriteAsync(
+                "anonymous",
+                "mcp.auth.failed",
+                "MCP",
+                "auth",
+                null,
+                JsonSerializer.Serialize(new { reason }),
+                CancellationToken.None,
+                outcome: "Denied",
+                source: "MCP",
+                sourceIp: Context.Connection.RemoteIpAddress?.ToString(),
+                correlationId: Context.TraceIdentifier).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            Logger.LogDebug(ex, "写入 MCP 认证失败审计失败：{Reason}", reason);
+        }
     }
 }

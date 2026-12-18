@@ -1,6 +1,7 @@
 @page "/quality/incidents/new"
 @attribute [Authorize]
 @using System.Globalization
+@using System.Text.Json
 @using DataTrace.Application.Alarms
 @using DataTrace.Application.Quality
 @using DataTrace.Application.Runtime
@@ -16,10 +17,11 @@
 @inject DtToast Toast
 @inject IDialogService Dialogs
 @inject NavigationManager Nav
+@inject IJSRuntime Js
 
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
-<PageHeader Title="新建质量异常单" HelpRoute="quality/incidents">
+<PageHeader Title="@PageTitles.NewQualityIncident" HelpRoute="quality/incidents">
     <Actions>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack"
                    Href="/quality/incidents">返回处置台</MudButton>
@@ -66,13 +68,19 @@ else if (_source is null)
             <MudText Typo="Typo.subtitle1" Class="mb-1">第一步：选择源采集记录</MudText>
             <InfoHint Topic="HelpTexts.IncidentSourceRecord" />
         </div>
-        <MudText Typo="Typo.caption" Class="dt-muted mb-3">无需输入月份或内部记录 ID；按流水号、托盘码、工站和采集时间查找。</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">无需输入内部记录 ID 或月份；按流水号、托盘码、工单号、工站和采集时间查找，结果只显示业务编号与判定。</MudText>
         <MudGrid Class="dt-filters">
-            <MudItem xs="12" sm="6" md="3">
+            <MudItem xs="12" sm="6" md="2">
                 <MudTextField T="string" @bind-Value="_searchSerial" Label="流水号" Immediate="true" Clearable="true" />
             </MudItem>
-            <MudItem xs="12" sm="6" md="3">
+            <MudItem xs="12" sm="6" md="2">
                 <MudTextField T="string" @bind-Value="_searchPallet" Label="托盘码" Immediate="true" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="2">
+                <MudAutocomplete T="string" Value="_searchWorkOrderCode" ValueChanged="OnWorkOrderChanged" Label="工单号"
+                                 Dense="true" Clearable="true" ResetValueOnEmptyText="true"
+                                 SearchFunc="SearchWorkOrdersAsync" CoerceText="false" CoerceValue="true"
+                                 HelperText="按工单型号与生产时间窗估算" />
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
                 <MudSelect T="int?" @bind-Value="_searchStationId" Label="工站" Clearable="true" Dense="true">
@@ -89,6 +97,12 @@ else if (_source is null)
                 <MudDatePicker @bind-Date="_searchTo" Label="结束日期" />
             </MudItem>
         </MudGrid>
+        @if (_searchWorkOrder is not null)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mt-1">
+                工单 @_searchWorkOrder.Code（@(_searchWorkOrder.Model ?? "未指定型号")）按型号与生产时间窗估算候选记录，不是采集记录外键绑定。
+            </MudText>
+        }
         <MudStack Row="true" Spacing="2" Class="mt-3 mb-2 flex-wrap">
             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
                        Disabled="_searching" OnClick="SearchSourceRecordsAsync">搜索记录</MudButton>
@@ -123,6 +137,24 @@ else if (_source is null)
                 </div>
             </NoRecordsContent>
         </MudTable>
+    </MudPaper>
+    <MudPaper Class="pa-4 mt-3">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">异常信息</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted d-block mb-3">
+            选择源采集记录后即可直接填写并创建异常单；日期和时间均使用选择器填写。
+        </MudText>
+        <MudGrid Class="dt-filters">
+            <MudItem xs="12" sm="8">
+                <MudTextField T="string" Value="_title" Label="异常标题" Disabled="true" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField T="string" Value="@("")" Label="严重度" Disabled="true" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField T="string" Value="_description" Label="异常描述" Lines="3" Disabled="true" />
+            </MudItem>
+        </MudGrid>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="true" StartIcon="@Icons.Material.Filled.Save" Class="mt-2">创建异常单</MudButton>
     </MudPaper>
 }
 else if (!_canWork)
@@ -172,13 +204,17 @@ else
                         不指定时间范围时，只关联源证据；指定后可在详情页检索同工站、同型号的潜在影响记录。
                     </MudText>
                     <MudGrid Class="dt-filters">
-                        <MudItem xs="12" sm="6">
-                            <MudTextField T="string" @bind-Value="_scopeFromText" Label="开始时间" Placeholder="yyyy-MM-dd HH:mm"
-                                          Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.CalendarToday" />
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudDatePicker @bind-Date="_scopeFromDate" Label="排查开始日期" />
                         </MudItem>
-                        <MudItem xs="12" sm="6">
-                            <MudTextField T="string" @bind-Value="_scopeToText" Label="结束时间" Placeholder="yyyy-MM-dd HH:mm"
-                                          Immediate="true" Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.CalendarToday" />
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudTimePicker @bind-Time="_scopeFromTime" Label="排查开始时间" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudDatePicker @bind-Date="_scopeToDate" Label="排查结束日期" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudTimePicker @bind-Time="_scopeToTime" Label="排查结束时间" />
                         </MudItem>
                     </MudGrid>
 
@@ -187,8 +223,18 @@ else
                                    Disabled="_submitting" StartIcon="@(_submitting ? Icons.Material.Filled.Sync : Icons.Material.Filled.Save)">
                             @(_submitting ? "创建中…" : "创建异常单")
                         </MudButton>
+                        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Drafts"
+                                   Disabled="_submitting || _draftSaving" OnClick="SaveDraftAsync">
+                            @(_draftSaving ? "保存草稿中…" : "保存草稿")
+                        </MudButton>
                         <MudButton Variant="Variant.Text" Href="/quality/incidents">取消</MudButton>
                     </MudStack>
+                    @if (_draftSavedAt is { } draftSavedAt)
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted mt-2">
+                            草稿已保存于 @draftSavedAt.ToString("HH:mm:ss")（仅保存在本机浏览器，返回本页可恢复）
+                        </MudText>
+                    }
                 </form>
             </MudPaper>
         </MudItem>
@@ -266,11 +312,20 @@ else
     private string _retryText = "重试";
     private string _title = "";
     private string _description = "";
-    private string _scopeFromText = "";
-    private string _scopeToText = "";
+    private DateTime? _scopeFromDate;
+    private TimeSpan? _scopeFromTime;
+    private DateTime? _scopeToDate;
+    private TimeSpan? _scopeToTime;
+    private bool _draftSaving;
+    private DateTime? _draftSavedAt;
+    private string? _draftSnapshot;
     private string? _initialTitle;
     private string? _searchSerial;
     private string? _searchPallet;
+    private string? _searchWorkOrderCode;
+    private WorkOrder? _searchWorkOrder;
+    private IReadOnlyList<WorkOrder> _workOrders = [];
+    private string? _operatorName;
     private int? _searchStationId;
     private DateTime? _searchFrom = DateTime.Today.AddDays(-6);
     private DateTime? _searchTo = DateTime.Today;
@@ -282,11 +337,29 @@ else
     private string? _sourceKey;
     private bool Dirty => !_incidentCreated
                           && _source is not null
-                          && (!string.Equals(_title, _initialTitle, StringComparison.Ordinal)
-                              || !string.IsNullOrWhiteSpace(_description)
-                              || _severity != QualityIncidentSeverity.Medium
-                              || !string.IsNullOrWhiteSpace(_scopeFromText)
-                              || !string.IsNullOrWhiteSpace(_scopeToText));
+                          && !string.Equals(CurrentDraftSnapshot(), _draftSnapshot ?? DefaultDraftSnapshot(), StringComparison.Ordinal);
+
+    private string DefaultDraftSnapshot()
+        => SerializeDraft(new IncidentDraftPayload
+        {
+            Title = _initialTitle ?? "",
+            Description = "",
+            Severity = QualityIncidentSeverity.Medium
+        });
+
+    private string CurrentDraftSnapshot()
+        => SerializeDraft(new IncidentDraftPayload
+        {
+            Title = _title,
+            Description = _description,
+            Severity = _severity,
+            ScopeFromDate = _scopeFromDate,
+            ScopeFromTime = _scopeFromTime,
+            ScopeToDate = _scopeToDate,
+            ScopeToTime = _scopeToTime
+        });
+
+    private static string SerializeDraft(IncidentDraftPayload payload) => JsonSerializer.Serialize(payload);
 
     protected override async Task OnParametersSetAsync()
     {
@@ -297,10 +370,14 @@ else
             _requestId = Guid.NewGuid();
             _title = "";
             _description = "";
-            _scopeFromText = "";
-            _scopeToText = "";
+            _scopeFromDate = null;
+            _scopeFromTime = null;
+            _scopeToDate = null;
+            _scopeToTime = null;
             _severity = QualityIncidentSeverity.Medium;
             _incidentCreated = false;
+            _draftSavedAt = null;
+            _draftSnapshot = null;
         }
 
         _loaded = false;
@@ -318,6 +395,14 @@ else
         {
             _stations = [];
             SetError("工站筛选暂时无法加载；仍可按流水号、托盘码和时间搜索。", ex);
+        }
+        try
+        {
+            _workOrders = await Config.GetWorkOrdersAsync();
+        }
+        catch
+        {
+            _workOrders = [];
         }
         if (AlarmId is > 0)
         {
@@ -375,6 +460,9 @@ else
 
             Toast.Add("质量异常单已创建", Severity.Success);
             _incidentCreated = true;
+            _draftSnapshot = null;
+            _draftSavedAt = null;
+            await RemoveDraftAsync();
             _error = null;
             _diagnosticDetails = null;
             _retryAction = null;
@@ -446,6 +534,7 @@ else
                 SerialNo = NullIfWhiteSpace(_searchSerial),
                 PalletCode = NullIfWhiteSpace(_searchPallet),
                 StationId = _searchStationId,
+                RecipeCode = WorkOrderRecipeCode(_searchWorkOrder),
                 Skip = 0,
                 Take = 50
             });
@@ -462,6 +551,68 @@ else
         {
             _searching = false;
         }
+    }
+
+    private Task<IEnumerable<string?>> SearchWorkOrdersAsync(string? value, CancellationToken cancellationToken)
+    {
+        var keyword = value?.Trim();
+        var matches = _workOrders
+            .Where(order => string.IsNullOrWhiteSpace(keyword)
+                            || order.Code.Contains(keyword, StringComparison.OrdinalIgnoreCase)
+                            || (order.Model?.Contains(keyword, StringComparison.OrdinalIgnoreCase) ?? false))
+            .OrderBy(order => order.Code, StringComparer.OrdinalIgnoreCase)
+            .Select(order => (string?)order.Code)
+            .ToList();
+        return Task.FromResult<IEnumerable<string?>>(matches);
+    }
+
+    private void OnWorkOrderChanged(string? code)
+    {
+        _searchWorkOrderCode = code;
+        _searchWorkOrder = string.IsNullOrWhiteSpace(code)
+            ? null
+            : _workOrders.FirstOrDefault(order => string.Equals(order.Code, code.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (_searchWorkOrder is null)
+        {
+            return;
+        }
+
+        // 采集记录未绑定工单：按工单型号 + 生产时间窗估算候选记录，与查询页口径一致。
+        var start = _searchWorkOrder.CurrentSince?.Date ?? _searchWorkOrder.StartDate?.Date;
+        var end = _searchWorkOrder.EndDate?.Date;
+        if (start is { } s)
+        {
+            _searchFrom = s;
+        }
+
+        if (end is { } e)
+        {
+            _searchTo = e > DateTime.Today ? DateTime.Today : e;
+        }
+        else if (start is not null)
+        {
+            _searchTo = DateTime.Today;
+        }
+
+        if (_searchTo < _searchFrom)
+        {
+            _searchTo = _searchFrom;
+        }
+    }
+
+    private static string? WorkOrderRecipeCode(WorkOrder? order)
+    {
+        if (order is null)
+        {
+            return null;
+        }
+
+        if (!string.IsNullOrWhiteSpace(order.Recipe?.Code))
+        {
+            return order.Recipe!.Code;
+        }
+
+        return string.IsNullOrWhiteSpace(order.Model) ? null : order.Model.Trim();
     }
 
     private async Task SelectSourceAsync(CollectRecordListItem item)
@@ -488,8 +639,13 @@ else
             }
 
             await RefreshCanWorkAsync();
-            _title = $"{_source.StationCode}质量异常";
-            _initialTitle = _title;
+            if (string.IsNullOrWhiteSpace(_title))
+            {
+                _title = $"{_source.StationCode}质量异常";
+            }
+            _initialTitle = $"{_source.StationCode}质量异常";
+            _draftSnapshot ??= DefaultDraftSnapshot();
+            await RestoreDraftAsync();
             _error = null;
         }
         catch (Exception ex)
@@ -513,24 +669,150 @@ else
                 return;
             }
 
-            if (choice == "save")
+            if (choice == "draft")
             {
-                await SubmitAsync();
-                return;
+                await SaveDraftAsync();
+            }
+            else if (choice == "discard")
+            {
+                await RemoveDraftAsync();
             }
         }
-
+        else
+        {
+            await RemoveDraftAsync();
+        }
         _source = null;
         _canWork = false;
+        _title = "";
         _description = "";
-        _scopeFromText = "";
-        _scopeToText = "";
+        _scopeFromDate = null;
+        _scopeFromTime = null;
+        _scopeToDate = null;
+        _scopeToTime = null;
         _severity = QualityIncidentSeverity.Medium;
         _incidentCreated = false;
+        _draftSavedAt = null;
+        _draftSnapshot = null;
         _sourceRecords = [];
         _sourceSearchDone = false;
         _requestId = Guid.NewGuid();
         _initialTitle = null;
+    }
+
+    private string DraftKey => $"{MonthKey}/{RecordId}/{AlarmId}";
+
+    private async Task SaveDraftAsync()
+    {
+        if (_source is not { } source || _draftSaving)
+        {
+            return;
+        }
+
+        _draftSaving = true;
+        try
+        {
+            var operatorName = _operatorName ?? (await Actors.GetCurrentAsync()).UserName;
+            _operatorName = operatorName;
+            var now = DateTime.Now;
+            var payload = new IncidentDraftPayload
+            {
+                Title = _title,
+                Description = _description,
+                Severity = _severity,
+                ScopeFromDate = _scopeFromDate,
+                ScopeFromTime = _scopeFromTime,
+                ScopeToDate = _scopeToDate,
+                ScopeToTime = _scopeToTime,
+                CurrentStep = _source is null ? QualityWorkflowStep.Discovered : QualityWorkflowStep.EvidenceSelected,
+                SelectedEvidence = new IncidentDraftEvidence
+                {
+                    MonthKey = MonthKey,
+                    RecordId = RecordId,
+                    SerialNo = source.SerialNo,
+                    PalletCode = source.PalletCode,
+                    StationCode = source.StationCode,
+                    RecipeCode = source.RecipeCode,
+                    TriggerTime = source.TriggerTime,
+                    Judgement = source.Judgement
+                },
+                Operator = operatorName,
+                LastEditedAt = now,
+                SavedAt = now
+            };
+            var json = SerializeDraft(payload);
+            var ok = await Js.InvokeAsync<bool>("dtIncidentDraft.set", DraftKey, json);
+            if (!ok)
+            {
+                Toast.Add("草稿保存失败：浏览器存储不可用", Severity.Warning);
+                return;
+            }
+
+            _draftSavedAt = payload.SavedAt;
+            _draftSnapshot = SerializeDraft(new IncidentDraftPayload
+            {
+                Title = _title,
+                Description = _description,
+                Severity = _severity,
+                ScopeFromDate = _scopeFromDate,
+                ScopeFromTime = _scopeFromTime,
+                ScopeToDate = _scopeToDate,
+                ScopeToTime = _scopeToTime
+            });
+            Toast.Add("草稿已保存到本机浏览器", Severity.Success);
+        }
+        catch
+        {
+            Toast.Add("草稿保存失败：浏览器存储不可用", Severity.Warning);
+        }
+        finally
+        {
+            _draftSaving = false;
+        }
+    }
+
+    private async Task RestoreDraftAsync()
+    {
+        try
+        {
+            var json = await Js.InvokeAsync<string?>("dtIncidentDraft.get", DraftKey);
+            if (string.IsNullOrWhiteSpace(json))
+            {
+                return;
+            }
+
+            var draft = JsonSerializer.Deserialize<IncidentDraftPayload>(json);
+            if (draft is null) return;
+            _title = draft.Title ?? _title;
+            _description = draft.Description ?? "";
+            _severity = draft.Severity;
+            _scopeFromDate = draft.ScopeFromDate;
+            _scopeFromTime = draft.ScopeFromTime;
+            _scopeToDate = draft.ScopeToDate;
+            _scopeToTime = draft.ScopeToTime;
+            _draftSavedAt = draft.SavedAt;
+            _draftSnapshot = CurrentDraftSnapshot();
+            var evidence = draft.SelectedEvidence is { SerialNo: not null } saved
+                ? $" · 证据 {saved.SerialNo}"
+                : "";
+            Toast.Add($"已恢复草稿（步骤：{QualityWorkflowStepText(draft.CurrentStep)} · {draft.Operator ?? "未知操作人"} · 保存于 {draft.SavedAt:MM-dd HH:mm}{evidence}）", Severity.Info);
+        }
+        catch
+        {
+            // 草稿损坏时忽略，按空白表单继续。
+        }
+    }
+
+    private async Task RemoveDraftAsync()
+    {
+        try
+        {
+            await Js.InvokeAsync<bool>("dtIncidentDraft.remove", DraftKey);
+        }
+        catch
+        {
+            // 清理失败不影响正式建单。
+        }
     }
 
     private async Task RefreshCanWorkAsync()
@@ -541,6 +823,7 @@ else
         _canWork = actor.IsInRole(DataTrace.Domain.Constants.AppRoles.Administrator)
                    || actor.IsInRole(DataTrace.Domain.Constants.AppRoles.Engineer)
                    || actor.IsInRole(DataTrace.Domain.Constants.AppRoles.Operator);
+        _operatorName = actor.UserName;
     }
 
     private async Task OnBeforeInternalNavigation(LocationChangingContext context)
@@ -550,36 +833,40 @@ else
             return;
         }
 
-        var choice = await AskUnsavedActionAsync("离开页面后，未提交的异常信息将无法恢复。");
+        var choice = await AskUnsavedActionAsync("离开页面后，未提交的异常信息将无法恢复；可以保存草稿，下次从同一源记录继续。");
         if (choice == "continue")
         {
             context.PreventNavigation();
         }
-        else if (choice == "save")
+        else if (choice == "draft")
         {
-            await SubmitAsync(navigateToDetails: false);
-            if (!_incidentCreated)
-            {
-                context.PreventNavigation();
-            }
+            await SaveDraftAsync();
+        }
+        else if (choice == "discard")
+        {
+            await RemoveDraftAsync();
         }
     }
 
-    private async Task<string?> AskUnsavedActionAsync(string message)
+    private async Task<string> AskUnsavedActionAsync(string message)
     {
         var parameters = new DialogParameters<QualityIncidentUnsavedDialog>
         {
             { dialog => dialog.Message, message },
-            { dialog => dialog.SaveText, "创建正式异常单" },
-            { dialog => dialog.CanSave, _source is not null && _canWork
-                                       && !string.IsNullOrWhiteSpace(_title)
-                                       && !string.IsNullOrWhiteSpace(_description) }
+            { dialog => dialog.SaveText, "保存草稿" },
+            { dialog => dialog.CanSave, _source is not null && _canWork }
         };
         var dialog = await Dialogs.ShowAsync<QualityIncidentUnsavedDialog>(
             "未提交的异常内容", parameters,
             new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
-        return result is { Canceled: false } ? result.Data as string : "continue";
+        var choice = result is { Canceled: false } ? result.Data as string : "continue";
+        return choice switch
+        {
+            "draft" => "draft",
+            "discard" => "discard",
+            _ => "continue"
+        };
     }
 
     private static string? NullIfWhiteSpace(string? value)
@@ -611,29 +898,21 @@ else
         from = null;
         to = null;
         error = null;
-        var hasFrom = !string.IsNullOrWhiteSpace(_scopeFromText);
-        var hasTo = !string.IsNullOrWhiteSpace(_scopeToText);
-        if (hasFrom != hasTo)
-        {
-            error = "排查范围必须同时填写开始和结束时间。";
-            return false;
-        }
-
-        if (!hasFrom)
+        var hasFrom = _scopeFromDate is not null || _scopeFromTime is not null;
+        var hasTo = _scopeToDate is not null || _scopeToTime is not null;
+        if (!hasFrom && !hasTo)
         {
             return true;
         }
 
-        const string format = "yyyy-MM-dd HH:mm";
-        if (!DateTime.TryParseExact(_scopeFromText.Trim(), format, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeLocal, out var parsedFrom)
-            || !DateTime.TryParseExact(_scopeToText.Trim(), format, CultureInfo.InvariantCulture,
-                DateTimeStyles.AssumeLocal, out var parsedTo))
+        if (_scopeFromDate is null || _scopeToDate is null)
         {
-            error = "时间格式应为 yyyy-MM-dd HH:mm。";
+            error = "排查范围必须同时填写开始和结束时间（请使用日期和时间选择器）。";
             return false;
         }
 
+        var parsedFrom = _scopeFromDate.Value.Date + (_scopeFromTime ?? TimeSpan.Zero);
+        var parsedTo = _scopeToDate.Value.Date + (_scopeToTime ?? new TimeSpan(23, 59, 0));
         if (parsedFrom > parsedTo)
         {
             error = "排查范围开始时间不能晚于结束时间。";
@@ -648,14 +927,8 @@ else
     private static bool IsValidMonthKey(string? monthKey)
         => DateTime.TryParseExact(monthKey, "yyyyMM", CultureInfo.InvariantCulture, DateTimeStyles.None, out _);
 
-    private static string SeverityText(QualityIncidentSeverity severity) => severity switch
-    {
-        QualityIncidentSeverity.Low => "低",
-        QualityIncidentSeverity.Medium => "中",
-        QualityIncidentSeverity.High => "高",
-        QualityIncidentSeverity.Critical => "紧急",
-        _ => "未知"
-    };
+    private static string SeverityText(QualityIncidentSeverity severity)
+        => DisplayLabels.QualityIncidentSeverityText(severity);
 
     private static Color JudgementColor(Judgement judgement) => judgement switch
     {
@@ -663,4 +936,37 @@ else
         Judgement.Ng => Color.Error,
         _ => Color.Default
     };
+
+    private static string QualityWorkflowStepText(QualityWorkflowStep step)
+        => DataTrace.Globalization.DisplayLabels.QualityWorkflowStepText(step);
+
+    private sealed class IncidentDraftPayload
+    {
+        public string? Title { get; set; }
+        public string? Description { get; set; }
+        public QualityIncidentSeverity Severity { get; set; } = QualityIncidentSeverity.Medium;
+        public DateTime? ScopeFromDate { get; set; }
+        public TimeSpan? ScopeFromTime { get; set; }
+        public DateTime? ScopeToDate { get; set; }
+        public TimeSpan? ScopeToTime { get; set; }
+        /// <summary>保存草稿时所在的步骤。</summary>
+        public QualityWorkflowStep CurrentStep { get; set; }
+        /// <summary>已选择的源证据业务信息（内部键只用于恢复定位，不向用户展示）。</summary>
+        public IncidentDraftEvidence? SelectedEvidence { get; set; }
+        public string? Operator { get; set; }
+        public DateTime LastEditedAt { get; set; }
+        public DateTime SavedAt { get; set; }
+    }
+
+    private sealed class IncidentDraftEvidence
+    {
+        public string? MonthKey { get; set; }
+        public long? RecordId { get; set; }
+        public string? SerialNo { get; set; }
+        public string? PalletCode { get; set; }
+        public string? StationCode { get; set; }
+        public string? RecipeCode { get; set; }
+        public DateTime? TriggerTime { get; set; }
+        public Judgement? Judgement { get; set; }
+    }
 }

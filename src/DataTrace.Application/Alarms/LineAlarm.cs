@@ -18,7 +18,13 @@ public enum LineAlarmKind
     CollectionOverdue = 11,
 
     /// <summary>工站自定义设备报警（配置条目触发）。</summary>
-    CustomDevice = 12
+    CustomDevice = 12,
+
+    /// <summary>
+    /// 队列容量饱和（改进项 5）：PLC 读取 / 采集任务 / 补传 / MES Outbox / 实时事件 / 日志
+    /// 任一队列达到上限并已暂停接收新任务。
+    /// </summary>
+    QueueBacklog = 13
 }
 
 /// <summary>同一工站上分开计的两串连续不合格。</summary>
@@ -31,8 +37,23 @@ public enum StationStreakKind
     Process = 1
 }
 
-/// <summary>一条正在呼叫的异常。Key 在同一次异常持续期间保持不变。</summary>
-public sealed record LineAlarm(string Key, LineAlarmKind Kind, string Message);
+/// <summary>
+/// 一条正在呼叫的异常。Key 在同一次异常持续期间保持不变。
+/// 可选字段携带去重与审计所需的现场上下文（工站、点位、配方、设备、设备状态、关联采集记录）。
+/// </summary>
+public sealed record LineAlarm(
+    string Key,
+    LineAlarmKind Kind,
+    string Message,
+    int? StationId = null,
+    int? TagDefinitionId = null,
+    string? RecipeCode = null,
+    string? DeviceId = null,
+    string? DeviceState = null,
+    DataTrace.Domain.Enums.AlarmSeverity? Severity = null,
+    string? RawValue = null,
+    string? CollectRecordMonthKey = null,
+    long? CollectRecordId = null);
 
 public sealed class LineAlarmSnapshot
 {

@@ -36,20 +36,24 @@
     <ProductVersion>$(InformationalVersion)</ProductVersion>
   </PropertyGroup>
   <ItemGroup>
-    <!-- 托盘图标从程序集里取，不依赖输出目录里有没有 wwwroot（dotnet run 的内容根是 bin）。 -->
-    <EmbeddedResource Include="wwwroot\icons\datatrace.ico" LogicalName="DataTrace.Web.datatrace.ico" />
-  </ItemGroup>
-  <ItemGroup>
     <ProjectReference Include="..\DataTrace.Application\DataTrace.Application.csproj" />
     <ProjectReference Include="..\DataTrace.Collector\DataTrace.Collector.csproj" />
     <ProjectReference Include="..\DataTrace.Infrastructure\DataTrace.Infrastructure.csproj" />
     <ProjectReference Include="..\DataTrace.Mcp\DataTrace.Mcp.csproj" />
     <ProjectReference Include="..\DataTrace.Plc\DataTrace.Plc.csproj" />
     <ProjectReference Include="..\DataTrace.Plc.Drivers.IoTClient\DataTrace.Plc.Drivers.IoTClient.csproj" />
-    <ProjectReference Include="..\DataTrace.Shared\DataTrace.Shared.csproj" />
+    <ProjectReference Include="..\DataTrace.Contracts\DataTrace.Contracts.csproj" />
+    <ProjectReference Include="..\DataTrace.Export\DataTrace.Export.csproj" />
+    <ProjectReference Include="..\DataTrace.Globalization\DataTrace.Globalization.csproj" />
+    <ProjectReference Include="..\DataTrace.Presentation\DataTrace.Presentation.csproj" />
+    <ProjectReference Include="..\DataTrace.Security\DataTrace.Security.csproj" />
+    <!-- 平台适配层：Windows/Linux 宿主、文件对话框与托盘图标各自隔离，业务层与 Web 不直接写 P/Invoke。 -->
+    <ProjectReference Include="..\DataTrace.Hosting.Windows\DataTrace.Hosting.Windows.csproj" />
+    <ProjectReference Include="..\DataTrace.Hosting.Linux\DataTrace.Hosting.Linux.csproj" />
+    <ProjectReference Include="..\DataTrace.FileDialogs\DataTrace.FileDialogs.csproj" />
+    <ProjectReference Include="..\DataTrace.Tray\DataTrace.Tray.csproj" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Extensions.Hosting.WindowsServices" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="MudBlazor" />
     <PackageReference Include="QuestPDF" />

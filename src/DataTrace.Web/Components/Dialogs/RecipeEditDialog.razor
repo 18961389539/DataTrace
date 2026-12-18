@@ -1,24 +1,42 @@
+@using System.Text.Json
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Validation
+@using DataTrace.Web.Services
+@inject IConfigDraftStore Drafts
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@Title</MudText>
+        <h2 class="dt-section-title">@Title</h2>
     </TitleContent>
     <DialogContent>
+        @if (_pendingDraft is { } pending)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                <div class="d-flex align-center flex-wrap gap-2">
+                    <span>发现本机草稿（保存于 @pending.SavedAt.ToString("MM-dd HH:mm")），尚未发布到在线配置。</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreDraft">恢复草稿</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardDraft">丢弃草稿</MudButton>
+                </div>
+            </MudAlert>
+        }
         <MudTextField @bind-Value="_model" @bind-Value:after="ValidateModel" Label="型号" Class="mb-2"
                       Immediate="true" Error="@(_modelError is not null)" ErrorText="@_modelError"
-                      HelperText="可留空；与名称一起用于列表识别" />
+                      HelperText="可留空；与名称一起用于列表识别" aria-label="型号" />
         <MudTextField @bind-Value="_name" Label="型号名称" Class="mb-2"
-                      HelperText="必填。名称为空时「确定」会一直灰着" />
-        <MudTextField @bind-Value="_remark" Label="备注" Lines="2" />
+                      HelperText="必填。名称为空时「确定」会一直灰着" aria-label="型号名称" />
+        <MudTextField @bind-Value="_remark" Label="备注" Lines="2" aria-label="型号备注" />
         @if (!string.IsNullOrEmpty(ExtraHint))
         {
             <MudText Typo="Typo.caption" Class="mud-text-secondary mt-2">@ExtraHint</MudText>
         }
     </DialogContent>
     <DialogActions>
-        <MudText Typo="Typo.caption" Class="dt-muted mr-auto">@SubmitHint</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted mr-auto">
+            @(_draftSavedAt is { } savedAt
+                ? $"草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）"
+                : IsDirty ? "草稿：有未发布改动" : SubmitHint)
+        </MudText>
+        <MudButton OnClick="SaveDraft">存为草稿</MudButton>
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">确定</MudButton>
     </DialogActions>
@@ -39,6 +57,21 @@
     private string _name = "";
     private string? _remark;
     private string? _modelError;
+    private string? _initialModel;
+    private string _initialName = "";
+    private string? _initialRemark;
+    private ConfigLocalDraft? _pendingDraft;
+    private DateTime? _draftSavedAt;
+
+    private string DraftKey => !string.IsNullOrWhiteSpace(Code) ? $"recipe:{Code}" : $"recipe:{Title}";
+
+    private bool IsDirty
+        => _model != _initialModel || _name != _initialName || _remark != _initialRemark;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _pendingDraft = await Drafts.LoadAsync(DraftKey);
+    }
 
     protected override void OnParametersSet()
     {
@@ -46,7 +79,53 @@
         _model = Model;
         _name = Name;
         _remark = Remark;
+        _initialModel = _model;
+        _initialName = _name;
+        _initialRemark = _remark;
         ValidateModel();
+    }
+
+    private string SerializeDraft() => JsonSerializer.Serialize(new RecipeDraftPayload(_model, _name, _remark));
+
+    private async Task SaveDraft()
+    {
+        try
+        {
+            await Drafts.SaveAsync(DraftKey, SerializeDraft());
+            _draftSavedAt = DateTime.Now;
+            _pendingDraft = null;
+        }
+        catch (Exception)
+        {
+            _draftSavedAt = null;
+        }
+    }
+
+    private void RestoreDraft()
+    {
+        if (_pendingDraft is null) return;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<RecipeDraftPayload>(_pendingDraft.Json);
+            if (payload is null) return;
+            _model = payload.Model;
+            _name = payload.Name;
+            _remark = payload.Remark;
+            _draftSavedAt = _pendingDraft.SavedAt;
+            _pendingDraft = null;
+            ValidateModel();
+        }
+        catch (Exception)
+        {
+            _pendingDraft = null;
+        }
+    }
+
+    private async Task DiscardDraft()
+    {
+        _pendingDraft = null;
+        _draftSavedAt = null;
+        await Drafts.RemoveAsync(DraftKey);
     }
 
     private void ValidateModel() => _modelError = ProductModelRules.Error(_model);
@@ -67,6 +146,7 @@
             return;
         }
 
+        _ = Drafts.RemoveAsync(DraftKey);
         MudDialog?.Close(DialogResult.Ok(new RecipeEditResult
         {
             Code = _code,
@@ -75,6 +155,8 @@
             Remark = string.IsNullOrWhiteSpace(_remark) ? null : _remark.Trim()
         }));
     }
+
+    private sealed record RecipeDraftPayload(string? Model, string Name, string? Remark);
 
     public sealed class RecipeEditResult
     {

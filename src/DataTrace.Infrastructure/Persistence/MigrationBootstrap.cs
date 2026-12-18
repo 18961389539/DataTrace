@@ -22,7 +22,9 @@ internal static class MigrationBootstrap
         "20261011174000_AddPendingWriteBackRecordIdentity",
         "20261012023339_AddConditionalEventIdentity",
         "20261012113312_AddTagValueUnitSnapshot",
-        "20261012120919_AddTagPurposeSnapshot"
+        "20261012120919_AddTagPurposeSnapshot",
+        "20261218090000_AddRuntimeQueryIndexes",
+        "20261219020000_AddPalletSessionStateIdentity"
     ];
 
     public static bool NeedsLegacyBootstrap(DbContext db)

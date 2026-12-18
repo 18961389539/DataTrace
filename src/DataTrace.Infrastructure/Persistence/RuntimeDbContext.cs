@@ -25,6 +25,9 @@ public sealed class RuntimeDbContext : DbContext
         {
             e.HasIndex(x => x.SerialNo).IsUnique();
             e.HasIndex(x => new { x.PalletCode, x.StartTime });
+            // 会话列表默认按开始时间排序；已完工件统计按 (状态, 结束时间) 过滤。
+            e.HasIndex(x => new { x.StartTime, x.Id });
+            e.HasIndex(x => new { x.Status, x.EndTime });
         });
 
         builder.Entity<CollectRecord>(e =>
@@ -35,6 +38,11 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => new { x.StationId, x.TriggerTime });
             e.HasIndex(x => x.SerialNo);
             e.HasIndex(x => x.ConfigurationRevisionId);
+            // 查询页默认按 (TriggerTime, Id) 全序分页，复合索引可直接满足过滤 + 排序 + 游标。
+            e.HasIndex(x => new { x.TriggerTime, x.Id });
+            e.HasIndex(x => new { x.RecipeCode, x.TriggerTime });
+            e.HasIndex(x => new { x.StationId, x.CompleteTime });
+            e.HasIndex(x => x.CompleteTime);
             e.HasOne(x => x.PalletSession)
                 .WithMany(x => x.Records)
                 .HasForeignKey(x => x.PalletSessionId)
@@ -47,14 +55,23 @@ public sealed class RuntimeDbContext : DbContext
             e.Property(x => x.PurposeSnapshot).HasColumnType("INTEGER");
             e.HasIndex(x => x.CollectRecordId);
             e.HasIndex(x => new { x.TagId, x.NumericValue });
+            // 超限/预警筛选走 EXISTS 关联，按 (记录, 点名, 标记) 覆盖过滤列。
+            e.HasIndex(x => new { x.CollectRecordId, x.TagName, x.IsOutOfLimit, x.IsWarning });
+            e.HasIndex(x => new { x.IsOutOfLimit, x.CollectRecordId });
+            e.HasIndex(x => new { x.IsWarning, x.CollectRecordId });
         });
 
-        builder.Entity<CurveRecord>(e => e.HasIndex(x => x.CollectRecordId));
+        builder.Entity<CurveRecord>(e =>
+        {
+            e.HasIndex(x => x.CollectRecordId);
+            e.HasIndex(x => x.CurveDefinitionId);
+        });
         builder.Entity<CurveFeature>(e =>
         {
             e.HasIndex(x => x.CurveRecordId);
             // 特征表会被 SPC / 异常检测按序列维度批量扫，补一个 (角色, 序列名) 组合索引。
             e.HasIndex(x => new { x.Role, x.SeriesName });
+            e.HasIndex(x => new { x.SeriesName, x.CurveRecordId });
             e.HasOne(x => x.CurveRecord)
                 .WithMany(x => x.Features)
                 .HasForeignKey(x => x.CurveRecordId)
@@ -76,6 +93,8 @@ public sealed class RuntimeDbContext : DbContext
         builder.Entity<PendingWriteBack>(e =>
         {
             e.HasIndex(x => new { x.StationId, x.ConfirmedAt });
+            e.HasIndex(x => new { x.ConfirmedAt, x.CreatedAt });
+            e.HasIndex(x => new { x.ManualReviewRequired, x.ConfirmedAt });
             e.HasIndex(x => x.CollectRecordId).IsUnique();
         });
     }

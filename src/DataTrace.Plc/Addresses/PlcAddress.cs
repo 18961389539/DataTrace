@@ -30,4 +30,7 @@ public sealed record PlcAddress(
     OffsetUnit OffsetUnit = OffsetUnit.Word)
 {
     public bool IsBit => Kind == AddressKind.Bit;
+
+    /// <summary>配置里的原始文本（未 trim、未改大小写），供审计与问题定位。</summary>
+    public string RawInput { get; init; } = "";
 }

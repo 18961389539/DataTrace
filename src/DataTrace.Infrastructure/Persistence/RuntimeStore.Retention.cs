@@ -125,14 +125,4 @@ partial class RuntimeStore
         return Task.CompletedTask;
     }
 
-    /// <summary>
-    /// Sessions keep their records in the month database where the session began.
-    /// Time-based queries must therefore search every retained database and filter by TriggerTime.
-    /// </summary>
-    private List<string> ExistingMonthKeys()
-        => _factory.ListMonthKeys()
-            .Where(RuntimeDbFactory.IsValidMonthKey)
-            .Where(_factory.Exists)
-            .OrderBy(x => x, StringComparer.Ordinal)
-            .ToList();
 }

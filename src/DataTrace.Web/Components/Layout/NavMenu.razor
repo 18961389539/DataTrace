@@ -6,68 +6,71 @@
 @inject IQualityIncidentService Incidents
 @inject IQualityIncidentActorProvider Actors
 
-<MudNavMenu Class="pb-6" aria-label="主导航">
-    <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">运行监控</MudText>
+<MudNavMenu Class="pb-6" aria-label="@AccessibilityLabels.MainNavigation">
+    <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupOperation</MudText>
     <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard"
-                OnClick="OnNavClick">实时看板</MudNavLink>
-    <MudNavLink Href="/alarms" Icon="@Icons.Material.Filled.NotificationImportant" OnClick="OnNavClick">
-        <span class="dt-nav-item">
-            <span>报警中心</span>
-            @if (AlarmBadge is { } alarms)
-            {
-                <span class="@AlarmBadgeClass" title="@($"待接手 {alarms}")"
-                      aria-label="@($"待接手 {alarms}")">待接手 @alarms</span>
-            }
-        </span>
-    </MudNavLink>
+                OnClick="OnNavClick">@PageTitles.Dashboard</MudNavLink>
+    @if (_canViewAlarms)
+    {
+        <MudNavLink Href="/alarms" Icon="@Icons.Material.Filled.NotificationImportant" OnClick="OnNavClick">
+            <span class="dt-nav-item">
+                <span>@PageTitles.Alarms</span>
+                @if (_alarmCount > 0)
+                {
+                    <span class="@AlarmBadgeClass" title="@NavigationTexts.PendingTakeover(_alarmCount)"
+                          aria-label="@NavigationTexts.PendingTakeover(_alarmCount)">待接手 @AlarmBadge</span>
+                }
+            </span>
+        </MudNavLink>
+    }
 
-    <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">生产数据</MudText>
-    <MudNavLink Href="/query" Icon="@Icons.Material.Filled.Search" OnClick="OnNavClick">数据查询</MudNavLink>
+    <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupProduction</MudText>
+    <MudNavLink Href="/query" Icon="@Icons.Material.Filled.Search" OnClick="OnNavClick">@PageTitles.Query</MudNavLink>
     <MudNavLink Href="/quality/incidents" Icon="@Icons.Material.Filled.Rule" OnClick="OnNavClick">
         <span class="dt-nav-item">
-            <span>异常处置</span>
-            @if (QualityBadge is { } incidents)
+            <span>@NavigationTexts.QualityNav</span>
+            @if (QualityBadge is not null)
             {
-                <span class="dt-nav-badge dt-nav-badge--quality" title="@($"我的待办 {incidents}")"
-                      aria-label="@($"{incidents} 张我的待办异常单")">@incidents</span>
+                <span class="dt-nav-badge dt-nav-badge--quality" title="@NavigationTexts.MyTodos(_qualityCount)"
+                      aria-label="@NavigationTexts.MyTodosAria(_qualityCount)">@QualityBadge</span>
             }
         </span>
     </MudNavLink>
-    <MudNavLink Href="/reports" Icon="@Icons.Material.Filled.Assessment" OnClick="OnNavClick">报表</MudNavLink>
+    <MudNavLink Href="/reports" Icon="@Icons.Material.Filled.Assessment" OnClick="OnNavClick">@PageTitles.Reports</MudNavLink>
     <AuthorizeView Roles="Administrator,Engineer">
         <Authorized>
-            <MudNavLink Href="/config/workorders" Icon="@Icons.Material.Filled.Assignment" OnClick="OnNavClick">工单管理</MudNavLink>
-            <MudNavLink Href="/curve-baseline" Icon="@Icons.Material.Filled.Timeline" OnClick="OnNavClick">波形基线</MudNavLink>
+            <MudNavLink Href="/config/workorders" Icon="@Icons.Material.Filled.Assignment" OnClick="OnNavClick">@PageTitles.WorkOrders</MudNavLink>
+            <MudNavLink Href="/curve-baseline" Icon="@Icons.Material.Filled.Timeline" OnClick="OnNavClick">@PageTitles.CurveBaseline</MudNavLink>
         </Authorized>
     </AuthorizeView>
 
     <AuthorizeView Roles="Administrator,Engineer">
         <Authorized>
-            <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">现场配置</MudText>
-            <MudNavLink Href="/config/plc" Icon="@Icons.Material.Filled.SettingsInputComponent" OnClick="OnNavClick">PLC 连接</MudNavLink>
-            <MudNavLink Href="/config/stations" Icon="@Icons.Material.Filled.PrecisionManufacturing" OnClick="OnNavClick">工站配置</MudNavLink>
-            <MudNavLink Href="/config/recipes" Icon="@Icons.Material.Filled.Category" OnClick="OnNavClick">产品型号</MudNavLink>
-            <MudNavLink Href="/config/settings" Icon="@Icons.Material.Filled.Tune" OnClick="OnNavClick">系统设置</MudNavLink>
+            <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupConfig</MudText>
+            <MudNavLink Href="/config/plc" Icon="@Icons.Material.Filled.SettingsInputComponent" OnClick="OnNavClick">@PageTitles.PlcConfig</MudNavLink>
+            <MudNavLink Href="/config/stations" Icon="@Icons.Material.Filled.PrecisionManufacturing" OnClick="OnNavClick">@PageTitles.Stations</MudNavLink>
+            <MudNavLink Href="/config/recipes" Icon="@Icons.Material.Filled.Category" OnClick="OnNavClick">@PageTitles.Recipes</MudNavLink>
+            <MudNavLink Href="/config/settings" Icon="@Icons.Material.Filled.Tune" OnClick="OnNavClick">@PageTitles.Settings</MudNavLink>
             <AuthorizeView Roles="Administrator" Context="adminCtx">
                 <Authorized>
-                    <MudNavLink Href="/users" Icon="@Icons.Material.Filled.People" OnClick="OnNavClick">用户</MudNavLink>
-                    <MudNavLink Href="/config/mcp-tokens" Icon="@Icons.Material.Filled.Key" OnClick="OnNavClick">MCP 令牌</MudNavLink>
+                    <MudNavLink Href="/users" Icon="@Icons.Material.Filled.People" OnClick="OnNavClick">@PageTitles.Users</MudNavLink>
+                    <MudNavLink Href="/config/mcp-tokens" Icon="@Icons.Material.Filled.Key" OnClick="OnNavClick">@PageTitles.McpTokens</MudNavLink>
                 </Authorized>
             </AuthorizeView>
 
-            <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">运维工具</MudText>
+            <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupTools</MudText>
             <MudNavLink Href="/diagnostics" Icon="@Icons.Material.Filled.MonitorHeart" OnClick="OnNavClick">
                 <span class="dt-nav-item">
-                    <span>运行诊断</span>
-                    @if (DiagBadge is { } diag)
+                    <span>@PageTitles.Diagnostics</span>
+                    @if (DiagBadge is not null)
                     {
-                        <span class="dt-nav-badge dt-nav-badge--diag" title="@($"需关注 {diag}")"
-                              aria-label="@($"运行诊断需关注 {diag}")">@diag</span>
+                        <span class="dt-nav-badge dt-nav-badge--diag" title="@NavigationTexts.DiagnosticsAttention(_diagCount)"
+                              aria-label="@NavigationTexts.DiagnosticsAttentionAria(_diagCount)">@DiagBadge</span>
                     }
                 </span>
             </MudNavLink>
-            <MudNavLink Href="/simulate" Icon="@Icons.Material.Filled.Science" OnClick="OnNavClick">PLC 仿真</MudNavLink>
-            <MudNavLink Href="/logs" Icon="@Icons.Material.Filled.History" OnClick="OnNavClick">审计日志</MudNavLink>
+            <MudNavLink Href="/simulate" Icon="@Icons.Material.Filled.Science" OnClick="OnNavClick">@PageTitles.Simulate</MudNavLink>
+            <MudNavLink Href="/logs" Icon="@Icons.Material.Filled.History" OnClick="OnNavClick">@PageTitles.Logs</MudNavLink>
         </Authorized>
     </AuthorizeView>
 
@@ -76,7 +79,7 @@
     @if (_isViewer)
     {
         <MudText Typo="Typo.caption" Class="px-4 mt-1 dt-muted dt-nav-viewer-note">
-            访客可查看看板与查询，不能改配置或接手报警。
+            @NavigationTexts.ViewerNote
         </MudText>
     }
 </MudNavMenu>
@@ -90,6 +93,7 @@
     private int _qualityCount;
     private int _diagCount;
     private bool _canWork;
+    private bool _canViewAlarms = true;
     private bool _isViewer;
     private bool _isEngineerOrAdmin;
     private QualityIncidentActor? _actor;
@@ -109,12 +113,12 @@
     private string? DiagBadge => _isEngineerOrAdmin && _diagCount > 0 ? Format(_diagCount) : null;
 
     private string FooterTip => _isEngineerOrAdmin
-        ? "配置改动即时下发给采集器"
+        ? NavigationTexts.FooterEngineer
         : _canWork
-            ? "有待接手报警或异常单时，角标会提醒"
+            ? NavigationTexts.FooterOperator
             : _isViewer
-                ? "当前为访客视图"
-                : "登录后可查看产线状态";
+                ? NavigationTexts.FooterViewer
+                : NavigationTexts.FooterGuest;
 
     private static string Format(int count) => count > 99 ? "99+" : count.ToString();
 
@@ -132,6 +136,7 @@
                                  || _actor.IsInRole(AppRoles.Engineer);
             _canWork = _isEngineerOrAdmin || _actor.IsInRole(AppRoles.Operator);
             _isViewer = !_canWork && _actor.IsInRole(AppRoles.Viewer);
+            _canViewAlarms = AlarmPermissions.MayAttempt(AlarmOperation.View, _actor.Roles);
             await RefreshQualityAsync();
         }
         catch

@@ -101,12 +101,14 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
 
     public async Task<BackupRunResult> RunBackupAsync(CancellationToken cancellationToken = default)
     {
+        var backupTaskId = Guid.NewGuid().ToString("N");
         if (!await _gate.WaitAsync(0, cancellationToken).ConfigureAwait(false))
         {
             return new BackupRunResult
             {
                 Success = false,
                 Error = "已有备份任务在执行，请稍后再试",
+                BackupTaskId = backupTaskId,
                 StartedAt = DateTimeOffset.Now,
                 FinishedAt = DateTimeOffset.Now
             };
@@ -148,6 +150,7 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 {
                     Success = false,
                     Error = emptyMsg,
+                    BackupTaskId = backupTaskId,
                     StartedAt = started,
                     FinishedAt = DateTimeOffset.Now,
                     BackupPath = null
@@ -167,10 +170,14 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 var sha = await Sha256FileAsync(destPath, cancellationToken).ConfigureAwait(false);
                 var len = new FileInfo(destPath).Length;
                 total += len;
+                var generatedAt = DateTimeOffset.Now;
                 files.Add(new BackupFileInfo
                 {
                     FileName = src.LogicalName.Replace('\\', '/'),
                     Kind = "sqlite",
+                    Category = ClassifySqliteCategory(src.LogicalName),
+                    DatabaseMonth = DeriveDatabaseMonth(src.LogicalName),
+                    GeneratedAt = generatedAt,
                     SizeBytes = len,
                     Sha256 = sha,
                     IntegrityOk = ok,
@@ -188,6 +195,7 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                     {
                         Success = false,
                         Error = err,
+                        BackupTaskId = backupTaskId,
                         StartedAt = started,
                         FinishedAt = DateTimeOffset.Now,
                         BackupPath = null,
@@ -216,10 +224,14 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     var (length, sha) = await CopyAndHashAsync(sourcePath, destination, cancellationToken).ConfigureAwait(false);
                     total += length;
+                    var generatedAt = DateTimeOffset.Now;
                     files.Add(new BackupFileInfo
                     {
                         FileName = logicalName,
                         Kind = "file",
+                        Category = ClassifyDataCategory(logicalName),
+                        DatabaseMonth = DeriveDatabaseMonth(logicalName),
+                        GeneratedAt = generatedAt,
                         SizeBytes = length,
                         Sha256 = sha,
                         IntegrityOk = true,
@@ -228,30 +240,92 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 }
             }
 
-            var verifiedCount = files.Count(file => file.IntegrityOk);
-            var appVersion = typeof(DatabaseBackupService).Assembly.GetName().Version?.ToString() ?? "";
-            var manifest = new
+            // 客户配置（customer.json）：通常位于部署内容根，也可能被运维放到 DataRoot。
+            var customerConfigFiles = new List<string>();
+            foreach (var configSource in DiscoverCustomerConfigFiles())
             {
-                formatVersion = BackupFormatVersion,
-                backupType = "full-data",
-                complete = true,
-                appVersion,
-                createdAt = started.ToString("o"),
-                finishedAt = DateTimeOffset.Now.ToString("o"),
-                dataRoot = _paths.Root,
-                roots = new[] { "config.db" }.Concat(DataDirectories).ToArray(),
-                files = files.Select(f => new
+                cancellationToken.ThrowIfCancellationRequested();
+                var destination = ResolveChildPath(incompleteSet, configSource.LogicalName);
+                Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
+                var (length, sha) = await CopyAndHashAsync(configSource.FullPath, destination, cancellationToken).ConfigureAwait(false);
+                total += length;
+                customerConfigFiles.Add(configSource.LogicalName);
+                files.Add(new BackupFileInfo
                 {
-                    file = f.FileName,
-                    kind = f.Kind,
-                    sizeBytes = f.SizeBytes,
-                    sha256 = f.Sha256,
-                    integrity = f.IntegrityOk ? "ok" : f.IntegrityDetail
+                    FileName = configSource.LogicalName,
+                    Kind = "customer-config",
+                    Category = "customer-config",
+                    GeneratedAt = DateTimeOffset.Now,
+                    SizeBytes = length,
+                    Sha256 = sha,
+                    IntegrityOk = true,
+                    IntegrityDetail = "sha256"
+                });
+            }
+
+            var verifiedCount = files.Count(file => file.IntegrityOk);
+            var versionInfo = ResolveVersionInfo();
+            var configMetadata = await ReadConfigMetadataAsync(
+                ResolveChildPath(incompleteSet, "config.db"), cancellationToken).ConfigureAwait(false);
+            var databaseMonths = sources
+                .Select(source => DeriveDatabaseMonth(source.LogicalName))
+                .Where(month => !string.IsNullOrEmpty(month))
+                .Select(month => month!)
+                .Distinct(StringComparer.Ordinal)
+                .OrderBy(month => month, StringComparer.Ordinal)
+                .ToList();
+            var runtimeSchemaVersions = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var source in sources)
+            {
+                var month = DeriveDatabaseMonth(source.LogicalName);
+                if (month is null)
+                {
+                    continue;
+                }
+
+                var destPath = ResolveChildPath(incompleteSet, source.LogicalName);
+                var schemaVersion = await ReadRuntimeSchemaVersionAsync(destPath, cancellationToken).ConfigureAwait(false);
+                if (schemaVersion is { } version)
+                {
+                    runtimeSchemaVersions[month] = version;
+                }
+            }
+
+            var finishedAt = DateTimeOffset.Now;
+            var manifest = new BackupManifestDocument
+            {
+                FormatVersion = BackupFormatVersion,
+                BackupType = "full-data",
+                Complete = true,
+                AppVersion = versionInfo.AppVersion,
+                SoftwareVersion = versionInfo.SoftwareVersion,
+                BuildCommit = versionInfo.BuildCommit,
+                ConfigVersion = configMetadata.Version,
+                ConfigSchemaVersion = configMetadata.SchemaVersion,
+                BackupTaskId = backupTaskId,
+                GeneratedAt = finishedAt.ToString("o"),
+                CreatedAt = started.ToString("o"),
+                FinishedAt = finishedAt.ToString("o"),
+                DataRoot = _paths.Root,
+                Roots = new[] { "config.db" }.Concat(DataDirectories).ToList(),
+                DatabaseMonths = databaseMonths,
+                CustomerConfigFiles = customerConfigFiles,
+                RuntimeSchemaVersions = runtimeSchemaVersions,
+                Files = files.Select(f => new BackupManifestFile
+                {
+                    File = f.FileName,
+                    Kind = f.Kind,
+                    Category = f.Category ?? "",
+                    SizeBytes = f.SizeBytes,
+                    Sha256 = f.Sha256,
+                    Integrity = f.IntegrityOk ? "ok" : (f.IntegrityDetail ?? "failed"),
+                    GeneratedAt = (f.GeneratedAt ?? finishedAt).ToString("o"),
+                    DatabaseMonth = f.DatabaseMonth
                 }).ToList()
             };
             await File.WriteAllTextAsync(
                 Path.Combine(incompleteSet, "manifest.json"),
-                JsonSerializer.Serialize(manifest, JsonOpts),
+                JsonSerializer.Serialize(manifest, ManifestJsonOpts),
                 cancellationToken).ConfigureAwait(false);
 
             // Publish only a complete, verified set; restore -Latest ignores incomplete staging folders.
@@ -267,8 +341,9 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
             return new BackupRunResult
             {
                 Success = true,
+                BackupTaskId = backupTaskId,
                 StartedAt = started,
-                FinishedAt = DateTimeOffset.Now,
+                FinishedAt = finishedAt,
                 BackupPath = unique,
                 TotalBytes = total,
                 DatabaseCount = sources.Count,
@@ -286,6 +361,7 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
             {
                 Success = false,
                 Error = ex.Message,
+                BackupTaskId = backupTaskId,
                 StartedAt = started,
                 FinishedAt = DateTimeOffset.Now
             };

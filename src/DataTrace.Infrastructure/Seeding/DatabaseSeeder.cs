@@ -50,9 +50,16 @@ public sealed partial class DatabaseSeeder
     public async Task SeedAsync(
         SeedUserOptions? users = null,
         bool simulatorAutoRunSeed = true,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        bool isProduction = false)
     {
         users ??= new SeedUserOptions();
+        // 生产环境兜底：即使调用方误传 DemoUsers=true，也绝不把源码里的公开口令账号种进现场。
+        if (isProduction && users.DemoUsers)
+        {
+            _logger.LogWarning("生产环境禁止初始化演示账号，已忽略 DemoUsers=true 配置");
+            users = new SeedUserOptions { DemoUsers = false, AdminPassword = users.AdminPassword };
+        }
         var needsLegacyBootstrap = MigrationBootstrap.NeedsLegacyBootstrap(_db);
         if (needsLegacyBootstrap)
         {
@@ -143,6 +150,7 @@ public sealed partial class DatabaseSeeder
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        PersistenceSchemaGuard.EnsureCurrent(_db, "配置库");
         await _db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken).ConfigureAwait(false);
         var clearedForcedChangeFlags = await _db.Database.ExecuteSqlRawAsync(
             """UPDATE "AspNetUsers" SET "MustChangePassword" = 0 WHERE "MustChangePassword" <> 0""",
@@ -172,6 +180,11 @@ public sealed partial class DatabaseSeeder
         else
         {
             await EnsureBootstrapAdminAsync(users.AdminPassword).ConfigureAwait(false);
+        }
+
+        if (isProduction)
+        {
+            await NeutralizeProductionDemoAccountsAsync(cancellationToken).ConfigureAwait(false);
         }
 
         if (!await _db.SystemSettings.AnyAsync(cancellationToken).ConfigureAwait(false))
@@ -232,11 +245,57 @@ public sealed partial class DatabaseSeeder
         await EnsureUserAsync("admin", "管理员", password, AppRoles.Administrator)
             .ConfigureAwait(false);
 
+        // 初始管理员口令只在本次创建时显示一次；首次登录必须改密，旧口令随即作废。
+        var admin = await _users.FindByNameAsync("admin").ConfigureAwait(false);
+        if (admin is not null && !admin.RequirePasswordChange)
+        {
+            admin.RequirePasswordChange = true;
+            await _users.UpdateAsync(admin).ConfigureAwait(false);
+        }
+
         if (generated)
         {
             _logger.LogWarning(
-                "已创建引导管理员 admin，初始随机口令为：{Password}；请通过安全渠道交付，并建议登录后修改。",
+                "已创建引导管理员 admin，初始随机口令仅本次显示：{Password}；请通过安全渠道交付，首次登录必须修改密码。",
                 password);
+        }
+    }
+
+    /// <summary>生产环境清理历史演示账号：仍使用源码公开口令的账号立即禁用，admin 强制改密。</summary>
+    private async Task NeutralizeProductionDemoAccountsAsync(CancellationToken cancellationToken)
+    {
+        var demoAccounts = new (string UserName, string DefaultPassword)[]
+        {
+            ("engineer", "Engineer@123"),
+            ("operator", "Operator@123"),
+            ("viewer", "Viewer@123")
+        };
+        foreach (var (userName, defaultPassword) in demoAccounts)
+        {
+            var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
+            if (user is null || user.IsDisabled || !await _users.CheckPasswordAsync(user, defaultPassword).ConfigureAwait(false))
+            {
+                continue;
+            }
+
+            user.IsDisabled = true;
+            user.DisabledAt = DateTimeOffset.Now;
+            user.LockoutEnabled = true;
+            user.LockoutEnd = DateTimeOffset.MaxValue;
+            user.AccessFailedCount = 0;
+            await _users.UpdateAsync(user).ConfigureAwait(false);
+            await _users.UpdateSecurityStampAsync(user).ConfigureAwait(false);
+            _logger.LogWarning("生产环境检测到仍使用公开演示口令的账号 {UserName}，已自动禁用", userName);
+        }
+
+        var admin = await _users.FindByNameAsync("admin").ConfigureAwait(false);
+        if (admin is not null && !admin.IsDisabled
+            && !admin.RequirePasswordChange
+            && await _users.CheckPasswordAsync(admin, "Admin@123").ConfigureAwait(false))
+        {
+            admin.RequirePasswordChange = true;
+            await _users.UpdateAsync(admin).ConfigureAwait(false);
+            _logger.LogWarning("生产环境检测到 admin 仍使用公开演示口令，已强制其下次登录改密");
         }
     }
 

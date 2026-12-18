@@ -105,4 +105,33 @@ public class ReportPdfBuilderTests
         Assert.StartsWith("datatrace_report_", name);
         Assert.EndsWith(".pdf", name);
     }
+
+    [Fact]
+    public void Build_with_template_logo_title_factory_equipment_and_footer_produces_pdf()
+    {
+        var context = new DataTrace.Application.Reporting.MetricContext(
+            new DateTime(2026, 10, 5), new DateTime(2026, 10, 11, 23, 59, 59),
+            9, 8, 12, "A100", new DateTimeOffset(2026, 10, 12, 8, 0, 0, TimeSpan.FromHours(8)));
+        var metric = DataTrace.Application.Reporting.ReportMetricFactory.PieceYield(context, 38, 2, 3, 1, 1);
+        var model = SampleModel() with
+        {
+            Template = new DataTrace.Application.Reporting.ReportTemplate
+            {
+                ReportTitle = "出厂质检报告",
+                FactoryName = "华东一厂",
+                EquipmentName = "压装线 A",
+                FooterText = "内部资料 · 请勿外传",
+                CustomerName = "ACME",
+                CustomerLogo = Convert.FromBase64String(
+                    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==")
+            },
+            Metrics = [metric],
+            StatisticsText = metric.Metadata.Version.Describe()
+        };
+
+        var bytes = ReportPdfBuilder.Build(model);
+
+        Assert.True(bytes.Length > 1000);
+        Assert.Equal("%PDF", Encoding.ASCII.GetString(bytes, 0, 4));
+    }
 }

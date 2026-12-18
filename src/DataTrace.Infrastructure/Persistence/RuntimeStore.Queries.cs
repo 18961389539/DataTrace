@@ -30,117 +30,165 @@ partial class RuntimeStore
         }
     }
 
-    public async Task<CollectQueryResult> QueryAsync(CollectQueryRequest request, CancellationToken cancellationToken = default)
-    {
-        var take = Math.Max(0, request.Take);
-        var skip = Math.Max(0, request.Skip);
-        var months = ExistingMonthKeys();
-        var desc = request.SortDescending;
-
-        // 先对每个月库做两次索引扫描（TriggerTime 有单列索引）：
-        // - COUNT 合成 Total（配合短 TTL 缓存，连续翻页不再每次重算全部月库的计数）；
-        // - 边界触发时间（按排序方向取 MIN/MAX）给时间排序路径"这个库不可能影响全局窗口"的证明。
-        // 月库按会话开始月归档：记录的触发时间可能落在别的月份的库里，
-        // 所以边界必须查每个库自己的实际最小/最大触发时间，不能拿月份名字当时间范围。
-        var generation = _factory.QueryGeneration;
-        var cacheKey = QueryCountCacheKey(request, months);
-        var cachedTotal = _factory.TryGetQueryTotal(cacheKey, generation, QueryCountCacheTtl, out var totalCount);
-        var stats = new List<(string Month, int Count, DateTime Boundary)>();
-        if (!cachedTotal) totalCount = 0;
-        foreach (var month in months)
+    public Task<CollectQueryResult> QueryAsync(CollectQueryRequest request, CancellationToken cancellationToken = default)
+        => _queries.ExecuteWithTimeoutAsync("collect.query", async token =>
         {
-            await using var db = _factory.Open(month);
-            var filtered = Filter(db.CollectRecords.AsNoTracking(), request);
-            var count = cachedTotal ? -1 : await filtered.CountAsync(cancellationToken).ConfigureAwait(false);
-            if (count == 0)
-            {
-                continue;
-            }
+            var take = Math.Max(0, request.Take);
+            var skip = Math.Max(0, request.Skip);
+            var months = _queries.ListMonthKeys();
+            var desc = request.SortDescending;
+            var issues = new List<MonthQueryIssue>();
 
-            var boundary = desc
-                ? await filtered.MaxAsync(x => (DateTime?)x.TriggerTime, cancellationToken).ConfigureAwait(false)
-                : await filtered.MinAsync(x => (DateTime?)x.TriggerTime, cancellationToken).ConfigureAwait(false);
-            if (boundary is null) continue;
-            stats.Add((month, count, boundary.Value));
-            if (!cachedTotal) totalCount += count;
-        }
-        if (!cachedTotal)
-        {
-            _factory.CacheQueryTotal(cacheKey, totalCount, generation, QueryCountCacheTtl, QueryCountCacheCapacity);
-        }
-        var total = totalCount;
+            // 先对每个月库做两次索引扫描（TriggerTime 有单列索引）：
+            // - COUNT 合成 Total（配合短 TTL 缓存，连续翻页不再每次重算全部月库的计数）；
+            // - 边界触发时间（按排序方向取 MIN/MAX）给时间排序路径"这个库不可能影响全局窗口"的证明。
+            // 月库按会话开始月归档：记录的触发时间可能落在别的月份的库里，
+            // 所以边界必须查每个库自己的实际最小/最大触发时间，不能拿月份名字当时间范围。
+            var generation = _factory.QueryGeneration;
+            var cacheKey = QueryCountCacheKey(request, months);
+            var cachedTotal = _factory.TryGetQueryTotal(cacheKey, generation, QueryCountCacheTtl, out var totalCount);
+            if (!cachedTotal) totalCount = 0;
 
-        if (take == 0)
-        {
-            return new CollectQueryResult { Total = total, Items = [] };
-        }
-
-        var cursorFilterKey = QueryCursorFilterKey(request, months);
-        var cursor = DecodeCursor(request.AfterCursor, request, cursorFilterKey);
-        var cursorMode = cursor is not null || (string.IsNullOrEmpty(request.AfterCursor) && skip == 0);
-        var perMonthTake = cursorMode ? (int)Math.Min(int.MaxValue, (long)take + 1) : (int)Math.Min(int.MaxValue, (long)skip + take);
-        var candidates = new List<CollectRecordListItem>();
-        if (request.SortBy == CollectSortField.TriggerTime)
-        {
-            // 时间排序（默认列）：全局次序与触发时间一致。按各库的实际边界触发时间排序逐库
-            // 取局部前 N；候选够了之后，若下一个库的边界不可能进入当前窗口就停止 ——
-            // 归并的库数从"全部"收敛到"窗口所在的少数几个"。36 库 × 跳过 10000 条时，
-            // 旧的写法要物化 ~36 万条候选；这条路径通常只读 1-3 个库。
-            // 剪枝只在"下一个库的边界严格晚于窗口末端"时生效，边界相等继续取：宁可多读，
-            // 绝不裁掉可能进窗口的数据 —— 深分页错行比慢更不可接受。
-            var ordered = desc
-                ? stats.OrderByDescending(s => s.Boundary).ToList()
-                : stats.OrderBy(s => s.Boundary).ToList();
-            for (var i = 0; i < ordered.Count; i++)
-            {
-                candidates.AddRange(await FetchLocalTopAsync(ordered[i].Month, request, perMonthTake, cancellationToken, cursorMode ? cursor : null).ConfigureAwait(false));
-                if (candidates.Count < perMonthTake || i + 1 >= ordered.Count)
+            var statsAggregation = await _queries.AggregateAsync<(string Month, int Count, DateTime Boundary)>(
+                "collect.query.stats",
+                async (db, month, ct) =>
                 {
-                    continue;
-                }
+                    var filtered = Filter(db.CollectRecords.AsNoTracking(), request);
+                    var count = cachedTotal ? 1 : await filtered.CountAsync(ct).ConfigureAwait(false);
+                    if (!cachedTotal && count == 0)
+                    {
+                        return [];
+                    }
 
-                var windowEnd = ApplySort(candidates, request)
-                    .ElementAt(perMonthTake - 1)
-                    .Record.TriggerTime;
-                var nextBoundary = ordered[i + 1].Boundary;
-                if (desc ? nextBoundary < windowEnd : nextBoundary > windowEnd)
+                    var boundary = desc
+                        ? await filtered.MaxAsync(x => (DateTime?)x.TriggerTime, ct).ConfigureAwait(false)
+                        : await filtered.MinAsync(x => (DateTime?)x.TriggerTime, ct).ConfigureAwait(false);
+                    return boundary is null ? [] : [(month, count, boundary.Value)];
+                },
+                token).ConfigureAwait(false);
+            issues.AddRange(statsAggregation.Report.Issues);
+            var stats = statsAggregation.Items.ToList();
+            if (!cachedTotal)
+            {
+                totalCount = stats.Sum(x => x.Count);
+                if (statsAggregation.Report.IsComplete)
                 {
-                    break;
+                    _factory.CacheQueryTotal(cacheKey, totalCount, generation, QueryCountCacheTtl, QueryCountCacheCapacity);
                 }
             }
-        }
-        else
-        {
-            // 非时间排序（流水号/耗时等）：每库按同一全序各取前 N 再归并；有游标时先在库侧
-            // 应用复合边界后取局部前 N，因此深翻页工作量不随页码线性增加。
-            foreach (var (month, _, _) in stats)
-            {
-                candidates.AddRange(await FetchLocalTopAsync(month, request, perMonthTake, cancellationToken, cursorMode ? cursor : null).ConfigureAwait(false));
-            }
-        }
 
-        var orderedItems = ApplySort(candidates, request);
-        var pageCandidates = orderedItems.Skip(cursorMode ? 0 : skip)
-            .Take(cursorMode ? (int)Math.Min(int.MaxValue, (long)take + 1) : take)
-            .ToList();
-        var hasNext = cursorMode && pageCandidates.Count > take;
-        var items = pageCandidates.Take(take).ToList();
-        var next = hasNext && items.Count > 0 ? EncodeCursor(items[^1], request, cursorFilterKey) : null;
-        return new CollectQueryResult { Total = total, Items = items, NextCursor = next };
-    }
+            var total = totalCount;
+            if (take == 0)
+            {
+                var emptyReport = BuildQueryReport(issues);
+                return new CollectQueryResult
+                {
+                    Total = total,
+                    Items = [],
+                    UnavailableMonths = emptyReport.UnavailableMonths,
+                    Issues = emptyReport.Issues
+                };
+            }
+
+            var cursorFilterKey = QueryCursorFilterKey(request, months);
+            var cursor = DecodeCursor(request.AfterCursor, request, cursorFilterKey);
+            var cursorMode = cursor is not null || (string.IsNullOrEmpty(request.AfterCursor) && skip == 0);
+            var perMonthTake = cursorMode ? (int)Math.Min(int.MaxValue, (long)take + 1) : (int)Math.Min(int.MaxValue, (long)skip + take);
+            var candidates = new List<CollectRecordListItem>();
+
+            async Task<List<CollectRecordListItem>> FetchSafeAsync(string month, QueryCursor? cursorForMonth)
+            {
+                try
+                {
+                    return await _queries.ReadMonthAsync(
+                        "collect.query.fetch",
+                        month,
+                        (db, ct) => FetchLocalTopAsync(db, month, request, perMonthTake, ct, cursorForMonth),
+                        token).ConfigureAwait(false);
+                }
+                catch (MonthDatabaseCorruptException ex)
+                {
+                    issues.Add(new MonthQueryIssue(month, ex.InnerException?.Message ?? ex.Message, true, ex.QuarantineId));
+                    return [];
+                }
+            }
+
+            if (request.SortBy == CollectSortField.TriggerTime)
+            {
+                // 时间排序（默认列）：全局次序与触发时间一致。按各库的实际边界触发时间排序逐库
+                // 取局部前 N；候选够了之后，若下一个库的边界不可能进入当前窗口就停止 ——
+                // 归并的库数从"全部"收敛到"窗口所在的少数几个"。36 库 × 跳过 10000 条时，
+                // 旧的写法要物化 ~36 万条候选；这条路径通常只读 1-3 个库。
+                // 剪枝只在"下一个库的边界严格晚于窗口末端"时生效，边界相等继续取：宁可多读，
+                // 绝不裁掉可能进窗口的数据 —— 深分页错行比慢更不可接受。
+                var ordered = desc
+                    ? stats.OrderByDescending(s => s.Boundary).ToList()
+                    : stats.OrderBy(s => s.Boundary).ToList();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    candidates.AddRange(await FetchSafeAsync(ordered[i].Month, cursorMode ? cursor : null).ConfigureAwait(false));
+                    if (candidates.Count < perMonthTake || i + 1 >= ordered.Count)
+                    {
+                        continue;
+                    }
+
+                    var windowEnd = ApplySort(candidates, request)
+                        .ElementAt(perMonthTake - 1)
+                        .Record.TriggerTime;
+                    var nextBoundary = ordered[i + 1].Boundary;
+                    if (desc ? nextBoundary < windowEnd : nextBoundary > windowEnd)
+                    {
+                        break;
+                    }
+                }
+            }
+            else
+            {
+                // 非时间排序（流水号/耗时等）：每库按同一全序各取前 N 再归并；有游标时先在库侧
+                // 应用复合边界后取局部前 N，因此深翻页工作量不随页码线性增加。
+                foreach (var (month, _, _) in stats)
+                {
+                    candidates.AddRange(await FetchSafeAsync(month, cursorMode ? cursor : null).ConfigureAwait(false));
+                }
+            }
+
+            var orderedItems = ApplySort(candidates, request);
+            var pageCandidates = orderedItems.Skip(cursorMode ? 0 : skip)
+                .Take(cursorMode ? (int)Math.Min(int.MaxValue, (long)take + 1) : take)
+                .ToList();
+            var hasNext = cursorMode && pageCandidates.Count > take;
+            var items = pageCandidates.Take(take).ToList();
+            var next = hasNext && items.Count > 0 ? EncodeCursor(items[^1], request, cursorFilterKey) : null;
+            var report = BuildQueryReport(issues);
+            return new CollectQueryResult
+            {
+                Total = total,
+                Items = items,
+                NextCursor = next,
+                UnavailableMonths = report.UnavailableMonths,
+                Issues = report.Issues
+            };
+        }, cancellationToken);
+
+    private static MonthQueryReport BuildQueryReport(List<MonthQueryIssue> issues)
+        => issues.Count == 0
+            ? MonthQueryReport.Empty
+            : new MonthQueryReport(
+                issues.Select(i => i.MonthKey).Distinct(StringComparer.Ordinal).ToList(),
+                issues);
 
     /// <summary>
     /// 单个月库的局部前 N。必须按"和全局同一个次序"取：按耗时排序时某个月库若仍按时间取前 N，
     /// 会先把全局真正靠前的记录裁掉，合并结果就错了。
     /// </summary>
-    private async Task<List<CollectRecordListItem>> FetchLocalTopAsync(
+    private static async Task<List<CollectRecordListItem>> FetchLocalTopAsync(
+        RuntimeDbContext db,
         string month,
         CollectQueryRequest request,
         int perMonthTake,
         CancellationToken cancellationToken,
         QueryCursor? cursor = null)
     {
-        await using var db = _factory.Open(month);
         IQueryable<CollectRecord> source = db.CollectRecords.AsNoTracking();
         if (request.IncludeTagValues)
         {
@@ -368,100 +416,82 @@ partial class RuntimeStore
             .ThenBy(x => x.MonthKey, StringComparer.Ordinal);
     }
 
-    public async Task<CollectRecord?> GetRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return null;
-        }
-
-        await using var db = _factory.Open(monthKey);
-        return await db.CollectRecords
-            .AsNoTracking()
-            .Include(x => x.Products)
-            .Include(x => x.TagValues)
-            .Include(x => x.Curves).ThenInclude(c => c.Features)
-            .FirstOrDefaultAsync(x => x.Id == recordId, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<CollectRecord?> GetRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult<CollectRecord?>(null)
+            : _queries.ReadMonthAsync(
+                "record.get",
+                monthKey,
+                (db, ct) => db.CollectRecords
+                    .AsNoTracking()
+                    .Include(x => x.Products)
+                    .Include(x => x.TagValues)
+                    .Include(x => x.Curves).ThenInclude(c => c.Features)
+                    .FirstOrDefaultAsync(x => x.Id == recordId, ct),
+                cancellationToken);
 
     /// <summary>
     /// 补传重放前的幂等查重。库不存在就是"没有"，不去新建 —— 这条路径只做判断，
     /// 不该因为一次重放就在数据盘上凭空多出一个月份库。
     /// </summary>
-    public async Task<bool> ExistsBySerialAsync(string monthKey, string serialNo, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return false;
-        }
+    public Task<bool> ExistsBySerialAsync(string monthKey, string serialNo, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult(false)
+            : _queries.ReadMonthAsync(
+                "record.exists.serial",
+                monthKey,
+                (db, ct) => db.CollectRecords
+                    .AsNoTracking()
+                    .AnyAsync(x => x.SerialNo == serialNo, ct),
+                cancellationToken);
 
-        await using var db = _factory.Open(monthKey);
-        return await db.CollectRecords
-            .AsNoTracking()
-            .AnyAsync(x => x.SerialNo == serialNo, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<bool> ExistsCollectAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult(false)
+            : _queries.ReadMonthAsync(
+                "record.exists.collect",
+                monthKey,
+                (db, ct) => db.CollectRecords.AsNoTracking()
+                    .AnyAsync(x => x.SerialNo == serialNo && x.StationId == stationId && x.TriggerTime == triggerTime, ct),
+                cancellationToken);
 
-    public async Task<bool> ExistsCollectAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return false;
-        }
+    public Task<long?> FindCollectRecordIdAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult<long?>(null)
+            : _queries.ReadMonthAsync(
+                "record.find-id",
+                monthKey,
+                (db, ct) => db.CollectRecords.AsNoTracking()
+                    .Where(x => x.SerialNo == serialNo && x.StationId == stationId && x.TriggerTime == triggerTime)
+                    .Select(x => (long?)x.Id)
+                    .FirstOrDefaultAsync(ct),
+                cancellationToken);
 
-        await using var db = _factory.Open(monthKey);
-        return await db.CollectRecords.AsNoTracking()
-            .AnyAsync(x => x.SerialNo == serialNo && x.StationId == stationId && x.TriggerTime == triggerTime, cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<PalletSession?> GetSessionAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult<PalletSession?>(null)
+            : _queries.ReadMonthAsync(
+                "session.get",
+                monthKey,
+                (db, ct) => db.PalletSessions.AsNoTracking()
+                    .Include(x => x.Records).ThenInclude(r => r.Products)
+                    .FirstOrDefaultAsync(x => x.Id == sessionId, ct),
+                cancellationToken);
 
-    public async Task<long?> FindCollectRecordIdAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return null;
-        }
-
-        await using var db = _factory.Open(monthKey);
-        return await db.CollectRecords.AsNoTracking()
-            .Where(x => x.SerialNo == serialNo && x.StationId == stationId && x.TriggerTime == triggerTime)
-            .Select(x => (long?)x.Id)
-            .FirstOrDefaultAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<PalletSession?> GetSessionAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return null;
-        }
-
-        await using var db = _factory.Open(monthKey);
-        return await db.PalletSessions.AsNoTracking()
-            .Include(x => x.Records).ThenInclude(r => r.Products)
-            .FirstOrDefaultAsync(x => x.Id == sessionId, cancellationToken)
-            .ConfigureAwait(false);
-    }
-
-    public async Task<IReadOnlyList<CollectRecord>> GetSessionRecordsAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
-    {
-        if (!_factory.Exists(monthKey))
-        {
-            return [];
-        }
-
-        await using var db = _factory.Open(monthKey);
-        return await db.CollectRecords.AsNoTracking()
-            .Where(x => x.PalletSessionId == sessionId)
-            .Include(x => x.Products)
-            .Include(x => x.TagValues)
-            .Include(x => x.Curves)
-            .OrderBy(x => x.TriggerTime)
-            .ToListAsync(cancellationToken)
-            .ConfigureAwait(false);
-    }
+    public Task<IReadOnlyList<CollectRecord>> GetSessionRecordsAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey)
+            ? Task.FromResult<IReadOnlyList<CollectRecord>>([])
+            : _queries.ReadMonthAsync<IReadOnlyList<CollectRecord>>(
+                "session.records",
+                monthKey,
+                async (db, ct) => await db.CollectRecords.AsNoTracking()
+                    .Where(x => x.PalletSessionId == sessionId)
+                    .Include(x => x.Products)
+                    .Include(x => x.TagValues)
+                    .Include(x => x.Curves)
+                    .OrderBy(x => x.TriggerTime)
+                    .ToListAsync(ct),
+                cancellationToken);
 
     public Task<IReadOnlyList<CollectSessionTrace>> FindSessionTracesBySerialNoAsync(
         string serialNo,
@@ -482,114 +512,125 @@ partial class RuntimeStore
         long? sessionId,
         CancellationToken cancellationToken)
     {
-        var traces = new List<CollectSessionTrace>();
-        foreach (var month in _factory.ListMonthKeys()
-                     .Where(RuntimeDbFactory.IsValidMonthKey)
-                     .OrderByDescending(x => x, StringComparer.Ordinal))
-        {
-            cancellationToken.ThrowIfCancellationRequested();
-            await using var db = _factory.Open(month);
-            var records = await db.CollectRecords.AsNoTracking()
-                .Where(x => sessionId != null ? x.PalletSessionId == sessionId : x.SerialNo == serialNo)
-                .Include(x => x.PalletSession)
-                .Include(x => x.Products)
-                .Include(x => x.TagValues)
-                .Include(x => x.Curves)
-                .AsSplitQuery()
-                .OrderBy(x => x.TriggerTime)
-                .ThenBy(x => x.Id)
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
-
-            foreach (var group in records
-                         .Where(x => x.PalletSessionId > 0 && x.PalletSession is not null)
-                         .GroupBy(x => x.PalletSessionId))
+        var aggregation = await _queries.AggregateAsync<CollectSessionTrace>(
+            "session.trace",
+            async (db, month, ct) =>
             {
-                var ordered = group.ToList();
-                traces.Add(new CollectSessionTrace
+                var records = await db.CollectRecords.AsNoTracking()
+                    .Where(x => sessionId != null ? x.PalletSessionId == sessionId : x.SerialNo == serialNo)
+                    .Include(x => x.PalletSession)
+                    .Include(x => x.Products)
+                    .Include(x => x.TagValues)
+                    .Include(x => x.Curves)
+                    .AsSplitQuery()
+                    .OrderBy(x => x.TriggerTime)
+                    .ThenBy(x => x.Id)
+                    .ToListAsync(ct)
+                    .ConfigureAwait(false);
+                var monthTraces = new List<CollectSessionTrace>();
+                foreach (var group in records
+                             .Where(x => x.PalletSessionId > 0 && x.PalletSession is not null)
+                             .GroupBy(x => x.PalletSessionId))
                 {
-                    MonthKey = month,
-                    SessionId = group.Key,
-                    Session = ordered[0].PalletSession,
-                    Records = ordered
-                });
-            }
+                    var ordered = group.ToList();
+                    monthTraces.Add(new CollectSessionTrace
+                    {
+                        MonthKey = month,
+                        SessionId = group.Key,
+                        Session = ordered[0].PalletSession,
+                        Records = ordered
+                    });
+                }
 
-            foreach (var record in records.Where(x => x.PalletSessionId <= 0 || x.PalletSession is null))
-            {
-                traces.Add(new CollectSessionTrace
+                foreach (var record in records.Where(x => x.PalletSessionId <= 0 || x.PalletSession is null))
                 {
-                    MonthKey = month,
-                    SessionId = null,
-                    Session = null,
-                    Records = [record]
-                });
-            }
-        }
+                    monthTraces.Add(new CollectSessionTrace
+                    {
+                        MonthKey = month,
+                        SessionId = null,
+                        Session = null,
+                        Records = [record]
+                    });
+                }
 
-        return traces
+                return monthTraces;
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        return aggregation.Items
             .OrderByDescending(x => x.Session?.StartTime ?? x.Records[0].TriggerTime)
             .ToList();
     }
 
-    
-    public async Task<SessionQueryResult> QuerySessionsAsync(SessionQueryRequest request, CancellationToken cancellationToken = default)
-    {
-        var take = Math.Max(0, request.Take);
-        var skip = Math.Max(0, request.Skip);
-        var months = ExistingMonthKeys();
-        var candidates = new List<SessionListItem>();
-        var total = 0;
-        var perMonthTake = take == 0 ? 0 : skip + take;
-
-        foreach (var month in months)
+    public Task<SessionQueryResult> QuerySessionsAsync(SessionQueryRequest request, CancellationToken cancellationToken = default)
+        => _queries.ExecuteWithTimeoutAsync("sessions.query", async token =>
         {
-            await using var db = _factory.Open(month);
-            var filtered = FilterSessions(db.PalletSessions.AsNoTracking(), request);
-            var count = await filtered.CountAsync(cancellationToken).ConfigureAwait(false);
-            if (count == 0) continue;
-            total += count;
-            if (take == 0) continue;
+            var take = Math.Max(0, request.Take);
+            var skip = Math.Max(0, request.Skip);
+            var perMonthTake = take == 0 ? 0 : skip + take;
 
-            // 列表需要站数与型号：按会话聚合记录，避免把整份 Records 导航物化进来。
-            var page = await filtered
-                .OrderByDescending(x => x.StartTime)
-                .ThenByDescending(x => x.Id)
-                .Take(Math.Max(perMonthTake, 1))
-                .Select(x => new
+            var aggregation = await _queries.AggregateAsync<(string Month, int Count, List<SessionListItem> Items)>(
+                "sessions.query.months",
+                async (db, month, ct) =>
                 {
-                    Session = x,
-                    RecordCount = x.Records.Count(),
-                    RecipeCode = x.Records
-                        .OrderBy(r => r.TriggerTime)
-                        .Select(r => r.RecipeCode)
-                        .FirstOrDefault() ?? ""
-                })
-                .ToListAsync(cancellationToken)
-                .ConfigureAwait(false);
+                    var filtered = FilterSessions(db.PalletSessions.AsNoTracking(), request);
+                    var count = await filtered.CountAsync(ct).ConfigureAwait(false);
+                    if (count == 0)
+                    {
+                        return [];
+                    }
 
-            foreach (var row in page)
+                    var monthItems = new List<SessionListItem>();
+                    if (take > 0)
+                    {
+                        // 列表需要站数与型号：按会话聚合记录，避免把整份 Records 导航物化进来。
+                        var page = await filtered
+                            .OrderByDescending(x => x.StartTime)
+                            .ThenByDescending(x => x.Id)
+                            .Take(Math.Max(perMonthTake, 1))
+                            .Select(x => new
+                            {
+                                Session = x,
+                                RecordCount = x.Records.Count(),
+                                RecipeCode = x.Records
+                                    .OrderBy(r => r.TriggerTime)
+                                    .Select(r => r.RecipeCode)
+                                    .FirstOrDefault() ?? ""
+                            })
+                            .ToListAsync(ct)
+                            .ConfigureAwait(false);
+
+                        monthItems.AddRange(page.Select(row => new SessionListItem
+                        {
+                            MonthKey = month,
+                            Session = row.Session,
+                            RecordCount = row.RecordCount,
+                            RecipeCode = row.RecipeCode
+                        }));
+                    }
+
+                    return [(month, count, monthItems)];
+                },
+                token).ConfigureAwait(false);
+
+            var total = aggregation.Items.Sum(x => x.Count);
+            var candidates = aggregation.Items.SelectMany(x => x.Items).ToList();
+            var items = candidates
+                .OrderByDescending(x => x.Session.StartTime)
+                .ThenByDescending(x => x.Session.Id)
+                .ThenBy(x => x.MonthKey, StringComparer.Ordinal)
+                .Skip(skip)
+                .Take(take)
+                .ToList();
+
+            return new SessionQueryResult
             {
-                candidates.Add(new SessionListItem
-                {
-                    MonthKey = month,
-                    Session = row.Session,
-                    RecordCount = row.RecordCount,
-                    RecipeCode = row.RecipeCode
-                });
-            }
-        }
-
-        var items = candidates
-            .OrderByDescending(x => x.Session.StartTime)
-            .ThenByDescending(x => x.Session.Id)
-            .ThenBy(x => x.MonthKey, StringComparer.Ordinal)
-            .Skip(skip)
-            .Take(take)
-            .ToList();
-
-        return new SessionQueryResult { Total = total, Items = items };
-    }
+                Total = total,
+                Items = items,
+                UnavailableMonths = aggregation.Report.UnavailableMonths,
+                Issues = aggregation.Report.Issues
+            };
+        }, cancellationToken);
 
     private static IQueryable<PalletSession> FilterSessions(IQueryable<PalletSession> query, SessionQueryRequest request)
     {

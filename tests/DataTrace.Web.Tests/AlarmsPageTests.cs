@@ -1,8 +1,13 @@
 using DataTrace.Application.Alarms;
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Entities;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -220,8 +225,9 @@ public class AlarmsPageTests : WebTestBase
         Assert.Contains("已接手，尚未解除 1", cut.Markup);
         var tables = cut.FindAll("table");
         Assert.Equal(2, tables.Count);
-        Assert.Single(tables[0].QuerySelectorAll("button"));
-        Assert.Empty(tables[1].QuerySelectorAll("button"));
+        Assert.Single(tables[0].QuerySelectorAll("button.dt-alarm-take"));
+        Assert.Empty(tables[1].QuerySelectorAll("button.dt-alarm-take"));
+        Assert.Contains("查看证据", tables[1].TextContent);
     }
 
     [Fact]
@@ -553,6 +559,202 @@ public class AlarmsPageTests : WebTestBase
         Assert.DoesNotContain(Toast.Messages, message => message.Contains("已批量接手"));
     }
 
+    [Fact]
+    public void Group_filters_cover_active_recovered_needs_owner_and_closed_and_sync_url()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft { Id = 1, Key = "fault:23", Kind = LineAlarmKind.StationFault, Message = "当前有效报警", RaisedAt = now },
+                new AlarmIncidentDraft
+                {
+                    Id = 2, Key = "ng:23", Kind = LineAlarmKind.ConsecutiveNg, Message = "已恢复待接手报警",
+                    RaisedAt = now.AddMinutes(-10), ClearedAt = now.AddMinutes(-5)
+                }
+            ],
+            Recent =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 3, Key = "mes", Kind = LineAlarmKind.MesBacklog, Message = "已关闭报警",
+                    RaisedAt = now.AddHours(-3), AcknowledgedAt = now.AddHours(-2), AcknowledgedBy = "admin",
+                    ClearedAt = now.AddHours(-1)
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+        var cut = RenderAlarms();
+        cut.WaitForAssertion(() =>
+        {
+            var groupButtons = cut.FindAll("section.dt-alarms-groups button");
+            Assert.Contains(groupButtons, button => button.TextContent.Contains("当前有效 (1)"));
+            Assert.Contains(groupButtons, button => button.TextContent.Contains("已恢复 (2)"));
+            Assert.Contains(groupButtons, button => button.TextContent.Contains("待接手 (2)"));
+            Assert.Contains(groupButtons, button => button.TextContent.Contains("已关闭 (1)"));
+        });
+
+        cut.FindAll("section.dt-alarms-groups button").Single(button => button.TextContent.Contains("当前有效")).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("当前有效报警", cut.Markup);
+            Assert.DoesNotContain("已恢复待接手报警", cut.Markup);
+            Assert.DoesNotContain("已关闭报警", cut.Markup);
+        });
+
+        cut.FindAll("section.dt-alarms-groups button").Single(button => button.TextContent.Contains("已关闭")).Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("已关闭报警", cut.Markup);
+            Assert.DoesNotContain("当前有效报警", cut.Markup);
+            Assert.Contains("group=Closed", Context.Services.GetRequiredService<NavigationManager>().Uri);
+        });
+    }
+
+    [Fact]
+    public void Default_sort_puts_severity_then_recent_first_and_old_urgent_stays_out_of_top_summary()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 1, Key = "fault:23:old", Kind = LineAlarmKind.StationFault,
+                    Message = "三天前的旧紧急报警", RaisedAt = now.AddDays(-3)
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 2, Key = "warn:23:45", Kind = LineAlarmKind.ConsecutiveWarning,
+                    Message = "刚刚的预警报警", RaisedAt = now.AddMinutes(-1)
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 3, Key = "fault:23", Kind = LineAlarmKind.StationFault,
+                    Message = "最新故障报警", RaisedAt = now, OccurrenceCount = 4
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 4, Key = "fault:23:recent", Kind = LineAlarmKind.StationFault,
+                    Message = "一小时前故障报警", RaisedAt = now.AddHours(-1)
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+        var cut = RenderAlarms();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains(cut.FindAll(".mud-chip"), chip => chip.TextContent.Contains("紧急 2"));
+            Assert.Contains("另有 1 条超过 24 小时的未解除紧急报警", cut.Find(".dt-alarms-groups").TextContent);
+            var rows = cut.FindAll(".dt-needs-owner-alarms--system table tbody tr");
+            Assert.Equal(4, rows.Count);
+            Assert.Contains("最新故障报警", rows[0].TextContent);
+            Assert.Contains("一小时前故障报警", rows[1].TextContent);
+            Assert.Contains("三天前的旧紧急报警", rows[2].TextContent);
+            Assert.Contains("刚刚的预警报警", rows[3].TextContent);
+            Assert.Contains("发生 4 次", rows[0].TextContent);
+            Assert.Contains("工站：历史工站#23", rows[0].TextContent.Replace(" ", ""));
+        });
+    }
+
+    [Fact]
+    public void Evidence_action_shows_station_pallet_occurrences_and_alarm_identity()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 7, Key = "open:77", Kind = LineAlarmKind.OpenSession,
+                    Message = "托盘 P-77（SN-7）已在制 35 分钟，停在 OP23，还没走到末站。",
+                    RaisedAt = now.AddMinutes(-35), OccurrenceCount = 3
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+        var cut = RenderAlarms();
+
+        cut.WaitForAssertion(() =>
+            Assert.Contains(cut.FindAll("button"), button => button.TextContent.Trim() == "查看证据"));
+        cut.FindAll("button").First(button => button.TextContent.Trim() == "查看证据").Click();
+
+        cut.WaitForAssertion(() =>
+        {
+            var evidence = cut.Find(".dt-alarm-evidence").TextContent;
+            Assert.Contains("报警证据", evidence);
+            Assert.Contains("托盘 P-77", evidence);
+            Assert.Contains("关联工站", evidence);
+            Assert.Contains("关联托盘", evidence);
+            Assert.Contains("P-77", evidence);
+            Assert.Contains("发生次数", evidence);
+            Assert.Contains("3 次", evidence);
+            Assert.Contains("open:77", evidence);
+        });
+    }
+
+    [Fact]
+    public void Batch_take_is_capped_to_50_and_confirm_mentions_scope_and_audit()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention = Enumerable.Range(1, 60)
+                .Select(index => new AlarmIncidentDraft
+                {
+                    Id = index,
+                    Key = $"custom:23:{index}",
+                    Kind = LineAlarmKind.CustomDevice,
+                    Message = $"设备报警 {index}",
+                    RaisedAt = now.AddSeconds(-index)
+                })
+                .ToList()
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+        var cut = RenderAlarms();
+
+        cut.WaitForAssertion(() => Assert.Contains("批量接手本区前 50 条（共 60 条）", cut.Markup));
+        cut.FindAll("button").First(button => button.GetAttribute("aria-label") == "批量接手本区设备报警").Click();
+
+        cut.WaitForAssertion(() => Assert.Equal(50, incidents.Acknowledged.Count));
+        Assert.Contains(Dialogs.MessageBoxes, box =>
+            box.Message.Contains("单次上限 50 条") && box.Message.Contains("审计日志"));
+    }
+
+    [Fact]
+    public async Task Device_pagination_is_written_to_the_url()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention = Enumerable.Range(1, 30)
+                .Select(index => new AlarmIncidentDraft
+                {
+                    Id = index,
+                    Key = $"custom:23:{index}",
+                    Kind = LineAlarmKind.CustomDevice,
+                    Message = $"设备报警 {index}",
+                    RaisedAt = now.AddMinutes(-index)
+                })
+                .ToList()
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+        var cut = RenderAlarms();
+
+        cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindComponents<MudPagination>()));
+        await cut.InvokeAsync(() => cut.FindComponents<MudPagination>()[0].Instance.SelectedChanged.InvokeAsync(2));
+        cut.WaitForAssertion(() => Assert.Contains("dpage=2", Context.Services.GetRequiredService<NavigationManager>().Uri));
+    }
+
         private sealed class FakeAlarmIncidents : IAlarmIncidents
     {
         public List<AlarmIncidentDraft> Attention { get; set; } = [];
@@ -632,5 +834,29 @@ public class AlarmsPageTests : WebTestBase
                 Missing = missing
             });
         }
+
+        public Task<AlarmTransitionResult> InvestigateAsync(long id, string userName, string? reason = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
+
+        public Task<AlarmTransitionResult> CloseAsync(long id, string userName, string reason, string? deviceState = null,
+            string? collectRecordMonthKey = null, long? collectRecordId = null, long? qualityIncidentId = null,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
+
+        public Task<AlarmTransitionResult> SuppressAsync(long id, string userName, string reason, TimeSpan? suppressFor = null,
+            string? deviceState = null, string? collectRecordMonthKey = null, long? collectRecordId = null,
+            long? qualityIncidentId = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
+
+        public Task<AlarmTransitionResult> EscalateAsync(long id, string userName, string reason, string? deviceState = null,
+            string? collectRecordMonthKey = null, long? collectRecordId = null, long? qualityIncidentId = null,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
+
+        public Task<IReadOnlyList<AlarmIncidentTransition>> ListTransitionsAsync(long incidentId, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<AlarmIncidentTransition>>([]);
+
+        public Task<IReadOnlyList<AlarmOccurrenceEvidence>> ListEvidencesAsync(long incidentId, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<AlarmOccurrenceEvidence>>([]);
     }
 }

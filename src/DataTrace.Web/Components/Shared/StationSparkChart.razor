@@ -3,7 +3,7 @@
    同一条曲线在同一件产品内也不因无关刷新而反复抽稀。 *@
 <LineChart Series="_series" ViewWidth="600" Height="@Height"
            ShowAxis="@ShowAxis" ShowLegend="false" ShowPoints="false" MaxPoints="@(ShowAxis ? 600 : 80)"
-           EmptyText="无曲线点" />
+           EmptyText="无曲线点" Loading="@Loading" Stale="@Stale" DataIssue="@DataIssue" />
 
 @code {
     [Parameter] public string CurveName { get; set; } = "";
@@ -15,6 +15,15 @@
     /// 整站 NG 不改变曲线自己的颜色 —— 颜色之外，标签上的文字与图标同步表达结果（WCAG 1.4.1）。</summary>
     [Parameter] public string Tone { get; set; } = "none";
 
+    /// <summary>数据加载中（刷新时保留旧曲线并显示加载指示）。</summary>
+    [Parameter] public bool Loading { get; set; }
+
+    /// <summary>采集心跳超时或采集暂停：曲线保留但标注数据已过期。</summary>
+    [Parameter] public bool Stale { get; set; }
+
+    /// <summary>调用方已知的数据异常说明。</summary>
+    [Parameter] public string? DataIssue { get; set; }
+
     /// <summary>数据版本标识：月库+记录 Id+曲线 Key。同一条曲线同一件产品内值不会变，
     /// 版本不变就不重画 —— 替代三点采样指纹，中段变化不再漏刷。</summary>
     [Parameter] public string VersionKey { get; set; } = "";
@@ -25,7 +34,7 @@
 
     protected override void OnParametersSet()
     {
-        var fingerprint = $"{VersionKey}|{Tone}|{CurveName}|{Height}|{ShowAxis}";
+        var fingerprint = $"{VersionKey}|{Tone}|{CurveName}|{Height}|{ShowAxis}|{Loading}|{Stale}|{DataIssue}";
         if (fingerprint == _fingerprint)
         {
             _render = false;

@@ -48,7 +48,10 @@ partial class ConfigRepository
 
     public Task<bool> HasPendingMesOutboxForMonthAsync(string monthKey, CancellationToken cancellationToken = default)
         => ReadAsync(db => db.MesOutbox.AsNoTracking()
-            .AnyAsync(x => x.MonthKey == monthKey && x.Status == MesOutboxStatus.Pending, cancellationToken), cancellationToken);
+            .AnyAsync(x => x.MonthKey == monthKey
+                && (x.Status == MesOutboxStatus.Pending
+                    || x.Status == MesOutboxStatus.Sending
+                    || x.Status == MesOutboxStatus.RetryWaiting), cancellationToken), cancellationToken);
 
     public Task<MesSessionOutbox?> FindMesOutboxAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
         => ReadAsync(
@@ -62,7 +65,9 @@ partial class ConfigRepository
                     AttemptCount = x.AttemptCount,
                     CreatedAt = x.CreatedAt,
                     LastAttemptAt = x.LastAttemptAt,
-                    LastError = x.LastError
+                    LastError = x.LastError,
+                    IdempotencyKey = x.IdempotencyKey,
+                    LastResponseStatusCode = x.LastResponseStatusCode
                 })
                 .FirstOrDefaultAsync(cancellationToken)
                 .ConfigureAwait(false),
@@ -70,11 +75,25 @@ partial class ConfigRepository
 
     private static async Task<MesOutboxSnapshot> LoadMesOutboxStatusAsync(ConfigDbContext db, CancellationToken cancellationToken)
     {
-        var pending = await db.MesOutbox.AsNoTracking()
-            .Where(x => x.Status == MesOutboxStatus.Pending)
+        var now = DateTime.Now;
+        var openStatuses = new[]
+        {
+            MesOutboxStatus.Pending,
+            MesOutboxStatus.Sending,
+            MesOutboxStatus.RetryWaiting
+        };
+
+        var open = await db.MesOutbox.AsNoTracking()
+            .Where(x => openStatuses.Contains(x.Status))
             .GroupBy(_ => 1)
             .Select(g => new { Count = g.Count(), Oldest = g.Min(x => x.CreatedAt) })
             .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var statusCounts = await db.MesOutbox.AsNoTracking()
+            .GroupBy(x => x.Status)
+            .Select(g => new { Status = g.Key, Count = g.Count() })
+            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
         // 成功与失败都写 LastAttemptAt，所以按它倒序取第一行就是"最近一次尝试"。
@@ -86,21 +105,63 @@ partial class ConfigRepository
             .ConfigureAwait(false);
 
         var lastSuccessAt = await db.MesOutbox.AsNoTracking()
-            .Where(x => x.Status == MesOutboxStatus.Succeeded && x.LastAttemptAt != null)
+            .Where(x => x.Status == MesOutboxStatus.Sent && x.LastAttemptAt != null)
             .OrderByDescending(x => x.LastAttemptAt)
             .Select(x => x.LastAttemptAt)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        var lastFailureAt = await db.MesOutbox.AsNoTracking()
+            .Where(x => x.LastAttemptAt != null && x.Status != MesOutboxStatus.Sent)
+            .OrderByDescending(x => x.LastAttemptAt)
+            .Select(x => x.LastAttemptAt)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var byStation = await LoadBucketAsync(db, x => x.StationCode ?? "(未标记)", cancellationToken).ConfigureAwait(false);
+        var byMessageType = await LoadBucketAsync(db, x => x.MessageType, cancellationToken).ConfigureAwait(false);
+
         return new MesOutboxSnapshot
         {
-            PendingCount = pending?.Count ?? 0,
-            OldestPendingAt = pending?.Oldest,
+            PendingCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.Pending)?.Count ?? 0,
+            SendingCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.Sending)?.Count ?? 0,
+            RetryWaitingCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.RetryWaiting)?.Count ?? 0,
+            DeadLetterCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.DeadLetter)?.Count ?? 0,
+            ManuallyResolvedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.ManuallyResolved)?.Count ?? 0,
+            OldestPendingAt = open?.Oldest,
+            OldestMessageAge = open?.Oldest is { } oldest ? now - oldest : null,
             LastAttemptAt = lastAttempt?.LastAttemptAt,
-            LastAttemptSucceeded = lastAttempt is null ? null : lastAttempt.Status == MesOutboxStatus.Succeeded,
+            LastAttemptSucceeded = lastAttempt is null ? null : lastAttempt.Status == MesOutboxStatus.Sent,
             LastError = lastAttempt?.LastError,
-            LastSuccessAt = lastSuccessAt
+            LastSuccessAt = lastSuccessAt,
+            LastFailureAt = lastFailureAt,
+            ByStation = byStation,
+            ByMessageType = byMessageType
         };
+    }
+
+    private static async Task<IReadOnlyList<MesOutboxCountBy>> LoadBucketAsync(
+        ConfigDbContext db,
+        System.Linq.Expressions.Expression<Func<MesOutboxItem, string>> keySelector,
+        CancellationToken cancellationToken)
+    {
+        var grouped = await db.MesOutbox.AsNoTracking()
+            .GroupBy(keySelector)
+            .Select(g => new
+            {
+                Key = g.Key,
+                Pending = g.Count(x => x.Status == MesOutboxStatus.Pending),
+                Sending = g.Count(x => x.Status == MesOutboxStatus.Sending),
+                RetryWaiting = g.Count(x => x.Status == MesOutboxStatus.RetryWaiting),
+                DeadLetter = g.Count(x => x.Status == MesOutboxStatus.DeadLetter),
+                Sent = g.Count(x => x.Status == MesOutboxStatus.Sent)
+            })
+            .OrderBy(x => x.Key)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        return grouped
+            .Select(x => new MesOutboxCountBy(x.Key, x.Pending, x.Sending, x.RetryWaiting, x.DeadLetter, x.Sent))
+            .ToList();
     }
 
     public async Task BumpVersionAsync(CancellationToken cancellationToken = default)

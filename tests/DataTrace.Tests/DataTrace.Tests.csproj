@@ -18,9 +18,13 @@
     <ProjectReference Include="..\..\src\DataTrace.Infrastructure\DataTrace.Infrastructure.csproj" />
     <ProjectReference Include="..\..\src\DataTrace.Mcp\DataTrace.Mcp.csproj" />
     <ProjectReference Include="..\..\src\DataTrace.Plc.Drivers.IoTClient\DataTrace.Plc.Drivers.IoTClient.csproj" />
-    <!-- Web 层纯函数（CSV 导出、SVG 图表计算、概念文案）已下沉到 DataTrace.Shared：
+    <!-- Web 层纯函数（CSV 导出、SVG 图表计算、概念文案）已按职责下沉到 DataTrace.* 公共工程：
          直接引用工程即可，不必再按文件路径 <Compile Include> 链接源码 -->
-    <ProjectReference Include="..\..\src\DataTrace.Shared\DataTrace.Shared.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Contracts\DataTrace.Contracts.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Export\DataTrace.Export.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Globalization\DataTrace.Globalization.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Presentation\DataTrace.Presentation.csproj" />
+    <ProjectReference Include="..\..\src\DataTrace.Security\DataTrace.Security.csproj" />
     <ProjectReference Include="..\DataTrace.CrashProbe\DataTrace.CrashProbe.csproj" />
   </ItemGroup>
   <ItemGroup>

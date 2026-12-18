@@ -45,6 +45,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<string>("ErrorMessage")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("EventIdentity")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("Judgement")
                         .HasColumnType("INTEGER");
 
@@ -78,6 +81,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasKey("Id");
 
+                    b.HasIndex("CompleteTime");
+
                     b.HasIndex("ConfigurationRevisionId");
 
                     b.HasIndex("PalletSessionId");
@@ -88,7 +93,13 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("PalletCode", "TriggerTime");
 
+                    b.HasIndex("RecipeCode", "TriggerTime");
+
+                    b.HasIndex("StationId", "CompleteTime");
+
                     b.HasIndex("StationId", "TriggerTime");
+
+                    b.HasIndex("TriggerTime", "Id");
 
                     b.ToTable("CollectRecords");
                 });
@@ -172,6 +183,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("Role", "SeriesName");
 
+                    b.HasIndex("SeriesName", "CurveRecordId");
+
                     b.ToTable("CurveFeatures");
                 });
 
@@ -214,6 +227,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.HasKey("Id");
 
                     b.HasIndex("CollectRecordId");
+
+                    b.HasIndex("CurveDefinitionId");
 
                     b.ToTable("CurveRecords");
                 });
@@ -269,7 +284,19 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<short?>("AckValue")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CloseReason")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeviceTargetFingerprint")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("EndTime")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventIdentity")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("FirstNgAt")
@@ -287,8 +314,14 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int>("Judgement")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("LastConfirmedAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("PalletCode")
                         .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PalletIdentity")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RecipeSnapshot")
@@ -304,12 +337,19 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int>("Status")
                         .HasColumnType("INTEGER");
 
+                    b.Property<short?>("TriggerValue")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SerialNo")
                         .IsUnique();
 
                     b.HasIndex("PalletCode", "StartTime");
+
+                    b.HasIndex("StartTime", "Id");
+
+                    b.HasIndex("Status", "EndTime");
 
                     b.ToTable("PalletSessions");
                 });
@@ -411,6 +451,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsUnique();
 
                     b.HasIndex("StationId", "ConfirmedAt");
+
+                    b.HasIndex("ConfirmedAt", "CreatedAt");
+
+                    b.HasIndex("ManualReviewRequired", "ConfirmedAt");
 
                     b.ToTable("PendingWriteBacks");
                 });
@@ -538,6 +582,12 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.HasIndex("CollectRecordId");
 
                     b.HasIndex("TagId", "NumericValue");
+
+                    b.HasIndex("IsOutOfLimit", "CollectRecordId");
+
+                    b.HasIndex("IsWarning", "CollectRecordId");
+
+                    b.HasIndex("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning");
 
                     b.ToTable("TagValues");
                 });

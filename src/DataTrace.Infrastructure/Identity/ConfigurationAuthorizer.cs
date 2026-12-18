@@ -1,7 +1,6 @@
 using System.Diagnostics.CodeAnalysis;
 using System.Security.Claims;
 using DataTrace.Application.Identity;
-using DataTrace.Domain.Constants;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.DependencyInjection;
@@ -10,12 +9,11 @@ using Microsoft.Extensions.Options;
 
 namespace DataTrace.Infrastructure.Identity;
 
-/// <summary>Rechecks a Blazor circuit against current Identity records before each sensitive config write.</summary>
+/// <summary>Rechecks a Blazor circuit against current Identity records before each sensitive write.</summary>
 public sealed class ConfigurationAuthorizer : IConfigurationAuthorizer
 {
     private readonly AuthenticationStateProvider? _authenticationStateProvider;
-    private readonly IServiceScopeFactory _scopeFactory;
-    private readonly IdentityOptions _identityOptions;
+    private readonly IdentitySessionValidator _validator;
     private readonly ILogger<ConfigurationAuthorizer> _logger;
 
     public ConfigurationAuthorizer(
@@ -25,13 +23,12 @@ public sealed class ConfigurationAuthorizer : IConfigurationAuthorizer
         AuthenticationStateProvider? authenticationStateProvider = null)
     {
         _authenticationStateProvider = authenticationStateProvider;
-        _scopeFactory = scopeFactory;
-        _identityOptions = identityOptions.Value;
+        _validator = new IdentitySessionValidator(scopeFactory, identityOptions);
         _logger = logger;
     }
 
     public Task AuthorizeChangeAsync(string actor, CancellationToken cancellationToken = default)
-        => AuthorizeRoleAsync(actor, [AppRoles.Administrator, AppRoles.Engineer], cancellationToken);
+        => AuthorizeRoleAsync(actor, [Domain.Constants.AppRoles.Administrator, Domain.Constants.AppRoles.Engineer], cancellationToken);
 
     public async Task AuthorizeRoleAsync(
         string actor,
@@ -74,43 +71,18 @@ public sealed class ConfigurationAuthorizer : IConfigurationAuthorizer
             Reject(actor, "当前会话已失效，请重新登录后再操作");
         }
 
-        var id = principal.FindFirstValue(_identityOptions.ClaimsIdentity.UserIdClaimType);
         var name = principal.Identity.Name;
-        if (string.IsNullOrWhiteSpace(id)
-            || string.IsNullOrWhiteSpace(name)
-            || !string.Equals(name, actor, StringComparison.OrdinalIgnoreCase))
+        if (!string.IsNullOrWhiteSpace(actor)
+            && !string.Equals(name, actor, StringComparison.OrdinalIgnoreCase))
         {
             Reject(actor, "当前会话身份与操作人不一致，已拒绝操作");
         }
 
-        // A Blazor circuit can live for hours. Always query with a fresh DbContext so an earlier
-        // tracked Identity entity cannot hide a deleted user or an updated security stamp.
-        await using var scope = _scopeFactory.CreateAsyncScope();
-        var users = scope.ServiceProvider.GetRequiredService<UserManager<ApplicationUser>>();
-        var user = await users.FindByIdAsync(id).ConfigureAwait(false);
-        if (user is null || !string.Equals(user.UserName, actor, StringComparison.OrdinalIgnoreCase))
+        var result = await _validator.ValidateAsync(principal, allowedRoles, cancellationToken).ConfigureAwait(false);
+        if (!result.IsValid)
         {
-            Reject(actor, "账号已删除或已失效，请重新登录后再操作");
-        }
-
-        var lockoutEnd = await users.GetLockoutEndDateAsync(user).ConfigureAwait(false);
-        if (lockoutEnd is { } until && until > DateTimeOffset.UtcNow)
-        {
-            Reject(actor, "账号当前处于锁定状态，无法执行该操作");
-        }
-
-        var stampClaim = principal.FindFirstValue(_identityOptions.ClaimsIdentity.SecurityStampClaimType);
-        var currentStamp = await users.GetSecurityStampAsync(user).ConfigureAwait(false);
-        if (string.IsNullOrWhiteSpace(stampClaim)
-            || !string.Equals(stampClaim, currentStamp, StringComparison.Ordinal))
-        {
-            Reject(actor, "账号凭据已变更，旧会话已拒绝操作，请重新登录");
-        }
-
-        var roles = await users.GetRolesAsync(user).ConfigureAwait(false);
-        if (!roles.Any(role => allowedRoles.Contains(role, StringComparer.Ordinal)))
-        {
-            Reject(actor, "当前账号已无执行该操作的权限，操作已拒绝");
+            Reject(string.IsNullOrWhiteSpace(actor) ? name ?? "" : actor,
+                result.FailureReason ?? "当前账号已无执行该操作的权限，操作已拒绝");
         }
     }
 

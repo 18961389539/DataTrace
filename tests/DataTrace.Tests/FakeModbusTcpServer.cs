@@ -14,6 +14,8 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
+    private readonly object _clientsGate = new();
+    private readonly List<TcpClient> _clients = [];
 
     public FakeModbusTcpServer()
     {
@@ -46,6 +48,31 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
     /// <summary>置为 true 后，服务端在回完当前请求立刻断开，用来验证重连路径。</summary>
     public bool DropConnectionAfterResponse { get; set; }
 
+    /// <summary>契约测试用：人为延迟响应，验证驱动的读取超时。</summary>
+    public TimeSpan ResponseDelay { get; set; }
+
+    /// <summary>契约测试用：强制返回 Modbus 异常响应（功能码 | 0x80 + 异常码）。</summary>
+    public byte? ForcedExceptionCode { get; set; }
+
+    /// <summary>契约测试用：断开当前所有连接，但监听仍在，可验证自动重连。</summary>
+    public void DropConnections()
+    {
+        lock (_clientsGate)
+        {
+            foreach (var client in _clients.ToArray())
+            {
+                try
+                {
+                    client.Close();
+                }
+                catch
+                {
+                    // 已断开的连接无需处理
+                }
+            }
+        }
+    }
+
     private async Task AcceptLoopAsync()
     {
         while (!_cts.IsCancellationRequested)
@@ -61,6 +88,11 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
             }
 
             ConnectionCount++;
+            lock (_clientsGate)
+            {
+                _clients.Add(client);
+            }
+
             _ = Task.Run(() => ServeAsync(client));
         }
     }
@@ -68,6 +100,27 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
     private async Task ServeAsync(TcpClient client)
     {
         using (client)
+        {
+            try
+            {
+                await ServeCoreAsync(client).ConfigureAwait(false);
+            }
+            catch (Exception)
+            {
+                // 契约测试会主动断链，服务任务只需安静退出。
+            }
+            finally
+            {
+                lock (_clientsGate)
+                {
+                    _clients.Remove(client);
+                }
+            }
+        }
+    }
+
+    private async Task ServeCoreAsync(TcpClient client)
+    {
         {
             var stream = client.GetStream();
             var header = new byte[7];
@@ -98,6 +151,11 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
                     return;
                 }
 
+                if (ResponseDelay > TimeSpan.Zero)
+                {
+                    await Task.Delay(ResponseDelay, _cts.Token).ConfigureAwait(false);
+                }
+
                 await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
                 await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
 
@@ -118,16 +176,18 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
             FunctionCodes.Add(function);
         }
 
-        byte[] responsePdu = function switch
-        {
-            1 => ReadBits(pdu),
-            2 => ReadBits(pdu),
-            3 => ReadHolding(pdu, unit),
-            4 => ReadHolding(pdu, unit),
-            6 => WriteSingle(pdu, unit),
-            16 => WriteMultiple(pdu, unit),
-            _ => ExceptionPdu(function, 0x01)
-        };
+        byte[] responsePdu = ForcedExceptionCode is byte exceptionCode
+            ? ExceptionPdu(function, exceptionCode)
+            : function switch
+            {
+                1 => ReadBits(pdu),
+                2 => ReadBits(pdu),
+                3 => ReadHolding(pdu, unit),
+                4 => ReadHolding(pdu, unit),
+                6 => WriteSingle(pdu, unit),
+                16 => WriteMultiple(pdu, unit),
+                _ => ExceptionPdu(function, 0x01)
+            };
 
         if (responsePdu.Length == 0)
         {

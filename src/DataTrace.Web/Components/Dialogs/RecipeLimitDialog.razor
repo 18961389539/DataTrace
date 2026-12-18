@@ -1,12 +1,25 @@
 @using DataTrace.Domain.Evaluation
+@using System.Text.Json
+@using DataTrace.Web.Services
 @inject IDialogService Dialogs
 @inject IJSRuntime Js
+@inject IConfigDraftStore Drafts
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">型号限值 · @Recipe.Code @Recipe.Name</MudText>
+        <h2 class="dt-section-title">型号限值 · @Recipe.Code @Recipe.Name</h2>
     </TitleContent>
     <DialogContent>
     <div class="dt-dialog-scroll" @onkeydown="OnDialogKeyDown">
+        @if (_pendingDraft is { } pending)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                <div class="d-flex align-center flex-wrap gap-2">
+                    <span>发现本机草稿（保存于 @pending.SavedAt.ToString("MM-dd HH:mm")），尚未发布到在线配置。</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreDraft">恢复草稿</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardDraft">丢弃草稿</MudButton>
+                </div>
+            </MudAlert>
+        }
         <details class="dt-recipe-limit-tip mb-3">
             <summary>限值说明（目标值不参与判定；空白项沿用点位默认）</summary>
             <MudText Typo="Typo.body2" Class="dt-muted mt-2">
@@ -21,12 +34,28 @@
         @if (!string.IsNullOrEmpty(_error))
         {
             @* 报错放在最上方：这个表格可以拉到几十行，错误写在底部时用户点「保存」只会看到什么都没发生。 *@
-            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3 dt-recipe-limit-error-alert">
+            <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3 dt-recipe-limit-error-alert" role="alert">
                 <div class="dt-recipe-limit-error-row">
                     <span>@_error</span>
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
                                OnClick="JumpToFirstErrorAsync">跳到第一处</MudButton>
                 </div>
+                @if (_errorRows.Count > 0)
+                {
+                    <ul class="ma-0 pl-4">
+                        @foreach (var errorRow in _errorRows)
+                        {
+                            <li>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                           EndIcon="@Icons.Material.Filled.MyLocation"
+                                           aria-label="@($"定位错误 {errorRow.StationCode} {errorRow.Tag.Name}")"
+                                           OnClick="@(() => JumpToErrorAsync(errorRow))">
+                                    @errorRow.StationCode · @errorRow.Tag.Name：@errorRow.Error
+                                </MudButton>
+                            </li>
+                        }
+                    </ul>
+                }
             </MudAlert>
         }
 
@@ -43,11 +72,15 @@
                               Margin="Margin.Dense" Class="dt-recipe-limit-search"
                               aria-label="按工站或点位搜索" />
                 <label class="dt-recipe-limit-filter">
-                    <input type="checkbox" @bind="_onlyOverriddenOrEdited" />
-                    仅显示已覆盖或已编辑
+                    <input type="checkbox" @bind="_onlyOverridden" aria-label="只看已覆盖" />
+                    只看已覆盖
+                </label>
+                <label class="dt-recipe-limit-filter">
+                    <input type="checkbox" @bind="_onlyEdited" aria-label="只看已修改" />
+                    只看已修改
                 </label>
                 <MudText Typo="Typo.caption" Class="dt-muted dt-recipe-limit-count" role="status" aria-live="polite">
-                    显示 @VisibleRows.Count / @_rows.Count · 已覆盖 @_rows.Count(r => r.IsOverridden) · 已编辑 @_rows.Count(r => r.IsEdited)
+                    显示 @VisibleRows.Count(r => !r.IsGroupHeader) / @_rows.Count · 已覆盖 @_rows.Count(r => r.IsOverridden) · 已编辑 @_rows.Count(r => r.IsEdited) · 已修改 @_rows.Count(r => r.IsEdited)
                 </MudText>
             </div>
             @if (_rows.Any(r => !r.Tag.Enabled))
@@ -74,67 +107,80 @@
                     <MudTh>操作</MudTh>
                 </HeaderContent>
                 <RowTemplate>
-                    <MudTd Class="dt-nowrap">
-                        <span id="@RowAnchorId(context)" class="dt-recipe-limit-row-anchor" tabindex="-1"></span>
-                        @context.StationCode · @context.Tag.Name
-                        @if (!string.IsNullOrWhiteSpace(context.Tag.Unit))
-                        {
-                            <MudText Typo="Typo.caption" Class="dt-muted">（@context.Tag.Unit）</MudText>
-                        }
-                        @if (!context.Tag.Enabled)
-                        {
-                            <MudText Typo="Typo.caption" Class="dt-muted">（已停用）</MudText>
-                        }
-                        <div class="dt-recipe-limit-row-chips">
-                            @if (context.IsEdited)
+                    @if (context.IsGroupHeader)
+                    {
+                        <td colspan="9" class="dt-recipe-limit-group">
+                            <strong>@context.StationCode @context.StationName</strong>
+                            <span class="dt-muted">
+                                · @context.RowCount 个点位 · 已覆盖 @context.OverriddenCount · 已修改 @context.EditedCount
+                            </span>
+                        </td>
+                    }
+                    else
+                    {
+                        var row = context.Row!;
+                        <MudTd Class="dt-nowrap">
+                            <span id="@RowAnchorId(row)" class="dt-recipe-limit-row-anchor" tabindex="-1"></span>
+                            @row.StationCode · @row.Tag.Name
+                            @if (!string.IsNullOrWhiteSpace(row.Tag.Unit))
                             {
-                                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">已编辑</MudChip>
+                                <MudText Typo="Typo.caption" Class="dt-muted">（@row.Tag.Unit）</MudText>
                             }
-                            @if (context.IsOverridden)
+                            @if (!row.Tag.Enabled)
                             {
-                                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">已覆盖</MudChip>
+                                <MudText Typo="Typo.caption" Class="dt-muted">（已停用）</MudText>
                             }
-                        </div>
-                        @if (context.Error is not null)
-                        {
-                            <MudText Typo="Typo.caption" Class="dt-text-error">@context.Error</MudText>
-                        }
-                    </MudTd>
-                    <MudTd Class="dt-nowrap">
-                        <MudText Typo="Typo.caption" Class="dt-muted">
-                            规格 @DisplayLabels.LimitRange(context.Tag.LowerLimit, context.Tag.UpperLimit)@UnitText(context)
-                            · 预警 @DisplayLabels.LimitRange(context.Tag.WarningLowerLimit, context.Tag.WarningUpperLimit)@UnitText(context)
-                            · 目标 @(context.Tag.TargetValue?.ToString("0.###") ?? "-")@UnitText(context)
-                        </MudText>
-                    </MudTd>
-                    <MudTd><MudNumericField @bind-Value="context.Lower" @bind-Value:after="@(() => context.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
-                                             Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
-                                             aria-label="@FieldName(context, "规格下限")" /></MudTd>
-                    <MudTd><MudNumericField @bind-Value="context.Upper" @bind-Value:after="@(() => context.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
-                                             Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
-                                             aria-label="@FieldName(context, "规格上限")" /></MudTd>
-                    <MudTd><MudNumericField @bind-Value="context.WarningLower" @bind-Value:after="@(() => context.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
-                                             Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
-                                             aria-label="@FieldName(context, "预警下限")" /></MudTd>
-                    <MudTd><MudNumericField @bind-Value="context.WarningUpper" @bind-Value:after="@(() => context.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
-                                             Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
-                                             aria-label="@FieldName(context, "预警上限")" /></MudTd>
-                    <MudTd><MudNumericField @bind-Value="context.Target" @bind-Value:after="@(() => context.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
-                                             Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
-                                             aria-label="@FieldName(context, "目标值")" /></MudTd>
-                    <MudTd DataLabel="生效值预览" Class="dt-nowrap">
-                        @{ var effective = TagLimits.From(context.Tag).Override(context.ToLimits()); }
-                        <MudText Typo="Typo.caption">规格 @DisplayLabels.LimitRange(effective.Lower, effective.Upper)@UnitText(context)</MudText>
-                        <MudText Typo="Typo.caption">预警 @DisplayLabels.LimitRange(effective.WarningLower, effective.WarningUpper)@UnitText(context)</MudText>
-                        <MudText Typo="Typo.caption" Class="dt-muted">目标 @(effective.Target?.ToString("0.###") ?? "—")@UnitText(context)</MudText>
-                    </MudTd>
-                    <MudTd DataLabel="操作" Class="dt-nowrap">
-                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
-                                   Disabled="@context.IsBlank"
-                                   StartIcon="@Icons.Material.Filled.Backspace"
-                                   aria-label="@($"清除 {context.StationCode} {context.Tag.Name} 的覆盖")"
-                                   OnClick="@(() => ClearOverride(context))">清除覆盖</MudButton>
-                    </MudTd>
+                            <div class="dt-recipe-limit-row-chips">
+                                @if (row.IsEdited)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">已编辑</MudChip>
+                                }
+                                @if (row.IsOverridden)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">已覆盖</MudChip>
+                                }
+                            </div>
+                            @if (row.Error is not null)
+                            {
+                                <MudText Typo="Typo.caption" Class="dt-text-error">@row.Error</MudText>
+                            }
+                        </MudTd>
+                        <MudTd Class="dt-nowrap">
+                            <MudText Typo="Typo.caption" Class="dt-muted">
+                                规格 @DisplayLabels.LimitRange(row.Tag.LowerLimit, row.Tag.UpperLimit)@UnitText(row)
+                                · 预警 @DisplayLabels.LimitRange(row.Tag.WarningLowerLimit, row.Tag.WarningUpperLimit)@UnitText(row)
+                                · 目标 @(row.Tag.TargetValue?.ToString("0.###") ?? "-")@UnitText(row)
+                            </MudText>
+                        </MudTd>
+                        <MudTd><MudNumericField @bind-Value="row.Lower" @bind-Value:after="@(() => row.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
+                                                 Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
+                                                 aria-label="@FieldName(row, "规格下限")" /></MudTd>
+                        <MudTd><MudNumericField @bind-Value="row.Upper" @bind-Value:after="@(() => row.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
+                                                 Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
+                                                 aria-label="@FieldName(row, "规格上限")" /></MudTd>
+                        <MudTd><MudNumericField @bind-Value="row.WarningLower" @bind-Value:after="@(() => row.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
+                                                 Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
+                                                 aria-label="@FieldName(row, "预警下限")" /></MudTd>
+                        <MudTd><MudNumericField @bind-Value="row.WarningUpper" @bind-Value:after="@(() => row.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
+                                                 Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
+                                                 aria-label="@FieldName(row, "预警上限")" /></MudTd>
+                        <MudTd><MudNumericField @bind-Value="row.Target" @bind-Value:after="@(() => row.Error = null)" Placeholder="默认" Variant="Variant.Outlined"
+                                                 Margin="Margin.Dense" Class="dt-limit-field dt-recipe-limit-input"
+                                                 aria-label="@FieldName(row, "目标值")" /></MudTd>
+                        <MudTd DataLabel="生效值预览" Class="dt-nowrap">
+                            @{ var effective = TagLimits.From(row.Tag).Override(row.ToLimits()); }
+                            <MudText Typo="Typo.caption">规格 @DisplayLabels.LimitRange(effective.Lower, effective.Upper)@UnitText(row)</MudText>
+                            <MudText Typo="Typo.caption">预警 @DisplayLabels.LimitRange(effective.WarningLower, effective.WarningUpper)@UnitText(row)</MudText>
+                            <MudText Typo="Typo.caption" Class="dt-muted">目标 @(effective.Target?.ToString("0.###") ?? "—")@UnitText(row)</MudText>
+                        </MudTd>
+                        <MudTd DataLabel="操作" Class="dt-nowrap">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                                       Disabled="@row.IsBlank"
+                                       StartIcon="@Icons.Material.Filled.Backspace"
+                                       aria-label="@($"清除 {row.StationCode} {row.Tag.Name} 的覆盖")"
+                                       OnClick="@(() => ClearOverride(row))">清除覆盖</MudButton>
+                        </MudTd>
+                    }
                 </RowTemplate>
                 <NoRecordsContent>
                     <MudText Typo="Typo.body2" Class="dt-muted pa-3">没有符合条件的点位；筛选只影响显示，不影响保存。</MudText>
@@ -145,6 +191,12 @@
     </div>
     </DialogContent>
     <DialogActions>
+        <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">
+            @(_draftSavedAt is { } savedAt
+                ? $"草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）"
+                : IsDirty ? "草稿：有未发布改动" : "")
+        </MudText>
+        <MudButton OnClick="SaveDraft">存为草稿</MudButton>
         <MudButton OnClick="CancelAsync">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Save"
                    OnClick="SubmitAsync">保存</MudButton>
@@ -160,25 +212,110 @@
     [Parameter] public IReadOnlyList<Station> Stations { get; set; } = [];
 
     private readonly List<Row> _rows = [];
+    private readonly List<Row> _errorRows = [];
     private string? _error;
     private string _searchText = "";
-    private bool _onlyOverriddenOrEdited;
+    private bool _onlyOverridden;
+    private bool _onlyEdited;
     private int? _firstErrorTagId;
+    private ConfigLocalDraft? _pendingDraft;
+    private DateTime? _draftSavedAt;
+
+    private string DraftKey => $"recipe-limits:{Recipe.Id}";
 
     private bool IsDirty => _rows.Any(r => r.IsEdited);
 
-    private List<Row> VisibleRows
+    protected override async Task OnInitializedAsync()
+    {
+        _pendingDraft = await Drafts.LoadAsync(DraftKey);
+    }
+
+    private string SerializeDraft() => JsonSerializer.Serialize(_rows
+        .Where(row => row.IsEdited)
+        .Select(row => new LimitDraftEntry(row.Tag.Id, row.Lower, row.Upper, row.WarningLower, row.WarningUpper, row.Target))
+        .ToList());
+
+    private async Task SaveDraft()
+    {
+        try
+        {
+            await Drafts.SaveAsync(DraftKey, SerializeDraft());
+            _draftSavedAt = DateTime.Now;
+            _pendingDraft = null;
+        }
+        catch (Exception)
+        {
+            _draftSavedAt = null;
+        }
+    }
+
+    private void RestoreDraft()
+    {
+        if (_pendingDraft is null) return;
+        try
+        {
+            var entries = JsonSerializer.Deserialize<List<LimitDraftEntry>>(_pendingDraft.Json);
+            if (entries is null) return;
+            foreach (var entry in entries)
+            {
+                var row = _rows.FirstOrDefault(item => item.Tag.Id == entry.TagId);
+                if (row is null) continue;
+                row.Lower = entry.Lower;
+                row.Upper = entry.Upper;
+                row.WarningLower = entry.WarningLower;
+                row.WarningUpper = entry.WarningUpper;
+                row.Target = entry.Target;
+                row.Error = null;
+            }
+
+            _draftSavedAt = _pendingDraft.SavedAt;
+            _pendingDraft = null;
+        }
+        catch (Exception)
+        {
+            _pendingDraft = null;
+        }
+    }
+
+    private async Task DiscardDraft()
+    {
+        _pendingDraft = null;
+        _draftSavedAt = null;
+        await Drafts.RemoveAsync(DraftKey);
+    }
+
+    private sealed record LimitDraftEntry(
+        int TagId,
+        double? Lower,
+        double? Upper,
+        double? WarningLower,
+        double? WarningUpper,
+        double? Target);
+
+    private List<DisplayRow> VisibleRows
     {
         get
         {
             var search = _searchText.Trim();
-            return _rows.Where(row =>
-                    (!_onlyOverriddenOrEdited || row.IsOverridden || row.IsEdited)
+            var filtered = _rows.Where(row =>
+                    (!_onlyOverridden || row.IsOverridden)
+                    && (!_onlyEdited || row.IsEdited)
                     && (search.Length == 0
                         || row.StationCode.Contains(search, StringComparison.OrdinalIgnoreCase)
                         || row.StationName.Contains(search, StringComparison.OrdinalIgnoreCase)
                         || row.Tag.Name.Contains(search, StringComparison.OrdinalIgnoreCase)))
                 .ToList();
+
+            var result = new List<DisplayRow>();
+            foreach (var group in filtered.GroupBy(row => row.StationCode))
+            {
+                var rows = group.ToList();
+                result.Add(new DisplayRow(null, group.Key, rows[0].StationName, rows.Count,
+                    rows.Count(r => r.IsOverridden), rows.Count(r => r.IsEdited)));
+                result.AddRange(rows.Select(row => new DisplayRow(row, null, null, 0, 0, 0)));
+            }
+
+            return result;
         }
     }
 
@@ -231,12 +368,14 @@
     private static string FieldName(Row row, string field)
         => string.IsNullOrWhiteSpace(row.Tag.Unit)
             ? $"{row.StationCode} {row.Tag.Name} {field}"
-            : $"{row.StationCode} {row.Tag.Name} 单位 {row.Tag.Unit} {field}";
+            : $"{row.StationCode} {row.Tag.Name} {Units.Prefix(row.Tag.Unit)} {field}";
 
     private static string RowAnchorId(Row row) => $"dt-recipe-limit-row-{row.Tag.Id}";
 
-    private static string RowClass(Row row, int _)
+    private static string RowClass(DisplayRow display, int _)
     {
+        if (display.IsGroupHeader) return "dt-recipe-limit-group-row";
+        var row = display.Row!;
         if (row.Error is not null) return "dt-row-error";
         if (row.IsEdited) return "dt-recipe-limit-row-edited";
         if (row.IsOverridden) return "dt-recipe-limit-row-overridden";
@@ -300,18 +439,23 @@
 
         if (bad > 0)
         {
+            _errorRows.Clear();
+            _errorRows.AddRange(_rows.Where(row => row.Error is not null));
             _error = $"{bad} 个点位的限值互相矛盾，已在表中标红。";
             _firstErrorTagId = firstBad?.Tag.Id;
             // 筛选可能把出错行藏起来，先清空再跳过去。
             _searchText = "";
-            _onlyOverriddenOrEdited = false;
+            _onlyOverridden = false;
+            _onlyEdited = false;
             await InvokeAsync(StateHasChanged);
             await JumpToFirstErrorAsync();
             return;
         }
 
         _error = null;
+        _errorRows.Clear();
         _firstErrorTagId = null;
+        _ = Drafts.RemoveAsync(DraftKey);
         MudDialog?.Close(DialogResult.Ok(result));
     }
 
@@ -320,11 +464,17 @@
         var target = _firstErrorTagId is int id
             ? _rows.FirstOrDefault(r => r.Tag.Id == id && r.Error is not null)
             : _rows.FirstOrDefault(r => r.Error is not null);
+        await JumpToErrorAsync(target);
+    }
+
+    private async Task JumpToErrorAsync(Row? target)
+    {
         if (target is null)
             return;
 
         _searchText = "";
-        _onlyOverriddenOrEdited = false;
+        _onlyOverridden = false;
+        _onlyEdited = false;
         await InvokeAsync(StateHasChanged);
         try
         {
@@ -334,6 +484,18 @@
         {
             // 预渲染/测试宿主没有 JS 时静默：行已展开可见即可。
         }
+    }
+
+    /// <summary>限值矩阵的一行：分组标题行或可编辑的点位行。</summary>
+    private sealed record DisplayRow(
+        Row? Row,
+        string? StationCode,
+        string? StationName,
+        int RowCount,
+        int OverriddenCount,
+        int EditedCount)
+    {
+        public bool IsGroupHeader => Row is null;
     }
 
     private sealed class Row

@@ -7,6 +7,7 @@ using DataTrace.Application.Realtime;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Infrastructure.Evaluation;
 using DataTrace.Infrastructure.Identity;
 using DataTrace.Infrastructure.Persistence;
@@ -18,10 +19,13 @@ using DataTrace.Infrastructure.Backup;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Validation;
 using DataTrace.Infrastructure.Storage;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Quartz;
 
 namespace DataTrace.Infrastructure;
@@ -36,47 +40,89 @@ public static class InfrastructureServiceCollectionExtensions
     /// 策略若在测试里另写一份，就会在产品收紧规则之后继续"绿着"。
     /// 调用前必须先注册 <see cref="ConfigDbContext"/>。
     /// </remarks>
-    public static IdentityBuilder AddDataTraceIdentity(this IServiceCollection services)
-        => services.AddIdentity<ApplicationUser, IdentityRole>(options =>
+    public static IdentityBuilder AddDataTraceIdentity(
+        this IServiceCollection services,
+        IConfiguration? configuration = null)
+    {
+        var security = (configuration?.GetSection(IdentitySecurityOptions.SectionName).Get<IdentitySecurityOptions>()
+            ?? new IdentitySecurityOptions()).Normalize();
+        services.AddSingleton(security);
+        services.AddSingleton(security.Password);
+        services.AddSingleton(security.Lockout);
+        // 安全戳校验间隔设为零：Cookie 认证每次请求都对照当前安全戳与账号状态，
+        // 角色变更、禁用或重置密码（均会更新安全戳）后旧会话立即失效。
+        services.Configure<SecurityStampValidatorOptions>(options => options.ValidationInterval = TimeSpan.Zero);
+
+        return services.AddIdentity<ApplicationUser, IdentityRole>(options =>
             {
-                // 显式策略：长度≥8、要大写、要数字；不要强制特殊字符。
-                // RequireLowercase / RequiredUniqueChars 保持 Identity 默认（true / 1），
-                // Web 端 PasswordPolicy 通过 IOptions<IdentityOptions> 读取合并后的完整规则。
-                options.Password.RequireNonAlphanumeric = false;
-                options.Password.RequireUppercase = true;
-                options.Password.RequireDigit = true;
-                options.Password.RequiredLength = 8;
+                // 密码策略与锁定策略统一来自 IdentitySecurityOptions（配置节 Identity）。
+                options.Password.RequiredLength = security.Password.RequiredLength;
+                options.Password.RequireUppercase = security.Password.RequireUppercase;
+                options.Password.RequireLowercase = security.Password.RequireLowercase;
+                options.Password.RequireDigit = security.Password.RequireDigit;
+                options.Password.RequireNonAlphanumeric = security.Password.RequireNonAlphanumeric;
+                options.Password.RequiredUniqueChars = security.Password.RequiredUniqueChars;
                 options.User.RequireUniqueEmail = false;
                 // 用户名字符集与页面前置校验同源（UserNameRules）：两边各写一套时，
                 // 页面放行了中文或 #，提交到 Identity 才以 InvalidUserName 失败。
                 options.User.AllowedUserNameCharacters = UserNameRules.AllowedCharacters;
-                // 连续失败锁定策略：阈值与时长放在 Domain 的 SystemDefaults —— 用户页的「账号锁定」详解
-                // 会把这两个数字复述给现场，两处各写一份必然说岔。
                 // 注意：Program 的登录端点必须传 lockoutOnFailure: true 才会计数，否则这里配了也不生效。
-                options.Lockout.AllowedForNewUsers = true;
-                options.Lockout.MaxFailedAccessAttempts = SystemDefaults.LockoutMaxFailedAttempts;
-                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(SystemDefaults.LockoutMinutes);
+                options.Lockout.AllowedForNewUsers = security.Lockout.AllowedForNewUsers;
+                options.Lockout.MaxFailedAccessAttempts = security.Lockout.MaxFailedAccessAttempts;
+                options.Lockout.DefaultLockoutTimeSpan = TimeSpan.FromMinutes(security.Lockout.Minutes);
             })
             .AddEntityFrameworkStores<ConfigDbContext>()
-            // 保留应用自定义 ClaimsPrincipalFactory 注册点，当前只生成 Identity 标准主体。
             .AddClaimsPrincipalFactory<ApplicationUserClaimsPrincipalFactory>()
             .AddDefaultTokenProviders();
+    }
 
-    public static IServiceCollection AddDataTraceInfrastructure(this IServiceCollection services, string dataRoot)
+    public static IServiceCollection AddDataTraceInfrastructure(
+        this IServiceCollection services,
+        string dataRoot,
+        IConfiguration? configuration = null)
     {
         Directory.CreateDirectory(dataRoot);
         services.AddSingleton(new DataRootPaths(dataRoot));
         services.AddSingleton<IDataMaintenanceBarrier, DataMaintenanceBarrier>();
         services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
+        services.AddSingleton<IRestoreDrillService>(sp => new RestoreDrillService(
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetRequiredService<IOptionsMonitor<BackupOptions>>(),
+            sp.GetRequiredService<ILogger<RestoreDrillService>>()));
         services.AddQuartz();
         services.AddQuartzHostedService(options => options.WaitForJobsToComplete = true);
         services.AddHostedService<DatabaseBackupScheduleService>();
 
         var configPath = Path.Combine(dataRoot, "config.db");
         var runtimePath = Path.Combine(dataRoot, "runtime");
+        PersistenceBoundary.Validate();
+        PersistenceBoundary.ValidateLayout(configPath, runtimePath);
+
+        var queryTimeoutSeconds = configuration?.GetValue<int?>("DataTrace:Persistence:QueryTimeoutSeconds") ?? 30;
+        var queryOptions = new RuntimeQueryOptions
+        {
+            DefaultTimeout = queryTimeoutSeconds > 0 ? TimeSpan.FromSeconds(queryTimeoutSeconds) : TimeSpan.Zero
+        };
+        services.AddSingleton(queryOptions);
+
+        var reportCacheOptions = (configuration?.GetSection(ReportCacheOptions.SectionName).Get<ReportCacheOptions>()
+            ?? new ReportCacheOptions()).Normalize();
+        services.AddSingleton(reportCacheOptions);
+        services.TryAddSingleton(TimeProvider.System);
+        services.AddSingleton<IReportResultCache>(sp => new ReportResultCache(
+            sp.GetRequiredService<ReportCacheOptions>()));
+        var reportExportOptions = (configuration?.GetSection(ReportExportOptions.SectionName).Get<ReportExportOptions>()
+            ?? new ReportExportOptions()).Normalize();
+        services.AddSingleton(reportExportOptions);
+        services.AddSingleton<IReportExportQueue>(sp => new ReportExportQueue(
+            sp.GetRequiredService<ReportExportOptions>(),
+            sp.GetRequiredService<TimeProvider>()));
+
         var curvePath = Path.Combine(dataRoot, "curves");
         var archivePath = Path.Combine(dataRoot, "archive");
         var spoolPath = Path.Combine(dataRoot, "spool");
+        var storageCapacity = (configuration?.GetSection(StorageCapacityOptions.SectionName).Get<StorageCapacityOptions>()
+            ?? new StorageCapacityOptions()).Normalize();
 
         // optionsLifetime 必须是 Singleton：下面的工厂也是单例，它注入的就是这份 options，
         // 让单例去解析一个 scoped 服务会在运行时直接报"不能从根容器解析 scoped 服务"。
@@ -89,17 +135,40 @@ public static class InfrastructureServiceCollectionExtensions
         // 读也挤在它上面时，页面上任何并行取数都会撞车，配置读被迫串行（见 ConfigRepository.ReadAsync）。
         services.AddDbContextFactory<ConfigDbContext>(options => options.UseSqlite($"Data Source={configPath}"));
 
-        services.AddDataTraceIdentity();
+        services.AddDataTraceIdentity(configuration);
 
-        services.AddSingleton(new RuntimeDbFactory(runtimePath));
-        services.AddSingleton<ICurveFileStore>(_ => new CurveFileStore(curvePath));
-        services.AddSingleton<ICollectArchiveStore>(_ => new CollectArchiveFileStore(archivePath));
-        var spoolStore = new FileSpoolStore(spoolPath);
+        services.AddSingleton(sp => new RuntimeDbFactory(
+            runtimePath,
+            sp.GetService<Microsoft.Extensions.Logging.ILogger<RuntimeDbFactory>>()));
+        services.AddScoped<RuntimeQueryService>();
+        services.AddSingleton<IRuntimeMonthRecovery, RuntimeMonthRecovery>();
+        services.AddSingleton(storageCapacity);
+        services.AddSingleton<IStorageConsistencyTracker, StorageConsistencyTracker>();
+        services.AddSingleton<IStorageMaintenanceService>(sp => new StorageMaintenanceService(
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetRequiredService<RuntimeDbFactory>(),
+            storageCapacity,
+            sp.GetRequiredService<IDataMaintenanceBarrier>()));
+        services.AddSingleton<ICurveFileStore>(_ => new CurveFileStore(curvePath, storageCapacity));
+        services.AddSingleton<ICollectArchiveStore>(_ => new CollectArchiveFileStore(archivePath, storageCapacity));
+        var spoolStore = new FileSpoolStore(spoolPath, storageCapacity.MaxSpoolTotalBytes, storageCapacity.MaxSpoolFileBytes);
         services.AddSingleton<ISpoolStore>(spoolStore);
         // 积压 Gauge：补传队列的件数与最老一条的滞留秒数。回调只在监控端拉取时执行，
         // 只做目录枚举（无内容解析），秒级轮询也不构成负担。
         PersistenceMetrics.RegisterSpoolBacklogGauges(spoolStore.DescribeSnapshot);
-        services.AddSingleton<IMesOutboxQueue, MesOutboxQueue>();
+        // 队列容量登记表（改进项 5）：六类队列共用，诊断页与报警读同一份快照。
+        var capacityRegistry = new DataTrace.Domain.Operations.QueueCapacityRegistry();
+        capacityRegistry.Register(spoolStore.Capacity);
+        services.AddSingleton(capacityRegistry);
+        services.AddSingleton<IMesOutboxQueue>(sp =>
+        {
+            var queue = new MesOutboxQueue(
+                sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
+                sp.GetRequiredService<IDataMaintenanceBarrier>());
+            // MES Outbox 容量守卫登记进总表，诊断页与报警同源。
+            capacityRegistry.Register(queue.Capacity);
+            return queue;
+        });
         services.AddSingleton<IMesOutboxRelay, MesOutboxRelay>();
         // 在制索引意图对账：启动对账 + 周期兜底（见 SessionIndexReconciler）。
         // 必须是 Scoped：它依赖 Scoped 的 IActiveSessionStore（持 ConfigDbContext），
@@ -111,12 +180,20 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ICurveBaselineCache, CurveBaselineCache>();
 
         services.AddScoped<IConfigRepository, ConfigRepository>();
+        services.AddScoped<IIdentitySessionValidator, IdentitySessionValidator>();
+        services.AddScoped<IIdentityAccountDirectory, IdentityAccountDirectory>();
+        services.AddScoped<IStepUpVerifier, StepUpVerifier>();
         services.AddScoped<IMcpTokenStore, McpTokenStore>();
         services.AddScoped<IConfigurationChanges, ConfigurationChangeService>();
+        services.AddScoped<IConfigurationVersionService>(sp => new ConfigurationVersionService(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetService<ICollectQuery>(),
+            sp.GetService<IConfigurationAuthorizer>()));
         services.AddScoped<ISettingsSave, SettingsSaveService>();
         services.AddScoped<IUserAdministration, UserAdministration>();
         services.AddScoped<IConfigurationAuthorizer, ConfigurationAuthorizer>();
         services.AddScoped<IAuditLogger, AuditLogger>();
+        services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
         services.AddScoped<AuditRetentionArchiveService>();
@@ -131,14 +208,26 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ICollectQuery>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IRuntimeAnalytics>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IRuntimeRetention>(sp => sp.GetRequiredService<RuntimeStore>());
+        services.AddScoped<IPalletSessionRecoveryStore>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IReportService, ReportService>();
         services.AddScoped<ISpcService, SpcService>();
         services.AddScoped<ICurveTemplateService, CurveTemplateService>();
         services.AddScoped<DatabaseSeeder>();
 
-        services.AddSingleton<RuntimeStatusHub>();
+        services.AddSingleton(sp =>
+        {
+            var hub = new RuntimeStatusHub();
+            // 实时事件队列容量守卫跟着 Hub 一起登记，诊断页能看到挤出数与最老任务信息。
+            capacityRegistry.Register(hub.RealtimeCapacity);
+            return hub;
+        });
         services.AddSingleton<IRuntimeStatusHub>(sp => sp.GetRequiredService<RuntimeStatusHub>());
         services.AddSingleton<ICollectEventBus>(sp => sp.GetRequiredService<RuntimeStatusHub>());
+        // 健康登记处：心跳与业务就绪分开，各子系统上报后汇总为统一健康状态。
+        services.AddSingleton<ICollectorHealthAggregator, CollectorHealthAggregator>();
+
+        // 停机阶段 7（关闭数据库）参与方：释放 SQLite 连接池句柄。
+        services.AddSingleton<Application.Runtime.IShutdownParticipant, Persistence.DatabaseShutdownParticipant>();
 
         return services;
     }

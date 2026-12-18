@@ -1,3 +1,6 @@
+using DataTrace.Application.Reporting;
+using DataTrace.Domain.Evaluation;
+using DataTrace.Globalization;
 using QuestPDF.Drawing;
 using QuestPDF.Fluent;
 using QuestPDF.Helpers;
@@ -14,6 +17,15 @@ public sealed record ReportPdfModel
 {
     public DateTime GeneratedAt { get; init; }
     public string GeneratedBy { get; init; } = "";
+
+    /// <summary>导出文件生成版本（包含配置版本与生成时间），写入 PDF 与审计用于追溯。</summary>
+    public string GenerationVersion { get; init; } = "";
+
+    public int ConfigVersion { get; init; }
+
+    /// <summary>导出时的完整查询上下文，保留在文档里方便复核。</summary>
+    public string QueryContextText { get; init; } = "";
+
     public string RangeText { get; init; } = "";
     public string StationText { get; init; } = "全部工站";
     public string RecipeText { get; init; } = "全部型号";
@@ -38,6 +50,15 @@ public sealed record ReportPdfModel
 
     public CapabilityBlock? Capability { get; init; }
     public TrendBlock? Trend { get; init; }
+
+    /// <summary>报告模板：标题区、客户 Logo、工厂/设备名称与自定义页脚。</summary>
+    public ReportTemplate Template { get; init; } = ReportTemplate.Default;
+
+    /// <summary>KPI 区指标口径（与报表页同一批 MetricResult）。</summary>
+    public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
+
+    /// <summary>统计版本说明（公式 / 算法 / 参数 / 计算时间 / 原始样本范围）。</summary>
+    public string StatisticsText { get; init; } = "";
 
     /// <summary>一行班次直通率。Yield 是 0~1 的小数，渲染时按 P1 格式化并按阈值着色。</summary>
     public sealed record YieldRow(string Label, int Total, int Ok, int Ng, int None, double Yield);
@@ -184,7 +205,7 @@ public static class ReportPdfBuilder
                         t.CurrentPageNumber().FontColor(ColorMuted).FontSize(8f);
                         t.Span(" / ").FontColor(ColorMuted).FontSize(8f);
                         t.TotalPages().FontColor(ColorMuted).FontSize(8f);
-                        t.Span(" 页 · DataTrace").FontColor(ColorMuted).FontSize(8f);
+                        t.Span($" 页 · {model.Template.EffectiveFooter}").FontColor(ColorMuted).FontSize(8f);
                     });
                 });
 
@@ -192,11 +213,13 @@ public static class ReportPdfBuilder
                 {
                     column.Spacing(12);
                     RenderHead(column, model);
+                    RenderKpi(column, model);
                     RenderYield(column, model);
                     RenderRecipe(column, model);
                     RenderIssues(column, model);
                     RenderCapability(column, model);
                     RenderTrend(column, model);
+                    RenderAudit(column, model);
                 });
             });
         }).GeneratePdf();
@@ -206,11 +229,31 @@ public static class ReportPdfBuilder
 
     private static void RenderHead(ColumnDescriptor column, ReportPdfModel model)
     {
+        var template = model.Template;
         column.Item().Background(ColorHeadBand).Padding(10).Column(head =>
         {
             head.Spacing(3);
-            head.Item().Text("DataTrace 质检报告")
-                .FontSize(16f).SemiBold();
+            head.Item().Row(row =>
+            {
+                if (template.HasLogo)
+                {
+                    row.ConstantItem(72).Height(40).AlignMiddle().Image(template.CustomerLogo!).FitArea();
+                    row.ConstantItem(6);
+                }
+
+                row.RelativeItem().AlignMiddle().Text(template.EffectiveHeading)
+                    .FontSize(16f).SemiBold();
+            });
+            head.Item().Text(t =>
+            {
+                t.Span($"工厂 {template.EffectiveFactory}").FontColor(ColorMuted).FontSize(8.5f);
+                t.Span($"　·　设备 {template.EffectiveEquipment}").FontColor(ColorMuted).FontSize(8.5f);
+                if (template.CustomerName.Length > 0
+                    && !string.Equals(template.CustomerName, template.EffectiveFactory, StringComparison.Ordinal))
+                {
+                    t.Span($"　·　客户 {template.CustomerName}").FontColor(ColorMuted).FontSize(8.5f);
+                }
+            });
             head.Item().Text(t =>
             {
                 t.Span($"统计区间 {model.RangeText}").FontColor(ColorMuted).FontSize(8.5f);
@@ -225,8 +268,56 @@ public static class ReportPdfBuilder
                 {
                     t.Span($"　·　生成人 {model.GeneratedBy}").FontColor(ColorMuted).FontSize(8.5f);
                 }
+
+                if (!string.IsNullOrWhiteSpace(model.GenerationVersion) || model.ConfigVersion > 0)
+                {
+                    t.Span($"　·　生成版本 {model.GenerationVersion}（配置 v{model.ConfigVersion}）")
+                        .FontColor(ColorMuted).FontSize(8.5f);
+                }
             });
+            if (!string.IsNullOrWhiteSpace(model.QueryContextText))
+            {
+                head.Item().Text(t =>
+                {
+                    t.Span($"查询上下文 {model.QueryContextText}").FontColor(ColorMuted).FontSize(7.5f);
+                });
+            }
         });
+    }
+
+    /// <summary>KPI 区：每个指标都带样本/排除/缺失/异常与统计版本，不只给一个“直通率”。</summary>
+    private static void RenderKpi(ColumnDescriptor column, ReportPdfModel model)
+    {
+        if (model.Metrics.Count == 0 && string.IsNullOrWhiteSpace(model.StatisticsText))
+        {
+            return;
+        }
+
+        column.Item().Text($"{ReportTemplateSections.Kpi} · 指标口径").FontSize(12f).SemiBold();
+        if (!string.IsNullOrWhiteSpace(model.StatisticsText))
+        {
+            column.Item().Text(t =>
+            {
+                t.Span($"统计版本 {model.StatisticsText}").FontColor(ColorMuted).FontSize(7.5f);
+            });
+        }
+
+        if (model.Metrics.Count > 0)
+        {
+            RenderTable(
+                column,
+                [("指标", 1.7f), ("值", 0.9f), ("样本", 0.55f), ("排除", 0.55f), ("缺失", 0.55f), ("异常", 0.55f), ("统计版本", 1.6f)],
+                model.Metrics.Select(metric => new PdfRow(
+                [
+                    metric.Name,
+                    string.IsNullOrWhiteSpace(metric.Error) ? metric.FormatWithUnit("0.###") : metric.Error!,
+                    metric.SampleCount.ToString("N0"),
+                    metric.Metadata.ExcludedCount.ToString("N0"),
+                    metric.Metadata.MissingCount.ToString("N0"),
+                    metric.Metadata.AbnormalCount.ToString("N0"),
+                    $"{metric.Metadata.Version.FormulaVersion} / {metric.Metadata.Version.AlgorithmVersion}"
+                ])).ToList());
+        }
     }
 
     private static void RenderYield(ColumnDescriptor column, ReportPdfModel model)
@@ -335,7 +426,7 @@ public static class ReportPdfBuilder
             t.Span($"点位 {spc.TagName}").FontColor(ColorMuted).FontSize(8.5f);
             if (!string.IsNullOrWhiteSpace(spc.Unit))
             {
-                t.Span($"（单位 {spc.Unit}）").FontColor(ColorMuted).FontSize(8.5f);
+                t.Span(Units.Parenthesized(spc.Unit)).FontColor(ColorMuted).FontSize(8.5f);
             }
             t.Span($"　·　目标值 {spc.Target}").FontColor(ColorMuted).FontSize(8.5f);
             if (spc.Truncated)
@@ -378,7 +469,7 @@ public static class ReportPdfBuilder
             t.Span($"点位 {trend.TagName}").FontColor(ColorMuted).FontSize(8.5f);
             if (!string.IsNullOrWhiteSpace(trend.Unit))
             {
-                t.Span($"（单位 {trend.Unit}）").FontColor(ColorMuted).FontSize(8.5f);
+                t.Span(Units.Parenthesized(trend.Unit)).FontColor(ColorMuted).FontSize(8.5f);
             }
             t.Span($"　·　采样点 {trend.Points:N0}").FontColor(ColorMuted).FontSize(8.5f);
             t.Span($"　·　均值 {trend.Average}　最小 {trend.Min}　最大 {trend.Max}").FontColor(ColorMuted).FontSize(8.5f);
@@ -410,6 +501,33 @@ public static class ReportPdfBuilder
             canvas.Flush();
             using var png = bitmap.Encode(SKEncodedImageFormat.Png, 90);
             return png.ToArray();
+        });
+    }
+
+    /// <summary>审计区：模板、生成版本与操作人留在文末，方便事后核对这份文件按什么条件生成。</summary>
+    private static void RenderAudit(ColumnDescriptor column, ReportPdfModel model)
+    {
+        column.Item().Text(ReportTemplateSections.Audit).FontSize(12f).SemiBold();
+        column.Item().Text(t =>
+        {
+            t.Span($"生成于 {model.GeneratedAt:yyyy-MM-dd HH:mm:ss}").FontColor(ColorMuted).FontSize(8f);
+            if (!string.IsNullOrWhiteSpace(model.GeneratedBy))
+            {
+                t.Span($"　·　生成人 {model.GeneratedBy}").FontColor(ColorMuted).FontSize(8f);
+            }
+
+            if (!string.IsNullOrWhiteSpace(model.GenerationVersion))
+            {
+                t.Span($"　·　生成版本 {model.GenerationVersion}").FontColor(ColorMuted).FontSize(8f);
+            }
+
+            t.Span($"　·　配置版本 v{model.ConfigVersion}").FontColor(ColorMuted).FontSize(8f);
+            t.Span($"　·　模板 {model.Template.EffectiveHeading} / {model.Template.EffectiveEquipment} / 页脚 {model.Template.EffectiveFooter}")
+                .FontColor(ColorMuted).FontSize(8f);
+            if (model.Metrics.Count > 0)
+            {
+                t.Span($"　·　指标数 {model.Metrics.Count}").FontColor(ColorMuted).FontSize(8f);
+            }
         });
     }
 

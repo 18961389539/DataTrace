@@ -1,6 +1,7 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -16,11 +17,22 @@ public sealed class SpcService : ISpcService
 {
     private readonly IRuntimeAnalytics _store;
     private readonly IConfigRepository _config;
+    private readonly IReportResultCache _cache;
+    private readonly ReportCacheOptions _options;
+    private readonly TimeProvider _clock;
 
-    public SpcService(IRuntimeAnalytics store, IConfigRepository config)
+    public SpcService(
+        IRuntimeAnalytics store,
+        IConfigRepository config,
+        IReportResultCache? cache = null,
+        ReportCacheOptions? options = null,
+        TimeProvider? clock = null)
     {
         _store = store;
         _config = config;
+        _cache = cache ?? new ReportResultCache(options);
+        _options = (options ?? new ReportCacheOptions()).Normalize();
+        _clock = clock ?? TimeProvider.System;
     }
 
     public async Task<ProcessCapabilityReport?> GetProcessCapabilityAsync(
@@ -31,6 +43,18 @@ public sealed class SpcService : ISpcService
         int take = 0,
         CancellationToken cancellationToken = default)
     {
+        var snapshot = await _config.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var version = snapshot.Version;
+        var key = ReportQueryKeys.Build(
+            "spc", from, to, recipeCode: recipeCode, tagId: tagId, take: take, configVersion: version,
+            statisticsVersion: $"{StatisticsVersions.SpcFormula}|{StatisticsVersions.SpcAlgorithm}");
+        var now = _clock.GetLocalNow().DateTime;
+        if (_options.Enabled && _cache.TryGet<ProcessCapabilityReport>(key, now, out var cached) && cached is not null)
+        {
+            cached.Value.Freshness = new ReportFreshness(cached.CachedAt, cached.ExpiresAt, cached.ConfigVersion, IsFromCache: true);
+            return cached.Value;
+        }
+
         var points = await _store.QueryTagTrendAsync(from, to, tagId, recipeCode, take, cancellationToken).ConfigureAwait(false);
         var samples = points
             .Select(p => new TrendPoint
@@ -44,7 +68,20 @@ public sealed class SpcService : ISpcService
             })
             .ToList();
 
-        return await AnalyzeAsync(tagId, samples, from, to, recipeCode, cancellationToken).ConfigureAwait(false);
+        var report = await AnalyzeAsync(tagId, samples, from, to, recipeCode, cancellationToken).ConfigureAwait(false);
+        if (report is null)
+        {
+            return null;
+        }
+
+        var ttl = TimeSpan.FromSeconds(_options.TtlSeconds);
+        if (_options.Enabled)
+        {
+            _cache.Set(key, report, now, ttl, version);
+        }
+
+        report.Freshness = new ReportFreshness(now, now + ttl, version, IsFromCache: false);
+        return report;
     }
 
     public async Task<ProcessCapabilityReport?> AnalyzeAsync(
@@ -63,10 +100,12 @@ public sealed class SpcService : ISpcService
         }
 
         // 跨月拼接后必须重新按时间排序，否则移动极差会算到"上个月最后一点与本月第一点"这种假相邻关系上。
+        var rawSampleCount = samples.Count;
         var points = samples
             .Where(p => p.PurposeSnapshot.IsStatisticalMeasurement())
             .OrderBy(p => p.Time)
             .ToList();
+        var excludedCount = Math.Max(0, rawSampleCount - points.Count);
 
         // 配置里的生效限值（点位默认 + 型号覆盖）。它有两个用途：
         // 目标值（没有随记录落库），以及给"限值列还是 null"的老数据兜底。
@@ -109,7 +148,7 @@ public sealed class SpcService : ISpcService
             segments.Add(BuildEmptySegment(configLimits, from, to, tag.FrozenControlLimits));
         }
 
-        return new ProcessCapabilityReport
+        var draft = new ProcessCapabilityReport
         {
             TagId = tag.Id,
             TagName = tag.Name,
@@ -118,6 +157,33 @@ public sealed class SpcService : ISpcService
             RecipeCode = limitsRecipe?.Code ?? "",
             Samples = points,
             Segments = segments
+        };
+
+        // 统一指标口径：每段 Cp/Cpk/Ppk 都带样本数、排除数、公式与统计版本；界面与导出直接渲染模型。
+        var settings = snapshot.Settings;
+        ShiftWindow.Normalize(settings.ShiftStartHour, settings.ShiftLengthHours, out var startHour, out var lengthHours);
+        var context = new MetricContext(
+            from, to, snapshot.Version, startHour, lengthHours, recipeCode, _clock.GetLocalNow());
+        var metrics = ReportMetricFactory.Spc(draft, context, excludedCount, tag.SpcRuleMask);
+        return new ProcessCapabilityReport
+        {
+            TagId = draft.TagId,
+            TagName = draft.TagName,
+            Unit = draft.Unit,
+            TargetValue = draft.TargetValue,
+            RecipeCode = draft.RecipeCode,
+            Samples = draft.Samples,
+            Segments = draft.Segments,
+            Metrics = metrics,
+            Statistics = metrics.FirstOrDefault()?.Metadata.Version
+                         ?? StatisticsVersions.Build(
+                             StatisticsVersions.SpcFormula,
+                             StatisticsVersions.SpcAlgorithm,
+                             context.ParameterVersion(tag.SpcRuleMask ?? 0),
+                             context.CalculatedAt,
+                             from,
+                             to,
+                             $"点位 {tag.Name}，按采集时落库的规格限分段")
         };
     }
 

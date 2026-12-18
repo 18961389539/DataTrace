@@ -17,28 +17,30 @@ public sealed class OperationsTools(
     [McpServerTool(Name = "get_mes_outbox_status", ReadOnly = true)]
     [Description("读取 MES 出站队列状态：待推送条数、最老积压时间、最近一次尝试与成功时间、最近错误。需要工程师或管理员。")]
     [Authorize(Policy = McpPolicies.Engineer)]
-    public async Task<MesOutboxStatusDto> GetMesOutboxStatus(CancellationToken cancellationToken = default)
+    public async Task<McpToolResult<MesOutboxStatusDto>> GetMesOutboxStatus(CancellationToken cancellationToken = default)
     {
         call.RequireRead();
-        var status = await config.GetMesOutboxStatusAsync(cancellationToken).ConfigureAwait(false);
+        using var scope = call.BeginQuery(cancellationToken);
+        var status = await scope.GuardAsync(token => config.GetMesOutboxStatusAsync(token)).ConfigureAwait(false);
         var result = new MesOutboxStatusDto(
             status.PendingCount,
             status.OldestPendingAt,
             status.LastAttemptAt,
             status.LastAttemptSucceeded,
-            status.LastError,
+            call.SanitizeError(status.LastError),
             status.LastSuccessAt);
         await audit.RecordAsync("get_mes_outbox_status", "Success", status.PendingCount,
             cancellationToken: cancellationToken).ConfigureAwait(false);
-        return result;
+        return McpResults.Ok(call, result, elapsedMs: scope.ElapsedMs);
     }
 
     [McpServerTool(Name = "get_collection_diagnostics", ReadOnly = true)]
     [Description("读取采集诊断快照：循环耗时与超时次数、站级 P95/P99、在途与超龄任务、PLC 失败摘要。数据来自内存，不查历史库。")]
     [Authorize(Policy = McpPolicies.Read)]
-    public async Task<CollectionDiagnosticsDto> GetCollectionDiagnostics(CancellationToken cancellationToken = default)
+    public async Task<McpToolResult<CollectionDiagnosticsDto>> GetCollectionDiagnostics(CancellationToken cancellationToken = default)
     {
         call.RequireRead();
+        using var scope = call.BeginQuery(cancellationToken);
         var loop = diagnostics.Loop;
         var result = new CollectionDiagnosticsDto(
             diagnostics.CollectionMaxAgeSeconds,
@@ -58,12 +60,18 @@ public sealed class OperationsTools(
                 t.PlcConnectionId, t.Name, t.TotalCount, t.FailureCount,
                 t.LastDurationMs, t.MaxDurationMs, t.LastSuccessAt,
                 t.RecentFailures.Take(3).Select(f => new PlcFailureDto(
-                    f.At, f.Address, f.DurationMs, f.Error)).ToList())).ToList());
+                    f.At, f.Address, f.DurationMs, call.SanitizeError(f.Error))).ToList())).ToList());
 
         await audit.RecordAsync("get_collection_diagnostics", "Success", result.Latencies.Count,
             new { activeCollections = result.ActiveCollections.Count, overdueCollections = result.OverdueCollections.Count },
             cancellationToken).ConfigureAwait(false);
-        return result;
+        var ticks = loop.Ticks;
+        var freshness = ticks.Count > 0 ? ticks[ticks.Count - 1].At : default;
+        return McpResults.Ok(
+            call,
+            result,
+            dataFreshness: freshness,
+            elapsedMs: scope.ElapsedMs);
     }
 
     private static ActiveCollectionDto ToDto(ActiveCollectionView view)

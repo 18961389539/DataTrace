@@ -189,6 +189,21 @@ public class DiagnosticsPageTests : WebTestBase
     }
 
     [Fact]
+    public void Shows_recovering_instead_of_blocked_while_startup_barrier_is_in_progress()
+    {
+        RuntimeStatus.SetRecoveryProgress(
+            RecoveryPhase.InProgress,
+            RecoveryStep.ConfirmPlcState,
+            "恢复中：正在确认 PLC 当前状态");
+
+        var (cut, _, _) = Render(new FakeSpool());
+
+        Assert.Contains("恢复中 · 确认 PLC 当前状态", cut.Markup);
+        Assert.Contains("恢复屏障完成前页面持续显示“恢复中”", cut.Markup);
+        Assert.DoesNotContain("采集启动核对未完成，当前扫描被阻止", cut.Markup);
+    }
+
+    [Fact]
     public void Station_deep_link_focuses_and_expands_its_plc()
     {
         Config.Snapshot = new DataTrace.Application.Configuration.AppConfigurationSnapshot

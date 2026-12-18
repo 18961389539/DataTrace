@@ -1,0 +1,41 @@
+@* 统一卡片：统一内边距、边框、间距与区块标题层级，避免各页继续叠加局部卡片样式。 *@
+<MudPaper Class="@($"dt-card {Class}")" Elevation="@Elevation" Outlined="@Outlined">
+    @if (!string.IsNullOrWhiteSpace(Title) || Actions is not null)
+    {
+        <div class="dt-card-header">
+            <div class="dt-card-heading">
+                @if (!string.IsNullOrWhiteSpace(Title))
+                {
+                    <UiSectionTitle Title="@Title" Level="@HeadingLevel" Description="@Description" />
+                }
+                else if (!string.IsNullOrWhiteSpace(Description))
+                {
+                    <p class="dt-section-desc">@Description</p>
+                }
+            </div>
+            @if (Actions is not null)
+            {
+                <div class="dt-card-actions">@Actions</div>
+            }
+        </div>
+    }
+    @ChildContent
+</MudPaper>
+
+@code {
+    [Parameter] public string? Title { get; set; }
+
+    [Parameter] public string? Description { get; set; }
+
+    [Parameter] public int HeadingLevel { get; set; } = 2;
+
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    [Parameter] public int Elevation { get; set; }
+
+    [Parameter] public bool Outlined { get; set; }
+}

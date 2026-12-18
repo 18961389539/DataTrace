@@ -1,0 +1,256 @@
+@using DataTrace.Application.Configuration
+
+@* 保存前变更摘要：把“改了什么、影响谁、要不要停采集、是否影响在制托盘”摊在确认之前。
+   验证错误会直接拦住确认，避免把明知不合法的候选配置写进在线配置。 *@
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">@Title</h2>
+    </TitleContent>
+    <DialogContent>
+        <div class="dt-config-summary">
+            @if (!string.IsNullOrWhiteSpace(Note))
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted mb-2">@Note</MudText>
+            }
+
+            @if (Preview is { } preview)
+            {
+                @if (preview.ValidationErrors.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-2" role="alert">
+                        <MudText Typo="Typo.subtitle2">配置校验未通过（@preview.ValidationErrors.Count 项）</MudText>
+                        <ul class="ma-0 pl-4">
+                            @foreach (var error in preview.ValidationErrors)
+                            {
+                                <li>@error</li>
+                            }
+                        </ul>
+                    </MudAlert>
+                }
+
+                <MudText Typo="Typo.subtitle2" Class="mb-1">变更摘要（共 @preview.Changes.Count 项）</MudText>
+                @if (preview.Changes.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted mb-2">没有检测到与在线配置的差异。</MudText>
+                }
+                else
+                {
+                    <div class="dt-config-summary-list mb-2">
+                        @foreach (var change in preview.Changes.Take(MaxChanges))
+                        {
+                            <div class="dt-config-summary-item">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                         Color="@ChangeColor(change.ChangeKind)">
+                                    @ChangeKindText(change.ChangeKind)
+                                </MudChip>
+                                <span class="dt-config-summary-display">@change.DisplayName</span>
+                                <span class="dt-muted">@FieldLabel(change.Path)</span>
+                                @if (change.ChangeKind == ConfigurationChangeItem.Modified)
+                                {
+                                    <span class="dt-config-summary-diff">
+                                        <span class="dt-muted">@change.Before</span>
+                                        <span aria-hidden="true"> → </span>
+                                        <strong>@change.After</strong>
+                                    </span>
+                                }
+                            </div>
+                        }
+                        @if (preview.Changes.Count > MaxChanges)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">
+                                另有 @(preview.Changes.Count - MaxChanges) 项变更未展开，保存后可在配置修订记录查看完整差异。
+                            </MudText>
+                        }
+                    </div>
+                }
+
+                <MudDivider Class="my-2" />
+                <MudText Typo="Typo.subtitle2" Class="mb-1">影响范围</MudText>
+                <div class="dt-config-summary-impact mb-2">
+                    <div>受影响工站：@JoinOrNone(preview.Impact.AffectedStations)</div>
+                    <div>受影响型号：@JoinOrNone(preview.Impact.AffectedRecipes)</div>
+                    <div>受影响判定规则：@JoinOrNone(preview.Impact.AffectedJudgmentRules)</div>
+                </div>
+
+                @if (preview.Impact.RequiresCollectionStop)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2" role="alert">
+                        <MudText Typo="Typo.subtitle2">以下修改需要先停止采集</MudText>
+                        <ul class="ma-0 pl-4">
+                            @foreach (var reason in preview.Impact.CollectionStopReasons)
+                            {
+                                <li>@reason</li>
+                            }
+                        </ul>
+                    </MudAlert>
+                }
+                else
+                {
+                    <MudAlert Severity="Severity.Success" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                        本次修改不需要停止采集（采集器会按新配置热更新）。
+                    </MudAlert>
+                }
+
+                @if (preview.Impact.AffectsInProgressPallets)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                        影响在制托盘 @preview.Impact.ActivePallets.Count 个：@JoinOrNone(preview.Impact.ActivePallets)
+                    </MudAlert>
+                }
+
+                @if (preview.Impact.Notes.Count > 0)
+                {
+                    <ul class="dt-config-summary-notes dt-muted ma-0 pl-4">
+                        @foreach (var note in preview.Impact.Notes)
+                        {
+                            <li>@note</li>
+                        }
+                    </ul>
+                }
+            }
+            else if (Lines is { Count: > 0 })
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">变更摘要</MudText>
+                <div class="dt-config-summary-list mb-2">
+                    @foreach (var line in Lines)
+                    {
+                        <div class="dt-config-summary-item">
+                            <span class="dt-config-summary-display">@line.Label</span>
+                            @if (line.Before is not null || line.After is not null)
+                            {
+                                <span class="dt-config-summary-diff">
+                                    <span class="dt-muted">@(line.Before ?? "—")</span>
+                                    <span aria-hidden="true"> → </span>
+                                    <strong>@(line.After ?? "—")</strong>
+                                </span>
+                            }
+                            else
+                            {
+                                <span>@line.Value</span>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+
+            @if (RequiresAcknowledge)
+            {
+                <MudCheckBox T="bool" @bind-Value="_acknowledged" Class="mt-2" Color="Color.Warning"
+                             Label="我了解上述修改需要先停止采集，并已确认当前采集状态可以安全变更"
+                             aria-label="确认已了解需要停止采集的修改" />
+            }
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
+                   Disabled="@(!CanConfirm)">@ConfirmText</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private const int MaxChanges = 40;
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public string Title { get; set; } = "保存前确认";
+
+    [Parameter] public string? Note { get; set; }
+
+    [Parameter] public ConfigurationPreview? Preview { get; set; }
+
+    [Parameter] public IReadOnlyList<SummaryLine>? Lines { get; set; }
+
+    [Parameter] public string ConfirmText { get; set; } = "确认保存并发布";
+
+    private bool _acknowledged;
+
+    private bool RequiresAcknowledge => Preview?.Impact.RequiresCollectionStop == true;
+
+    private bool CanConfirm
+        => Preview?.ValidationErrors.Count is not > 0
+           && (!RequiresAcknowledge || _acknowledged);
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Confirm()
+    {
+        if (!CanConfirm)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(true));
+    }
+
+    private static string ChangeKindText(string kind) => kind switch
+    {
+        ConfigurationChangeItem.Added => "新增",
+        ConfigurationChangeItem.Removed => "删除",
+        ConfigurationChangeItem.Modified => "修改",
+        _ => kind
+    };
+
+    private static Color ChangeColor(string kind) => kind switch
+    {
+        ConfigurationChangeItem.Added => Color.Success,
+        ConfigurationChangeItem.Removed => Color.Error,
+        ConfigurationChangeItem.Modified => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string JoinOrNone(IReadOnlyList<string> values)
+        => values.Count == 0 ? "无" : string.Join("、", values);
+
+    private static string FieldLabel(string path)
+    {
+        var last = path.Split('.', StringSplitOptions.RemoveEmptyEntries).LastOrDefault() ?? path;
+        var bracket = last.IndexOf('[');
+        if (bracket > 0)
+        {
+            last = last[..bracket];
+        }
+
+        return last switch
+        {
+            "name" => "名称",
+            "host" => "IP 地址",
+            "port" => "端口",
+            "brand" => "品牌",
+            "enabled" => "启用",
+            "extra" => "额外参数",
+            "timeoutMs" => "超时",
+            "floatWordOrder" => "Float 字序",
+            "stringHighByteFirst" => "字符串高字节在前",
+            "mergeGapWords" => "合并间隙字数",
+            "heartbeat" => "心跳",
+            "address" => "地址",
+            "source" => "取值来源",
+            "dataType" => "数据类型",
+            "lowerLimit" => "规格下限",
+            "upperLimit" => "规格上限",
+            "warningLowerLimit" => "预警下限",
+            "warningUpperLimit" => "预警上限",
+            "targetValue" => "目标值",
+            "purpose" => "字段用途",
+            "unit" => "单位",
+            "scale" => "倍率",
+            "offset" => "偏移",
+            "code" => "编码",
+            "model" => "型号",
+            "remark" => "备注",
+            "sequence" => "产线顺序",
+            "plcConnectionId" => "所属 PLC",
+            "triggerAddress" => "触发 / 回写地址",
+            "triggerValue" => "触发值",
+            "palletCodeAddress" => "托盘码地址",
+            "palletCodeLength" => "托盘码长度",
+            "dataFilePath" => "数据文件路径",
+            "dataFileFormat" => "文件格式",
+            _ => last
+        };
+    }
+
+    /// <summary>自定义摘要行（工单等不进入配置快照的业务档案）。</summary>
+    public sealed record SummaryLine(string Label, string? Before, string? After, string? Value = null);
+}

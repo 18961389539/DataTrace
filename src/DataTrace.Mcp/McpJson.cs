@@ -10,7 +10,20 @@ namespace DataTrace.Mcp;
 /// </summary>
 public static class McpJson
 {
+    public const string TimestampFormat = "yyyy-MM-dd'T'HH:mm:ss.fffffffzzz";
+
     public static readonly JsonSerializerOptions Options = Create();
+
+    /// <summary>把库里的 Unspecified 时间按本机时区归一，用于统一输出带偏移的 ISO 8601。</summary>
+    public static DateTime ToLocal(DateTime value) => value.Kind switch
+    {
+        DateTimeKind.Utc => value.ToLocalTime(),
+        DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Local),
+        _ => value
+    };
+
+    public static string FormatTimestamp(DateTime value)
+        => ToLocal(value).ToString(TimestampFormat, CultureInfo.InvariantCulture);
 
     private static JsonSerializerOptions Create()
     {
@@ -30,14 +43,5 @@ public sealed class LocalDateTimeConverter : JsonConverter<DateTime>
             DateTimeStyles.RoundtripKind);
 
     public override void Write(Utf8JsonWriter writer, DateTime value, JsonSerializerOptions options)
-    {
-        var local = value.Kind switch
-        {
-            DateTimeKind.Utc => value.ToLocalTime(),
-            DateTimeKind.Unspecified => DateTime.SpecifyKind(value, DateTimeKind.Local),
-            _ => value
-        };
-        writer.WriteStringValue(local.ToString(
-            "yyyy-MM-dd'T'HH:mm:ss.fffffffzzz", CultureInfo.InvariantCulture));
-    }
+        => writer.WriteStringValue(McpJson.FormatTimestamp(value));
 }

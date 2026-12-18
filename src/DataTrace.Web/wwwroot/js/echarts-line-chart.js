@@ -55,6 +55,77 @@ function pin(state, chart, index, hint) {
     state.panel.hidden = false;
 }
 
+function nearestIndex(instance, element, clientX) {
+    const rect = element.getBoundingClientRect();
+    const xPixel = clientX - rect.left;
+    if (xPixel < 0 || xPixel > rect.width) {
+        return -1;
+    }
+
+    let xValue;
+    try {
+        xValue = Number(instance.convertFromPixel({ xAxisIndex: 0 }, xPixel));
+    } catch (error) {
+        return -1;
+    }
+
+    if (!Number.isFinite(xValue)) {
+        return -1;
+    }
+
+    const option = instance.getOption();
+    const series = Array.isArray(option.series) ? option.series[0] : null;
+    const data = Array.isArray(series?.data) ? series.data : [];
+    let bestIndex = -1;
+    let bestDistance = Infinity;
+
+    data.forEach((item, index) => {
+        const raw = item && typeof item === 'object' && 'value' in item ? item.value : item;
+        const x = Array.isArray(raw) ? Number(raw[0]) : index;
+        if (!Number.isFinite(x)) {
+            return;
+        }
+
+        const distance = Math.abs(x - xValue);
+        if (distance < bestDistance) {
+            bestDistance = distance;
+            bestIndex = index;
+        }
+    });
+
+    return bestIndex;
+}
+
+function showPoint(state, instance, index, hint) {
+    instance.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: index });
+    pin(state, instance, index, hint);
+}
+
+function zoomChart(chart, factor) {
+    const option = chart.getOption();
+    const zoom = Array.isArray(option.dataZoom) ? option.dataZoom[0] : null;
+    if (!zoom) {
+        return false;
+    }
+
+    let start = typeof zoom.start === 'number' ? zoom.start : 0;
+    let end = typeof zoom.end === 'number' ? zoom.end : 100;
+    if (factor === 0) {
+        start = 0;
+        end = 100;
+    } else {
+        const span = Math.max(1, end - start);
+        const center = (start + end) / 2;
+        const newSpan = Math.min(100, Math.max(5, span * factor));
+        start = Math.max(0, center - newSpan / 2);
+        end = Math.min(100, start + newSpan);
+        start = Math.max(0, end - newSpan);
+    }
+
+    chart.dispatchAction({ type: 'dataZoom', start, end });
+    return true;
+}
+
 function ensureReadout(element, chart) {
     if (readouts.has(element)) {
         return readouts.get(element);
@@ -71,12 +142,16 @@ function ensureReadout(element, chart) {
     panel.hidden = true;
     host.appendChild(panel);
 
-    const state = { index: -1, panel: panel, enableZoom: false };
+    const state = { index: -1, panel: panel, enableZoom: false, drag: null, suppressClickUntil: 0 };
     readouts.set(element, state);
 
     // 点击任意横向位置固定最近采样点。不能只靠 ECharts 的 series click：
     // 折线很细，点在图中间空白处时拿不到 series 事件。
     element.addEventListener('click', event => {
+        if (performance.now() < state.suppressClickUntil) {
+            return;
+        }
+
         const instance = charts.get(element);
         if (!instance) {
             return;
@@ -94,54 +169,102 @@ function ensureReadout(element, chart) {
             return;
         }
 
-        let xValue;
-        try {
-            xValue = Number(instance.convertFromPixel({ xAxisIndex: 0 }, xPixel));
-        } catch (error) {
-            return;
-        }
-
-        if (!Number.isFinite(xValue)) {
-            return;
-        }
-
-        const option = instance.getOption();
-        const series = Array.isArray(option.series) ? option.series[0] : null;
-        const data = Array.isArray(series?.data) ? series.data : [];
-        let bestIndex = -1;
-        let bestDistance = Infinity;
-
-        data.forEach((item, index) => {
-            const raw = item && typeof item === 'object' && 'value' in item ? item.value : item;
-            const x = Array.isArray(raw) ? Number(raw[0]) : index;
-            if (!Number.isFinite(x)) {
-                return;
-            }
-
-            const distance = Math.abs(x - xValue);
-            if (distance < bestDistance) {
-                bestDistance = distance;
-                bestIndex = index;
-            }
-        });
-
-        if (bestIndex >= 0) {
-            pin(state, instance, bestIndex, '已固定：按 Esc 取消');
+        const index = nearestIndex(instance, element, event.clientX);
+        if (index >= 0) {
+            showPoint(state, instance, index, '已固定：按 Esc 取消');
         }
     });
 
+    // 触屏左右拖动逐点查看：不依赖鼠标悬停，也不把拖动误当成点击。
+    element.addEventListener('pointerdown', event => {
+        if (event.pointerType === 'mouse' || !charts.get(element)) {
+            return;
+        }
+
+        state.drag = {
+            pointerId: event.pointerId,
+            startX: event.clientX,
+            startY: event.clientY,
+            dragging: false
+        };
+    });
+
+    element.addEventListener('pointermove', event => {
+        const drag = state.drag;
+        if (!drag || drag.pointerId !== event.pointerId) {
+            return;
+        }
+
+        const instance = charts.get(element);
+        if (!instance) {
+            return;
+        }
+
+        const dx = event.clientX - drag.startX;
+        const dy = event.clientY - drag.startY;
+        if (!drag.dragging && Math.abs(dx) > 8 && Math.abs(dx) > Math.abs(dy)) {
+            drag.dragging = true;
+        }
+
+        if (!drag.dragging) {
+            return;
+        }
+
+        const rect = element.getBoundingClientRect();
+        if (state.enableZoom && event.clientY - rect.top > rect.height - 30) {
+            return;
+        }
+
+        const index = nearestIndex(instance, element, event.clientX);
+        if (index >= 0) {
+            showPoint(state, instance, index, '拖动查看，松手固定');
+        }
+    });
+
+    const endDrag = event => {
+        const drag = state.drag;
+        if (!drag || drag.pointerId !== event.pointerId) {
+            return;
+        }
+
+        state.drag = null;
+        if (!drag.dragging) {
+            return;
+        }
+
+        state.suppressClickUntil = performance.now() + 450;
+        const instance = charts.get(element);
+        if (instance && state.index >= 0) {
+            pin(state, instance, state.index, '已固定：按 Esc 取消');
+        }
+    };
+
+    element.addEventListener('pointerup', endDrag);
+    element.addEventListener('pointercancel', endDrag);
+
     element.addEventListener('keydown', event => {
-        if (event.key !== 'ArrowLeft' && event.key !== 'ArrowRight' && event.key !== 'Escape') {
+        const key = event.key;
+        const isZoom = key === '+' || key === '=' || key === '-' || key === '_' || key === '0';
+        const isNav = key === 'ArrowLeft' || key === 'ArrowRight'
+            || key === 'Home' || key === 'End' || key === 'PageUp' || key === 'PageDown'
+            || key === 'Escape';
+        if (!isZoom && !isNav) {
             return;
         }
 
         event.preventDefault();
+        if (isZoom) {
+            const factor = key === '0' ? 0 : (key === '+' || key === '=') ? 0.8 : 1.25;
+            zoomChart(chart, factor);
+            return;
+        }
+
         const option = chart.getOption();
         const seriesList = Array.isArray(option.series) ? option.series : [];
         const count = seriesList.reduce((max, series) =>
             Math.max(max, Array.isArray(series.data) ? series.data.length : 0), 0);
 
-        if (event.key === 'Escape') {
+        if (key === 'Escape') {
             state.index = -1;
             panel.hidden = true;
             panel.textContent = '';
@@ -153,10 +276,20 @@ function ensureReadout(element, chart) {
             return;
         }
 
-        const delta = event.key === 'ArrowRight' ? 1 : -1;
-        state.index = state.index < 0
-            ? (delta > 0 ? 0 : count - 1)
-            : Math.min(count - 1, Math.max(0, state.index + delta));
+        if (key === 'Home') {
+            state.index = 0;
+        } else if (key === 'End') {
+            state.index = count - 1;
+        } else if (key === 'PageUp') {
+            state.index = state.index < 0 ? 0 : Math.max(0, state.index - 10);
+        } else if (key === 'PageDown') {
+            state.index = state.index < 0 ? count - 1 : Math.min(count - 1, state.index + 10);
+        } else {
+            const delta = key === 'ArrowRight' ? 1 : -1;
+            state.index = state.index < 0
+                ? (delta > 0 ? 0 : count - 1)
+                : Math.min(count - 1, Math.max(0, state.index + delta));
+        }
 
         chart.dispatchAction({ type: 'showTip', seriesIndex: 0, dataIndex: state.index });
         pin(state, chart, state.index, '方向键移动，Esc 取消');
@@ -209,7 +342,8 @@ function createOption(element, model) {
     const borderColor = resolveColor(element, style.getPropertyValue('--mud-palette-lines-default').trim());
     const left = model.showAxis ? 58 : 4;
     const right = 14;
-    const top = model.showAxis ? 12 : 4;
+    const hasYAxisName = model.showAxis && !!model.yAxisName;
+    const top = model.showAxis ? (hasYAxisName ? 24 : 12) : 4;
     const bottom = model.showAxis ? (model.annotated ? 78 : 58) : 4;
     const axis = {
         show: model.showAxis,
@@ -246,13 +380,25 @@ function createOption(element, model) {
                     : formatAxisValue
             }
         },
-        yAxis: { ...axis, type: 'value', min: model.yMin, max: model.yMax, splitNumber: 4 },
+        yAxis: {
+            ...axis,
+            type: 'value',
+            min: model.yMin,
+            max: model.yMax,
+            splitNumber: 4,
+            name: model.yAxisName || '',
+            nameLocation: 'end',
+            nameGap: 8,
+            nameTextStyle: { color: axisColor, fontSize: 11, align: 'left' }
+        },
         dataZoom: model.showAxis && model.enableZoom ? [
             {
                 type: 'inside',
                 filterMode: 'none',
                 zoomOnMouseWheel: true,
-                moveOnMouseMove: true
+                moveOnMouseMove: true,
+                moveOnMouseWheel: true,
+                preventDefaultMouseMove: true
             },
             {
                 type: 'slider',
@@ -322,6 +468,7 @@ export function update(element, model) {
         const state = readouts.get(element);
         if (state) {
             state.index = -1;
+            state.drag = null;
             state.panel.hidden = true;
             state.panel.textContent = '';
         }

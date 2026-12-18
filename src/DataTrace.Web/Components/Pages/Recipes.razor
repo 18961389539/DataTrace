@@ -5,15 +5,17 @@
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Web.Components.Dialogs
+@using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject AuthenticationStateProvider Auth
 @inject IRuntimeStatusHub Status
 @inject IDialogService DialogService
 @inject DtToast Toast
+@inject IConfigDraftStore Drafts
 
-<PageHeader Title="产品型号"
-            Description="同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。"
+<PageHeader Title="@PageTitles.Recipes"
+            Description="@PageDescriptions.Recipes"
             HelpRoute="config/recipes"
             Busy="@(_loading || _saving)">
     <ChildContent>
@@ -36,6 +38,9 @@
         </MudButton>
     </Actions>
 </PageHeader>
+
+<ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision" HasDraft="_hasLocalDraft"
+                    DraftNote="@(_hasLocalDraft ? "存在未发布的本机草稿，可在型号或限值对话框中恢复或丢弃。" : "型号编辑对话框支持存为草稿；限值与当前型号切换在确认变更摘要后发布。")" />
 
 @if (_loadError is { } loadError)
 {
@@ -99,7 +104,8 @@
             </MudTd>
             <MudTd DataLabel="启用">
                 <MudSwitch T="bool" Value="context.Enabled" ValueChanged="v => ToggleEnabled(context, v)"
-                           Color="Color.Primary" Size="Size.Small" Disabled="_saving" />
+                           Color="Color.Primary" Size="Size.Small" Disabled="_saving"
+                           aria-label="@($"{(context.Enabled ? "停用" : "启用")}型号 {context.Name}")" />
             </MudTd>
             @if (_active is not null)
             {
@@ -118,16 +124,20 @@
                 <span class="dt-actions">
                 @if (context.Id == _active?.Id)
                 {
-                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving" OnClick="ClearActive">取消选择</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving"
+                               aria-label="@($"取消当前型号 {context.Name}")" OnClick="ClearActive">取消选择</MudButton>
                 }
                 else
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
-                               Disabled="_saving || !context.Enabled" OnClick="@(() => SetActive(context))">设为当前</MudButton>
+                               Disabled="_saving || !context.Enabled" aria-label="@($"将型号 {context.Name} 设为当前")"
+                               OnClick="@(() => SetActive(context))">设为当前</MudButton>
                 }
                 <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving"
+                           aria-label="@($"编辑型号 {context.Name}")"
                            OnClick="@(() => EditRecipe(context))">编辑</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving"
+                           aria-label="@($"编辑型号 {context.Name} 的限值")"
                            OnClick="@(() => EditLimits(context))">限值</MudButton>
                 <MudMenu Dense="true" AnchorOrigin="Origin.BottomRight" TransformOrigin="Origin.TopRight">
                     <ActivatorContent>
@@ -176,6 +186,13 @@
 
     private IReadOnlyList<Recipe> _recipes = [];
     private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<WorkOrder> _orders = [];
+    /// <summary>本页读取配置时的版本号：保存时作为并发令牌。</summary>
+    private int _configVersion;
+    /// <summary>页面打开时的配置基线（深拷贝），用于保存前差异摘要。</summary>
+    private AppConfigurationSnapshot? _baseline;
+    private ConfigurationRevisionSummary? _latestRevision;
+    private bool _hasLocalDraft;
     private Recipe? _active;
     private WorkOrder? _currentWorkOrder;
     private bool _loading;
@@ -191,25 +208,30 @@
         try
         {
             var snapshot = await Config.GetSnapshotAsync();
+            _configVersion = snapshot.Version;
+            _baseline = ConfigChangeSummary.Clone(snapshot);
             _recipes = snapshot.Recipes;
             _stations = snapshot.Stations;
             _active = snapshot.ActiveRecipe;
             Status.SetActiveRecipe(_active?.Code, _active?.Name);
+            _latestRevision = (await Config.GetRevisionHistoryAsync(0, 1)).FirstOrDefault();
+            _hasLocalDraft = await Drafts.HasAnyAsync("recipe");
             try
             {
-                _currentWorkOrder = (await Config.GetWorkOrdersAsync())
-                    .FirstOrDefault(order => order.IsCurrent);
+                _orders = await Config.GetWorkOrdersAsync();
+                _currentWorkOrder = _orders.FirstOrDefault(order => order.IsCurrent);
             }
             catch
             {
-                // 工单读取失败只影响顶部一致性提示，不挡住型号页本身。
+                // 工单读取失败只影响顶部一致性提示与删除影响范围，不挡住型号页本身。
+                _orders = [];
                 _currentWorkOrder = null;
             }
         }
         catch (Exception ex)
         {
-            _loadError = $"加载型号失败：{ex.Message}";
-            Toast.Add($"加载型号失败：{ex.Message}", Severity.Error);
+            _loadError = $"加载型号失败：{ErrorMessages.ToUserMessage(ex)}";
+            Toast.Add($"加载型号失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -250,10 +272,24 @@
         }).ToList()
     };
 
+    private async Task<AppConfigurationSnapshot> BaselineAsync()
+        => _baseline ??= ConfigChangeSummary.Clone(await Config.GetSnapshotAsync());
+
+    private async Task<bool> ConfirmRecipeChangeAsync(string title, AppConfigurationSnapshot candidate, string? note = null)
+    {
+        var baseline = await BaselineAsync();
+        var preview = await ConfigChangeSummary.PreviewAsync(Config, baseline, candidate);
+        return await ConfigChangeSummary.ConfirmAsync(
+            DialogService,
+            title,
+            preview,
+            note ?? "保存后立即发布到在线配置并下发采集器；型号限值变更会影响后续新件判定，但不需停止采集。");
+    }
+
     private async Task<ConfigAudit> AuditOf(string action, string key, string? oldValue, string? newValue)
     {
         var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-        return new ConfigAudit(user, action, "Recipe", key, oldValue, newValue);
+        return new ConfigAudit(user, action, "Recipe", key, oldValue, newValue, ExpectedVersion: _configVersion);
     }
 
     private async Task Write(string what, Func<Task> action)
@@ -266,11 +302,11 @@
         }
         catch (InvalidOperationException ex)
         {
-            Toast.Add(ex.Message, Severity.Warning);
+            Toast.Add(ErrorMessages.ToUserMessage(ex), Severity.Warning);
         }
         catch (Exception ex)
         {
-            Toast.Add($"{what}失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ActionFailed(what, ErrorMessages.ToUserMessage(ex)), Severity.Error);
         }
         finally
         {
@@ -295,12 +331,20 @@
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not RecipeEditDialog.RecipeEditResult created)
         {
+            _hasLocalDraft = await Drafts.HasAnyAsync("recipe");
             return;
         }
 
         await Write("新增型号", async () =>
         {
             var recipe = new Recipe { Name = created.Name, Model = created.Model, Remark = created.Remark };
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync("新增型号", ConfigChangeSummary.WithRecipe(baseline, recipe),
+                    "新增型号后需再点「限值」设置覆盖值，并用「设为当前」激活；不会自动改变当前型号。"))
+            {
+                return;
+            }
+
             await Changes.SaveRecipeAsync(recipe, await AuditOf(
                 "Create", recipe.Code, null, $"{created.Model} / {created.Name} / {created.Remark}"));
             await Reload();
@@ -325,7 +369,10 @@
         var dialog = await DialogService.ShowAsync<RecipeEditDialog>("编辑型号", parameters, FormOptions);
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not RecipeEditDialog.RecipeEditResult edited)
+        {
+            _hasLocalDraft = await Drafts.HasAnyAsync("recipe");
             return;
+        }
 
         await Write("保存型号", async () =>
         {
@@ -334,6 +381,12 @@
             updated.Name = edited.Name;
             updated.Model = edited.Model;
             updated.Remark = edited.Remark;
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync($"保存型号 {edited.Name}", ConfigChangeSummary.WithRecipe(baseline, updated)))
+            {
+                return;
+            }
+
             await Changes.SaveRecipeAsync(updated, await AuditOf(
                 "Save", oldCode,
                 $"{oldCode}/{oldModel}/{oldName}/{oldRemark}",
@@ -356,7 +409,10 @@
         var dialog = await DialogService.ShowAsync<RecipeEditDialog>("复制型号", parameters, FormOptions);
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not RecipeEditDialog.RecipeEditResult edited)
+        {
+            _hasLocalDraft = await Drafts.HasAnyAsync("recipe");
             return;
+        }
 
         await Write("复制型号", async () =>
         {
@@ -376,6 +432,12 @@
                     TargetValue = l.TargetValue
                 }).ToList()
             };
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync($"复制型号 {edited.Name}", ConfigChangeSummary.WithRecipe(baseline, clone)))
+            {
+                return;
+            }
+
             await Changes.SaveRecipeAsync(clone, await AuditOf(
                 "Copy", clone.Code, source.Code, $"{edited.Name}; limits={clone.Limits.Count}"));
             await Reload();
@@ -402,10 +464,20 @@
             });
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not IReadOnlyList<RecipeLimit> limits)
+        {
+            _hasLocalDraft = await Drafts.HasAnyAsync("recipe");
             return;
+        }
 
         await Write("保存型号限值", async () =>
         {
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync($"保存型号 {recipe.Code} 的限值覆盖",
+                    ConfigChangeSummary.WithRecipeLimits(baseline, recipe.Id, limits)))
+            {
+                return;
+            }
+
             // 只写覆盖行：对话框里的型号信息是打开页面时的快照，
             // 整份写回去会把期间别人的改名/停用一起盖掉。
             await Changes.SaveRecipeLimitsAsync(recipe.Id, limits, await AuditOf(
@@ -440,6 +512,13 @@
             var wasActive = recipe.Id == _active?.Id;
             var updated = CloneRecipe(recipe);
             updated.Enabled = enabled;
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync($"{(enabled ? "启用" : "停用")}型号 {recipe.Code}",
+                    ConfigChangeSummary.WithRecipe(baseline, updated)))
+            {
+                return;
+            }
+
             await Changes.SaveRecipeAsync(updated, await AuditOf(
                 enabled ? "Enable" : "Disable", recipe.Code,
                 enabled ? "disabled" : "enabled",
@@ -466,6 +545,14 @@
         {
             var oldCode = _active?.Code;
             var oldName = _active?.Name;
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync($"切换当前型号为 {recipe.Code}",
+                    ConfigChangeSummary.WithActiveRecipe(baseline, recipe.Id),
+                    "在制件仍用进首站时的型号，新型号从下一件起生效。"))
+            {
+                return;
+            }
+
             await Changes.SetActiveRecipeAsync(recipe.Id, await AuditOf(
                 "Activate", recipe.Code,
                 oldCode is null ? "(none)" : $"{oldCode}/{oldName}",
@@ -491,6 +578,14 @@
         {
             var old = $"{_active.Code}/{_active.Name}";
             var code = _active.Code;
+            var baseline = await BaselineAsync();
+            if (!await ConfirmRecipeChangeAsync("取消当前型号",
+                    ConfigChangeSummary.WithActiveRecipe(baseline, null),
+                    "在制件仍用进首站时的型号，下一件起按点位默认限值判定。"))
+            {
+                return;
+            }
+
             await Changes.SetActiveRecipeAsync(null, await AuditOf(
                 "Deactivate", code, old, "(none)/点位默认限值"));
             Status.SetActiveRecipe(null, null);
@@ -502,11 +597,31 @@
     private async Task DeleteRecipe(Recipe recipe)
     {
         var isActive = recipe.Id == _active?.Id;
+        var limitTagIds = recipe.Limits.Select(limit => limit.TagId).ToHashSet();
+        var affectedStations = _stations
+            .Where(station => station.Tags.Any(tag => limitTagIds.Contains(tag.Id)))
+            .Select(station => station.Code)
+            .Distinct()
+            .ToList();
+        var affectedOrders = _orders.Where(order => order.RecipeId == recipe.Id).ToList();
+        var sessions = await Config.GetActiveSessionSummariesAsync();
+        var impact = new List<string>
+        {
+            $"限值覆盖：{Overrides(recipe)} 项" + (affectedStations.Count == 0
+                ? "（不涉及工站点位）"
+                : $"（涉及工站：{string.Join("、", affectedStations)}）"),
+            isActive
+                ? "当前状态：当前生效型号，删除后新件按点位默认限值判定，在制件仍用进首站时的型号"
+                : "当前状态：非当前型号",
+            $"关联工单：{affectedOrders.Count} 张" + (affectedOrders.Count == 0
+                ? ""
+                : $"（{string.Join("、", affectedOrders.Select(order => order.Code))}）"),
+            $"在制托盘：{sessions.Count} 个" + (sessions.Count == 0 ? "" : "（已冻结首站快照的托盘仍按旧型号判定）"),
+            "历史采集记录不受影响，但删除后无法恢复。"
+        };
         var confirmed = await DialogService.ConfirmDangerAsync(
             "删除型号",
-            isActive
-                ? $"「{recipe.Code} {recipe.Name}」是当前型号。删除后新件按点位默认限值判定，已经在制的件仍用进首站时的型号；其 {Overrides(recipe)} 条限值覆盖会一并删除，历史记录不受影响。确认删除？"
-                : $"确定删除「{recipe.Code} {recipe.Name}」？它的 {Overrides(recipe)} 条限值覆盖会一并删除，历史记录不受影响。",
+            $"确定删除「{recipe.Code} {recipe.Name}」？\n\n" + string.Join("\n", impact),
             acknowledge: "我了解该型号及其限值覆盖会被删除，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true) return;

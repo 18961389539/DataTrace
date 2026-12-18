@@ -31,5 +31,29 @@ public class PalletSession
     /// <summary>首因说明：首条 NG 记录的采集错误与各不良品位的判定原因去重拼成的一句。</summary>
     public string? FirstNgReason { get; set; }
 
+    /// <summary>托盘稳定身份（去空白并带命名空间）；托盘码可复用，身份与采集批次共同定位一件。</summary>
+    public string? PalletIdentity { get; set; }
+
+    /// <summary>
+    /// 稳定事件身份：站点编号 + 设备编号 + 事件号 + 采集批次（设备支持条件确认时取设备侧事件号）。
+    /// 不单独依赖时间、序号或托盘号。
+    /// </summary>
+    public string? EventIdentity { get; set; }
+
+    /// <summary>该会话最近一次采集命中时 PLC 的触发值。</summary>
+    public short? TriggerValue { get; set; }
+
+    /// <summary>该会话最近一次写入/确认到 PLC 的确认值（响应码）。</summary>
+    public short? AckValue { get; set; }
+
+    /// <summary>设备目标指纹：连接参数 + 工站触发/事件/确认地址与触发值；设备更换后指纹变化。</summary>
+    public string? DeviceTargetFingerprint { get; set; }
+
+    /// <summary>关闭原因：last_station_completed / superseded_by_next_pallet / process_abnormal / recovery_last_station_completed。</summary>
+    public string? CloseReason { get; set; }
+
+    /// <summary>最后一次 PLC 确认成功的时间；断电恢复后仍可据此区分已确认与待确认事件。</summary>
+    public DateTime? LastConfirmedAt { get; set; }
+
     public ICollection<CollectRecord> Records { get; set; } = new List<CollectRecord>();
 }

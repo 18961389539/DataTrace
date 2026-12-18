@@ -8,7 +8,8 @@
 @using DataTrace.Collector
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
-@using DataTrace.Shared
+@using DataTrace.Globalization
+@using DataTrace.Presentation
 @implements IAsyncDisposable
 @inject ICollectorDiagnostics Diag
 @inject IRuntimeStatusHub RuntimeStatus
@@ -22,11 +23,12 @@
 @inject IConfigurationAuthorizer Authorizer
 @inject AuthenticationStateProvider Auth
 @inject IConfirmationRecoveryService ConfirmationRecovery
+@inject DataTrace.Domain.Operations.QueueCapacityRegistry CapacityRegistry
 
 @* 这一页的职责是回答"为什么变慢了、为什么没采上"，不是"这一件为什么判 NG"。
    所以三块内容都只读、只活在内存里，不参与看板的实时推送 —— 观测手段不该反过来成为负担。 *@
-<PageHeader Title="运行诊断" HelpRoute="diagnostics" Busy="@_busy"
-            Description="看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。">
+<PageHeader Title="@PageTitles.Diagnostics" HelpRoute="diagnostics" Busy="@_busy"
+            Description="@PageDescriptions.Diagnostics">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="@SummaryChipClass("health")"
                  Color="@(UnhealthyCount > 0 ? Color.Error : Color.Default)"
@@ -83,11 +85,22 @@
 
 @if (RuntimeStatus.CollectionReadiness is { Ready: false } readiness)
 {
-    <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="mb-3">
-        <MudText Typo="Typo.subtitle2">采集启动核对未完成，当前扫描被阻止</MudText>
-        <MudText Typo="Typo.body2">@(readiness.Reason ?? "请检查运行日志并完成数据核对。")</MudText>
-        <MudText Typo="Typo.caption">最近检查 @readiness.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss")；此阻塞会在诊断页刷新时更新。</MudText>
-    </MudAlert>
+    @if (readiness.IsRecovering)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Filled" Class="mb-3">
+            <MudText Typo="Typo.subtitle2">@readiness.StatusText</MudText>
+            <MudText Typo="Typo.body2">@(readiness.Reason ?? "启动恢复尚未完成，当前未开始采集；恢复完成前不会显示为运行中。")</MudText>
+            <MudText Typo="Typo.caption">最近推进 @readiness.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss")；恢复屏障完成前页面持续显示“恢复中”。</MudText>
+        </MudAlert>
+    }
+    else
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Class="mb-3">
+            <MudText Typo="Typo.subtitle2">采集启动核对未完成，当前扫描被阻止</MudText>
+            <MudText Typo="Typo.body2">@(readiness.Reason ?? "请检查运行日志并完成数据核对。")</MudText>
+            <MudText Typo="Typo.caption">最近检查 @readiness.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss")；此阻塞会在诊断页刷新时更新。</MudText>
+        </MudAlert>
+    }
 }
 
 @if (HasActionableItems)
@@ -485,12 +498,13 @@ else
 else if (!_onlyIssues || FilteredLatencies.Any(IsHotLatency))
 {
     <MudTable Items="@(_onlyIssues ? FilteredLatencies.Where(IsHotLatency).ToList() : FilteredLatencies)" Dense="true" Hover="true" Class="dt-list-table mb-2">
-        <HeaderContent><MudTh>工站</MudTh><MudTh>样本</MudTh><MudTh>P95</MudTh><MudTh>P99</MudTh><MudTh>最后样本</MudTh></HeaderContent>
+        <HeaderContent><MudTh>工站</MudTh><MudTh>样本</MudTh><MudTh>P50</MudTh><MudTh>P95</MudTh><MudTh>P99</MudTh><MudTh>最后样本</MudTh></HeaderContent>
         <RowTemplate>
             <MudTd>
                 <MudLink Href="@($"/diagnostics?station={StationIdByCode(context.StationCode)}")">@context.StationCode</MudLink>
             </MudTd>
             <MudTd>@context.SampleCount</MudTd>
+            <MudTd>@context.P50Ms.ToString("F0") ms</MudTd>
             <MudTd Class="@(IsHotLatency(context) ? "dt-diag-duration--hot" : null)">@context.P95Ms.ToString("F0") ms</MudTd>
             <MudTd Class="@(context.P99Ms >= HotLatencyP99Ms ? "dt-diag-duration--hot" : null)">@context.P99Ms.ToString("F0") ms</MudTd>
             <MudTd title="@context.LastSampleAt.ToString("yyyy-MM-dd HH:mm:ss")">@SinceText(AgeReference - context.LastSampleAt)</MudTd>
@@ -500,6 +514,44 @@ else if (!_onlyIssues || FilteredLatencies.Any(IsHotLatency))
 else
 {
     <MudText Typo="Typo.body2" Class="dt-muted">近期耗时均在阈值内。</MudText>
+}
+
+@if (RuntimeMetrics is { } metrics)
+{
+    <MudStack Row="true" Spacing="3" Class="flex-wrap dt-settings-readonly pa-3 rounded mb-2">
+        <div class="dt-metric">
+            <div class="dt-metric-label">PLC 读 P95</div>
+            <div class="dt-metric-value dt-metric-sm">@(metrics.PlcReadP95Ms is { } plc ? $"{plc:F0} ms" : "—")</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">库写 P95</div>
+            <div class="dt-metric-value dt-metric-sm">@(metrics.DbWriteP95Ms is { } db ? $"{db:F0} ms" : "—")</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">在途任务</div>
+            <div class="dt-metric-value">@metrics.InFlightTasks</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">最老任务</div>
+            <div class="dt-metric-value dt-metric-sm">@(metrics.OldestTaskAge is { } age ? $"{age.TotalSeconds:F0} 秒" : "—")</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">补传积压</div>
+            <div class="dt-metric-value @(metrics.BackfillBacklog > 0 ? "dt-text-error" : null)">@metrics.BackfillBacklog</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">采集失败率</div>
+            <div class="dt-metric-value dt-metric-sm">@((metrics.CollectFailureRate * 100).ToString("F1"))%</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">报警恢复均值</div>
+            <div class="dt-metric-value dt-metric-sm">@(metrics.AvgAlarmRecovery is { } rec ? $"{rec.TotalMinutes:F1} 分" : "—")</div>
+        </div>
+        <div class="dt-metric">
+            <div class="dt-metric-label">MES 发送 P95</div>
+            <div class="dt-metric-value dt-metric-sm">@(metrics.MesSendP95Ms is { } mes ? $"{mes:F0} ms" : "—")</div>
+        </div>
+    </MudStack>
 }
 
 @if (FilteredActiveCollections.Count > 0)
@@ -769,6 +821,73 @@ else
 }
 </section>
 
+<section id="diag-capacity" class="@CapacitySectionClass" aria-label="队列容量">
+    <div class="dt-diag-section-title">
+        <MudText Typo="Typo.subtitle1" Class="mb-0">队列容量</MudText>
+        <MudChip T="string" Size="Size.Small"
+                 Color="@(_capacities.Any(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Saturated) ? Color.Error : _capacities.Any(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Warn) ? Color.Warning : Color.Success)"
+                 Variant="Variant.Outlined">
+            @(_capacities.Count(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Saturated) > 0
+                ? $"{_capacities.Count(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Saturated)} 个已满"
+                : "全部正常")
+        </MudChip>
+    </div>
+    @if (_capacities.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">还没有队列登记容量信息。</MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted mb-2">
+            达到上限的队列会暂停接收新任务并进报警页；最老任务信息在压力回落后才清除，便于事后回答「最老那笔是什么时候进来的」。
+        </MudText>
+        <MudTable T="DataTrace.Domain.Operations.QueueCapacitySnapshot" Items="_capacities" Dense="true" Hover="true" Breakpoint="Breakpoint.None">
+            <HeaderContent>
+                <MudTh>队列</MudTh>
+                <MudTh>深度 / 上限</MudTh>
+                <MudTh>状态</MudTh>
+                <MudTh>最老任务</MudTh>
+                <MudTh>积压原因</MudTh>
+                <MudTh>拒收</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="队列">@context.DisplayName</MudTd>
+                <MudTd DataLabel="深度 / 上限">@context.Depth.ToString("N0") / @context.Capacity.ToString("N0")</MudTd>
+                <MudTd DataLabel="状态">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                             Color="@(context.Pressure switch
+                                      {
+                                          DataTrace.Domain.Operations.QueuePressureLevel.Saturated => Color.Error,
+                                          DataTrace.Domain.Operations.QueuePressureLevel.Warn => Color.Warning,
+                                          _ => Color.Success
+                                      })">
+                        @(context.Pressure switch
+                        {
+                            DataTrace.Domain.Operations.QueuePressureLevel.Saturated => "已满 · 暂停接收",
+                            DataTrace.Domain.Operations.QueuePressureLevel.Warn => "接近上限",
+                            _ => "正常"
+                        })
+                    </MudChip>
+                </MudTd>
+                <MudTd DataLabel="最老任务">
+                    @if (context.OldestAt is { } oldest)
+                    {
+                        <span>@oldest:MM-dd HH:mm:ss@(string.IsNullOrEmpty(context.OldestInfo) ? "" : $" · {context.OldestInfo}")</span>
+                    }
+                    else
+                    {
+                        <span class="dt-muted">—</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="积压原因">
+                    @(string.IsNullOrEmpty(context.BacklogReason) ? "—" : context.BacklogReason)
+                </MudTd>
+                <MudTd DataLabel="拒收">@context.RejectedCount.ToString("N0")</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</section>
+
 @code {
     /// <summary>页面自己的刷新节拍。这一页是拉模式，不订阅任何推送。</summary>
     private const int DiagTickMs = 2000;
@@ -927,6 +1046,14 @@ else
     private string MesSectionClass
         => "dt-diag-section dt-diag-section--act"
            + ((_mesOutbox?.PendingCount ?? 0) > 0 ? " dt-diag-section--alert" : " dt-diag-section--ok");
+
+    private string CapacitySectionClass
+        => "dt-diag-section dt-diag-section--observe"
+           + (_capacities.Any(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Saturated)
+               ? " dt-diag-section--alert"
+               : _capacities.Any(c => c.Pressure == DataTrace.Domain.Operations.QueuePressureLevel.Warn)
+                   ? " dt-diag-section--act"
+                   : " dt-diag-section--ok");
 
     private IReadOnlyList<StationLatencyView> FilteredLatencies
         => _focusedStation is null
@@ -1107,11 +1234,14 @@ else
     private CollectorLoopView _loop = CollectorLoopView.Empty(CollectorDiagnostics.LoopCapacity);
     private IReadOnlyList<PlcTrafficView> _traffic = [];
     private IReadOnlyList<StationLatencyView> _latencies = [];
+    private RuntimeMetricSnapshot? _runtimeMetrics;
+    private RuntimeMetricSnapshot? RuntimeMetrics => _runtimeMetrics;
     private IReadOnlyList<ActiveCollectionView> _activeCollections = [];
     private IReadOnlyList<ActiveCollectionView> _overdueCollections = [];
     private int _collectionAgeLimitSeconds;
     private MesOutboxSnapshot? _mesOutbox;
     private DateTime? _mesOutboxAt;
+    private IReadOnlyList<DataTrace.Domain.Operations.QueueCapacitySnapshot> _capacities = [];
     [SupplyParameterFromQuery(Name = "station")]
     public int? StationQuery { get; set; }
     private Station? _focusedStation;
@@ -1161,14 +1291,14 @@ else
                 Name = "每轮耗时",
                 Values = _loop.Ticks.Select(t => (float)t.WorkMs).Reverse().ToArray(),
                 Color = ChartColors.Primary,
-                Unit = "ms"
+                Unit = Units.Milliseconds
             },
             new LineSeries
             {
                 Name = "扫描间隔",
                 Values = _loop.Ticks.Select(t => (float)t.ConfiguredIntervalMs).Reverse().ToArray(),
                 Color = ChartColors.Secondary,
-                Unit = "ms"
+                Unit = Units.Milliseconds
             }
         ];
 
@@ -1373,9 +1503,12 @@ else
             _loop = Diag.Loop;
             _traffic = Diag.PlcTraffic;
             _latencies = Diag.RecentStationLatencies;
+            _runtimeMetrics = Diag.Metrics;
             _activeCollections = Diag.ActiveCollections;
             _overdueCollections = Diag.OverdueCollections;
             _collectionAgeLimitSeconds = Diag.CollectionMaxAgeSeconds;
+            // 队列容量快照（改进项 5）：六类队列共用一份登记表，每轮跟着诊断刷新。
+            _capacities = CapacityRegistry.Snapshot();
             if (_mesOutboxAt is null || DateTime.Now - _mesOutboxAt.Value >= TimeSpan.FromSeconds(10))
             {
                 _mesOutbox = await Config.GetMesOutboxStatusAsync();
@@ -1398,7 +1531,7 @@ else
                 }
                 catch (Exception ex)
                 {
-                    _manualReviewError = ex.Message;
+                    _manualReviewError = ErrorMessages.ToUserMessage(ex);
                 }
             }
 
@@ -1415,7 +1548,7 @@ else
                 catch (Exception ex)
                 {
                     // 探活自己出问题不该把整页拖红：保留上一份读数，只说明这次没读成。
-                    _healthError = $"健康检查未能完成：{ex.Message}";
+                    _healthError = $"健康检查未能完成：{ErrorMessages.ToUserMessage(ex)}";
                 }
             }
 
@@ -1460,7 +1593,7 @@ else
         {
             // 与报警页同样的取舍：出错时保留上一次读到的内容，只加一条错误提示。
             // 清空之后"补传队列是空的"会和错误提示同屏出现，把一次读取故障说成"确实没有积压"。
-            _loadError = $"诊断数据读取失败：{ex.Message}";
+            _loadError = $"诊断数据读取失败：{ErrorMessages.ToUserMessage(ex)}";
         }
     }
 
@@ -1621,7 +1754,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"复制失败：{ex.Message}", Severity.Error);
+            Toast.Add($"复制失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
     }
 
@@ -1649,7 +1782,7 @@ else
         }
         catch (Exception ex)
         {
-            failure = ex.Message;
+            failure = ErrorMessages.ToUserMessage(ex);
         }
         finally
         {
@@ -1722,7 +1855,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"补传失败：{ex.Message}", Severity.Error);
+            Toast.Add($"补传失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1756,7 +1889,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"丢弃失败：{ex.Message}", Severity.Error);
+            Toast.Add($"丢弃失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1775,7 +1908,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"当前会话已无此操作权限：{ex.Message}", Severity.Error);
+            Toast.Add($"当前会话已无此操作权限：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
             return false;
         }
     }
@@ -1842,7 +1975,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"人工核对失败，阻塞仍保留：{ex.Message}", Severity.Error);
+            Toast.Add($"人工核对失败，阻塞仍保留：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
         finally
         {
@@ -1905,6 +2038,9 @@ else
         "collection-readiness" => "启动核对",
         "collection-stations" => "工站运行",
         "collection-task-age" => "采集超时",
+        "spool-backlog" => "补传积压",
+        "mes-outbox" => "MES 投递",
+        "data-freshness" => "数据新鲜",
         _ => "其他健康检查"
     };
 

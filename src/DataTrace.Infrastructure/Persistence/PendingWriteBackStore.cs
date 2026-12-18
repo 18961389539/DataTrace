@@ -1,5 +1,8 @@
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
+using DataTrace.Domain.StateMachines;
+using DataTrace.Domain.ValueObjects;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -150,9 +153,19 @@ public sealed class PendingWriteBackStore : IPendingWriteBackStore
         await using var db = _factory.Open(monthKey);
         var pending = await db.PendingWriteBacks.FirstOrDefaultAsync(x => x.Id == id, cancellationToken).ConfigureAwait(false);
         if (pending is null || pending.ConfirmedAt is not null) return;
-        pending.ManualReviewRequired = true;
-        pending.ManualReviewRequiredAt ??= DateTime.Now;
-        pending.ManualReviewReason ??= reason;
+        if (!pending.ManualReviewRequired)
+        {
+            var now = DateTime.Now;
+            var state = pending.LifecycleState;
+            _ = PendingWriteBackTransitions.Transition(
+                state,
+                PendingWriteBackTransitions.TriggerRequireManualReview,
+                Context("writeback-monitor", now, reason, monthKey, id),
+                $"{monthKey}:{id}");
+            pending.ManualReviewRequired = true;
+            pending.ManualReviewRequiredAt ??= now;
+            pending.ManualReviewReason ??= reason.Trim();
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -163,9 +176,18 @@ public sealed class PendingWriteBackStore : IPendingWriteBackStore
         var pending = await db.PendingWriteBacks.FirstOrDefaultAsync(
             x => x.CollectRecordId == collectRecordId && x.ConfirmedAt == null, cancellationToken).ConfigureAwait(false);
         if (pending is null) return;
-        pending.ManualReviewRequired = true;
-        pending.ManualReviewRequiredAt ??= DateTime.Now;
-        pending.ManualReviewReason ??= reason;
+        if (!pending.ManualReviewRequired)
+        {
+            var now = DateTime.Now;
+            _ = PendingWriteBackTransitions.Transition(
+                PendingWriteBackTransitions.StateOf(pending),
+                PendingWriteBackTransitions.TriggerRequireManualReview,
+                Context("writeback-monitor", now, reason, monthKey, pending.Id, collectRecordId),
+                $"{monthKey}:{pending.Id}");
+            pending.ManualReviewRequired = true;
+            pending.ManualReviewRequiredAt ??= now;
+            pending.ManualReviewReason ??= reason.Trim();
+        }
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -175,13 +197,39 @@ public sealed class PendingWriteBackStore : IPendingWriteBackStore
         await using var db = _factory.Open(monthKey);
         var pending = await db.PendingWriteBacks.FirstOrDefaultAsync(x => x.Id == id, cancellationToken).ConfigureAwait(false);
         if (pending is null || !pending.ManualReviewRequired || pending.ConfirmedAt is not null) return false;
+        var transition = PendingWriteBackTransitions.Transition(
+            PendingWriteBackTransitions.StateOf(pending),
+            PendingWriteBackTransitions.TriggerResolveManualReview,
+            Context(operatorName, resolvedAt, reason, monthKey, id, pending.CollectRecordId, deviceStateEvidence),
+            $"{monthKey}:{id}");
+        _ = transition;
         pending.ManualReviewRequired = false;
         pending.ManualReviewResolvedAt = resolvedAt;
-        pending.ManualReviewResolvedBy = operatorName;
-        pending.ManualReviewResolution = reason;
-        pending.ManualReviewDeviceStateEvidence = deviceStateEvidence;
+        pending.ManualReviewResolvedBy = operatorName.Trim();
+        pending.ManualReviewResolution = reason.Trim();
+        pending.ManualReviewDeviceStateEvidence = deviceStateEvidence.Trim();
         pending.ConfirmedAt = resolvedAt;
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    private static StateTransitionContext Context(
+        string actor,
+        DateTime now,
+        string? reason,
+        string monthKey,
+        long? id,
+        long? collectRecordId = null,
+        string? evidence = null)
+        => new()
+        {
+            Actor = actor,
+            OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Local)).ToUniversalTime(),
+            Reason = reason,
+            Evidence = evidence,
+            CollectRecordMonthKey = monthKey,
+            CollectRecordId = collectRecordId ?? id,
+            Source = "PendingWriteBackStore",
+            Trace = TraceId.New()
+        };
 }

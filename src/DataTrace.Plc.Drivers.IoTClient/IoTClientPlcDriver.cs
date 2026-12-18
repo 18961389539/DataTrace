@@ -33,14 +33,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver
 
     public PlcBrand Brand => _connection.Brand;
 
-    public PlcCapabilities Capabilities => _connection.Brand switch
-    {
-        PlcBrand.MitsubishiMc3E => PlcCapabilities.MitsubishiMc3E,
-        PlcBrand.SiemensS7 => PlcCapabilities.SiemensS7,
-        PlcBrand.ModbusTcp => PlcCapabilities.ModbusTcp,
-        PlcBrand.OmronFins => PlcCapabilities.OmronFins,
-        _ => PlcCapabilities.MitsubishiMc3E
-    };
+    public PlcCapabilities Capabilities => PlcCapabilities.For(_connection.Brand);
 
     public bool IsConnected => _connected;
 

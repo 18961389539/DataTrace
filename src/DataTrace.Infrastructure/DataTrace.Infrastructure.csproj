@@ -19,6 +19,6 @@
     <PackageReference Include="System.IO.Hashing" />
   </ItemGroup>
   <ItemGroup>
-    <ProjectReference Include="..\DataTrace.Shared\DataTrace.Shared.csproj" />
+    <ProjectReference Include="..\DataTrace.Export\DataTrace.Export.csproj" />
   </ItemGroup>
 </Project>

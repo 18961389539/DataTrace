@@ -26,6 +26,16 @@ public sealed record PlcProbeResult(
     public bool Ok => Error is null;
 }
 
+/// <summary>PLC 连接测试结果：只验证能否建立连接，不读地址、不写 PLC。</summary>
+public sealed record PlcConnectTestResult(
+    DateTime At,
+    long ElapsedMs,
+    bool? UsedCollectorQueue,
+    string? Error)
+{
+    public bool Ok => Error is null;
+}
+
 /// <summary>
 /// 对一条已保存的 PLC 连接做一次只读读取。
 /// </summary>
@@ -41,6 +51,11 @@ public interface IPlcConnectionProbe
         string? address,
         PlcDataType dataType,
         int stringLength,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>连接测试：验证能否连上 PLC，不读地址也不写寄存器。</summary>
+    Task<PlcConnectTestResult> TestConnectionAsync(
+        PlcConnection connection,
         CancellationToken cancellationToken = default);
 }
 
@@ -143,6 +158,81 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
             return Failed(at, sw, addressText, dataType, usedQueue, ex.Message);
         }
     }
+
+    public async Task<PlcConnectTestResult> TestConnectionAsync(
+        PlcConnection connection,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var at = DateTime.Now;
+        var sw = Stopwatch.StartNew();
+        bool? usedQueue = null;
+        using var timeout = new CancellationTokenSource(Timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        try
+        {
+            if (_queues.TryGetTrialQueue(connection.Id, out var queue, out _))
+            {
+                usedQueue = true;
+                if (queue.IsCoolingDown)
+                {
+                    return FailedConnect(at, sw, usedQueue, "这台 PLC 正在断线冷却，请稍后再试。");
+                }
+
+                if (!queue.Driver.IsConnected)
+                {
+                    await queue.Driver.ConnectAsync(linked.Token).ConfigureAwait(false);
+                }
+
+                return new PlcConnectTestResult(at, sw.ElapsedMilliseconds, usedQueue, null);
+            }
+
+            usedQueue = false;
+            var driver = _drivers.Create(connection);
+            var shared = connection.Brand == PlcBrand.Simulator;
+            try
+            {
+                await driver.ConnectAsync(linked.Token).ConfigureAwait(false);
+                return new PlcConnectTestResult(at, sw.ElapsedMilliseconds, usedQueue, null);
+            }
+            finally
+            {
+                if (!shared)
+                {
+                    try
+                    {
+                        await driver.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogDebug(ex, "连接测试断开临时连接时失败 {Connection}", connection.Name);
+                    }
+
+                    await driver.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return FailedConnect(at, sw, usedQueue, "连接超时（超过 10 秒）。");
+        }
+        catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException or TimeoutException or IOException or NotSupportedException)
+        {
+            _logger.LogInformation(ex, "PLC 连接测试失败 {Connection}", connection.Name);
+            return FailedConnect(at, sw, usedQueue, ex.Message);
+        }
+    }
+
+    private static PlcConnectTestResult FailedConnect(
+        DateTime at,
+        Stopwatch sw,
+        bool? usedQueue,
+        string error)
+        => new(at, sw.ElapsedMilliseconds, usedQueue, error);
 
     /// <summary>
     /// 采集器没有这条连接的队列时，单独连一次。

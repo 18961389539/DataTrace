@@ -1,15 +1,17 @@
 @page "/config/plc"
 @attribute [Authorize(Roles = "Administrator,Engineer")]
 @using DataTrace.Application.Configuration
+@using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject AuthenticationStateProvider Auth
 @inject IDialogService DialogService
 @inject DtToast Toast
+@inject IConfigDraftStore Drafts
 
 @* 主操作按钮进页头 Actions，与型号/用户页一致：落在页头右端，
    而不是在标题和表格之间另起一行、把「共 N 台」挤成唯一的操作位。 *@
-<PageHeader Title="PLC 连接" HelpRoute="config/plc" Busy="@(_loading || _saving)">
+<PageHeader Title="@PageTitles.PlcConfig" HelpRoute="config/plc" Busy="@(_loading || _saving)">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_items.Count 台</MudChip>
     </ChildContent>
@@ -25,6 +27,9 @@
         </MudButton>
     </Actions>
 </PageHeader>
+
+<ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision" HasDraft="_hasLocalDraft"
+                    DraftNote="@(_hasLocalDraft ? "存在未发布的本机草稿，可在对应连接的编辑对话框中恢复或丢弃。" : "PLC 连接在编辑对话框中先存为本机草稿，确认后才发布到在线配置。")" />
 
 @if (_loadError is { } loadError)
 {
@@ -85,13 +90,21 @@
         <MudTd DataLabel="工站">@StationCount(context.Id)</MudTd>
         <MudTd DataLabel="操作" Class="dt-right">
             <span class="dt-actions">
+                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Lan"
+                           Disabled="_saving" aria-label="@($"连接测试 {context.Name}")"
+                           OnClick="@(() => OpenTest(context, 0, "连接测试"))">连接测试</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Visibility"
                            Disabled="_saving" aria-label="@($"读取测试 {context.Name}")"
-                           OnClick="@(() => Probe(context))">读取测试</MudButton>
+                           OnClick="@(() => OpenTest(context, 1, "读取测试"))">读取测试</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Troubleshoot"
+                           Disabled="_saving" aria-label="@($"诊断信息 {context.Name}")"
+                           OnClick="@(() => OpenTest(context, 2, "诊断信息"))">诊断</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Edit"
-                           Disabled="_saving" OnClick="@(() => Edit(context))">编辑</MudButton>
+                           Disabled="_saving" aria-label="@($"编辑 PLC 连接 {context.Name}")"
+                           OnClick="@(() => Edit(context))">编辑</MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
                            StartIcon="@Icons.Material.Filled.Delete" Disabled="_saving"
+                           aria-label="@($"删除 PLC 连接 {context.Name}")"
                            OnClick="@(() => Delete(context))">删除</MudButton>
             </span>
         </MudTd>
@@ -106,6 +119,12 @@
 @code {
     private IReadOnlyList<PlcConnection> _items = [];
     private IReadOnlyList<Station> _stations = [];
+    /// <summary>本页读取配置时的版本号：保存时作为并发令牌。</summary>
+    private int _configVersion;
+    /// <summary>页面打开时的配置基线（深拷贝），用于保存前差异摘要。</summary>
+    private AppConfigurationSnapshot? _baseline;
+    private ConfigurationRevisionSummary? _latestRevision;
+    private bool _hasLocalDraft;
     private bool _loading;
     private bool _saving;
     private string? _loadError;
@@ -118,14 +137,17 @@
         _loadError = null;
         try
         {
-            var items = await Config.GetPlcConnectionsAsync();
-            var stations = await Config.GetStationsAsync();
-            _items = items;
-            _stations = stations;
+            var snapshot = await Config.GetSnapshotAsync();
+            _configVersion = snapshot.Version;
+            _baseline = ConfigChangeSummary.Clone(snapshot);
+            _items = snapshot.PlcConnections;
+            _stations = snapshot.Stations;
+            _latestRevision = (await Config.GetRevisionHistoryAsync(0, 1)).FirstOrDefault();
+            _hasLocalDraft = await Drafts.HasAnyAsync("plc:");
         }
         catch (Exception ex)
         {
-            _loadError = $"加载 PLC 连接失败：{ex.Message}";
+            _loadError = $"加载 PLC 连接失败：{ErrorMessages.ToUserMessage(ex)}";
             Toast.Add(_loadError, Severity.Error);
         }
         finally
@@ -146,11 +168,16 @@
         _ => brand.ToString()
     };
 
-    private async Task Probe(PlcConnection item)
+    private async Task OpenTest(PlcConnection item, int tab, string title)
     {
-        var parameters = new DialogParameters { ["Connection"] = item };
-        await DialogService.ShowAsync<PlcReadTestDialog>("读取测试", parameters,
-            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true });
+        var parameters = new DialogParameters
+        {
+            ["Connection"] = item,
+            ["InitialTab"] = tab,
+            ["Title"] = title
+        };
+        await DialogService.ShowAsync<PlcReadTestDialog>(title, parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
     }
 
     private async Task NewItem()
@@ -193,6 +220,13 @@
             var result = await dialog.Result;
             if (result is null || result.Canceled || result.Data is not PlcConnection saved)
             {
+                _hasLocalDraft = await Drafts.HasAnyAsync("plc:");
+                return;
+            }
+
+            var confirmed = await ConfirmSaveAsync(saved, isNew);
+            if (!confirmed)
+            {
                 return;
             }
 
@@ -216,10 +250,22 @@
         }
     }
 
+    private async Task<bool> ConfirmSaveAsync(PlcConnection saved, bool isNew)
+    {
+        var baseline = _baseline ?? ConfigChangeSummary.Clone(await Config.GetSnapshotAsync());
+        var candidate = ConfigChangeSummary.WithPlc(baseline, ConfigChangeSummary.CloneEntity(saved));
+        var preview = await ConfigChangeSummary.PreviewAsync(Config, baseline, candidate);
+        return await ConfigChangeSummary.ConfirmAsync(
+            DialogService,
+            isNew ? "新增 PLC 连接" : "保存 PLC 连接",
+            preview,
+            "保存后立即发布到在线配置并下发采集器；品牌、IP、端口、启用状态变更需要先停止采集。");
+    }
+
     private async Task<ConfigAudit> AuditOf(string action, string entityType, string key, string? oldValue, string? newValue)
     {
         var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-        return new ConfigAudit(user, action, entityType, key, oldValue, newValue);
+        return new ConfigAudit(user, action, entityType, key, oldValue, newValue, ExpectedVersion: _configVersion);
     }
 
     /// <summary>审计用摘要：不含密码/密钥/令牌（当前实体无这些字段，Extra 也可能含敏感配置故不写入）。</summary>
@@ -234,17 +280,30 @@
 
     private async Task Delete(PlcConnection item)
     {
-        var used = StationCount(item.Id);
-        if (used > 0)
+        var usedStations = _stations.Where(station => station.PlcConnectionId == item.Id).ToList();
+        var sessions = await Config.GetActiveSessionSummariesAsync();
+        var impact = new List<string>
         {
-            Toast.Add($"「{item.Name}」已被 {used} 个工站引用，请先在工站配置里改绑或删除这些工站", Severity.Warning);
+            $"影响范围：{usedStations.Count} 个工站引用此连接",
+        };
+        if (usedStations.Count > 0)
+        {
+            impact.Add("引用工站：" + string.Join("、", usedStations.Select(station => $"{station.Code} {station.Name}")));
+            impact.Add("请先在工站配置里改绑或删除这些工站，再删除该 PLC 连接。");
+            await DialogService.ShowMessageBox(
+                "无法删除 PLC 连接",
+                $"「{item.Name}」({item.Host}:{item.Port})\n\n" + string.Join("\n", impact),
+                yesText: "知道了");
             return;
         }
 
+        impact.Add($"当前在制托盘：{sessions.Count} 个" + (sessions.Count == 0 ? "" : "（采集运行中删除连接会中断这些托盘）"));
+        impact.Add("历史采集记录不受影响；删除后采集器将不再连接该 PLC，且操作不可恢复。");
+
         var confirmed = await DialogService.ConfirmDangerAsync(
             "删除 PLC 连接",
-            $"确定删除「{item.Name}」({item.Host}:{item.Port})？删除后采集器将不再连接该 PLC。",
-            acknowledge: "我了解删除后采集器将不再连接该 PLC",
+            $"确定删除「{item.Name}」({item.Host}:{item.Port})？\n\n" + string.Join("\n", impact),
+            acknowledge: "我了解删除后采集器将不再连接该 PLC，且无法恢复",
             yesText: "删除", cancelText: "取消");
         if (confirmed != true)
         {
@@ -254,7 +313,8 @@
         await Write("删除", async () =>
         {
             await Changes.DeletePlcConnectionAsync(item.Id, await AuditOf(
-                "Delete", "PlcConnection", item.Name, $"{item.Host}:{item.Port}", null));
+                "Delete", "PlcConnection", item.Name,
+                $"{item.Host}:{item.Port}; stations={usedStations.Count}; activePallets={sessions.Count}", null));
             await Reload();
             Toast.Add($"已删除 {item.Name}", Severity.Success);
         });
@@ -278,7 +338,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"{what}失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ActionFailed(what, ErrorMessages.ToUserMessage(ex)), Severity.Error);
             return false;
         }
         finally

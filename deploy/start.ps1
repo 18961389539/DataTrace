@@ -33,13 +33,79 @@ $meta = Read-CustomerMeta -InstallDir $InstallDir
 $port = [int]$meta.Port
 $exe = Get-ExePath -InstallDir $InstallDir
 $pidFile = Get-PidFilePath -InstallDir $InstallDir
-$dataRootEnv = 'data'
-if ($meta.DataRoot) { $dataRootEnv = [string]$meta.DataRoot }
+$dataRootEnv = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta
+
+# 已存在服务时优先按服务方式启停，避免控制台进程与服务争抢端口。
+$service = Get-DtServiceForInstall -InstallDir $InstallDir
+if ($service) {
+    $serviceName = [string]$service.Name
+    if ($service.Status -eq 'Running') {
+        if (-not $Replace) {
+            Write-DtOk "服务已运行: $serviceName（端口 $port）；跳过启动"
+            exit 0
+        }
+        if (-not (Test-DtElevated)) {
+            Write-DtFail "服务 $serviceName 正在运行；-Replace 需要管理员权限。"
+            exit 5
+        }
+        Write-DtWarn "服务 $serviceName 正在运行，-Replace 先停止再启动..."
+        Stop-Service -Name $serviceName -Force
+        $deadline = (Get-Date).AddSeconds(30)
+        while ((Get-Service -Name $serviceName -ErrorAction SilentlyContinue).Status -ne 'Stopped' -and (Get-Date) -lt $deadline) {
+            Start-Sleep -Milliseconds 500
+        }
+        if ((Get-Service -Name $serviceName -ErrorAction SilentlyContinue).Status -ne 'Stopped') {
+            Write-DtFail "服务 $serviceName 未能停止"
+            exit 1
+        }
+    } else {
+        if (Test-PortListening -Port $port) {
+            $owner = Get-DtPortOwner -Port $port
+            if (Test-DtProcessBelongsToInstall -ProcessId $owner.ProcessId -InstallDir $InstallDir) {
+                if ($Replace) {
+                    Write-DtWarn "端口 $port 由本安装旧控制台进程 PID=$($owner.ProcessId) 占用，先停止再启动服务..."
+                    Stop-DtProcessByPid -ProcessId $owner.ProcessId -Force | Out-Null
+                    Start-Sleep -Seconds 1
+                } else {
+                    Write-DtOk "本安装已有进程运行（PID=$($owner.ProcessId)），跳过启动"
+                    exit 0
+                }
+            } else {
+                Write-DtFail "端口 $port 已被其它进程占用（PID=$($owner.ProcessId) $($owner.ProcessName)），不会自动结束未知进程。"
+                exit 3
+            }
+        }
+        if (-not (Test-DtElevated)) {
+            Write-DtFail "服务 $serviceName 已安装但处于停止状态；请以管理员执行 Start-Service -Name $serviceName。"
+            exit 5
+        }
+        Write-DtInfo "启动服务 $serviceName ..."
+        Start-Service -Name $serviceName
+    }
+
+    $deadline = (Get-Date).AddSeconds(60)
+    $ready = $false
+    while ((Get-Date) -lt $deadline) {
+        if ((Get-Service -Name $serviceName -ErrorAction SilentlyContinue).Status -eq 'Running' -and
+            (Test-PortListening -Port $port)) {
+            $ready = $true
+            break
+        }
+        Start-Sleep -Milliseconds 500
+    }
+    if (-not $ready) {
+        Write-DtFail "服务 $serviceName 未能在 60 秒内监听端口 $port，请检查事件日志与数据目录日志。"
+        exit 4
+    }
+    Write-DtOk "服务已运行: $serviceName（端口 $port）"
+    exit 0
+}
 
 if (Test-Path -LiteralPath $pidFile) {
-    $oldPid = [int](Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)
-    $alive = Get-Process -Id $oldPid -ErrorAction SilentlyContinue
-    if ($alive) {
+    $oldPid = 0
+    [void][int]::TryParse(([string](Get-Content -LiteralPath $pidFile -ErrorAction SilentlyContinue | Select-Object -First 1)), [ref]$oldPid)
+    $alive = if ($oldPid -gt 0) { Get-Process -Id $oldPid -ErrorAction SilentlyContinue } else { $null }
+    if ($alive -and (Test-DtProcessBelongsToInstall -ProcessId $oldPid -InstallDir $InstallDir)) {
         if ($Replace) {
             Write-DtWarn "Instance running (PID=$oldPid); -Replace stopping it"
             Stop-DtProcessByPid -ProcessId $oldPid -Force | Out-Null
@@ -50,18 +116,26 @@ if (Test-Path -LiteralPath $pidFile) {
             exit 0
         }
     } else {
+        # PID 文件过期或 PID 已被其它进程复用：只清理文件，不误判为已运行，更不误杀。
+        if ($alive) { Write-DtWarn "PID 文件指向的进程不属于本安装，清理过期 PID 文件: $oldPid" }
         Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue
     }
 }
 
 if (Test-PortListening -Port $port) {
-    $listenPid = Get-ListeningPid -Port $port
-    if ($Replace) {
-        Write-DtWarn "Port $port held by PID=$listenPid; -Replace stopping that process"
-        Stop-DtProcessByPid -ProcessId $listenPid -Force | Out-Null
-        Start-Sleep -Seconds 1
+    $owner = Get-DtPortOwner -Port $port
+    if (Test-DtProcessBelongsToInstall -ProcessId $owner.ProcessId -InstallDir $InstallDir) {
+        if ($Replace) {
+            Write-DtWarn "Port $port held by this install PID=$($owner.ProcessId); -Replace stopping it"
+            Stop-DtProcessByPid -ProcessId $owner.ProcessId -Force | Out-Null
+            Start-Sleep -Seconds 1
+        } else {
+            [System.IO.File]::WriteAllText($pidFile, "$($owner.ProcessId)")
+            Write-DtOk "Already running (PID=$($owner.ProcessId)) port $port; skip start"
+            exit 0
+        }
     } else {
-        Write-DtFail "Port $port already in use by PID=$listenPid. Use another port install or -Replace."
+        Write-DtFail "Port $port already in use by another process PID=$($owner.ProcessId) $($owner.ProcessName). Use another port."
         Write-DtInfo "Do not auto-kill unknown processes (may be demo on 5080)."
         exit 3
     }
@@ -69,7 +143,7 @@ if (Test-PortListening -Port $port) {
 
 $logOut = Join-Path $InstallDir 'console.out.log'
 $logErr = Join-Path $InstallDir 'console.err.log'
-$dataDir = if ([System.IO.Path]::IsPathRooted($dataRootEnv)) { $dataRootEnv } else { Join-Path $InstallDir $dataRootEnv }
+$dataDir = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $dataRootEnv
 New-Item -ItemType Directory -Path $dataDir -Force | Out-Null
 
 Remove-Item -LiteralPath $logOut, $logErr -Force -ErrorAction SilentlyContinue
@@ -108,7 +182,7 @@ $ready = $false
 while ((Get-Date) -lt $deadline) {
     $still = Get-Process -Id $newPid -ErrorAction SilentlyContinue
     if (-not $still) {
-        Write-DtFail "Process exited early; see $logErr / $logOut and data\logs\"
+        Write-DtFail "Process exited early; see $logErr / $logOut and DataRoot logs ($dataDir\logs\)"
         if (Test-Path $logErr) { Get-Content $logErr -Tail 40 | ForEach-Object { Write-Host $_ } }
         if (Test-Path $logOut) { Get-Content $logOut -Tail 40 | ForEach-Object { Write-Host $_ } }
         Remove-Item -LiteralPath $pidFile -Force -ErrorAction SilentlyContinue

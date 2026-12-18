@@ -280,4 +280,16 @@ public sealed record CurveTemplateScore
 
     /// <summary>按绝对 z 分数降序排列的显著偏离明细（可能为空）。</summary>
     public IReadOnlyList<CurveTemplateDeviation> Deviations { get; init; } = [];
+
+    /// <summary>样本采集耗时（毫秒），用于计算采样频率。</summary>
+    public int DurationMs { get; init; }
+
+    /// <summary>该样本曲线点数，用于计算采样频率。</summary>
+    public int PointCount { get; init; }
+
+    /// <summary>该样本曲线文件相对路径，供基线页按需加载原始波形。</summary>
+    public string CurveFileRelativePath { get; init; } = "";
+
+    /// <summary>该样本曲线文件 CRC32；0 表示历史记录没有校验值。</summary>
+    public uint CurveFileCrc32 { get; init; }
 }

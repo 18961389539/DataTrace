@@ -18,4 +18,8 @@ public sealed class McpAccessToken
     public DateTime? RevokedAt { get; set; }
     public string? RevokedBy { get; set; }
     public DateTime? LastUsedAt { get; set; }
+    public string? LastUsedIp { get; set; }
+
+    /// <summary>成功鉴权次数（生命周期内累计，用于发现异常高频或僵尸令牌）。</summary>
+    public int UseCount { get; set; }
 }

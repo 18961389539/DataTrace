@@ -4,7 +4,7 @@
 
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@(IsNew ? "新增曲线" : $"编辑曲线 · {Curve.Code}")</MudText>
+        <h2 class="dt-section-title">@(IsNew ? "新增曲线" : $"编辑曲线 · {Curve.Code}")</h2>
     </TitleContent>
     <DialogContent>
         <MudText Typo="Typo.caption" Class="dt-muted mb-3">
@@ -13,19 +13,20 @@
         <MudGrid>
             <MudItem xs="12" sm="5">
                 <MudTextField @bind-Value="Curve.Code" @bind-Value:after="Validate" Label="曲线编码"
-                              Immediate="true" Error="@(_codeError is not null)" ErrorText="@_codeError" />
+                              Immediate="true" Error="@(_codeError is not null)" ErrorText="@_codeError"
+                              aria-label="曲线编码" />
             </MudItem>
             <MudItem xs="12" sm="7">
-                <MudTextField @bind-Value="Curve.Name" Label="名称" Placeholder="如：位移压力曲线" />
+                <MudTextField @bind-Value="Curve.Name" Label="名称" Placeholder="如：位移压力曲线" aria-label="曲线名称" />
             </MudItem>
             <MudItem xs="6" sm="3">
                 <MudNumericField @bind-Value="Curve.PointCount" @bind-Value:after="Validate" Label="点数"
                                  Min="@StationConfigLimits.MinCurvePoints" Max="@StationConfigLimits.MaxCurvePoints"
-                                 HelperText="一次采集的采样点数"
+                                 HelperText="一次采集的采样点数" aria-label="曲线点数"
                                  Error="@(_countError is not null)" ErrorText="@_countError" />
             </MudItem>
             <MudItem xs="6" sm="3" Class="d-flex align-center">
-                <MudSwitch @bind-Value="Curve.Enabled" Label="启用" Color="Color.Primary" />
+                <MudSwitch @bind-Value="Curve.Enabled" Label="启用" Color="Color.Primary" aria-label="启用曲线" />
             </MudItem>
         </MudGrid>
 
@@ -39,13 +40,14 @@
                     </MudStack>
                     <MudGrid>
                         <MudItem xs="6">
-                            <MudTextField @bind-Value="_yName" Label="Y 名称" />
+                            <MudTextField @bind-Value="_yName" Label="Y 名称" aria-label="Y 序列名称" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudTextField @bind-Value="_yUnit" Label="Y 单位" />
+                            <MudTextField @bind-Value="_yUnit" Label="Y 单位" aria-label="Y 序列单位" />
                         </MudItem>
                         <MudItem xs="6" md="5">
-                            <MudSelect T="PlcDataType" @bind-Value="_yDataType" @bind-Value:after="OnYTypeChanged" Label="Y 类型">
+                            <MudSelect T="PlcDataType" @bind-Value="_yDataType" @bind-Value:after="OnYTypeChanged" Label="Y 类型"
+                                       aria-label="Y 序列数据类型">
                                 @foreach (var t in CurveNumericTypes)
                                 {
                                     <MudSelectItem T="PlcDataType" Value="t">@DisplayLabels.DataType(t)</MudSelectItem>
@@ -54,7 +56,7 @@
                         </MudItem>
                         <MudItem xs="6" md="7">
                             <MudTextField @bind-Value="_yAddress" @bind-Value:after="Validate" Label="Y 起始地址"
-                                          Immediate="true" HelperText="@AddressHelper"
+                                          Immediate="true" HelperText="@AddressHelper" aria-label="Y 起始地址"
                                           Error="@(_yAddressError is not null)" ErrorText="@_yAddressError" />
                         </MudItem>
                     </MudGrid>
@@ -68,13 +70,14 @@
                     </MudStack>
                     <MudGrid>
                         <MudItem xs="6">
-                            <MudTextField @bind-Value="_xName" Label="X 名称" />
+                            <MudTextField @bind-Value="_xName" Label="X 名称" aria-label="X 序列名称" />
                         </MudItem>
                         <MudItem xs="6">
-                            <MudTextField @bind-Value="_xUnit" Label="X 单位" />
+                            <MudTextField @bind-Value="_xUnit" Label="X 单位" aria-label="X 序列单位" />
                         </MudItem>
                         <MudItem xs="6" md="5">
-                            <MudSelect T="PlcDataType" @bind-Value="_xDataType" @bind-Value:after="OnXTypeChanged" Label="X 类型">
+                            <MudSelect T="PlcDataType" @bind-Value="_xDataType" @bind-Value:after="OnXTypeChanged" Label="X 类型"
+                                       aria-label="X 序列数据类型">
                                 @foreach (var t in CurveNumericTypes)
                                 {
                                     <MudSelectItem T="PlcDataType" Value="t">@DisplayLabels.DataType(t)</MudSelectItem>
@@ -83,7 +86,7 @@
                         </MudItem>
                         <MudItem xs="6" md="7">
                             <MudTextField @bind-Value="_xAddress" @bind-Value:after="Validate" Label="X 起始地址"
-                                          Immediate="true"
+                                          Immediate="true" aria-label="X 起始地址"
                                           Error="@(_xAddressError is not null)" ErrorText="@_xAddressError" />
                         </MudItem>
                     </MudGrid>
@@ -124,7 +127,7 @@
     private string _yName = "压力";
     private string _xName = "位移";
     private string? _yUnit = "kN";
-    private string? _xUnit = "mm";
+    private string? _xUnit = Units.Millimeter;
     private PlcDataType _yDataType = PlcDataType.Float;
     private PlcDataType _xDataType = PlcDataType.Float;
     private string _yAddress = "";
@@ -147,7 +150,7 @@
         _yName = string.IsNullOrWhiteSpace(y?.Name) ? "压力" : y!.Name;
         _xName = string.IsNullOrWhiteSpace(x?.Name) ? "位移" : x!.Name;
         _yUnit = y?.Unit ?? "kN";
-        _xUnit = x?.Unit ?? "mm";
+        _xUnit = x?.Unit ?? Units.Millimeter;
         _yDataType = y?.DataType ?? PlcDataType.Float;
         _xDataType = x?.DataType ?? PlcDataType.Float;
         _yStrideWords = y?.StrideWords > 0 ? y.StrideWords : ValueCodec.WordCountOf(_yDataType);

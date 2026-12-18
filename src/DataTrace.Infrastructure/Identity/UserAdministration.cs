@@ -29,7 +29,17 @@ public sealed class UserAdministration : IUserAdministration
 
     public async Task<IReadOnlyList<UserAccount>> ListAsync(CancellationToken cancellationToken = default)
     {
-        await _authorizer.AuthorizeCurrentRoleAsync([AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await _authorizer.AuthorizeCurrentPermissionAsync(AppPermission.UserManage, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ConfigurationAuthorizationException ex)
+        {
+            await TryWriteAuditAsync("", "List", "users", null, $"authorization denied: {ex.Message}", "Denied", cancellationToken)
+                .ConfigureAwait(false);
+            throw;
+        }
+
         return await ListAccountsAsync(cancellationToken).ConfigureAwait(false);
     }
 
@@ -37,14 +47,18 @@ public sealed class UserAdministration : IUserAdministration
         string actor,
         CancellationToken cancellationToken = default)
     {
-        await _authorizer.AuthorizeRoleAsync(
+        await AuthorizeAsync(
             actor,
             [AppRoles.Administrator, AppRoles.Engineer],
+            "ListAssignable",
+            "",
             cancellationToken).ConfigureAwait(false);
 
         var accounts = await ListAccountsAsync(cancellationToken).ConfigureAwait(false);
         return accounts
-            .Where(account => !account.IsLocked
+            .Where(account => !account.IsDisabled
+                              && !account.RequirePasswordChange
+                              && !account.IsLocked
                               && account.Roles.Any(role => role is AppRoles.Administrator or AppRoles.Engineer or AppRoles.Operator))
             .ToList();
     }
@@ -104,17 +118,21 @@ public sealed class UserAdministration : IUserAdministration
         string actor,
         CancellationToken cancellationToken = default)
     {
-        await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+        await AuthorizeAsync(actor, [AppRoles.Administrator], "Create", userName, cancellationToken).ConfigureAwait(false);
         if (await _users.FindByNameAsync(userName).ConfigureAwait(false) is not null)
         {
-            return UserAdminResult.Fail("该用户名已存在");
+            return await FinishAsync(
+                    actor, "Create", userName, null, "duplicate username", "Failure",
+                    UserAdminResult.Fail("该用户名已存在"), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var user = new ApplicationUser
         {
             UserName = userName,
             DisplayName = displayName,
-            Email = $"{userName}@datatrace.local"
+            Email = $"{userName}@datatrace.local",
+            RequirePasswordChange = true
         };
         var created = await _users.CreateAsync(user, password).ConfigureAwait(false);
         if (!created.Succeeded)
@@ -149,7 +167,7 @@ public sealed class UserAdministration : IUserAdministration
                 "Create",
                 userName,
                 null,
-                $"display={displayName}; role={role}",
+                $"display={displayName}; role={role}; requirePasswordChange=true",
                 "Success",
                 UserAdminResult.Ok($"已创建 {userName}"),
                 cancellationToken)
@@ -163,24 +181,45 @@ public sealed class UserAdministration : IUserAdministration
         string actor,
         CancellationToken cancellationToken = default)
     {
-        await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+        await AuthorizeAsync(actor, [AppRoles.Administrator], "Update", userName, cancellationToken).ConfigureAwait(false);
         if (UserRoleRules.Error(roles) is { } roleError)
         {
-            return UserAdminResult.Warn(roleError);
+            return await FinishAsync(
+                    actor, "Update", userName, null, $"invalid roles; {roleError}", "Failure",
+                    UserAdminResult.Warn(roleError), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
         if (user is null)
         {
-            return UserAdminResult.Fail("用户不存在，可能已被删除");
+            return await FinishAsync(
+                    actor, "Update", userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, "Update", userName, null, "disabled; update rejected", "Failure",
+                    UserAdminResult.Fail("账号已禁用，请先启用后再修改"), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var currentRoles = (await _users.GetRolesAsync(user).ConfigureAwait(false)).ToList();
         var previousDisplay = user.DisplayName;
         var administrators = await _users.GetUsersInRoleAsync(AppRoles.Administrator).ConfigureAwait(false);
-        if (UserRoleRules.RemovesLastAdministrator(currentRoles, roles, administrators.Count))
+        var activeAdminCount = administrators.Count(admin => !admin.IsDisabled);
+        if (UserRoleRules.RemovesLastAdministrator(currentRoles, roles, activeAdminCount))
         {
-            return UserAdminResult.Fail("系统至少需要保留一个管理员账号，不能撤掉最后一个管理员");
+            return await FinishAsync(
+                    actor, "Update", userName,
+                    $"display={previousDisplay}; roles={string.Join(',', currentRoles)}",
+                    "rejected: removes last administrator", "Failure",
+                    UserAdminResult.Fail("系统至少需要保留一个管理员账号，不能撤掉最后一个管理员"),
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var failures = new List<string>();
@@ -214,6 +253,17 @@ public sealed class UserAdministration : IUserAdministration
             }
         }
 
+        // 权限发生变化立即轮换安全戳并递增权限版本：旧 Cookie / 旧电路在下次请求或敏感操作校验时被拒绝。
+        if (toRemove.Count > 0 || toAdd.Count > 0)
+        {
+            user.PermissionVersion++;
+            var stamped = await _users.UpdateSecurityStampAsync(user).ConfigureAwait(false);
+            if (!stamped.Succeeded)
+            {
+                failures.Add("轮换安全戳失败：" + IdentityErrorText.Format(stamped));
+            }
+        }
+
         var actualUser = await _users.FindByIdAsync(user.Id).ConfigureAwait(false);
         var actualRoles = actualUser is null
             ? currentRoles
@@ -237,11 +287,22 @@ public sealed class UserAdministration : IUserAdministration
 
     public async Task<UserAdminResult> UnlockAsync(string userName, string actor, CancellationToken cancellationToken = default)
     {
-        await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+        await AuthorizeAsync(actor, [AppRoles.Administrator], "Unlock", userName, cancellationToken).ConfigureAwait(false);
         var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
         if (user is null)
         {
-            return UserAdminResult.Fail("用户不存在，可能已被删除");
+            return await FinishAsync(
+                    actor, "Unlock", userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, "Unlock", userName, "disabled", "unlock rejected: disabled account", "Failure",
+                    UserAdminResult.Warn("账号已禁用，请先启用账号后再解除锁定"), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var failedBefore = user.AccessFailedCount;
@@ -274,44 +335,90 @@ public sealed class UserAdministration : IUserAdministration
             .ConfigureAwait(false);
     }
 
-    public async Task<UserAdminResult> ResetPasswordAsync(
+    public Task<UserAdminResult> ResetPasswordAsync(
         string userName,
         string password,
         string actor,
         CancellationToken cancellationToken = default)
+        => ResetPasswordCoreAsync(userName, password, actor, "ResetPassword", cancellationToken);
+
+    public Task<UserAdminResult> ForceResetPasswordAsync(
+        string userName,
+        string password,
+        string actor,
+        CancellationToken cancellationToken = default)
+        => ResetPasswordCoreAsync(userName, password, actor, "ForceResetPassword", cancellationToken);
+
+    private async Task<UserAdminResult> ResetPasswordCoreAsync(
+        string userName,
+        string password,
+        string actor,
+        string action,
+        CancellationToken cancellationToken)
     {
-        await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+        await AuthorizeAsync(actor, [AppRoles.Administrator], action, userName, cancellationToken).ConfigureAwait(false);
         var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
         if (user is null)
         {
-            return UserAdminResult.Fail("用户不存在，可能已被删除");
+            return await FinishAsync(
+                    actor, action, userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, action, userName, null, "reset rejected: disabled account", "Failure",
+                    UserAdminResult.Fail("账号已禁用，请先启用后再重置密码"), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var token = await _users.GeneratePasswordResetTokenAsync(user).ConfigureAwait(false);
         var reset = await _users.ResetPasswordAsync(user, token, password).ConfigureAwait(false);
-        if (reset.Succeeded)
+        if (!reset.Succeeded)
         {
+            var detail = IdentityErrorText.Format(reset);
             return await FinishAsync(
-                    actor,
-                    "ResetPassword",
-                    userName,
-                    null,
-                    "password reset",
-                    "Success",
-                    UserAdminResult.Ok($"已重置 {userName} 的密码"),
-                    cancellationToken)
+                    actor, action, userName, null, detail, "Failure",
+                    UserAdminResult.Fail("重置失败：" + detail), cancellationToken)
                 .ConfigureAwait(false);
         }
 
-        var detail = IdentityErrorText.Format(reset);
+        // 管理员重置即强制改密：清除锁定痕迹，设置下次登录必须改密，并再次轮换安全戳使旧会话立即失效。
+        user.RequirePasswordChange = true;
+        user.MustChangePassword = false;
+        user.LockoutEnd = null;
+        user.AccessFailedCount = 0;
+        user.PermissionVersion++;
+        var updated = await _users.UpdateAsync(user).ConfigureAwait(false);
+        if (!updated.Succeeded)
+        {
+            var detail = IdentityErrorText.Format(updated);
+            return await FinishAsync(
+                    actor, action, userName, null, $"password reset; flag update failed: {detail}", "Failure",
+                    UserAdminResult.Fail("密码已重置，但强制改密标记保存失败：" + detail), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var stamped = await _users.UpdateSecurityStampAsync(user).ConfigureAwait(false);
+        if (!stamped.Succeeded)
+        {
+            var detail = IdentityErrorText.Format(stamped);
+            return await FinishAsync(
+                    actor, action, userName, null, $"password reset; stamp update failed: {detail}", "Failure",
+                    UserAdminResult.Fail("密码已重置，但旧会话失效处理失败：" + detail), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
         return await FinishAsync(
                 actor,
-                "ResetPassword",
+                action,
                 userName,
-                null,
-                detail,
-                "Failure",
-                UserAdminResult.Fail("重置失败：" + detail),
+                "password reset",
+                "requirePasswordChange=true; security stamp rotated",
+                "Success",
+                UserAdminResult.Ok($"已重置 {userName} 的密码"),
                 cancellationToken)
             .ConfigureAwait(false);
     }
@@ -325,33 +432,52 @@ public sealed class UserAdministration : IUserAdministration
     {
         if (!string.Equals(userName, actor, StringComparison.OrdinalIgnoreCase))
         {
-            await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
+            await AuthorizeAsync(actor, [AppRoles.Administrator], "ChangePassword", userName, cancellationToken)
+                .ConfigureAwait(false);
         }
         else
         {
-            await _authorizer.AuthorizeRoleAsync(actor, AppRoles.All, cancellationToken).ConfigureAwait(false);
+            await AuthorizeAsync(actor, AppRoles.All, "ChangePassword", userName, cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
         if (user is null)
         {
-            return UserAdminResult.Fail("用户不存在，可能已被删除");
+            return await FinishAsync(
+                    actor, "ChangePassword", userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, "ChangePassword", userName, null, "change rejected: disabled account", "Failure",
+                    UserAdminResult.Fail("账号已禁用，无法修改密码"), cancellationToken)
+                .ConfigureAwait(false);
         }
 
         // 先单独验一次旧密码：ChangePasswordAsync 失败时只回 Identity 的错误码，
         // 单独验过才能明确说"当前密码不正确"，而不是让用户去猜那串英文码。
         if (!await _users.CheckPasswordAsync(user, currentPassword).ConfigureAwait(false))
         {
-            return new UserAdminResult
+            var wrong = new UserAdminResult
             {
                 Status = UserAdminStatus.Error,
                 Message = "当前密码不正确",
                 Code = "current"
             };
+            return await FinishAsync(
+                    actor, "ChangePassword", userName, null, "current password incorrect", "Failure",
+                    wrong, cancellationToken)
+                .ConfigureAwait(false);
         }
 
-        // 清理旧版本留下的标记，与新密码一并持久化。
+        // 清理旧版本留下的标记与强制改密标记，与新密码一并持久化，并递增权限版本使旧主体失效。
         user.MustChangePassword = false;
+        user.RequirePasswordChange = false;
+        user.PermissionVersion++;
 
         var changed = await _users.ChangePasswordAsync(user, currentPassword, newPassword).ConfigureAwait(false);
         if (!changed.Succeeded)
@@ -380,63 +506,203 @@ public sealed class UserAdministration : IUserAdministration
                 "ChangePassword",
                 userName,
                 null,
-                "password changed by self",
+                "password changed by self; requirePasswordChange=false",
                 "Success",
                 UserAdminResult.Ok("密码已修改，下次登录请使用新密码"),
                 cancellationToken)
             .ConfigureAwait(false);
     }
 
-    public async Task<UserAdminResult> DeleteAsync(string userName, string actor, CancellationToken cancellationToken = default)
+    public Task<UserAdminResult> DeleteAsync(string userName, string actor, CancellationToken cancellationToken = default)
+        => DisableCoreAsync(userName, actor, "Delete", cancellationToken);
+
+    public Task<UserAdminResult> DisableAsync(string userName, string actor, CancellationToken cancellationToken = default)
+        => DisableCoreAsync(userName, actor, "Disable", cancellationToken);
+
+    private async Task<UserAdminResult> DisableCoreAsync(
+        string userName,
+        string actor,
+        string action,
+        CancellationToken cancellationToken)
     {
-        await _authorizer.AuthorizeRoleAsync(actor, [AppRoles.Administrator], cancellationToken).ConfigureAwait(false);
-        if (string.Equals(userName, actor, StringComparison.Ordinal))
+        await AuthorizeAsync(actor, [AppRoles.Administrator], action, userName, cancellationToken).ConfigureAwait(false);
+        if (string.Equals(userName, actor, StringComparison.OrdinalIgnoreCase))
         {
-            return UserAdminResult.Warn("不能删除当前登录账号");
+            return await FinishAsync(
+                    actor, action, userName, null, "rejected: self", "Failure",
+                    UserAdminResult.Warn(action == "Delete" ? "不能删除当前登录账号" : "不能禁用当前登录账号"),
+                    cancellationToken)
+                .ConfigureAwait(false);
         }
 
         var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
         if (user is null)
         {
-            return UserAdminResult.Fail("用户不存在，可能已被删除");
-        }
-
-        var roles = (await _users.GetRolesAsync(user).ConfigureAwait(false)).ToList();
-        if (roles.Contains(AppRoles.Administrator))
-        {
-            var administrators = await _users.GetUsersInRoleAsync(AppRoles.Administrator).ConfigureAwait(false);
-            if (administrators.Count <= 1)
-            {
-                return UserAdminResult.Fail("系统至少需要保留一个管理员账号");
-            }
-        }
-
-        var deleted = await _users.DeleteAsync(user).ConfigureAwait(false);
-        if (!deleted.Succeeded)
-        {
-            var detail = IdentityErrorText.Format(deleted);
             return await FinishAsync(
-                    actor,
-                    "Delete",
-                    userName,
-                    $"roles={string.Join(',', roles)}",
-                    detail,
-                    "Failure",
-                    UserAdminResult.Fail(detail),
-                    cancellationToken)
+                    actor, action, userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
                 .ConfigureAwait(false);
         }
 
+        var roles = (await _users.GetRolesAsync(user).ConfigureAwait(false)).ToList();
+        if (user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, action, userName, $"roles={string.Join(',', roles)}", "already disabled", "Failure",
+                    UserAdminResult.Warn($"账号 {userName} 已处于禁用状态"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (roles.Contains(AppRoles.Administrator))
+        {
+            var administrators = await _users.GetUsersInRoleAsync(AppRoles.Administrator).ConfigureAwait(false);
+            if (administrators.Count(admin => !admin.IsDisabled) <= 1)
+            {
+                return await FinishAsync(
+                        actor, action, userName, $"roles={string.Join(',', roles)}",
+                        "rejected: last administrator", "Failure",
+                        UserAdminResult.Fail("系统至少需要保留一个管理员账号"), cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+
+        // 软删除：不物理删除账号，保留历史审计归属；禁用标记 + 锁定 + 安全戳轮换使登录与会话立即失效。
+        user.IsDisabled = true;
+        user.DisabledAt = DateTimeOffset.Now;
+        user.LockoutEnabled = true;
+        user.LockoutEnd = DateTimeOffset.MaxValue;
+        user.AccessFailedCount = 0;
+        user.PermissionVersion++;
+        var updated = await _users.UpdateAsync(user).ConfigureAwait(false);
+        if (!updated.Succeeded)
+        {
+            var detail = IdentityErrorText.Format(updated);
+            return await FinishAsync(
+                    actor, action, userName, $"roles={string.Join(',', roles)}", detail, "Failure",
+                    UserAdminResult.Fail(detail), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var stamped = await _users.UpdateSecurityStampAsync(user).ConfigureAwait(false);
+        if (!stamped.Succeeded)
+        {
+            var detail = IdentityErrorText.Format(stamped);
+            return await FinishAsync(
+                    actor, action, userName, $"roles={string.Join(',', roles)}", detail, "Failure",
+                    UserAdminResult.Fail(detail), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var successMessage = action == "Delete" ? $"已删除 {userName}（已禁用，可重新启用）" : $"已禁用 {userName}";
         return await FinishAsync(
                 actor,
-                "Delete",
+                action,
                 userName,
-                $"roles={string.Join(',', roles)}",
-                null,
+                $"roles={string.Join(',', roles)}; disabled=false",
+                "soft-deleted; disabled=true; security stamp rotated",
                 "Success",
-                UserAdminResult.Ok($"已删除 {userName}"),
+                UserAdminResult.Ok(successMessage),
                 cancellationToken)
             .ConfigureAwait(false);
+    }
+
+    public async Task<UserAdminResult> EnableAsync(
+        string userName,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        await AuthorizeAsync(actor, [AppRoles.Administrator], "Enable", userName, cancellationToken).ConfigureAwait(false);
+        var user = await _users.FindByNameAsync(userName).ConfigureAwait(false);
+        if (user is null)
+        {
+            return await FinishAsync(
+                    actor, "Enable", userName, null, "user not found", "Failure",
+                    UserAdminResult.Fail("用户不存在，可能已被删除"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (!user.IsDisabled)
+        {
+            return await FinishAsync(
+                    actor, "Enable", userName, "disabled=false", "already enabled", "Failure",
+                    UserAdminResult.Warn($"账号 {userName} 当前未禁用"), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        user.IsDisabled = false;
+        user.DisabledAt = null;
+        user.LockoutEnd = null;
+        user.AccessFailedCount = 0;
+        user.PermissionVersion++;
+        var updated = await _users.UpdateAsync(user).ConfigureAwait(false);
+        if (!updated.Succeeded)
+        {
+            var detail = IdentityErrorText.Format(updated);
+            return await FinishAsync(
+                    actor, "Enable", userName, "disabled=true", detail, "Failure",
+                    UserAdminResult.Fail(detail), cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        await _users.UpdateSecurityStampAsync(user).ConfigureAwait(false);
+        return await FinishAsync(
+                actor,
+                "Enable",
+                userName,
+                "disabled=true",
+                "disabled=false; security stamp rotated",
+                "Success",
+                UserAdminResult.Ok($"已启用 {userName}"),
+                cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    private async Task AuthorizeAsync(
+        string actor,
+        IReadOnlyCollection<string> allowedRoles,
+        string action,
+        string key,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            // 用户管理写入统一按权限矩阵复核，不再依赖页面的 [Authorize(Roles)]。
+            if (allowedRoles.Count == 1 && allowedRoles.Contains(AppRoles.Administrator))
+            {
+                await _authorizer.AuthorizePermissionAsync(actor, AppPermission.UserManage, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            else
+            {
+                await _authorizer.AuthorizeRoleAsync(actor, allowedRoles, cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (ConfigurationAuthorizationException ex)
+        {
+            await TryWriteAuditAsync(actor, action, key, null, $"authorization denied: {ex.Message}", "Denied", cancellationToken)
+                .ConfigureAwait(false);
+            throw;
+        }
+    }
+
+    private async Task TryWriteAuditAsync(
+        string actor,
+        string action,
+        string key,
+        string? oldValue,
+        string? newValue,
+        string outcome,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            await _audit.WriteAsync(actor, action, "User", key, oldValue, newValue, cancellationToken, outcome)
+                .ConfigureAwait(false);
+        }
+        catch
+        {
+            // 权限拒绝是主流程要抛出的异常；审计写入失败不能把原拒绝原因吞掉。
+        }
     }
 
     private async Task<UserAdminResult> FinishAsync(
@@ -469,22 +735,26 @@ public sealed class UserAdministration : IUserAdministration
             {
                 Status = result.Status,
                 Message = result.Message,
-                AuditError = ex.Message
+                AuditError = ex.Message,
+                Code = result.Code
             };
         }
     }
 
     private static UserAccount ToAccount(ApplicationUser user, IList<string> roles)
     {
-        var locked = user.LockoutEnd is { } end && end > DateTimeOffset.Now;
+        var locked = !user.IsDisabled && user.LockoutEnd is { } end && end > DateTimeOffset.Now;
         return new UserAccount
         {
             UserName = user.UserName ?? "",
             DisplayName = user.DisplayName,
             Roles = roles.ToList(),
-            LockoutEnd = user.LockoutEnd,
+            LockoutEnd = user.IsDisabled ? null : user.LockoutEnd,
             AccessFailedCount = user.AccessFailedCount,
-            IsLocked = locked
+            IsLocked = locked,
+            IsDisabled = user.IsDisabled,
+            DisabledAt = user.DisabledAt,
+            RequirePasswordChange = user.RequirePasswordChange
         };
     }
 }

@@ -2,14 +2,18 @@
 @attribute [Authorize]
 @using System.Globalization
 @using System.Text
+@using DataTrace.Application.Alarms
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Runtime
+@using DataTrace.Application.Storage
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Evaluation
 @using Microsoft.AspNetCore.Components.Authorization
 @using DataTrace.Application.Quality
 @inject IRuntimeStore Store
+@inject IConfigRepository Config
+@inject ILineAlarmBoard AlarmBoard
 @inject ICurveFileStore Curves
 @inject ICollectArchiveStore Archives
 @inject IQualityIncidentService QualityIncidents
@@ -21,7 +25,7 @@
 
 @if (!_loaded)
 {
-    <PageHeader Title="记录明细" HelpRoute="record">
+    <PageHeader Title="@PageTitles.RecordDetail" HelpRoute="record">
         <Actions>
             <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@BackUrl">返回查询</MudButton>
         </Actions>
@@ -30,7 +34,7 @@
 }
 else if (_loadError is { } loadError)
 {
-    <PageHeader Title="记录明细" HelpRoute="record">
+    <PageHeader Title="@PageTitles.RecordDetail" HelpRoute="record">
         <Actions>
             <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@BackUrl">返回查询</MudButton>
         </Actions>
@@ -44,7 +48,7 @@ else if (_loadError is { } loadError)
 }
 else if (_record is null)
 {
-    <PageHeader Title="记录明细" HelpRoute="record">
+    <PageHeader Title="@PageTitles.RecordDetail" HelpRoute="record">
         <Actions>
             <MudButton Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@BackUrl">返回查询</MudButton>
         </Actions>
@@ -142,6 +146,92 @@ else
         }
     </MudPaper>
 
+    @* 完整采集路径：从工单一路回溯到 MES，避免现场在多个页面之间来回找线索。 *@
+    <section class="dt-record-path mt-3" aria-label="完整采集路径">
+        <div class="dt-record-path-head">
+            <h2>完整采集路径</h2>
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                工单 → 托盘 → 工站 → PLC → 配方 → 采集值 → 判定规则 → 报警 → MES 状态
+            </MudText>
+        </div>
+        <ol class="dt-record-path-steps">
+            <li class="dt-path-step" data-step="work-order">
+                <span class="dt-path-step-index">1</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">工单</span>
+                    <span class="dt-path-step-value">@WorkOrderPathValue</span>
+                    <span class="dt-path-step-detail">@WorkOrderPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="pallet">
+                <span class="dt-path-step-index">2</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">托盘</span>
+                    <span class="dt-path-step-value">@PalletPathValue</span>
+                    <span class="dt-path-step-detail">@PalletPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="station">
+                <span class="dt-path-step-index">3</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">工站</span>
+                    <span class="dt-path-step-value">@StationPathValue</span>
+                    <span class="dt-path-step-detail">@StationPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="plc">
+                <span class="dt-path-step-index">4</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">PLC</span>
+                    <span class="dt-path-step-value">@PlcPathValue</span>
+                    <span class="dt-path-step-detail">@PlcPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="recipe">
+                <span class="dt-path-step-index">5</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">配方</span>
+                    <span class="dt-path-step-value">@RecipePathValue</span>
+                    <span class="dt-path-step-detail">@RecipePathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="values">
+                <span class="dt-path-step-index">6</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">采集值</span>
+                    <span class="dt-path-step-value">@ValuesPathValue</span>
+                    <span class="dt-path-step-detail">@ValuesPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step" data-step="rules">
+                <span class="dt-path-step-index">7</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">判定规则</span>
+                    <span class="dt-path-step-value">@RulesPathValue</span>
+                    <span class="dt-path-step-detail">@RulesPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step @(_recordAlarms.Count > 0 || !string.IsNullOrWhiteSpace(_record.ErrorMessage) || _qualityLink is not null ? "dt-path-step--alert" : null)"
+                data-step="alarms">
+                <span class="dt-path-step-index">8</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">报警</span>
+                    <span class="dt-path-step-value">@AlarmPathValue</span>
+                    <span class="dt-path-step-detail">@AlarmPathDetail</span>
+                </div>
+            </li>
+            <li class="dt-path-step @(_mesOutbox?.Status == MesOutboxStatus.DeadLetter || _mesError is not null ? "dt-path-step--alert" : null)"
+                data-step="mes">
+                <span class="dt-path-step-index">9</span>
+                <div class="dt-path-step-body">
+                    <span class="dt-path-step-label">MES 状态</span>
+                    <span class="dt-path-step-value">@MesPathValue</span>
+                    <span class="dt-path-step-detail">@MesPathDetail</span>
+                </div>
+            </li>
+        </ol>
+    </section>
+
     @if (!string.IsNullOrWhiteSpace(_record.ArchivePath))
     {
         <MudPaper Class="pa-3 mt-3">
@@ -149,7 +239,7 @@ else
                 <MudText Typo="Typo.subtitle1">原始数据文件</MudText>
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">JSON</MudChip>
                 <MudText Typo="Typo.caption" Class="dt-muted">
-                    @_record.ArchivePath · @FileSizeText(_record.ArchiveFileSize)
+                    @StorageDisplay.ArchiveLabel(_record.SerialNo, _record.TriggerTime) · @FileSizeText(_record.ArchiveFileSize)
                 </MudText>
                 <MudSpacer />
                 <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleArchive" Disabled="_archiveLoading"
@@ -182,7 +272,7 @@ else
         @if (_productRows.Count > 0)
     {
         <MudStack Row="true" AlignItems="AlignItems.Center" Class="mt-4 mb-1">
-            <MudText Typo="Typo.h6">腔位</MudText>
+            <h2 class="dt-section-title">腔位</h2>
             <MudText Typo="Typo.caption" Class="dt-muted">
                 共 @_productRows.Count 个位置 · 多腔位工站按 Position 拆开展示判定与 NG 原因
             </MudText>
@@ -212,7 +302,7 @@ else
     }
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mt-4 mb-1">
-        <MudText Typo="Typo.h6">点位</MudText>
+        <h2 class="dt-section-title">点位</h2>
         @if (_outOfLimitCount > 0)
         {
             <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Text">
@@ -299,7 +389,7 @@ else
 
     @if (_record.Curves.Count > 0)
     {
-        <MudText Typo="Typo.h6" Class="mt-4 mb-1">曲线</MudText>
+        <h2 class="dt-section-title mt-4 mb-1">曲线</h2>
         @foreach (var curve in _record.Curves)
         {
             <MudPaper Class="pa-3 mt-2">
@@ -357,7 +447,7 @@ else
         {
             if (!await Js.InvokeAsync<bool>("dtPrint"))
             {
-                Toast.Add("浏览器没有打开打印对话框，请用 Ctrl+P 重试", Severity.Warning);
+                Toast.Add(ErrorMessages.PrintDialogUnavailable, Severity.Warning);
             }
         }
         catch (JSException)
@@ -391,6 +481,15 @@ else
     private List<ProductRecord> _productRows = [];
     private int _outOfLimitCount;
     private int _warningCount;
+    private AppConfigurationSnapshot? _pathSnapshot;
+    private Station? _pathStation;
+    private PalletSession? _pathSession;
+    private string? _sessionError;
+    private WorkOrder? _pathWorkOrder;
+    private IReadOnlyList<LineAlarm> _recordAlarms = [];
+    private MesSessionOutbox? _mesOutbox;
+    private bool _mesLoaded;
+    private string? _mesError;
     /// <summary>归档原文：默认收着，点了才读 —— 明细页大多数查看并不需要这份原始 JSON。</summary>
     private string? _archiveText;
     private string? _archiveError;
@@ -417,6 +516,7 @@ else
         _curveErrors.Clear();
         _archiveText = null;
         _archiveError = null;
+        ResetPathContext();
         try
         {
             _record = await Store.GetRecordAsync(MonthKey, RecordId);
@@ -428,7 +528,7 @@ else
             _productRows = [];
             _outOfLimitCount = 0;
             _warningCount = 0;
-            _loadError = $"记录读取失败：{ex.Message}";
+            _loadError = $"记录读取失败：{ErrorMessages.ToUserMessage(ex)}";
             _loaded = true;
             return;
         }
@@ -479,7 +579,284 @@ else
 
         await LoadNavigationAsync();
         await LoadQualityLinkAsync();
+        await LoadAcquisitionPathAsync(_record);
         _loaded = true;
+    }
+
+    private void ResetPathContext()
+    {
+        _pathSnapshot = null;
+        _pathStation = null;
+        _pathSession = null;
+        _sessionError = null;
+        _pathWorkOrder = null;
+        _recordAlarms = [];
+        _mesOutbox = null;
+        _mesLoaded = false;
+        _mesError = null;
+    }
+
+    /// <summary>
+    /// 组装完整采集路径所需的上下文。任一段读取失败只影响对应步骤的文案，
+    /// 不能因为工单/MES/会话查不到就把整页明细判成加载失败。
+    /// </summary>
+    private async Task LoadAcquisitionPathAsync(CollectRecord record)
+    {
+        try
+        {
+            _pathSnapshot = await Config.GetSnapshotAsync();
+        }
+        catch
+        {
+            _pathSnapshot = null;
+        }
+
+        _pathStation = _pathSnapshot?.Stations.FirstOrDefault(station => station.Id == record.StationId)
+            ?? _pathSnapshot?.Stations.FirstOrDefault(station =>
+                string.Equals(station.Code, record.StationCode, StringComparison.OrdinalIgnoreCase));
+
+        try
+        {
+            var orders = await Config.GetWorkOrdersAsync();
+            _pathWorkOrder = MatchWorkOrder(record, orders);
+        }
+        catch
+        {
+            _pathWorkOrder = null;
+        }
+
+        if (record.PalletSessionId > 0)
+        {
+            try
+            {
+                _pathSession = await Store.GetSessionAsync(MonthKey, record.PalletSessionId);
+            }
+            catch (Exception ex)
+            {
+                _sessionError = ErrorMessages.ToUserMessage(ex);
+            }
+
+            try
+            {
+                _mesOutbox = await Config.FindMesOutboxAsync(MonthKey, record.PalletSessionId);
+            }
+            catch (Exception ex)
+            {
+                _mesError = ErrorMessages.ToUserMessage(ex);
+            }
+        }
+
+        _mesLoaded = true;
+        _recordAlarms = record.StationId > 0
+            ? AlarmBoard.Current.Alarms
+                .Where(alarm => LineAlarmStation.IdOf(alarm) == record.StationId)
+                .ToList()
+            : [];
+    }
+
+    private WorkOrder? MatchWorkOrder(CollectRecord record, IReadOnlyList<WorkOrder> orders)
+    {
+        var recipeCode = record.RecipeCode?.Trim();
+        var recipe = !string.IsNullOrWhiteSpace(recipeCode)
+            ? _pathSnapshot?.Recipes.FirstOrDefault(item =>
+                string.Equals(item.Code, recipeCode, StringComparison.OrdinalIgnoreCase))
+            : null;
+        var model = recipe?.Name?.Trim();
+        if (string.IsNullOrWhiteSpace(recipeCode) && string.IsNullOrWhiteSpace(model))
+        {
+            return null;
+        }
+
+        return orders
+            .Where(order => order.Status != WorkOrderStatus.Cancelled)
+            .Where(order => WorkOrderCoversTime(order, record.TriggerTime))
+            .Where(order => WorkOrderMatchesModel(order, recipeCode, model))
+            .OrderByDescending(order => order.IsCurrent)
+            .ThenByDescending(order => order.CreatedAt)
+            .FirstOrDefault();
+    }
+
+    private static bool WorkOrderCoversTime(WorkOrder order, DateTime time)
+    {
+        if (order.StartDate is not null || order.EndDate is not null)
+        {
+            if (order.StartDate is { } from && time.Date < from.Date) return false;
+            if (order.EndDate is { } to && time.Date > to.Date) return false;
+            return true;
+        }
+
+        return order.CurrentSince is not { } since || time >= since.AddMinutes(-1);
+    }
+
+    private static bool WorkOrderMatchesModel(WorkOrder order, string? recipeCode, string? recipeName)
+    {
+        if (order.Recipe?.Code is { Length: > 0 } orderRecipe
+            && !string.IsNullOrWhiteSpace(recipeCode)
+            && string.Equals(orderRecipe, recipeCode, StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        if (string.IsNullOrWhiteSpace(order.Model)) return false;
+        return (!string.IsNullOrWhiteSpace(recipeName)
+                && string.Equals(order.Model.Trim(), recipeName, StringComparison.OrdinalIgnoreCase))
+            || (!string.IsNullOrWhiteSpace(recipeCode)
+                && string.Equals(order.Model.Trim(), recipeCode, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private string WorkOrderPathValue => _pathWorkOrder?.Code ?? "未匹配到工单";
+
+    private string WorkOrderPathDetail => _pathWorkOrder is { } order
+        ? $"{order.Model ?? order.Recipe?.Name ?? "未指定型号"} · {DisplayLabels.WorkOrderStatusText(order.Status)} · 按型号与时间窗匹配（估算，非精确绑定）"
+        : "采集记录未绑定工单号；当前工单档案中未匹配到对应型号与时间窗";
+
+    private string PalletPathValue => string.IsNullOrWhiteSpace(_record?.PalletCode) ? "—" : _record.PalletCode;
+
+    private string PalletPathDetail
+    {
+        get
+        {
+            if (_sessionError is not null) return $"托盘会话读取失败：{_sessionError}";
+            if (_record is not { PalletSessionId: > 0 } record) return "历史记录缺少会话关联";
+            if (_pathSession is not { } session) return $"会话 #{record.PalletSessionId} 记录缺失";
+            var end = session.EndTime is { } endTime ? endTime.ToString("MM-dd HH:mm:ss") : "尚未结束";
+            return $"会话 #{session.Id} · {DisplayLabels.SessionStatusText(session.Status)} · {session.StartTime:MM-dd HH:mm:ss} → {end}";
+        }
+    }
+
+    private string StationPathValue => _pathStation is { } station
+        ? $"{station.Code} {station.Name}".Trim()
+        : _record?.StationCode ?? "—";
+
+    private string StationPathDetail => _pathStation is { } station
+        ? $"#{station.Id} · 工艺序号 {station.Sequence} · {(station.Enabled ? "启用" : "停用")} · 触发地址 {station.TriggerAddress}"
+        : "当前工站配置中未找到该工站（可能已删除或改码）";
+
+    private PlcConnection? PathPlc
+        => _pathStation?.PlcConnection
+           ?? _pathSnapshot?.PlcConnections.FirstOrDefault(plc => plc.Id == _pathStation?.PlcConnectionId);
+
+    private string PlcPathValue => PathPlc?.Name ?? "未找到 PLC 连接";
+
+    private string PlcPathDetail => PathPlc is { } plc
+        ? $"{plc.Brand} · {plc.Host}:{plc.Port} · 超时 {plc.TimeoutMs} ms · {(plc.Enabled ? "启用" : "停用")}"
+        : "工站配置中缺少 PLC 连接引用";
+
+    private string RecipePathValue => string.IsNullOrWhiteSpace(_record?.RecipeCode)
+        ? "未选型号（默认限值）"
+        : _record.RecipeCode;
+
+    private string RecipePathDetail
+    {
+        get
+        {
+            var revision = _record?.ConfigurationRevisionId is { } revisionId ? $" · 配置修订 #{revisionId}" : "";
+            if (string.IsNullOrWhiteSpace(_record?.RecipeCode))
+            {
+                return $"判定按点位默认限值执行{revision}";
+            }
+
+            var recipe = _pathSnapshot?.Recipes.FirstOrDefault(item =>
+                string.Equals(item.Code, _record.RecipeCode, StringComparison.OrdinalIgnoreCase));
+            return recipe is null
+                ? $"当前型号表中未找到该编码（可能已改名或删除）{revision}"
+                : $"{recipe.Name} · 判定时冻结的型号编码{revision}";
+        }
+    }
+
+    private string ValuesPathValue => $"{_record?.TagValues.Count ?? 0} 项点位";
+
+    private string ValuesPathDetail
+        => $"超限 {_outOfLimitCount} 项 · 预警 {_warningCount} 项 · 腔位 {_productRows.Count} 个 · 曲线 {_record?.Curves.Count ?? 0} 条 · 耗时 {DurationFormat.Text(_record?.DurationMs)}";
+
+    private string RulesPathValue => _record is null
+        ? "—"
+        : $"{DisplayLabels.JudgementTextLong(_record.Judgement)} · {ResultCodes.Describe(_record.ResultCode)}";
+
+    private string RulesPathDetail
+    {
+        get
+        {
+            if (_record is null) return "—";
+            var judged = _record.TagValues.Count(value => value.LowerLimit is not null || value.UpperLimit is not null);
+            var unjudged = _record.TagValues.Count(value => value.LowerLimit is null && value.UpperLimit is null);
+            var recipeText = string.IsNullOrWhiteSpace(_record.RecipeCode) ? "默认限值" : _record.RecipeCode;
+            var unjudgedText = unjudged > 0 ? $"，未设置限值 {unjudged} 项" : "";
+            return $"结果码 {_record.ResultCode}；按判定时冻结的四道限值计算（型号 {recipeText}）；已判定 {judged} 项{unjudgedText}";
+        }
+    }
+
+    private string AlarmPathValue
+    {
+        get
+        {
+            if (_recordAlarms.Count > 0) return $"{_recordAlarms.Count} 条工站未解除报警";
+            if (!string.IsNullOrWhiteSpace(_record?.ErrorMessage)) return "采集异常";
+            if (_qualityLink is not null) return "关联质量异常";
+            if (_record?.Judgement == Judgement.Ng) return "质量判定 NG";
+            return "无报警";
+        }
+    }
+
+    private string AlarmPathDetail
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (!string.IsNullOrWhiteSpace(_record?.ErrorMessage)) parts.Add($"采集错误：{_record.ErrorMessage}");
+            if (_qualityLink is { } link) parts.Add($"质量异常单 {link.IncidentNumber}");
+            if (_recordAlarms.Count > 0)
+            {
+                parts.AddRange(_recordAlarms.Take(2).Select(alarm => alarm.Message));
+                if (_recordAlarms.Count > 2) parts.Add($"另有 {_recordAlarms.Count - 2} 条");
+            }
+            return parts.Count > 0
+                ? string.Join("；", parts)
+                : "本次记录无采集错误、无关联质量异常，该工站当前无未解除报警";
+        }
+    }
+
+    private string MesPathValue
+    {
+        get
+        {
+            if (_record is not { PalletSessionId: > 0 }) return "无会话关联";
+            if (_mesError is not null) return "读取失败";
+            if (!_mesLoaded) return "读取中…";
+            if (_mesOutbox is not { } outbox) return "无出站记录";
+            return outbox.Status switch
+            {
+                MesOutboxStatus.Sent => "已推送",
+                MesOutboxStatus.DeadLetter => "死信待处理",
+                MesOutboxStatus.ManuallyResolved => "人工已处理",
+                MesOutboxStatus.Sending => "发送中",
+                MesOutboxStatus.RetryWaiting => "等待重试",
+                _ => "排队等待推送"
+            };
+        }
+    }
+
+    private string MesPathDetail
+    {
+        get
+        {
+            if (_record is not { PalletSessionId: > 0 } record) return "记录缺少会话 ID，无法查询 MES 出站状态";
+            if (_mesError is not null) return $"MES 出站记录读取失败：{_mesError}";
+            if (!_mesLoaded) return "正在读取 MES 出站记录…";
+            if (_mesOutbox is not { } outbox) return "MES 可能未启用，或该会话尚未入队";
+            var attempts = outbox.AttemptCount > 0 ? $"，已尝试 {outbox.AttemptCount} 次" : "";
+            var lastAttempt = outbox.LastAttemptAt is { } at ? $"，上次 {at:HH:mm:ss}" : "";
+            var error = string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}";
+            return outbox.Status switch
+            {
+                MesOutboxStatus.Sent => $"已推送{attempts}{lastAttempt}",
+                MesOutboxStatus.DeadLetter => $"死信待处理{attempts}{lastAttempt}{error}",
+                MesOutboxStatus.ManuallyResolved => $"人工已处理{attempts}{lastAttempt}",
+                MesOutboxStatus.Sending => $"发送中{attempts}{lastAttempt}",
+                MesOutboxStatus.RetryWaiting => $"等待重试{attempts}{lastAttempt}{error}",
+                _ => $"排队等待推送{attempts}{lastAttempt}"
+            };
+        }
     }
 
     private async Task LoadNavigationAsync()
@@ -564,7 +941,7 @@ else
         => value.TextValue ?? value.NumericValue?.ToString("0.####", CultureInfo.InvariantCulture) ?? "-";
 
     private static string UnitLabel(string? unit)
-        => string.IsNullOrWhiteSpace(unit) ? "单位未知" : unit;
+        => string.IsNullOrWhiteSpace(unit) ? Units.Unknown : unit;
 
     private static string DisplayWithUnit(TagValue value)
         => $"{Display(value)} {UnitLabel(value.UnitSnapshot)}";
@@ -696,7 +1073,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出原始数据（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("原始数据"), Severity.Warning);
             return;
         }
 
@@ -717,7 +1094,7 @@ else
         catch (Exception ex)
         {
             // JS 互操失败（连接断了、浏览器拦下下载）抛出去会断掉整条 circuit。
-            Toast.Add($"下载失败：{ex.Message}", Severity.Error);
+            Toast.Add($"下载失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
             return;
         }
 
@@ -725,12 +1102,13 @@ else
         try
         {
             var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-            await Audit.WriteAsync(user, "Export", "CollectArchive", $"{MonthKey}/{_record.Id}", null, _record.ArchivePath);
+            await Audit.WriteAsync(user, "Export", "CollectArchive", $"{MonthKey}/{_record.Id}", null,
+                StorageDisplay.ArchiveLabel(_record.SerialNo, _record.TriggerTime));
             Toast.Add("已下载原始数据文件", Severity.Success);
         }
         catch (Exception ex)
         {
-            Toast.Add($"已下载原始数据文件，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add($"已下载原始数据文件，但审计记录写入失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Warning);
         }
     }
 
@@ -773,7 +1151,7 @@ else
 
         if (!_canExport)
         {
-            Toast.Add("当前角色无权导出记录（需要管理员或工程师）", Severity.Warning);
+            Toast.Add(ErrorMessages.RoleCannotExport("记录"), Severity.Warning);
             return;
         }
 
@@ -795,7 +1173,12 @@ else
         // 事后要复核设备写了什么就得有这一行。
         if (!string.IsNullOrWhiteSpace(_record.ArchivePath))
         {
-            rows.Add(new[] { "原始数据文件", _record.ArchivePath, FileSizeText(_record.ArchiveFileSize), "", "", "", "", "", "" });
+            rows.Add(new[]
+            {
+                "原始数据文件",
+                StorageDisplay.ArchiveLabel(_record.SerialNo, _record.TriggerTime),
+                FileSizeText(_record.ArchiveFileSize), "", "", "", "", "", ""
+            });
             rows.Add(new string[9]);
         }
 
@@ -819,27 +1202,41 @@ else
 
         // 分区空行与曲线段都补满 9 列：列数参差时 Excel 会把两段内容拼错位。
         rows.Add(new string[9]);
-        rows.Add(new[] { "曲线编码", "曲线名称", "点数", "文件路径", "", "", "", "", "" });
+        rows.Add(new[] { "曲线编码", "曲线名称", "点数", "存储标识", "", "", "", "", "" });
         foreach (var curve in _record.Curves)
         {
             rows.Add(new[]
             {
                 curve.CurveCode, curve.CurveName,
-                curve.PointCount.ToString(CultureInfo.InvariantCulture), curve.RelativePath,
+                curve.PointCount.ToString(CultureInfo.InvariantCulture),
+                StorageDisplay.CurveLabel(curve.CurveCode, curve.PositionIndex),
                 "", "", "", "", ""
             });
         }
 
         try
         {
-            var csv = CsvExporter.Build(new[] { "项目", "A", "B", "C", "D", "E", "F", "G", "H" }, rows);
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                config: null,
+                DateTime.Now,
+                $"单条记录（触发时间 {_record.TriggerTime:yyyy-MM-dd HH:mm:ss}）",
+                $"流水号={_record.SerialNo}; 托盘码={_record.PalletCode}; 工站={_record.StationCode}; 记录={MonthKey}/{_record.Id}",
+                "按屏显顺序（超差→预警→其余按名称）",
+                string.IsNullOrWhiteSpace(_record.RecipeCode) ? "(默认限值)" : _record.RecipeCode,
+                1,
+                1,
+                truncated: false);
+            var csv = CsvExporter.BuildWithMetadata(
+                metadata,
+                new[] { "项目", "A", "B", "C", "D", "E", "F", "G", "H" },
+                rows);
             await Js.InvokeVoidAsync("dtDownload", CsvExporter.FileName($"datatrace_{_record.SerialNo}"),
                 CsvExporter.ToBase64(csv));
         }
         catch (Exception ex)
         {
             // JS 互操失败（连接断了、浏览器拦下下载）抛出去会断掉整条 circuit，页面直接卡死。
-            Toast.Add($"导出失败：{ex.Message}", Severity.Error);
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
             return;
         }
         finally
@@ -861,7 +1258,7 @@ else
         }
         catch (Exception ex)
         {
-            Toast.Add($"已导出本记录明细，但审计记录写入失败：{ex.Message}", Severity.Warning);
+            Toast.Add($"已导出本记录明细，但审计记录写入失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Warning);
         }
     }
 }

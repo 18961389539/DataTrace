@@ -1,3 +1,7 @@
+using System.ComponentModel.DataAnnotations.Schema;
+using DataTrace.Domain.Enums;
+using DataTrace.Domain.StateMachines;
+
 namespace DataTrace.Domain.Entities;
 
 /// <summary>
@@ -66,4 +70,8 @@ public sealed class PendingWriteBack
     public string? EventIdAddress { get; set; }
     public string? ConfirmationRequestAddress { get; set; }
     public string? ConfirmationAckAddress { get; set; }
+
+    /// <summary>由确认时间与人工核对标记推导的领域状态（不落库；流转规则见 PendingWriteBackTransitions）。</summary>
+    [NotMapped]
+    public PendingWriteBackState LifecycleState => PendingWriteBackTransitions.StateOf(this);
 }

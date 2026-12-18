@@ -1,0 +1,59 @@
+@* 统一错误提示：阻断性错误留在任务区域，不靠 Toast 一闪而过；
+   只展示用户可理解的中文摘要与可选诊断编号，技术异常统一由 ErrorMessages.ToUserMessage 转换。 *@
+<div class="dt-error-notice @Class" role="alert">
+    <MudIcon Icon="@Icons.Material.Filled.ErrorOutline" Class="dt-error-notice-icon" aria-hidden="true" />
+    <div class="dt-error-notice-main">
+        <div class="dt-error-notice-title">@Title</div>
+        @if (!string.IsNullOrWhiteSpace(ResolvedMessage))
+        {
+            <div class="dt-error-notice-message">@ResolvedMessage</div>
+        }
+        @if (!string.IsNullOrWhiteSpace(DiagnosticCode))
+        {
+            <div class="dt-error-notice-code">诊断编号：@DiagnosticCode</div>
+        }
+        @if (ChildContent is not null)
+        {
+            <div class="dt-error-notice-extra">@ChildContent</div>
+        }
+    </div>
+    @if (Actions is not null)
+    {
+        <div class="dt-error-notice-actions">@Actions</div>
+    }
+</div>
+
+@code {
+    [Parameter] public string Title { get; set; } = "操作未完成";
+
+    [Parameter] public string? Message { get; set; }
+
+    /// <summary>传入异常时自动转换为用户可读中文，不直接显示原始异常文本。</summary>
+    [Parameter] public Exception? Exception { get; set; }
+
+    [Parameter] public string? DiagnosticCode { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    private string? ResolvedMessage
+    {
+        get
+        {
+            if (!string.IsNullOrWhiteSpace(Message))
+            {
+                return Message;
+            }
+
+            if (Exception is not null)
+            {
+                return ErrorMessages.ToUserMessage(Exception);
+            }
+
+            return null;
+        }
+    }
+}

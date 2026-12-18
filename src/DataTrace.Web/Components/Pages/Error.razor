@@ -1,32 +1,34 @@
 ﻿@page "/Error"
 @attribute [AllowAnonymous]
-@using DataTrace.Shared
+@using DataTrace.Contracts
+@using DataTrace.Globalization
 @using DataTrace.Web.Services
 
 @* 回报码在 ExceptionTraceMiddleware 里配好并已记进日志，这里只负责取出来显示。
    两者共用同一个 HttpContext，所以"用户看到的这串"与"日志里那行"一定是同一个值。
    取不到就整块不渲染 —— 直接访问 /Error（没有异常）时不该凭空多出一个码。 *@
+<PageTitle>@PageTitles.DocumentTitle(PageTitles.Error)</PageTitle>
 <MudPaper Class="pa-6" Style="max-width:640px;margin:6vh auto">
-    <MudText Typo="Typo.h5" Class="mb-2">系统发生错误</MudText>
+    <h1 class="dt-page-title mb-2">@PageTitles.Error</h1>
     <MudText Typo="Typo.body2" Class="mb-3">
-        系统未能确认当前操作是否完成。请先核对页面或记录结果，再决定是否重试；若问题仍在，请联系维护工程师。
+        @ErrorMessages.ErrorPageUncertain
     </MudText>
     @if (ErrorCode is not null)
     {
         <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-3">
-            <MudText Typo="Typo.body2">回报码</MudText>
-            <MudText Typo="Typo.h5" Class="dt-error-code">@ErrorCode</MudText>
+            <MudText Typo="Typo.body2">@ErrorMessages.ErrorPageReportCode</MudText>
+            <div class="dt-error-code dt-kpi-number">@ErrorCode</div>
             <MudText Typo="Typo.body2" Class="mt-1">
-                连同发生时间一起报给维护工程师即可：日志里搜这串码，就是这次错误的完整堆栈。
+                @ErrorMessages.ErrorPageReportHint
             </MudText>
         </MudAlert>
     }
     <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-4">
-        维护工程师可使用回报码与发生时间，在服务器日志中定位完整错误记录。
+        @ErrorMessages.ErrorPageEngineerHint
     </MudAlert>
     <MudStack Row="true" Spacing="2">
-        <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/">回到实时看板</MudButton>
-        <MudButton Variant="Variant.Outlined" Href="/query">数据查询</MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/">@ErrorMessages.ErrorPageBackToDashboard</MudButton>
+        <MudButton Variant="Variant.Outlined" Href="/query">@ErrorMessages.ErrorPageOpenQuery</MudButton>
     </MudStack>
 </MudPaper>
 

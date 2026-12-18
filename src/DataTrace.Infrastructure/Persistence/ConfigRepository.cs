@@ -155,15 +155,19 @@ public sealed partial class ConfigRepository : IConfigRepository
     /// </remarks>
     public async Task<T> InTransactionAsync<T>(Func<CancellationToken, Task<T>> work, CancellationToken cancellationToken = default)
     {
+        var beginWatch = System.Diagnostics.Stopwatch.StartNew();
         await using var transaction = await _db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
+        beginWatch.Stop();
+        PersistenceMetrics.RecordLockWaitObserved("config.transaction.begin", beginWatch.Elapsed.TotalMilliseconds);
         try
         {
             var result = await work(cancellationToken).ConfigureAwait(false);
             await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
             return result;
         }
-        catch
+        catch (Exception ex)
         {
+            SqliteResilience.RecordBusyFailure("config.transaction", ex, beginWatch.Elapsed.TotalMilliseconds);
             try
             {
                 await transaction.RollbackAsync(CancellationToken.None).ConfigureAwait(false);

@@ -151,5 +151,14 @@ public sealed class MesOutboxReliabilityTests
 
         public Task SaveAttemptsAsync(IReadOnlyList<MesOutboxAttempt> attempts, CancellationToken cancellationToken = default)
             => inner.SaveAttemptsAsync(attempts, cancellationToken);
+
+        public Task MarkSendingAsync(IReadOnlyList<long> ids, CancellationToken cancellationToken = default)
+            => inner.MarkSendingAsync(ids, cancellationToken);
+
+        public Task<bool> ResendAsync(long id, string actor, string reason, CancellationToken cancellationToken = default)
+            => inner.ResendAsync(id, actor, reason, cancellationToken);
+
+        public Task<bool> VoidAsync(long id, string actor, string reason, CancellationToken cancellationToken = default)
+            => inner.VoidAsync(id, actor, reason, cancellationToken);
     }
 }

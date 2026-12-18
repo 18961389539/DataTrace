@@ -67,10 +67,15 @@ public sealed class SystemSettingsSnapshot
 /// </remarks>
 public interface ISettingsSave
 {
+    /// <param name="expectedVersion">
+    /// 调用方读取设置时的配置版本号；传入时会在写入事务内校验仍为当前版本，
+    /// 不一致则拒绝覆盖并返回失败（其他用户已修改配置）。
+    /// </param>
     Task<SettingsSaveResult> SaveAsync(
         SettingsEdit edit,
         SettingsEdit loaded,
         string userName,
         bool canChangeRetention,
-        CancellationToken cancellationToken = default);
+        CancellationToken cancellationToken = default,
+        int? expectedVersion = null);
 }

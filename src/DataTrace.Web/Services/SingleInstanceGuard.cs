@@ -22,6 +22,7 @@ public sealed class SingleInstanceGuard : IDisposable
     public const string LockFileName = ".datatrace.instance.lock";
 
     private readonly FileStream _handle;
+    private int _disposed;
 
     private SingleInstanceGuard(FileStream handle) => _handle = handle;
 
@@ -82,5 +83,12 @@ public sealed class SingleInstanceGuard : IDisposable
         }
     }
 
-    public void Dispose() => _handle.Dispose();
+    /// <summary>释放锁（幂等）：停机阶段 8 与进程退出的 using 各放一次，只有第一次生效。</summary>
+    public void Dispose()
+    {
+        if (Interlocked.Exchange(ref _disposed, 1) == 0)
+        {
+            _handle.Dispose();
+        }
+    }
 }

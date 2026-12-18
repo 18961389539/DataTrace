@@ -4,7 +4,7 @@
 @using DataTrace.Web.Services
 @inject CustomerBrandingStore Branding
 
-<PageTitle>登录 · @_siteName</PageTitle>
+<PageTitle>@PageTitles.DocumentTitle(PageTitles.Login, _siteName)</PageTitle>
 
 <div class="login-page">
     @* 一张有边界、有层次的卡：登录页面对的是第一次到现场的人，
@@ -45,7 +45,7 @@
             <div class="login-pass" data-dt-pass>
                 <input class="login-input" id="dt-pass" name="Password" type="password" autocomplete="current-password" />
                 <button type="button" class="login-pass-toggle" data-dt-pass-toggle
-                        aria-label="显示密码" aria-pressed="false">
+                        aria-label="@AccessibilityLabels.ShowPassword" aria-pressed="false">
                     <svg class="dt-eye dt-eye-show" viewBox="0 0 24 24" width="20" height="20" fill="currentColor" aria-hidden="true">
                         <path d="M12 4.5C7 4.5 2.7 7.6 1 12c1.7 4.4 6 7.5 11 7.5s9.3-3.1 11-7.5c-1.7-4.4-6-7.5-11-7.5zm0 12.5a5 5 0 1 1 0-10 5 5 0 0 1 0 10zm0-8a3 3 0 1 0 0 6 3 3 0 0 0 0-6z" />
                     </svg>
@@ -105,12 +105,9 @@
     /// 按错误码给说法。被锁定时若仍说"用户名或密码错误"，操作员会一直重试，
     /// 每失败一次锁定时间就往后推一次，永远等不到解锁。
     /// </summary>
-    private string? ErrorText => Error switch
-    {
-        null or "" => null,
-        // 全限定：本页有个同名属性 ReturnUrl，裸写会解析到那个 string 上。
-        DataTrace.Shared.ReturnUrl.LockedError => "账号因连续登录失败已被临时锁定，请稍后再试或联系管理员解除。",
-        DataTrace.Shared.ReturnUrl.CrossSiteError => "登录请求来源异常，已拒绝。请回到本站登录页重新登录。",
-        _ => "用户名或密码错误。"
-    };
+    private string? ErrorText => ErrorMessages.LoginError(
+        Error,
+        DataTrace.Security.ReturnUrl.BadCredentialsError,
+        DataTrace.Security.ReturnUrl.LockedError,
+        DataTrace.Security.ReturnUrl.CrossSiteError);
 }

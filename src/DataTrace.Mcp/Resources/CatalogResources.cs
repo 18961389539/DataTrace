@@ -1,10 +1,12 @@
 using System.ComponentModel;
 using System.Text.Json;
 using DataTrace.Application.Alarms;
+using DataTrace.Domain.Constants;
 using DataTrace.Application.Configuration;
 using DataTrace.Mcp.Models;
 using DataTrace.Mcp.Tools;
 using Microsoft.AspNetCore.Authorization;
+using ModelContextProtocol;
 using ModelContextProtocol.Server;
 
 namespace DataTrace.Mcp.Resources;
@@ -66,6 +68,11 @@ public sealed class CatalogResources(
     public async Task<string> OpenAlarms(CancellationToken cancellationToken = default)
     {
         call.RequireRead();
+        var view = AlarmPermissions.Evaluate(AlarmOperation.View, call.Roles);
+        if (!view.Allowed)
+        {
+            throw new McpException(view.DenialReason ?? "当前账号没有查看报警的权限。");
+        }
         var attention = await alarms.ListAttentionAsync(cancellationToken).ConfigureAwait(false);
         var closed = await alarms.ListRecentClosedAsync(20, cancellationToken).ConfigureAwait(false);
         var entries = attention.Concat(closed).Select(AlarmTools.ToDto).ToList();

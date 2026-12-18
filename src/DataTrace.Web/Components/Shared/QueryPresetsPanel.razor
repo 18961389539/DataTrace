@@ -13,10 +13,20 @@
             <div class="dt-query-preset">
             <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Bookmark"
                        Disabled="@(Disabled || _busy)" OnClick="@(() => Apply.InvokeAsync(preset.Resolve(DateTime.Now, StartHour, LengthHours)))">@preset.Name</MudButton>
-            <MudTooltip Text="@($"删除方案 {preset.Name}")">
-                <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.DeleteOutline" Disabled="@(Disabled || _busy)"
-                               aria-label="@($"删除方案 {preset.Name}")" OnClick="@(() => DeleteAsync(preset))" />
-            </MudTooltip>
+            <div class="dt-query-preset-actions">
+                <MudTooltip Text="@($"复制方案 {preset.Name}")">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.ContentCopy" Disabled="@(Disabled || _busy)"
+                                   aria-label="@($"复制方案 {preset.Name}")" OnClick="@(() => CopyAsync(preset))" />
+                </MudTooltip>
+                <MudTooltip Text="@($"重命名方案 {preset.Name}")">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.Edit" Disabled="@(Disabled || _busy)"
+                                   aria-label="@($"重命名方案 {preset.Name}")" OnClick="@(() => StartRename(preset))" />
+                </MudTooltip>
+                <MudTooltip Text="@($"删除方案 {preset.Name}")">
+                    <MudIconButton Size="Size.Small" Icon="@Icons.Material.Filled.DeleteOutline" Disabled="@(Disabled || _busy)"
+                                   aria-label="@($"删除方案 {preset.Name}")" OnClick="@(() => DeleteAsync(preset))" />
+                </MudTooltip>
+            </div>
             </div>
         }
         <MudTooltip Text="保存在服务器（按登录账号），换浏览器也能用">
@@ -45,6 +55,19 @@
             </MudItem>
         </MudGrid>
     }
+    @if (_renaming is not null)
+    {
+        <MudGrid Class="mt-1">
+            <MudItem xs="12" sm="6" md="5">
+                <MudTextField T="string" @bind-Value="_renameName" Label="重命名方案" MaxLength="40" Immediate="true" Disabled="_busy" />
+            </MudItem>
+            <MudItem xs="12" sm="6" md="4" Class="d-flex align-center flex-wrap gap-2">
+                <MudButton StartIcon="@Icons.Material.Filled.Save" Variant="Variant.Filled" Color="Color.Primary"
+                           Disabled="@(Disabled || _busy || string.IsNullOrWhiteSpace(_renameName))" OnClick="RenameAsync">确认重命名</MudButton>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" aria-label="取消重命名" Disabled="_busy" OnClick="CancelRename" />
+            </MudItem>
+        </MudGrid>
+    }
     @if (_error is not null)
     {
         <MudAlert Severity="Severity.Error" Dense="true" Class="mt-2">@_error</MudAlert>
@@ -67,6 +90,8 @@
     private bool _ready;
     private bool _editing;
     private bool _busy;
+    private QueryPreset? _renaming;
+    private string? _renameName;
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
@@ -99,7 +124,7 @@
             }
             _ready = true;
         }
-        catch (Exception ex) { _error = $"无法读取账号查询方案：{ex.Message}"; }
+        catch (Exception ex) { _error = $"无法读取账号查询方案：{ErrorMessages.ToUserMessage(ex)}"; }
         StateHasChanged();
     }
 
@@ -107,6 +132,9 @@
     {
         _range = QueryPreset.DetectRange(From, To, DateTime.Now, StartHour, LengthHours);
         _editing = !_editing;
+        _renaming = null;
+        _renameName = null;
+        _error = null;
     }
 
     private async Task SaveAsync()
@@ -139,6 +167,95 @@
         finally { _busy = false; }
     }
 
+    private async Task CopyAsync(QueryPreset preset)
+    {
+        if (_busy || Disabled) return;
+        if (_presets.Count >= 30)
+        {
+            _error = "最多保存 30 个方案，请先删除不再使用的方案。";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var copy = preset with { Name = NextCopyName(preset.Name) };
+            var next = _presets.ToList();
+            var index = next.IndexOf(preset);
+            next.Insert(index < 0 ? next.Count : index + 1, copy);
+            if (await PersistAsync(next))
+            {
+                Toast.Add($"已复制查询方案「{preset.Name}」", Severity.Success);
+            }
+        }
+        finally { _busy = false; }
+    }
+
+    private string NextCopyName(string baseName)
+    {
+        const int maxLength = 40;
+        var suffix = " 副本";
+        var trimmed = baseName.Length + suffix.Length <= maxLength
+            ? baseName
+            : baseName[..(maxLength - suffix.Length)].TrimEnd();
+        var candidate = $"{trimmed}{suffix}";
+        if (_presets.All(item => item.Name != candidate)) return candidate;
+        for (var number = 2; ; number++)
+        {
+            var numberedSuffix = $" 副本 {number}";
+            var numberedBase = baseName.Length + numberedSuffix.Length <= maxLength
+                ? baseName
+                : baseName[..(maxLength - numberedSuffix.Length)].TrimEnd();
+            candidate = $"{numberedBase}{numberedSuffix}";
+            if (_presets.All(item => item.Name != candidate)) return candidate;
+        }
+    }
+
+    private void StartRename(QueryPreset preset)
+    {
+        if (_busy || Disabled) return;
+        _renaming = preset;
+        _renameName = preset.Name;
+        _editing = false;
+        _error = null;
+    }
+
+    private void CancelRename()
+    {
+        _renaming = null;
+        _renameName = null;
+        _error = null;
+    }
+
+    private async Task RenameAsync()
+    {
+        if (_busy || Disabled || _renaming is not { } preset || string.IsNullOrWhiteSpace(_renameName)) return;
+        var name = _renameName.Trim();
+        if (string.Equals(name, preset.Name, StringComparison.Ordinal))
+        {
+            CancelRename();
+            return;
+        }
+        if (_presets.Any(item => item.Name != preset.Name && item.Name == name))
+        {
+            _error = $"方案名称「{name}」已存在，请换一个名称。";
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var renamed = preset with { Name = name };
+            var next = _presets.Select(item => item.Name == preset.Name ? renamed : item).ToList();
+            if (await PersistAsync(next))
+            {
+                CancelRename();
+                Toast.Add($"查询方案已重命名为「{name}」", Severity.Success);
+            }
+        }
+        finally { _busy = false; }
+    }
+
     private async Task DeleteAsync(QueryPreset preset)
     {
         if (_busy || Disabled) return;
@@ -165,7 +282,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"查询方案未保存：{ex.Message}；原有方案未改变。";
+            _error = $"查询方案未保存：{ErrorMessages.ToUserMessage(ex)}；原有方案未改变。";
             return false;
         }
     }

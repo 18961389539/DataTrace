@@ -5,15 +5,17 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Evaluation
 @using DataTrace.Application.Reporting
+@using DataTrace.Application.Runtime
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
 @using DataTrace.Domain.Evaluation
 @inject ICurveTemplateService TemplateService
+@inject ICurveFileStore Curves
 @inject IConfigRepository Config
 @inject ICurveBaselineCache BaselineCache
 @inject DtToast Toast
 
-<PageHeader Title="波形基线" Description="用较早的 OK 波形建基线，最近样本独立评估" HelpRoute="curve-baseline" Busy="@_loading">
+<PageHeader Title="@PageTitles.CurveBaseline" Description="@PageDescriptions.CurveBaseline" HelpRoute="curve-baseline" Busy="@_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Info">
             @RecipeText(_report?.RecipeCode ?? _recipeCode)
@@ -47,7 +49,7 @@
 
     <div class="dt-baseline-selectors">
         <div class="dt-baseline-select">
-            <MudSelect T="int?" Value="_stationId" ValueChanged="OnStationChanged" Label="工站">
+            <MudSelect T="int?" Value="_stationId" ValueChanged="OnStationChanged" Label="工站" aria-label="选择工站">
                 @foreach (var s in _stations)
                 {
                     <MudSelectItem T="int?" Value="@s.Id">@s.Code @s.Name</MudSelectItem>
@@ -55,7 +57,7 @@
             </MudSelect>
         </div>
         <div class="dt-baseline-select">
-            <MudSelect T="int" Value="_curveId" ValueChanged="OnCurveChanged" Label="曲线">
+            <MudSelect T="int" Value="_curveId" ValueChanged="OnCurveChanged" Label="曲线" aria-label="选择曲线">
                 @foreach (var c in _curves)
                 {
                     <MudSelectItem T="int" Value="@c.Id">@c.Code @c.Name</MudSelectItem>
@@ -64,7 +66,7 @@
         </div>
         <div class="dt-baseline-select">
             <MudTooltip Text="主序列按优先 Y 角色选择">
-                <MudSelect T="string" Value="_seriesName" ValueChanged="OnSeriesChanged" Label="序列">
+                <MudSelect T="string" Value="_seriesName" ValueChanged="OnSeriesChanged" Label="序列" aria-label="选择序列">
                 <MudSelectItem T="string" Value="@PrimarySeries">（主序列）</MudSelectItem>
                 @foreach (var name in _seriesNames)
                 {
@@ -148,15 +150,29 @@ else
         <MudItem xs="12">
             <MudPaper Class="pa-4">
                 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
-                    <MudText Typo="Typo.h6">@_report.CurveCode @_report.CurveName · @_report.SeriesName</MudText>
+                    <h2 class="dt-section-title">@_report.CurveCode @_report.CurveName · @_report.SeriesName</h2>
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@TemplateColor(_report.Template.IsReliable)">
                         @(_report.Template.IsReliable ? "基线可用" : "基线不可用")
                     </MudChip>
                     <MudSpacer />
                     <MudText Typo="Typo.caption" Class="dt-muted">
-                        @(string.IsNullOrEmpty(_report.Unit) ? "" : $"单位 {_report.Unit} 　")
+                        @(string.IsNullOrEmpty(_report.Unit) ? "" : $"{Units.Prefix(_report.Unit)} 　")
                         取到 @_report.TotalSampleCount 条样本 · 本型号 NG @_report.NgCount 条 ·
                         未判定 @_report.UnjudgedCount 条
+                    </MudText>
+                </MudStack>
+                <MudStack Row="true" Spacing="3" Class="mb-2 flex-wrap dt-baseline-meta">
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        单位：@UnitText(_report.Unit)
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        采样频率：@SamplingFrequencyText(_report.SamplingFrequencyHz, _report.SampleIntervalMs)
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        时间范围：@SampleTimeRangeText(_report.FirstSampleTime, _report.LastSampleTime)
+                    </MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        每条波形 @_report.CurvePointCount 点
                     </MudText>
                 </MudStack>
 
@@ -251,7 +267,7 @@ else
 
         <MudItem xs="12">
             <MudPaper Class="pa-4">
-                <MudText Typo="Typo.h6" Class="mb-2">最近 @_report.Recent.Count 条波形的偏离</MudText>
+                <UiSectionTitle Title="@($"最近 {_report.Recent.Count} 条波形的偏离")" Class="mb-2" />
                 @if (_report.Recent.Count == 0)
                 {
                     <MudText Typo="Typo.body2" Class="dt-muted py-3">该区间内没有可打分的样本。</MudText>
@@ -259,7 +275,7 @@ else
                 else
                 {
                     <MudTable T="CurveTemplateScore" Items="_report.Recent" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm"
-                              @bind-SelectedItem="_selected" MultiSelection="false">
+                              SelectedItem="_selected" SelectedItemChanged="OnSelectedChanged" MultiSelection="false">
                         <HeaderContent>
                             <MudTh>时间</MudTh>
                             <MudTh>托盘码</MudTh>
@@ -310,6 +326,9 @@ else
                             </MudTd>
                         </RowTemplate>
                     </MudTable>
+                    <MudText Typo="Typo.caption" Class="dt-muted mt-2">
+                        点击任意一条样本查看原始曲线：点击图表可固定游标，触屏左右拖动逐点取值，并支持导出当前曲线数据。
+                    </MudText>
 
                     @if (_selected is not null)
                     {
@@ -358,6 +377,31 @@ else
                                 </RowTemplate>
                             </MudTable>
                         }
+
+                        <MudDivider Class="my-4" />
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
+                            <MudText Typo="Typo.subtitle2">@_selected.PalletCode 的原始曲线</MudText>
+                            <MudText Typo="Typo.caption" Class="dt-muted">@SampleMetaText(_selected)</MudText>
+                        </MudStack>
+                        @if (_previewLoading)
+                        {
+                            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="my-3" />
+                        }
+                        else if (_previewError is not null)
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                                @_previewError
+                            </MudAlert>
+                        }
+                        else if (_previewPayload is not null)
+                        {
+                            <CurveChart Payload="_previewPayload"
+                                        AuditKey="@PreviewAuditKey(_selected)"
+                                        Unit="@_report.Unit"
+                                        SamplingText="@SamplingFrequencyText(SelectedFrequency(_selected), SelectedInterval(_selected))"
+                                        TimeRangeText="@_selected.Time.ToString("yyyy-MM-dd HH:mm:ss")"
+                                        AllowSingleSeriesExport="true" />
+                        }
                     }
                 }
             </MudPaper>
@@ -366,7 +410,7 @@ else
         <MudItem xs="12">
             <MudPaper Class="pa-4">
                 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
-                    <MudText Typo="Typo.h6">影子模式对照</MudText>
+                    <UiSectionTitle Title="影子模式对照" />
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Info">
                         偏离分不影响判定
                     </MudChip>
@@ -460,7 +504,12 @@ else
 
     private CurveBaselineReport? _report;
     private CurveTemplateScore? _selected;
+    private CurvePayload? _previewPayload;
+    private bool _previewLoading;
+    private string? _previewError;
+    private int _previewVersion;
     private string _recipeCode = "";
+    private int _configVersion;
     private string? _recipeRefreshError;
     private bool _loading;
     private bool _loadPending;
@@ -474,6 +523,7 @@ else
         var snapshot = await Config.GetSnapshotAsync();
         _stations = snapshot.Stations;
         _recipeCode = snapshot.ActiveRecipe?.Code ?? "";
+        _configVersion = snapshot.Version;
 
         if (_stations.Count > 0)
         {
@@ -500,6 +550,7 @@ else
                     {
                         var changed = !string.Equals(recipeCode, _recipeCode, StringComparison.Ordinal);
                         _recipeCode = recipeCode;
+                        _configVersion = snapshot.Version;
                         _recipeRefreshError = null;
                         if (changed)
                         {
@@ -614,6 +665,7 @@ else
             _loadPending = true;
             _report = null;
             _selected = null;
+            ResetPreview();
             _loadError = null;
             return;
         }
@@ -621,6 +673,7 @@ else
         _loading = true;
         _report = null;
         _selected = null;
+        ResetPreview();
         _loadError = null;
         try
         {
@@ -658,6 +711,7 @@ else
 
                     _report = report;
                     _selected = null;
+                    ResetPreview();
                     _loadError = null;
                 }
                 catch (Exception ex)
@@ -666,8 +720,9 @@ else
                     {
                         _report = null;
                         _selected = null;
-                        _loadError = ex.Message;
-                        Toast.Add($"波形基线分析失败：{ex.Message}", Severity.Error);
+                        ResetPreview();
+                        _loadError = ErrorMessages.ToUserMessage(ex);
+                        Toast.Add($"波形基线分析失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
                     }
                 }
             }
@@ -677,6 +732,132 @@ else
         {
             _loading = false;
         }
+    }
+
+    private async Task OnSelectedChanged(CurveTemplateScore? score)
+    {
+        _selected = score;
+        await LoadPreviewAsync(score);
+    }
+
+    private void ResetPreview()
+    {
+        _previewVersion++;
+        _previewPayload = null;
+        _previewError = null;
+        _previewLoading = false;
+    }
+
+    /// <summary>按需读取选中样本的原始波形；只加载用户点开的那一条，不随基线报告全量读取。</summary>
+    private async Task LoadPreviewAsync(CurveTemplateScore? score)
+    {
+        var version = ++_previewVersion;
+        _previewPayload = null;
+        _previewError = null;
+        if (score is null)
+        {
+            _previewLoading = false;
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(score.CurveFileRelativePath))
+        {
+            _previewLoading = false;
+            _previewError = "该样本没有记录曲线文件路径，无法显示原始曲线。";
+            return;
+        }
+
+        _previewLoading = true;
+        try
+        {
+            var payload = await Curves.ReadAsync(
+                score.CurveFileRelativePath,
+                score.CurveFileCrc32 == 0 ? null : score.CurveFileCrc32);
+            if (version != _previewVersion)
+            {
+                return;
+            }
+
+            _previewPayload = payload;
+        }
+        catch (InvalidDataException ex)
+        {
+            if (version == _previewVersion)
+            {
+                _previewError = $"原始曲线校验失败或文件损坏：{ErrorMessages.ToUserMessage(ex)}";
+            }
+        }
+        catch (Exception ex)
+        {
+            if (version == _previewVersion)
+            {
+                _previewError = $"原始曲线读取失败：{ErrorMessages.ToUserMessage(ex)}";
+            }
+        }
+        finally
+        {
+            if (version == _previewVersion)
+            {
+                _previewLoading = false;
+            }
+        }
+    }
+
+    private static string PreviewAuditKey(CurveTemplateScore score)
+        => $"baseline/{score.CurveRecordId}";
+
+    private static string UnitText(string? unit)
+        => string.IsNullOrWhiteSpace(unit) ? "未设置" : unit;
+
+    private static string IntervalText(double? intervalMs)
+    {
+        if (intervalMs is not > 0)
+        {
+            return "未记录";
+        }
+
+        return intervalMs >= 1000
+            ? $"{intervalMs / 1000d:0.###} s"
+            : $"{intervalMs:0.###} ms";
+    }
+
+    private static string SamplingFrequencyText(double? frequencyHz, double? intervalMs)
+    {
+        if (frequencyHz is not > 0 || intervalMs is not > 0)
+        {
+            return "未记录采集时长";
+        }
+
+        return $"{frequencyHz:0.###} Hz（间隔 {IntervalText(intervalMs)}）";
+    }
+
+    private static string SampleTimeRangeText(DateTime? first, DateTime? last)
+    {
+        if (first is null || last is null)
+        {
+            return "区间内无样本";
+        }
+
+        return first.Value.Date == last.Value.Date
+            ? $"{first:yyyy-MM-dd HH:mm:ss} ~ {last:HH:mm:ss}"
+            : $"{first:yyyy-MM-dd HH:mm} ~ {last:yyyy-MM-dd HH:mm}";
+    }
+
+    private static double? SelectedInterval(CurveTemplateScore score)
+        => score.DurationMs > 0 && score.PointCount > 1
+            ? (double)score.DurationMs / (score.PointCount - 1)
+            : null;
+
+    private static double? SelectedFrequency(CurveTemplateScore score)
+    {
+        var interval = SelectedInterval(score);
+        return interval is > 0 ? 1000d / interval.Value : null;
+    }
+
+    private static string SampleMetaText(CurveTemplateScore score)
+    {
+        var frequency = SamplingFrequencyText(SelectedFrequency(score), SelectedInterval(score));
+        return $"采样时间 {score.Time:yyyy-MM-dd HH:mm:ss} · 采样频率 {frequency} · 每波形 {score.PointCount} 点";
     }
 
     private static string VerdictLabel(CurveTemplateVerdict verdict) => verdict switch
@@ -722,7 +903,7 @@ else
                 return Color.Default;
             }
 
-            return snapshot.IsFresh(DateTime.Now)
+            return !snapshot.IsStale(DateTime.Now, _configVersion)
                    && string.Equals(snapshot.RecipeCode, _recipeCode, StringComparison.Ordinal)
                 ? Color.Success
                 : Color.Warning;
@@ -742,11 +923,11 @@ else
         var recipeMatches = string.Equals(snapshot.RecipeCode, _recipeCode, StringComparison.Ordinal);
         if (!recipeMatches)
         {
-            var expired = snapshot.IsFresh(DateTime.Now) ? "" : " · 已过期";
+            var expired = snapshot.IsStale(DateTime.Now, _configVersion) ? " · 已过期" : "";
             return $"型号切换中{expired} · 缓存为 {cachedRecipe} · {snapshot.RefreshedAt:HH:mm:ss}";
         }
 
-        if (!snapshot.IsFresh(DateTime.Now))
+        if (snapshot.IsStale(DateTime.Now, _configVersion))
         {
             return $"已过期 · 刷新于 {snapshot.RefreshedAt:HH:mm:ss}";
         }

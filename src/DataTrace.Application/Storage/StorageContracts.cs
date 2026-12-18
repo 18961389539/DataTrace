@@ -1,0 +1,165 @@
+namespace DataTrace.Application.Storage;
+
+/// <summary>单个文件与存储根目录的容量上限（字节）。配置节 Storage。</summary>
+public sealed class StorageCapacityOptions
+{
+    public const string SectionName = "Storage";
+
+    public long MaxCurveFileBytes { get; set; } = 32L * 1024 * 1024;
+    public long MaxCurveTotalBytes { get; set; } = 20L * 1024 * 1024 * 1024;
+    public long MaxArchiveFileBytes { get; set; } = 64L * 1024 * 1024;
+    public long MaxArchiveTotalBytes { get; set; } = 20L * 1024 * 1024 * 1024;
+    public long MaxSpoolFileBytes { get; set; } = 256L * 1024 * 1024;
+    public long MaxSpoolTotalBytes { get; set; } = 2L * 1024 * 1024 * 1024;
+
+    public StorageCapacityOptions Normalize()
+    {
+        var defaults = new StorageCapacityOptions();
+        return new StorageCapacityOptions
+        {
+            MaxCurveFileBytes = MaxCurveFileBytes > 0 ? MaxCurveFileBytes : defaults.MaxCurveFileBytes,
+            MaxCurveTotalBytes = MaxCurveTotalBytes > 0 ? MaxCurveTotalBytes : defaults.MaxCurveTotalBytes,
+            MaxArchiveFileBytes = MaxArchiveFileBytes > 0 ? MaxArchiveFileBytes : defaults.MaxArchiveFileBytes,
+            MaxArchiveTotalBytes = MaxArchiveTotalBytes > 0 ? MaxArchiveTotalBytes : defaults.MaxArchiveTotalBytes,
+            MaxSpoolFileBytes = MaxSpoolFileBytes > 0 ? MaxSpoolFileBytes : defaults.MaxSpoolFileBytes,
+            MaxSpoolTotalBytes = MaxSpoolTotalBytes > 0 ? MaxSpoolTotalBytes : defaults.MaxSpoolTotalBytes
+        };
+    }
+}
+
+public enum StorageFileKind
+{
+    Curve,
+    Archive,
+    Spool
+}
+
+/// <summary>文件与数据库记录之间的一致性状态，随写入、提交、扫描与修复更新。</summary>
+public enum StorageConsistencyState
+{
+    /// <summary>文件已落盘、数据库记录尚未提交。</summary>
+    Pending,
+    /// <summary>文件已落盘且被数据库记录引用。</summary>
+    Committed,
+    /// <summary>磁盘上存在但没有数据库记录引用。</summary>
+    Orphaned,
+    /// <summary>数据库记录或清单引用的文件在磁盘上不存在。</summary>
+    Missing,
+    /// <summary>文件内容与清单哈希或数据库校验值不一致。</summary>
+    Corrupted,
+    /// <summary>已被人工移入隔离目录。</summary>
+    Quarantined
+}
+
+public sealed record StorageFileManifestEntry(
+    string RelativePath,
+    StorageFileKind Kind,
+    string BusinessKey,
+    DateTime Timestamp,
+    long SizeBytes,
+    uint Crc32,
+    string Sha256,
+    StorageConsistencyState State,
+    DateTime UpdatedAt);
+
+public sealed record StorageFileIssue(
+    StorageFileKind Kind,
+    string RelativePath,
+    string? BusinessKey,
+    string Reason,
+    string? ExpectedSha256 = null,
+    string? ActualSha256 = null,
+    long? ExpectedSize = null,
+    long? ActualSize = null);
+
+public sealed record StorageRootUsage(
+    StorageFileKind Kind,
+    int FileCount,
+    long TotalBytes,
+    long LimitBytes);
+
+public sealed class StorageScanReport
+{
+    public DateTime ScannedAt { get; init; } = DateTime.Now;
+    public IReadOnlyList<StorageFileIssue> OrphanFiles { get; init; } = [];
+    public IReadOnlyList<StorageFileIssue> MissingFiles { get; init; } = [];
+    public IReadOnlyList<StorageFileIssue> CorruptedFiles { get; init; } = [];
+    public IReadOnlyList<StorageFileIssue> TemporaryFiles { get; init; } = [];
+    public IReadOnlyList<string> DatabaseIssues { get; init; } = [];
+    public IReadOnlyList<StorageRootUsage> Roots { get; init; } = [];
+    public bool IsClean => OrphanFiles.Count == 0 && MissingFiles.Count == 0
+        && CorruptedFiles.Count == 0 && TemporaryFiles.Count == 0 && DatabaseIssues.Count == 0;
+}
+
+public enum StorageRepairAction
+{
+    /// <summary>把孤儿文件移入隔离目录，保留证据。</summary>
+    QuarantineOrphan,
+    /// <summary>确认无用后永久删除孤儿文件。</summary>
+    DeleteOrphan,
+    /// <summary>把损坏文件移入隔离目录。</summary>
+    QuarantineCorrupted,
+    /// <summary>按磁盘内容重算并刷新清单哈希。</summary>
+    RehashManifest,
+    /// <summary>清理中断写入留下的临时文件。</summary>
+    PurgeTemporaryFiles
+}
+
+public sealed class StorageRepairRequest
+{
+    public required StorageRepairAction Action { get; init; }
+    /// <summary>仅处理指定相对路径；为空表示处理扫描到的全部对象。</summary>
+    public IReadOnlyList<string>? RelativePaths { get; init; }
+    /// <summary>只报告将做什么，不实际改动文件。</summary>
+    public bool DryRun { get; init; }
+}
+
+public sealed record StorageRepairItem(
+    StorageFileKind Kind,
+    string RelativePath,
+    StorageRepairAction Action,
+    bool Success,
+    bool DryRun,
+    string Message);
+
+public sealed class StorageRepairResult
+{
+    public IReadOnlyList<StorageRepairItem> Items { get; init; } = [];
+    public int Succeeded => Items.Count(item => item.Success);
+    public int Failed => Items.Count(item => !item.Success);
+}
+
+public interface IStorageMaintenanceService
+{
+    Task<StorageScanReport> ScanAsync(CancellationToken cancellationToken = default);
+    Task<StorageRepairResult> RepairAsync(StorageRepairRequest request, CancellationToken cancellationToken = default);
+}
+
+/// <summary>跟踪文件与数据库记录的一致性状态（文件写入口记 Pending，数据库提交后记 Committed）。</summary>
+public interface IStorageConsistencyTracker
+{
+    Task MarkCommittedAsync(
+        IEnumerable<string> curveRelativePaths,
+        IEnumerable<string> archiveRelativePaths,
+        CancellationToken cancellationToken = default);
+
+    Task<StorageConsistencyState?> GetStateAsync(
+        StorageFileKind kind,
+        string relativePath,
+        CancellationToken cancellationToken = default);
+}
+
+/// <summary>给界面、导出与审计用的业务化文件描述，不暴露物理/相对存储路径。</summary>
+public static class StorageDisplay
+{
+    public static string ArchiveLabel(string? serialNo, DateTime triggerTime)
+        => $"原始数据归档 · {triggerTime:yyyy-MM-dd HH:mm:ss}";
+
+    public static string CurveLabel(string? curveCode, int positionIndex)
+        => string.IsNullOrWhiteSpace(curveCode)
+            ? $"曲线数据 · 位置 {positionIndex}"
+            : $"曲线数据 {curveCode} · 位置 {positionIndex}";
+
+    public static string SpoolLabel(string? serialNo, string? stationCode, DateTime createdAt)
+        => $"补传缓存 · {stationCode ?? "未知工站"} · {createdAt:yyyy-MM-dd HH:mm:ss}";
+}

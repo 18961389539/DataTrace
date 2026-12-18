@@ -9,6 +9,7 @@
 | 脚本                                              | 作用                                                    |
 | ----------------------------------------------- | ----------------------------------------------------- |
 | `check-prereq.ps1`                              | 检查 .NET 8 ASP.NET Core Runtime / SDK                  |
+| `preflight.ps1`                                 | 发布/安装/升级前检查（10 项；`publish`/`install`/`upgrade` 自动调用） |
 | `publish.ps1`                                   | `dotnet publish` DataTrace.Web（Release）               |
 | `install.ps1`                                   | 安装/升级到 `D:\Apps\DataTrace\{CustomerId}\`，默认保留 `data\` |
 | `start.ps1` / `stop.ps1` / `status.ps1`         | 控制台进程启停与状态（写 `.datatrace.pid`）                        |
@@ -20,6 +21,51 @@
 | `_common.ps1`                                   | 内部共用函数（勿单独改业务配置）                                      |
 
 发布产物默认输出到 `deploy\publish\`（可参数覆盖）。
+
+## 幂等与重复执行（运维安全约定）
+
+所有部署/运维脚本均可重复执行，不破坏现场环境：
+
+| 场景 | 处理方式 |
+| --- | --- |
+| 已存在服务 | `install-service.ps1` 不重复注册，只校准 binPath/显示名/启动类型/环境变量；`start.ps1`/`stop.ps1`/`status.ps1` 优先按服务启停；`install.ps1`/`upgrade.ps1`/`rollback.ps1` 按原状态停止并在成功后恢复 |
+| 已存在防火墙规则 | `set-firewall.ps1` 校验方向/动作/协议/端口/启用状态；正确则跳过，不正确则原地校准，不产生重复规则 |
+| 已存在数据目录 | `install.ps1` 保留 `DataRoot` 与既有文件；`-ForceData` 备份目录自动追加 `-2/-3`，不覆盖旧备份；`customer.json` 的端口/DataRoot/厂名/Logo/备份策略/仿真开关在重复安装时保留 |
+| DataRoot 统一解析 | 所有脚本统一通过 `Get-DtDataRootSetting` / `Resolve-DtDataRoot` 读取 `customer.json`（缺失时回退 `appsettings.Production.json`，最后默认 `data`）；升级、回滚、备份、恢复、校验均按实际 DataRoot 处理，不在脚本中写死安装目录下的 `data` |
+| 已存在备份 | 备份/升级快照目录重名时自动追加后缀；`backup-now.ps1 -StopApp` 仅在原本运行时恢复启动，原本已停止则保持停止 |
+| 已存在旧版本 | `publish.ps1` 先发到临时目录再原子替换输出，清除旧版本残留 DLL；`install.ps1`/`upgrade.ps1` 覆盖程序前停止本安装旧进程并保留版本/备份；失败时尽量恢复原运行状态 |
+| 迁移已经执行 | `migrate.ps1` 读取 `schema-state.json`；同版本且已应用且实例运行则跳过重复重启只做校验；`upgrade.ps1`/`rollback.ps1` 校验成功后更新标记；`-Force` 可强制重跑 |
+| 端口已经占用 | 本安装旧进程占用则先停止再覆盖；外部进程占用则**不杀进程、不改安装目录**，直接以退出码 3 中止并提示更换端口 |
+
+## 发布前检查（preflight.ps1）
+
+`publish.ps1`、`install.ps1`、`upgrade.ps1` 默认先执行 `preflight.ps1`；检查不通过会中止，不修改安装目录。指定 `-InstallDir`（或 `-CustomerId`）时检查目标现场，仅发布构建产物且未指定目标时检查通用项并提示跳过目标项。
+
+| 检查项 | 检查内容 | 失败条件（FAIL） | 提醒（WARN） |
+| --- | --- | --- | --- |
+| .NET 运行环境 | dotnet、ASP.NET Core 8 / .NET 8 / SDK 8+ | 缺运行时；Publish 模式缺 SDK | 仅缺 .NETCore.App 8 |
+| 端口可用性 | netstat 占用者 + TcpListener 绑定 | 外部进程占用（退出码 3）、无法绑定 | 未指定端口/安装目录 |
+| 数据目录权限 | 按配置解析 DataRoot 并试写；检查只读 config.db | 不可写、DataRoot 非法、config.db 只读 | 未指定目标 |
+| 磁盘空间 | 目标盘可用空间 ≥ `-MinFreeSpaceMB`（默认 1024MB）+ 输出父目录可写 | 空间不足、输出不可写、磁盘未就绪 | 无目标路径 |
+| 数据库迁移状态 | `schema-state.json` 状态与程序版本 | 上次迁移状态为 Failed | 未迁移、版本不一致、标记缺失/不可解析 |
+| HTTPS 证书 | `Kestrel:Endpoints:Https` 或 `Kestrel:Certificates:Default` 证书路径/密码/私钥/有效期 | 已配置 HTTPS 但证书缺失/无法加载/无私钥/已过期；MCP 强制 HTTPS 但未配置 | 未配置 HTTPS（纯 HTTP 需网络隔离）、证书即将过期 |
+| 服务账号权限 | 服务登录账号（SYSTEM/服务账号）对 DataRoot ACL 写权限；无服务时检查管理员会话 | 账号无法解析、存在写拒绝规则 | 未注册服务且非管理员、ACL 未显式授权（可能组继承） |
+| 防火墙规则 | `DataTrace-<客户>-<端口>` 启用/方向/动作/协议/端口/Profile | 已有规则配置错误或重复 | 未配置规则（仅本机访问可忽略） |
+| 备份可用性 | 备份目录可写；查找有效完整备份（manifest v2）或升级快照 | 备份目录不可写 | 尚无历史备份、Backup:Enabled=false |
+| 当前运行实例 | 服务状态、PID/端口归属、外部进程占用 | 端口被外部进程占用 | 服务运行但端口未监听 |
+
+```powershell
+# 独立执行（目标已安装）
+.\preflight.ps1 -InstallDir D:\Apps\DataTrace\CustomerA -Mode Upgrade
+
+# 发布时同时检查目标现场
+.\publish.ps1 -InstallDir D:\Apps\DataTrace\CustomerA
+
+# 首次安装/升级前手工预检
+.\preflight.ps1 -InstallDir D:\Apps\DataTrace\CustomerA -DataRootPath D:\DataTraceData\CustomerA -Port 5080 -Mode Install
+```
+
+紧急恢复可给 `publish.ps1` / `install.ps1` / `upgrade.ps1` 加 `-SkipPreflight` 跳过检查（不建议日常使用）；磁盘阈值可用 `-MinFreeSpaceMB` 调整。
 
 ## 前提
 
@@ -84,7 +130,7 @@ Production 首次初始化只创建 `admin` 管理员，不创建固定演示账
 | 厂名 SiteName | `customer.json` + `appsettings.Production.json` → `Customer:SiteName` | 顶栏 / 登录页 / 浏览器标题                    |
 | Logo        | 安装目录 `branding\` + `LogoPath`                                         | 如 `logo.png` → `/branding/logo.png` |
 | 端口          | `Kestrel:Endpoints:Http:Url` + `customer.json` Port                   | `install.ps1 -Port`                 |
-| 数据目录        | `DataRoot`（相对安装目录或绝对路径）                                               | 默认 `data`；控制台与 Windows 服务均读取客户配置       |
+| 数据目录        | `DataRoot`（相对安装目录或绝对路径）                                               | 默认 `data`；控制台、Windows 服务与所有部署/备份脚本统一读取配置 |
 | 环境          | `ASPNETCORE_ENVIRONMENT=Production`                                   | `start.ps1` / 服务安装写入                |
 | 仿真自动跑       | `Customer:SimulatorAutoRun=false`                                     | **现场默认关**；开发演示（Development）仍默认开     |
 
@@ -141,7 +187,7 @@ cd D:\SourceCode\DataTrace\deploy
 | 停止  | 只停本 `InstallDir`（PID 文件 / 本目录 exe），**不杀其它端口**（如演示 5080）                                        |
 | 备份  | `InstallDir\backups\upgrade-yyyyMMdd-HHmmss\`：含实际配置 DataRoot 的完整副本（归档在备份集 `data\`）、来源路径清单、`customer.json`、`binaries\`            |
 | 换程序 | robocopy 覆盖程序文件；**保留** `data\`、`branding\`、`customer.json`、`appsettings.Production.json`       |
-| 库结构 | 与正常启动相同：`DatabaseSeeder` 的 `EnsureCreated` + `SqliteSchema.AddColumnIfMissing`（无独立 EF Migrate） |
+| 库结构 | 与正常启动相同：EF MigrateAsync/bootstrap + RuntimeSchema 幂等补列；校验成功后写入 `schema-state.json`，重复执行不会重复破坏性迁移 |
 | 版本  | 写入 `version.json` + `customer.json` 的 AppVersion                                               |
 
 等价手工路径（旧文档，仍可用；优先用 `upgrade.ps1`）：
@@ -161,7 +207,7 @@ cd D:\SourceCode\DataTrace\deploy
 .\migrate.ps1 -InstallDir D:\Apps\DataTrace\CustomerA
 ```
 
-实质是重启实例，让启动种子跑完补列；**没有**单独 migrate-only Host，也**不需要**手工 SQL。
+实质是重启实例，让启动迁移跑完幂等补列；**没有**单独 migrate-only Host，也**不需要**手工 SQL。重复执行时若 `schema-state.json` 显示当前版本已迁移且实例健康，会跳过重启只做校验；加 `-Force` 或 `-MigrateOnly` 可强制重启。
 
 ### 回滚
 
@@ -209,6 +255,7 @@ Start-Service -Name DataTrace-CustomerA
   - `Kestrel__Endpoints__Http__Url=http://0.0.0.0:{端口}`
   - `DataRoot`（`customer.json` 中配置的相对或绝对路径）
 - 应用 ContentRoot 固定为 exe 所在目录；未配置时数据默认在安装目录的 `data\`。外置 DataRoot 会由控制台启动和服务注册共同使用。
+- 部署脚本统一通过 `Get-DtDataRootSetting` / `Resolve-DtDataRoot` 从 `customer.json` 读取 DataRoot（缺失时回退 `appsettings.Production.json`，最后才使用默认值 `data`）；`install.ps1`、`upgrade.ps1`、`rollback.ps1`、`backup-now.ps1`、`restore.ps1`、`verify.ps1`、`verify-backup.ps1`、`start.ps1` 不再各自写死 `InstallDir\data`。
 
 ## 冒烟测试（不打扰演示 5080）
 

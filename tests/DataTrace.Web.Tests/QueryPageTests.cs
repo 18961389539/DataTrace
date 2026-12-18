@@ -9,7 +9,11 @@ using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Components.Shared;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.DependencyInjection;
@@ -104,6 +108,7 @@ public class QueryPageTests : WebTestBase
         var primary = cut.Find(".dt-query-primary");
         Assert.Contains("快速查询", primary.TextContent);
         Assert.Contains("流水号", primary.TextContent);
+        Assert.Contains("条码输入", primary.TextContent);
         Assert.NotNull(primary.QuerySelector("input[placeholder='扫码或输入托盘码']"));
         Assert.Equal("submit", primary.QuerySelector("button")?.GetAttribute("type"));
         Assert.NotNull(cut.FindComponent<QueryPresetsPanel>());
@@ -132,6 +137,101 @@ public class QueryPageTests : WebTestBase
         modeButtons = cut.FindAll("[aria-label='查询模式'] button");
         Assert.Equal("true", modeButtons.Single(button => button.TextContent.Contains("记录查询")).GetAttribute("aria-pressed"));
         Assert.Equal("false", modeButtons.Single(button => button.TextContent.Contains("产品追溯")).GetAttribute("aria-pressed"));
+    }
+
+    [Theory]
+    [InlineData("20260919-000001", true)]
+    [InlineData("PALLET-88", false)]
+    public void Barcode_input_applies_to_serial_or_pallet_on_submit(string barcode, bool isSerial)
+    {
+        var cut = Render();
+        TypeInto(cut, "条码输入", barcode);
+        cut.Find("form").TriggerEvent("onsubmit", new EventArgs());
+
+        cut.WaitForAssertion(() => _store.Verify(store => store.QueryAsync(
+            It.Is<CollectQueryRequest>(request => isSerial
+                ? request.SerialNo == barcode && request.PalletCode == null
+                : request.PalletCode == barcode && request.SerialNo == null),
+            It.IsAny<CancellationToken>()), Times.AtLeastOnce));
+        Assert.Contains(isSerial ? $"流水号 {barcode}" : $"托盘码 {barcode}", cut.Markup);
+    }
+
+    [Fact]
+    public void Result_meta_shows_query_elapsed_and_data_freshness()
+    {
+        var cut = Render();
+
+        var meta = cut.Find(".dt-query-result-meta").TextContent;
+        Assert.Contains("查询耗时：", meta);
+        Assert.Contains("数据新鲜度：最新记录", meta);
+        Assert.Contains("2026-09-19 08:00:00", meta);
+        Assert.Contains("ms", meta);
+    }
+
+    [Fact]
+    public void Query_failure_clears_old_result_and_marks_it_expired()
+    {
+        var calls = 0;
+        _store
+            .Setup(store => store.QueryAsync(It.IsAny<CollectQueryRequest>(), It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                calls++;
+                return calls == 1
+                    ? Task.FromResult(new CollectQueryResult
+                    {
+                        Total = 1,
+                        Items =
+                        [
+                            new CollectRecordListItem
+                            {
+                                MonthKey = "202609",
+                                Record = new CollectRecord { Id = 1, SerialNo = "20260919-000001", PalletCode = "P0001" }
+                            }
+                        ]
+                    })
+                    : Task.FromException<CollectQueryResult>(new InvalidOperationException("db busy"));
+            });
+        var cut = Render();
+        Assert.Contains("20260919-000001", cut.Markup);
+
+        cut.Find("form").TriggerEvent("onsubmit", new EventArgs());
+
+        cut.WaitForAssertion(() =>
+        {
+            var meta = cut.Find(".dt-query-result-meta");
+            Assert.Contains("查询失败，旧结果已清空", meta.TextContent);
+            Assert.Contains("数据新鲜度：旧结果已清空", meta.TextContent);
+            Assert.DoesNotContain("20260919-000001", cut.Markup);
+        });
+    }
+
+    [Fact]
+    public async Task Scheme_copy_and_rename_persist_to_account_store()
+    {
+        Context.JSInterop.Setup<bool>("dtQueryPresets.set", _ => true).SetResult(true);
+        var cut = Render();
+        ClickButton(cut, "保存查询方案");
+        await cut.InvokeAsync(() => cut.FindComponents<MudTextField<string>>().Single(field => field.Instance.Label == "方案名称")
+            .Instance.ValueChanged.InvokeAsync("每日 NG"));
+        ClickButton(cut, "保存方案");
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("[aria-label='复制方案 每日 NG']")));
+        var store = Context.Services.GetRequiredService<IQueryPresetStore>();
+
+        await cut.InvokeAsync(() => cut.Find("[aria-label='复制方案 每日 NG']").Click());
+        cut.WaitForAssertion(() => Assert.Contains("每日 NG 副本", cut.Markup));
+        var afterCopy = await store.ListAsync("admin");
+        Assert.Contains(afterCopy, preset => preset.Name == "每日 NG 副本" && preset.Range == "today");
+
+        await cut.InvokeAsync(() => cut.Find("[aria-label='重命名方案 每日 NG']").Click());
+        await cut.InvokeAsync(() => cut.FindComponents<MudTextField<string>>()
+            .Single(field => field.Instance.Label == "重命名方案")
+            .Instance.ValueChanged.InvokeAsync("白班 NG"));
+        ClickButton(cut, "确认重命名");
+        cut.WaitForAssertion(() => Assert.Contains("白班 NG", cut.Markup));
+        var afterRename = await store.ListAsync("admin");
+        Assert.Contains(afterRename, preset => preset.Name == "白班 NG" && preset.Range == "today");
+        Assert.DoesNotContain(afterRename, preset => preset.Name == "每日 NG");
     }
 
     [Fact]
@@ -1008,6 +1108,28 @@ public class QueryPageTests : WebTestBase
         Assert.False(cut.FindAll("button").Single(button => button.TextContent.Contains("导出 CSV")).HasAttribute("disabled"));
     }
 
+    private static (string MetadataBlock, string TableCsv) SplitCsvSections(string csv)
+    {
+        var separator = csv.IndexOf("\n\n", StringComparison.Ordinal);
+        Assert.True(separator > 0, "CSV should start with a metadata block followed by a blank line.");
+        return (csv[..separator], csv[(separator + 2)..]);
+    }
+
+    private static Dictionary<string, string> ReadCsvMetadata(string metadataBlock)
+    {
+        using var reader = new CsvHelper.CsvReader(new StringReader(metadataBlock), System.Globalization.CultureInfo.InvariantCulture);
+        Assert.True(reader.Read());
+        reader.ReadHeader();
+        Assert.Equal(new[] { CsvMetadataLabels.Header, CsvMetadataLabels.Value }, reader.HeaderRecord);
+        var values = new Dictionary<string, string>(StringComparer.Ordinal);
+        while (reader.Read())
+        {
+            values[reader.GetField(CsvMetadataLabels.Header)!] = reader.GetField(CsvMetadataLabels.Value)!;
+        }
+
+        return values;
+    }
+
     [Fact]
     public async Task Export_csv_keeps_data_columns_and_carries_complete_query_context()
     {
@@ -1019,7 +1141,25 @@ public class QueryPageTests : WebTestBase
         var download = Assert.Single(Context.JSInterop.Invocations["dtDownload"]);
         Assert.Contains("ST023_20261009200000-20261010075959", (string)download.Arguments[0]!);
         var csv = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)download.Arguments[1]!)).TrimStart('\uFEFF');
-        using var reader = new CsvHelper.CsvReader(new StringReader(csv), System.Globalization.CultureInfo.InvariantCulture);
+        var (metadataBlock, tableCsv) = SplitCsvSections(csv);
+        var metadata = ReadCsvMetadata(metadataBlock);
+        Assert.Equal("2026-10-09 20:00:00 ~ 2026-10-10 07:59:59", metadata[CsvMetadataLabels.QueryRange]);
+        Assert.Contains("UTC", metadata[CsvMetadataLabels.TimeZone]);
+        Assert.Contains("托盘码=P", metadata[CsvMetadataLabels.Filters]);
+        Assert.Contains("流水号=S", metadata[CsvMetadataLabels.Filters]);
+        Assert.Contains("工站=ST/023", metadata[CsvMetadataLabels.Filters]);
+        Assert.Contains("结果码=11", metadata[CsvMetadataLabels.Filters]);
+        Assert.Contains("型号=", metadata[CsvMetadataLabels.Filters]);
+        Assert.Equal("耗时 升序", metadata[CsvMetadataLabels.Sort]);
+        Assert.Contains("NEW", metadata[CsvMetadataLabels.Recipe]);
+        Assert.StartsWith("v", metadata[CsvMetadataLabels.ConfigVersion]);
+        Assert.NotEqual(CsvMetadataLabels.NotApplicable, metadata[CsvMetadataLabels.ExportedAt]);
+        Assert.Equal("1", metadata[CsvMetadataLabels.MatchedCount]);
+        Assert.Equal("1", metadata[CsvMetadataLabels.ExportedCount]);
+        Assert.Equal("否", metadata[CsvMetadataLabels.Truncated]);
+        Assert.False(string.IsNullOrWhiteSpace(metadata[CsvMetadataLabels.SoftwareVersion]));
+
+        using var reader = new CsvHelper.CsvReader(new StringReader(tableCsv), System.Globalization.CultureInfo.InvariantCulture);
         Assert.True(reader.Read());
         reader.ReadHeader();
         Assert.Equal(new[] { "触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)", "查询上下文" }, reader.HeaderRecord);
@@ -1073,7 +1213,14 @@ public class QueryPageTests : WebTestBase
         var download = Assert.Single(Context.JSInterop.Invocations["dtDownload"]);
         Assert.Contains("datatrace_sessions_", (string)download.Arguments[0]!);
         var csv = System.Text.Encoding.UTF8.GetString(Convert.FromBase64String((string)download.Arguments[1]!)).TrimStart('\uFEFF');
-        using var reader = new CsvHelper.CsvReader(new StringReader(csv), System.Globalization.CultureInfo.InvariantCulture);
+        var (metadataBlock, tableCsv) = SplitCsvSections(csv);
+        var metadata = ReadCsvMetadata(metadataBlock);
+        Assert.Contains("视图=会话", metadata[CsvMetadataLabels.Filters]);
+        Assert.Equal("开始时间 降序", metadata[CsvMetadataLabels.Sort]);
+        Assert.Equal("1", metadata[CsvMetadataLabels.MatchedCount]);
+        Assert.Equal("1", metadata[CsvMetadataLabels.ExportedCount]);
+        Assert.Equal("否", metadata[CsvMetadataLabels.Truncated]);
+        using var reader = new CsvHelper.CsvReader(new StringReader(tableCsv), System.Globalization.CultureInfo.InvariantCulture);
         Assert.True(reader.Read());
         reader.ReadHeader();
         Assert.Equal(

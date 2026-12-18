@@ -7,9 +7,10 @@
 | 项 | 状态 | 备注 |
 |---|---|---|
 | 本机跑 `deploy\check-prereq.ps1`，.NET 8 ASP.NET Core 通过 | ☐ | 缺则装 Hosting Bundle / SDK |
+| 已跑 `preflight.ps1`（或由 `publish`/`install`/`upgrade` 自动执行）且无 FAIL | ☐ | 检查 .NET、端口、DataRoot 权限、磁盘、迁移、HTTPS 证书、服务账号、防火墙、备份、运行实例 |
 | 已 `publish.ps1` 与 `install.ps1 -CustomerId <客户>` 成功 | ☐ | 安装目录形如 `D:\Apps\DataTrace\<客户>` |
 | `verify.ps1` 全部 PASS | ☐ | |
-| 端口已规划且不与其它客户/演示冲突 | ☐ | 默认 5080；第二客户用 5081/5082 |
+| 端口已规划且不与其它客户/演示冲突 | ☐ | 默认 5080；第二客户用 5081/5082；发布前检查会验证端口可绑定 |
 | （可选）管理员执行 `set-firewall.ps1` | ☐ | 需局域网访问时 |
 | （可选）管理员执行 `install-service.ps1` | ☐ | 否则用 `start.ps1` 控制台进程 |
 
@@ -88,12 +89,12 @@
 
 | 项 | 说明 |
 |---|---|
-| 数据备份 | 拷贝整个 `data\`（至少 `config.db`、`runtime\`、`curves\`、`archive\`）；升级脚本也会自动备份到 `backups\upgrade-*` |
+| 数据备份 | 拷贝整个 `{DataRoot}\`（至少 `config.db`、`runtime\`、`curves\`、`archive\`）；升级脚本也会自动备份到 `backups\upgrade-*` |
 | 升级命令 | `.\upgrade.ps1 -InstallDir D:\Apps\DataTrace\<客户>`（先 `publish.ps1`；勿 `-ForceData`） |
 | 版本可见 | 系统设置「应用版本」+「构建标识」；`version.json` 的 AppVersion / BuildStamp；`customer.json` 的 AppVersion / BuildCommit |
 | 库结构 | 随应用启动补列（EnsureCreated + AddColumnIfMissing）；可用 `migrate.ps1` 仅重启触发 |
 | 回滚程序 | `.\rollback.ps1 -InstallDir ... -BackupDir ...\backups\upgrade-...` |
-| 回滚数据 | 同上加 `-RestoreData`（先把坏 data 改名另存） |
+| 回滚数据 | 同上加 `-RestoreData`（先把坏 DataRoot 改名另存） |
 | 禁止 | 未备份时对生产使用 `-ForceData`；不要为每客户 fork 仓库 |
 
 - [ ] 已演练一次升级/回滚（可用 `_upg-smoke` 独立目录 + 备用端口）

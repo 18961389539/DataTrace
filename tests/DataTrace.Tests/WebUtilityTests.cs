@@ -1,7 +1,11 @@
 using System.Globalization;
 using System.Text;
 using DataTrace.Domain.Constants;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 
 namespace DataTrace.Tests;
 
@@ -114,6 +118,69 @@ public class CsvExporterTests
         Assert.StartsWith("采集记录_", name);
         Assert.EndsWith(".csv", name);
         Assert.Matches(@"^采集记录_\d{8}_\d{6}\.csv$", name);
+    }
+
+    [Fact]
+    public void BuildWithMetadata_writes_all_eleven_fields_before_the_table()
+    {
+        var metadata = new CsvExportMetadata
+        {
+            QueryRange = "2026-12-19 00:00:00 ~ 2026-12-19 23:59:59",
+            TimeZone = "China Standard Time (UTC+08:00)",
+            Filters = "工站=全部工站; 判定=全部",
+            Sort = "触发时间 降序",
+            Recipe = "R1 · 型号一",
+            ConfigVersion = "v12",
+            ExportedAt = new DateTime(2026, 12, 19, 8, 30, 0),
+            MatchedCount = 120,
+            ExportedCount = 100,
+            Truncated = true,
+            SoftwareVersion = "1.1.0+abc1234"
+        };
+
+        var csv = CsvExporter.BuildWithMetadata(metadata, ["触发时间", "流水号"], [["2026-12-19 08:00:00", "S1"]]);
+        var lines = csv.Split('\n');
+
+        Assert.Equal("元数据项,值", lines[0]);
+        Assert.Equal(
+            [
+                "查询时间范围", "时区", "筛选条件", "排序条件", "配方", "配置版本",
+                "导出时间", "命中条数", "导出条数", "是否截断", "软件版本"
+            ],
+            lines.Skip(1).Take(11).Select(line => line.Split(',')[0]).ToArray());
+        Assert.Equal("查询时间范围,2026-12-19 00:00:00 ~ 2026-12-19 23:59:59", lines[1]);
+        Assert.Equal("时区,China Standard Time (UTC+08:00)", lines[2]);
+        Assert.Equal("筛选条件,工站=全部工站; 判定=全部", lines[3]);
+        Assert.Equal("排序条件,触发时间 降序", lines[4]);
+        Assert.Equal("配方,R1 · 型号一", lines[5]);
+        Assert.Equal("配置版本,v12", lines[6]);
+        Assert.Equal("导出时间,2026-12-19 08:30:00", lines[7]);
+        Assert.Equal("命中条数,120", lines[8]);
+        Assert.Equal("导出条数,100", lines[9]);
+        Assert.Equal("是否截断,是", lines[10]);
+        Assert.Equal("软件版本,1.1.0+abc1234", lines[11]);
+        Assert.Equal("", lines[12]);
+        Assert.Equal("触发时间,流水号", lines[13]);
+        Assert.Equal("2026-12-19 08:00:00,S1", lines[14]);
+    }
+
+    [Fact]
+    public void BuildWithMetadata_marks_missing_fields_as_not_applicable()
+    {
+        var csv = CsvExporter.BuildWithMetadata(new CsvExportMetadata(), ["h"], Array.Empty<string[]>());
+
+        Assert.Contains("查询时间范围,不适用", csv);
+        Assert.Contains("时区,不适用", csv);
+        Assert.Contains("筛选条件,不适用", csv);
+        Assert.Contains("排序条件,不适用", csv);
+        Assert.Contains("配方,不适用", csv);
+        Assert.Contains("配置版本,不适用", csv);
+        Assert.Contains("导出时间,不适用", csv);
+        Assert.Contains("命中条数,不适用", csv);
+        Assert.Contains("导出条数,不适用", csv);
+        Assert.Contains("是否截断,不适用", csv);
+        Assert.Contains("软件版本,不适用", csv);
+        Assert.EndsWith("\n\nh", csv);
     }
 }
 
@@ -238,6 +305,18 @@ public class ChartUtilTests
         Assert.Equal(xs, outX);
         Assert.Equal(1d, min, precision: 4);
         Assert.Equal(5d, max, precision: 4);
+    }
+
+    [Fact]
+    public void Range_ignores_non_finite_values_and_falls_back_when_all_invalid()
+    {
+        var (min, max) = ChartUtil.Range(new List<float> { float.NaN, 2f, float.PositiveInfinity, 8f });
+        Assert.Equal(2d, min, precision: 4);
+        Assert.Equal(8d, max, precision: 4);
+        Assert.Equal((0d, 1d), ChartUtil.Range(new List<float> { float.NaN, float.NegativeInfinity }));
+        Assert.Equal((0d, 1d), ChartUtil.Range(new List<double> { double.NaN, double.PositiveInfinity }));
+        Assert.True(ChartUtil.HasInvalidValues([1f, float.NaN]));
+        Assert.False(ChartUtil.HasInvalidValues([1f, 2f]));
     }
 
     [Fact]

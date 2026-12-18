@@ -4,14 +4,21 @@ using DataTrace.Application.Backup;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Application.Realtime;
+using DataTrace.Application.Runtime;
 using DataTrace.Collector;
 using DataTrace.Infrastructure.Realtime;
 using DataTrace.Infrastructure.Storage;
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Operations;
 using DataTrace.Plc.Simulator;
 using DataTrace.Web.Options;
 using DataTrace.Web.Services;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.FileDialogs;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.Extensions.DependencyInjection;
@@ -41,6 +48,9 @@ public abstract class WebTestBase : IAsyncLifetime
 
     protected FakeJsonFileDialog FileDialog { get; }
 
+    /// <summary>曲线文件读取替身：基线页预览原始波形时从这里取数据。</summary>
+    protected Mock<ICurveFileStore> CurveFiles { get; } = new();
+
     /// <summary>工站试读替身。页面新增依赖后，任何渲染工站配置页的测试都要有它。</summary>
     protected FakeStationTrialReader Trial { get; } = new();
 
@@ -52,6 +62,9 @@ public abstract class WebTestBase : IAsyncLifetime
 
     /// <summary>审计写库替身：页面上的关键动作都会经过它。</summary>
     protected Mock<IAuditLogger> Audit { get; } = new();
+
+    /// <summary>MCP 令牌替身：用户页统计 Token 数量时读取它。</summary>
+    protected Mock<IMcpTokenStore> McpTokens { get; } = new();
 
     protected Mock<IDatabaseBackupService> Backup { get; } = new();
 
@@ -90,6 +103,7 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<IRuntimeStatusHub>(RuntimeStatus);
         AlarmBoard = new LineAlarmBoard();
         Context.Services.AddSingleton<ILineAlarmBoard>(AlarmBoard);
+        Context.Services.AddSingleton<QueueCapacityRegistry>();
         Context.Services.AddSingleton<IConfigurationAuthorizer, AllowConfigurationAuthorizer>();
         Context.Services.AddSingleton<IConfigurationChanges>(sp =>
             new ConfigurationChangeService(sp.GetRequiredService<IConfigRepository>(), sp.GetRequiredService<IAuditLogger>()));
@@ -100,10 +114,17 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<ISnackbar>(Toast.Mock.Object);
         Context.Services.AddSingleton<IDialogService>(Dialogs.Mock.Object);
         Context.Services.AddSingleton<IJsonFileDialog>(FileDialog);
+        CurveFiles.Setup(store => store.ReadAsync(It.IsAny<string>(), It.IsAny<uint?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CurvePayload { PointCount = 0, Series = [] });
+        Context.Services.AddSingleton(CurveFiles.Object);
+        Context.Services.AddSingleton<IConfigDraftStore, BrowserConfigDraftStore>();
         Context.Services.AddSingleton<IStationTrialReader>(Trial);
         Context.Services.AddSingleton<IPlcConnectionProbe>(PlcProbe);
         Context.Services.AddSingleton(Branding);
         Context.Services.AddSingleton(Audit.Object);
+        McpTokens.Setup(store => store.ListAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        Context.Services.AddSingleton(McpTokens.Object);
         Context.Services.AddSingleton(Backup.Object);
         // 页面里有 @inject AuthenticationStateProvider 与 <AuthorizeView>；后者只认级联的
         // Task<AuthenticationState>，所以用 bUnit 的测试授权（它把服务与级联值一起备齐）。

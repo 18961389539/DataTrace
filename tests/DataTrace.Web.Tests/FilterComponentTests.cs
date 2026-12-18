@@ -1,6 +1,10 @@
 using DataTrace.Web.Components.Shared;
 using DataTrace.Domain;
-using DataTrace.Shared;
+using DataTrace.Contracts;
+using DataTrace.Export;
+using DataTrace.Globalization;
+using DataTrace.Presentation;
+using DataTrace.Security;
 using Microsoft.AspNetCore.Components;
 using MudBlazor;
 

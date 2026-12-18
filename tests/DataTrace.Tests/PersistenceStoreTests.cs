@@ -1284,7 +1284,7 @@ public class ConfigRepositoryTests
                 SerialNo = "SN-3",
                 PalletCode = "P3",
                 CreatedAt = oldest.AddMinutes(-30),
-                Status = MesOutboxStatus.Succeeded,
+                Status = MesOutboxStatus.Sent,
                 AttemptCount = 1,
                 LastAttemptAt = oldest.AddMinutes(-25)
             },

@@ -28,6 +28,8 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<ConfigurationRevision> ConfigurationRevisions => Set<ConfigurationRevision>();
     public DbSet<MesOutboxItem> MesOutbox => Set<MesOutboxItem>();
     public DbSet<AlarmIncident> AlarmIncidents => Set<AlarmIncident>();
+    public DbSet<AlarmIncidentTransition> AlarmIncidentTransitions => Set<AlarmIncidentTransition>();
+    public DbSet<AlarmOccurrenceEvidence> AlarmOccurrenceEvidences => Set<AlarmOccurrenceEvidence>();
     public DbSet<QualityIncident> QualityIncidents => Set<QualityIncident>();
     public DbSet<QualityIncidentEvidence> QualityIncidentEvidence => Set<QualityIncidentEvidence>();
     public DbSet<QualityIncidentActivity> QualityIncidentActivities => Set<QualityIncidentActivity>();
@@ -154,18 +156,56 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
         {
             e.HasIndex(x => x.PalletCode).IsUnique();
             e.HasIndex(x => x.SerialNo);
+            e.HasIndex(x => x.StartTime);
         });
 
         builder.Entity<SerialCounter>(e => e.HasIndex(x => x.DayKey).IsUnique());
-        builder.Entity<AuditLog>(e => e.HasIndex(x => x.Time));
+        builder.Entity<AuditLog>(e =>
+        {
+            e.HasIndex(x => x.Time);
+            // 审计页高频筛选：按动作/用户/实体类型 + 时间、按关联号追踪同一条业务链路。
+            e.HasIndex(x => new { x.Action, x.Time });
+            e.HasIndex(x => new { x.UserName, x.Time });
+            e.HasIndex(x => new { x.EntityType, x.Time });
+            e.HasIndex(x => x.CorrelationId);
+        });
         builder.Entity<ConfigurationRevision>(e =>
         {
             e.HasIndex(x => x.CreatedAt);
             e.HasIndex(x => x.ParentRevisionId);
             e.Property(x => x.SnapshotJson).IsRequired();
             e.Property(x => x.DiffJson).IsRequired();
+            // 旧库升级时由迁移补列默认值把历史修订按 Published 兼容；模型侧不再声明默认值，
+            // 否则 EF 会把 Draft(0) 当成“未设置”而省略列，落库变成 DB 默认值 Published。
+            e.Property(x => x.Status).HasColumnType("INTEGER");
+            e.Property(x => x.ContentHash).IsRequired();
         });
-        builder.Entity<AlarmIncident>(e => e.HasIndex(x => x.RaisedAt));
+        builder.Entity<AlarmIncident>(e =>
+        {
+            e.HasIndex(x => x.RaisedAt);
+            e.HasIndex(x => x.DedupKey);
+            e.HasIndex(x => new { x.Status, x.RaisedAt });
+            e.HasIndex(x => x.Key);
+            e.Property(x => x.Key).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+        });
+        builder.Entity<AlarmIncidentTransition>(e =>
+        {
+            e.HasIndex(x => new { x.IncidentId, x.OccurredAt });
+            e.HasOne(x => x.Incident)
+                .WithMany()
+                .HasForeignKey(x => x.IncidentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+        builder.Entity<AlarmOccurrenceEvidence>(e =>
+        {
+            e.HasIndex(x => new { x.IncidentId, x.OccurrenceIndex }).IsUnique();
+            e.HasIndex(x => new { x.IncidentId, x.OccurredAt });
+            e.HasOne(x => x.Incident)
+                .WithMany()
+                .HasForeignKey(x => x.IncidentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
         builder.Entity<McpAccessToken>(e =>
         {
             e.Property(x => x.UserName).HasMaxLength(256).IsRequired();
@@ -175,6 +215,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.Scopes).HasMaxLength(64).IsRequired();
             e.Property(x => x.CreatedBy).HasMaxLength(256).IsRequired();
             e.Property(x => x.RevokedBy).HasMaxLength(256);
+            e.Property(x => x.LastUsedIp).HasMaxLength(64);
             e.HasIndex(x => x.UserName);
         });
         builder.Entity<MesOutboxItem>(e =>

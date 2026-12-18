@@ -1,21 +1,35 @@
+@using System.Text.Json
 @using DataTrace.Domain.Enums
 @using DataTrace.Domain.Entities
 @using DataTrace.Plc.Addresses
+@using DataTrace.Web.Services
+@inject IConfigDraftStore Drafts
 <MudDialog>
     <TitleContent>
-        <MudText Typo="Typo.h6">@(IsNew ? "新增 PLC 连接" : $"编辑 PLC · {Model.Name}")</MudText>
+        <h2 class="dt-section-title">@(IsNew ? "新增 PLC 连接" : $"编辑 PLC · {Model.Name}")</h2>
     </TitleContent>
     <DialogContent>
+        @if (_pendingDraft is { } pending)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                <div class="d-flex align-center flex-wrap gap-2">
+                    <span>发现本机草稿（保存于 @pending.SavedAt.ToString("MM-dd HH:mm")），尚未发布到在线配置。</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreDraft">恢复草稿</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardDraft">丢弃草稿</MudButton>
+                </div>
+            </MudAlert>
+        }
         @* 用真 form 包住：在输入框里按回车即可保存，与查询页一致；按钮在 form 外，不会重复提交。 *@
         <form @onsubmit="Submit" @onsubmit:preventDefault="true">
         <MudGrid>
             <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="_draft.Name" @bind-Value:after="Revalidate" Label="名称" Required="true" Immediate="true"
-                              Placeholder="如：一号线主 PLC"
+                              Placeholder="如：一号线主 PLC" aria-label="PLC 连接名称"
                               Error="@(_nameError is not null)" ErrorText="@_nameError" />
             </MudItem>
             <MudItem xs="12" md="6">
-                <MudSelect T="PlcBrand" @bind-Value="_draft.Brand" @bind-Value:after="Revalidate" Label="品牌">
+                <MudSelect T="PlcBrand" @bind-Value="_draft.Brand" @bind-Value:after="Revalidate" Label="品牌"
+                           aria-label="PLC 品牌">
                     @foreach (var brand in Enum.GetValues<PlcBrand>())
                     {
                         <MudSelectItem T="PlcBrand" Value="brand">@BrandText(brand)</MudSelectItem>
@@ -25,19 +39,22 @@
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="_draft.Host" @bind-Value:after="Revalidate" Label="IP 地址" Required="true"
-                              Immediate="true" Placeholder="192.168.1.10"
+                              Immediate="true" Placeholder="192.168.1.10" aria-label="PLC IP 地址"
                               Error="@(_hostError is not null)" ErrorText="@_hostError" />
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudNumericField @bind-Value="_draft.Port" @bind-Value:after="Revalidate" Label="端口" Min="1" Max="65535"
+                                 aria-label="PLC 端口"
                                  Error="@(_portError is not null)" ErrorText="@_portError"
                                  HelperText="@PortHint(_draft.Brand)" />
             </MudItem>
             <MudItem xs="12" md="6">
-                <MudNumericField @bind-Value="_draft.TimeoutMs" Label="超时 (ms)" Min="200" Max="30000" />
+                <MudNumericField @bind-Value="_draft.TimeoutMs" Label="超时 (ms)" Min="200" Max="30000"
+                                 aria-label="PLC 超时毫秒" />
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudSelect T="FloatWordOrder" @bind-Value="_draft.FloatWordOrder" Label="Float 字序"
+                           aria-label="Float 字序"
                            HelperText="需与 PLC 侧浮点寄存器顺序一致；A 为最高字节，读到的值差几个数量级通常是这里不对">
                     @foreach (var order in Enum.GetValues<FloatWordOrder>())
                     {
@@ -47,14 +64,16 @@
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="HeartbeatAddress" @bind-Value:after="Revalidate" Label="心跳地址" Immediate="true"
-                              HelperText="@HeartbeatHelper"
+                              HelperText="@HeartbeatHelper" aria-label="心跳地址"
                               Error="@(_heartbeatError is not null)" ErrorText="@_heartbeatError" />
             </MudItem>
             <MudItem xs="12" md="6">
-                <MudNumericField @bind-Value="HeartbeatIntervalMs" Label="心跳周期 (ms)" Min="100" Max="60000" />
+                <MudNumericField @bind-Value="HeartbeatIntervalMs" Label="心跳周期 (ms)" Min="100" Max="60000"
+                                 aria-label="心跳周期毫秒" />
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudSelect T="HeartbeatMode" @bind-Value="_heartbeatMode" Label="心跳模式"
+                           aria-label="心跳模式"
                            HelperText="递增：周期+1；翻转：0/1 交替写入">
                     <MudSelectItem T="HeartbeatMode" Value="HeartbeatMode.Increment">递增</MudSelectItem>
                     <MudSelectItem T="HeartbeatMode" Value="HeartbeatMode.Toggle">翻转</MudSelectItem>
@@ -62,26 +81,36 @@
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudTextField @bind-Value="_draft.Extra" Label="额外参数" Immediate="true"
-                              HelperText="@ExtraHelper(_draft.Brand)"
+                              HelperText="@ExtraHelper(_draft.Brand)" aria-label="PLC 额外参数"
                               Error="@(_extraError is not null)" ErrorText="@_extraError" />
             </MudItem>
             <MudItem xs="12" md="6">
                 <MudNumericField @bind-Value="_draft.MergeGapWords" Label="合并间隙字数" Min="1" Max="512"
+                                 aria-label="合并间隙字数"
                                  HelperText="地址间隔小于该值时会合并成一次批量读取" />
                 <InfoHint Topic="HelpTexts.MergeGap" />
             </MudItem>
             <MudItem xs="12" md="6" Class="d-flex align-center">
-                <MudSwitch @bind-Value="_draft.StringHighByteFirst" Label="字符串高字节在前" Color="Color.Primary" />
-                <MudSwitch @bind-Value="_draft.Enabled" Label="启用" Color="Color.Primary" />
+                <MudSwitch @bind-Value="_draft.StringHighByteFirst" Label="字符串高字节在前" Color="Color.Primary"
+                           aria-label="字符串高字节在前" />
+                <MudSwitch @bind-Value="_draft.Enabled" Label="启用" Color="Color.Primary" aria-label="启用 PLC 连接" />
             </MudItem>
         </MudGrid>
+        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+            修改品牌、IP 地址、端口或启用状态需要先停止采集；修改地址/类型前建议先用「读取测试」核对。
+        </MudAlert>
         </form>
     </DialogContent>
     <DialogActions>
-        <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">输入框内按回车即可保存</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">
+            @(_draftSavedAt is { } savedAt
+                ? $"草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）"
+                : IsDirty ? "草稿：有未发布改动" : "输入框内按回车即可发布保存")
+        </MudText>
+        <MudButton OnClick="SaveDraft">存为草稿</MudButton>
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" StartIcon="@Icons.Material.Filled.Save"
-                   OnClick="Submit">保存</MudButton>
+                   OnClick="Submit">保存并发布</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -107,13 +136,79 @@
     /// （PlcConfig 取消时不重载），所以进来先克隆，只有确定才把副本交回去。
     /// </summary>
     private PlcConnection _draft = new();
+    private ConfigLocalDraft? _pendingDraft;
+    private DateTime? _draftSavedAt;
+    private string _initialJson = "";
 
-    protected override void OnInitialized()
+    private string DraftKey => Model.Id > 0 ? $"plc:{Model.Id}" : "plc:new";
+
+    protected override async Task OnInitializedAsync()
     {
         _draft = CloneForEdit(Model);
         _heartbeatMode = _draft.Heartbeat?.Mode ?? HeartbeatMode.Increment;
         HeartbeatAddress = _draft.Heartbeat?.Address ?? HeartbeatAddress;
         HeartbeatIntervalMs = _draft.Heartbeat?.IntervalMs > 0 ? _draft.Heartbeat.IntervalMs : HeartbeatIntervalMs;
+        _initialJson = SerializeDraft();
+        _pendingDraft = await Drafts.LoadAsync(DraftKey);
+    }
+
+    private bool IsDirty => SerializeDraft() != _initialJson;
+
+    private string SerializeDraft() => JsonSerializer.Serialize(new PlcDraftPayload(
+        _draft.Name, _draft.Brand, _draft.Host, _draft.Port, _draft.TimeoutMs, _draft.FloatWordOrder,
+        _draft.StringHighByteFirst, _draft.MergeGapWords, _draft.Enabled, _draft.Extra,
+        HeartbeatAddress, HeartbeatIntervalMs, _heartbeatMode));
+
+    private async Task SaveDraft()
+    {
+        try
+        {
+            await Drafts.SaveAsync(DraftKey, SerializeDraft());
+            _draftSavedAt = DateTime.Now;
+            _pendingDraft = null;
+        }
+        catch (Exception)
+        {
+            // 浏览器存储不可用时只提示，不阻断用户继续保存发布。
+            _draftSavedAt = null;
+        }
+    }
+
+    private void RestoreDraft()
+    {
+        if (_pendingDraft is null) return;
+        try
+        {
+            var payload = JsonSerializer.Deserialize<PlcDraftPayload>(_pendingDraft.Json);
+            if (payload is null) return;
+            _draft.Name = payload.Name;
+            _draft.Brand = payload.Brand;
+            _draft.Host = payload.Host;
+            _draft.Port = payload.Port;
+            _draft.TimeoutMs = payload.TimeoutMs;
+            _draft.FloatWordOrder = payload.FloatWordOrder;
+            _draft.StringHighByteFirst = payload.StringHighByteFirst;
+            _draft.MergeGapWords = payload.MergeGapWords;
+            _draft.Enabled = payload.Enabled;
+            _draft.Extra = payload.Extra;
+            HeartbeatAddress = payload.HeartbeatAddress;
+            HeartbeatIntervalMs = payload.HeartbeatIntervalMs;
+            _heartbeatMode = payload.HeartbeatMode;
+            _draftSavedAt = _pendingDraft.SavedAt;
+            _pendingDraft = null;
+            Validate();
+        }
+        catch (Exception)
+        {
+            _pendingDraft = null;
+        }
+    }
+
+    private async Task DiscardDraft()
+    {
+        _pendingDraft = null;
+        _draftSavedAt = null;
+        await Drafts.RemoveAsync(DraftKey);
     }
 
     private static PlcConnection CloneForEdit(PlcConnection source) => new()
@@ -267,6 +362,7 @@
             return;
         }
 
+        _ = Drafts.RemoveAsync(DraftKey);
         _draft.Name = _draft.Name.Trim();
         _draft.Host = _draft.Host.Trim();
         _draft.Heartbeat ??= new HeartbeatSettings();
@@ -277,4 +373,19 @@
         _draft.Extra = string.IsNullOrWhiteSpace(_draft.Extra) ? null : _draft.Extra.Trim();
         MudDialog?.Close(DialogResult.Ok(_draft));
     }
+
+    private sealed record PlcDraftPayload(
+        string Name,
+        PlcBrand Brand,
+        string Host,
+        int Port,
+        int TimeoutMs,
+        FloatWordOrder FloatWordOrder,
+        bool StringHighByteFirst,
+        int MergeGapWords,
+        bool Enabled,
+        string? Extra,
+        string HeartbeatAddress,
+        int HeartbeatIntervalMs,
+        HeartbeatMode HeartbeatMode);
 }

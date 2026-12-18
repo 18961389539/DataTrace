@@ -1,0 +1,72 @@
+@* 统一状态面板：空态、加载中、数据过期、错误与权限不足共用一套视觉和读屏语义。
+   错误/权限不足使用 role=alert，加载与空态使用 role=status；重试出口固定在操作区。 *@
+<div class="dt-state dt-state--@State @(Compact ? "dt-state--compact" : null) @Class"
+     role="@PanelRole" aria-live="@LiveMode" aria-busy="@(IsLoading ? "true" : null)">
+    <div class="dt-state-icon" aria-hidden="true">
+        @if (IsLoading)
+        {
+            <MudProgressCircular Size="Size.Small" Indeterminate="true" Color="Color.Primary" />
+        }
+        else if (!string.IsNullOrWhiteSpace(Icon))
+        {
+            <MudIcon Icon="@Icon" />
+        }
+    </div>
+    <div class="dt-state-body">
+        <div class="dt-state-title">@Title</div>
+        @if (!string.IsNullOrWhiteSpace(Description))
+        {
+            <div class="dt-state-desc">@Description</div>
+        }
+        @if (ChildContent is not null)
+        {
+            <div class="dt-state-extra">@ChildContent</div>
+        }
+    </div>
+    @if (Actions is not null || OnRetry.HasDelegate)
+    {
+        <div class="dt-state-actions">
+            @Actions
+            @if (OnRetry.HasDelegate)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Refresh" Disabled="@IsLoading"
+                           OnClick="@OnRetry">@RetryText</MudButton>
+            }
+        </div>
+    }
+</div>
+
+@code {
+    /// <summary>empty / loading / stale / error / denied。</summary>
+    [Parameter] public string State { get; set; } = "empty";
+
+    [Parameter] public string Title { get; set; } = "";
+
+    [Parameter] public string? Description { get; set; }
+
+    [Parameter] public string? Icon { get; set; }
+
+    [Parameter] public bool Compact { get; set; }
+
+    [Parameter] public string? Class { get; set; }
+
+    [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    [Parameter] public RenderFragment? Actions { get; set; }
+
+    [Parameter] public EventCallback OnRetry { get; set; }
+
+    [Parameter] public string RetryText { get; set; } = CommonTexts.Retry;
+
+    private bool IsLoading => string.Equals(State, "loading", StringComparison.OrdinalIgnoreCase);
+
+    private string PanelRole => State is "error" or "denied" ? "alert" : "status";
+
+    private string? LiveMode => State switch
+    {
+        "loading" => "polite",
+        "stale" => "polite",
+        _ => null
+    };
+}

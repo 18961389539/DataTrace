@@ -2,7 +2,7 @@
 @page "/{*path:nonfile}"
 @attribute [AllowAnonymous]
 
-<PageTitle>页面不存在 · DataTrace</PageTitle>
+<PageTitle>@PageTitles.DocumentTitle(PageTitles.NotFound)</PageTitle>
 <NotFoundPanel />
 
 @code {

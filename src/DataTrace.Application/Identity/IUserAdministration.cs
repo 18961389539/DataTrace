@@ -8,6 +8,13 @@ public sealed class UserAccount
     public DateTimeOffset? LockoutEnd { get; init; }
     public int AccessFailedCount { get; init; }
     public bool IsLocked { get; init; }
+
+    /// <summary>账号已禁用（软删除）：保留账号与审计归属，但不能登录或被指派。</summary>
+    public bool IsDisabled { get; init; }
+    public DateTimeOffset? DisabledAt { get; init; }
+
+    /// <summary>管理员重置或强制重置密码后，本人下次登录/改密前必须修改密码。</summary>
+    public bool RequirePasswordChange { get; init; }
 }
 
 public enum UserAdminStatus
@@ -67,6 +74,14 @@ public interface IUserAdministration
         string actor,
         CancellationToken cancellationToken = default);
 
+    /// <summary>管理员强制重置密码：用户必须先用临时密码登录并完成改密。</summary>
+    Task<UserAdminResult> ForceResetPasswordAsync(
+        string userName,
+        string password,
+        string actor,
+        CancellationToken cancellationToken = default)
+        => ResetPasswordAsync(userName, password, actor, cancellationToken);
+
     /// <summary>
     /// 本人改自己的密码：必须校验旧密码。与 <see cref="ResetPasswordAsync"/> 的区别是后者由管理员
     /// 发起、不需要旧密码，因此不能拿它顶替自助改密。
@@ -78,5 +93,14 @@ public interface IUserAdministration
         string actor,
         CancellationToken cancellationToken = default);
 
+    /// <summary>软删除：保留账号与历史审计关联，置为禁用并撤销所有现有会话。</summary>
     Task<UserAdminResult> DeleteAsync(string userName, string actor, CancellationToken cancellationToken = default);
+
+    /// <summary>禁用账号（软删除），不得禁用当前登录账号或最后一个管理员。</summary>
+    Task<UserAdminResult> DisableAsync(string userName, string actor, CancellationToken cancellationToken = default)
+        => DeleteAsync(userName, actor, cancellationToken);
+
+    /// <summary>重新启用已禁用的账号，并撤销禁用期间残留的旧会话。</summary>
+    Task<UserAdminResult> EnableAsync(string userName, string actor, CancellationToken cancellationToken = default)
+        => Task.FromResult(UserAdminResult.Fail("当前用户管理实现不支持启用账号"));
 }

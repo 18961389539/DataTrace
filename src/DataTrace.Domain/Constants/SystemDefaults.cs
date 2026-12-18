@@ -42,6 +42,18 @@ public static class SystemDefaults
     /// <summary>MES 推送积压超过它就呼叫（小时）。</summary>
     public const int MesBacklogWarnHours = 1;
 
+    /// <summary>MES 单条出站消息最大自动重试次数；超过进入死信，不再自动重发。</summary>
+    public const int MesOutboxMaxAttempts = 12;
+
+    /// <summary>MES 单条出站消息最大存活时间（小时）；超龄即进死信，避免无限重试堆积。</summary>
+    public const int MesOutboxMaxAgeHours = 72;
+
+    /// <summary>MES 出站指数退避上限（秒）。</summary>
+    public const int MesOutboxBackoffCapSeconds = 300;
+
+    /// <summary>MES 响应摘要入库截断长度（字符）。</summary>
+    public const int MesOutboxResponseSummaryLimit = 200;
+
     /// <summary>同一工站连续这么多件 NG 就呼叫。</summary>
     public const int ConsecutiveNgAlarmCount = 3;
 
@@ -87,6 +99,29 @@ public static class SystemDefaults
 
     /// <summary>第一班从当天这个整点开始。看板本班件数和报表按班分行都用它。</summary>
     public const int ShiftStartHour = 8;
+
+    // ---------- 队列容量与背压（改进项 5 / 审计 Q12） ----------
+    // 六类队列的容量预算。单位与队列同口径：PLC/采集/实时/日志按条，补传按条（字节另有配额），
+    // MES Outbox 按条。数值取「一天峰值积压下内存仍可接受」的下限，不是越大越好 ——
+    // 上限越大，饱和越晚触发，报警来得越晚。
+
+    /// <summary>单条 PLC 连接的读取队列容量（条）。与 PlcQueueOptions.MaxQueueLength 同口径。</summary>
+    public const int PlcReadQueueCapacity = 256;
+
+    /// <summary>采集任务队列容量（在途 + 推迟触发，条）。</summary>
+    public const int CollectTaskQueueCapacity = 64;
+
+    /// <summary>补传队列条数预警线（条）。字节配额见 FileSpoolStore.DefaultMaxBacklogBytes。</summary>
+    public const int SpoolQueueCapacity = 10_000;
+
+    /// <summary>MES Outbox 待推送上限（条）。超过后暂停接收新的出站意图，避免库表无界增长。</summary>
+    public const int MesOutboxQueueCapacity = 50_000;
+
+    /// <summary>实时事件队列容量（条）。RuntimeStatusHub 最近采集流的保留窗口。</summary>
+    public const int RealtimeEventQueueCapacity = 40;
+
+    /// <summary>日志队列容量（条）。有界环形缓冲，满则挤出最旧但保留最老任务信息。</summary>
+    public const int LogQueueCapacity = 500;
 
     /// <summary>每一班的时长（小时）。只能是 8、12 或 24，各班首尾相接。</summary>
     public const int ShiftLengthHours = 12;

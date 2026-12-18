@@ -7,22 +7,35 @@ namespace DataTrace.Infrastructure.Persistence;
 public sealed class ActiveSessionStore : IActiveSessionStore
 {
     private readonly ConfigDbContext _db;
+    private readonly IDbContextFactory<ConfigDbContext>? _factory;
 
-    public ActiveSessionStore(ConfigDbContext db)
+    /// <summary>
+    /// 独立操作默认走工厂新建上下文，避免同一电路/作用域里多个更新或查询并发使用同一个 DbContext；
+    /// 测试可只传 ConfigDbContext，沿用共享上下文便于断言。
+    /// </summary>
+    public ActiveSessionStore(ConfigDbContext db, IDbContextFactory<ConfigDbContext>? factory = null)
     {
         _db = db;
+        _factory = factory;
     }
 
-    public Task<ActiveSessionIndex?> FindByPalletAsync(string palletCode, CancellationToken cancellationToken = default)
-        => _db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == palletCode, cancellationToken);
+    public async Task<ActiveSessionIndex?> FindByPalletAsync(string palletCode, CancellationToken cancellationToken = default)
+    {
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == palletCode, cancellationToken)
+            .ConfigureAwait(false);
+    }
 
     public async Task UpsertAsync(ActiveSessionIndex session, CancellationToken cancellationToken = default)
     {
-        var existing = await _db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == session.PalletCode, cancellationToken)
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        var existing = await db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == session.PalletCode, cancellationToken)
             .ConfigureAwait(false);
         if (existing is null)
         {
-            _db.ActiveSessions.Add(session);
+            db.ActiveSessions.Add(session);
         }
         else
         {
@@ -39,22 +52,31 @@ public sealed class ActiveSessionStore : IActiveSessionStore
             existing.LastActivityAt = session.LastActivityAt;
         }
 
-        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task RemoveByPalletAsync(string palletCode, CancellationToken cancellationToken = default)
     {
-        var existing = await _db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == palletCode, cancellationToken)
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        var existing = await db.ActiveSessions.FirstOrDefaultAsync(x => x.PalletCode == palletCode, cancellationToken)
             .ConfigureAwait(false);
         if (existing is null)
         {
             return;
         }
 
-        _db.ActiveSessions.Remove(existing);
-        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        db.ActiveSessions.Remove(existing);
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<ActiveSessionIndex>> ListAsync(CancellationToken cancellationToken = default)
-        => await _db.ActiveSessions.AsNoTracking().OrderBy(x => x.StartTime).ToListAsync(cancellationToken).ConfigureAwait(false);
+    {
+        await using var owned = _factory?.CreateDbContext();
+        var db = owned ?? _db;
+        return await db.ActiveSessions.AsNoTracking()
+            .OrderBy(x => x.StartTime)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
 }

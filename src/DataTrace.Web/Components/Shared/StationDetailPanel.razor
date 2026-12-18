@@ -111,9 +111,9 @@
             else if (_tab == DetailTab.Parameters)
             {
                 <MudStack Row="true" Spacing="2" Class="mb-2 flex-wrap">
-                    <MudTextField @bind-Value="_search" Placeholder="搜索参数名称" Adornment="Adornment.Start"
-                                  AdornmentIcon="@Icons.Material.Filled.Search" IconSize="Size.Small"
-                                  Immediate="true" Clearable="true" Class="dt-detail-search" />
+                    <MudTextField @bind-Value="_search" Placeholder="搜索参数名称" aria-label="搜索参数名称"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                                  IconSize="Size.Small" Immediate="true" Clearable="true" Class="dt-detail-search" />
                     <MudSwitch @bind-Value="_onlyIssues" Color="Color.Error" Label="仅看异常" />
                 </MudStack>
                 @if (FilteredGroups.Count == 0)
@@ -209,7 +209,7 @@
                     <tr><td>结果码</td><td>@(View.LastResultCode is { } code ? $"{code} {ResultCodes.Describe(code)}" : "-")</td></tr>
                     <tr><td>托盘 / 流水</td><td>@(View.LastPalletCode ?? "-") / @(View.LastSerialNo ?? "-")</td></tr>
                     <tr><td>完成时间</td><td>@(View.LastCompleteTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "-")</td></tr>
-                    <tr><td>采集节拍</td><td>@(View.LastDurationMs is { } ms ? $"{ms} ms" : "-")</td></tr>
+                    <tr><td>采集耗时</td><td>@(View.LastDurationMs is { } ms ? $"{ms} ms" : "-")</td></tr>
                     <tr><td>产品间隔</td><td>@StationPaceRules.Format(View.LastPieceGap ?? TimeSpan.Zero)</td></tr>
                     <tr><td>响应码回写</td><td>@(View.LastWriteBackAttempts == 0 ? "未写回" : $"尝试 {View.LastWriteBackAttempts} 次，{(View.LastWriteBackOk ? "成功" : "失败")}")</td></tr>
                     <tr><td>月库 / 记录</td><td>@(View.LastMonthKey ?? "-") / @(View.LastRecordId?.ToString() ?? "-")</td></tr>
