@@ -20,7 +20,7 @@
 .PARAMETER Output
   发布输出目录；用于检查磁盘空间与输出父目录写权限。
 .PARAMETER Mode
-  Publish / Install / Upgrade / Auto。Publish 要求 .NET SDK 8+；Install/Upgrade 要求 ASP.NET Core 8 运行时。
+  Publish / Install / Upgrade / Auto。Publish 要求 .NET SDK 10+；Install/Upgrade 要求 ASP.NET Core 10 运行时。
 .PARAMETER MinFreeSpaceMB
   磁盘可用空间最低要求，默认 1024 MB；低于该值判为失败。
 .PARAMETER CertWarnDays
@@ -44,6 +44,10 @@ param(
     [string]$Mode = 'Auto',
     [int]$MinFreeSpaceMB = 1024,
     [int]$CertWarnDays = 30,
+    [int]$HttpsPort = 0,
+    [string]$CertPath = '',
+    [string]$CertKeyPath = '',
+    [switch]$AllowInsecureHttp,
     [switch]$SkipPreflight
 )
 $ErrorActionPreference = 'Stop'
@@ -242,28 +246,44 @@ Write-DtInfo "Port       : $(if ($Port -gt 0) { $Port } else { '(未指定)' })"
 if ($dataDir) { Write-DtInfo "DataRoot   : $dataDir" }
 Write-Host ""
 
+# 0) 发布版本一致性（global.json / Directory.Build.props / 工程 TargetFramework / CI SDK）
+$repoRootForVersion = Get-DataTraceRepoRoot -ScriptDir $PSScriptRoot
+$verInfo = Get-DtRepoVersionInfo -RepoRoot $repoRootForVersion
+if ($verInfo.Consistent) {
+    Add-PreflightResult '版本一致性' 'PASS' "产品 $($verInfo.ProductVersion)，SDK $($verInfo.SdkVersion)（$($verInfo.RollForward)），TargetFramework $($verInfo.TargetFramework)"
+} else {
+    Add-PreflightResult '版本一致性' 'FAIL' ("发布版本配置不一致：" + ($verInfo.Mismatches -join '；'))
+}
+$majorMinor = $verInfo.SdkMajorMinor
+$requiredSdk = $verInfo.SdkVersion
+
 # 1) .NET 运行环境
 $dotnet = Get-Command dotnet -ErrorAction SilentlyContinue
 if (-not $dotnet) {
-    Add-PreflightResult '.NET 运行环境' 'FAIL' '未找到 dotnet 命令；请安装 .NET 8 SDK 或 ASP.NET Core 8.0 Runtime / Hosting Bundle。'
+    Add-PreflightResult '.NET 运行环境' 'FAIL' "未找到 dotnet 命令；请安装 .NET SDK $requiredSdk 或 ASP.NET Core $majorMinor Runtime / Hosting Bundle。"
 } else {
     $runtimes = ''
     $sdks = ''
     try { $runtimes = (& dotnet --list-runtimes 2>&1 | Out-String) } catch { }
     try { $sdks = (& dotnet --list-sdks 2>&1 | Out-String) } catch { }
-    $hasAspNet8 = $runtimes -match 'Microsoft\.AspNetCore\.App\s+8\.'
-    $hasNet8 = $runtimes -match 'Microsoft\.NETCore\.App\s+8\.'
-    $hasSdk8 = $sdks -match '(?m)^\s*(8|9|1[0-9])\.'
+    $hasAspNet = $runtimes -match ("Microsoft\.AspNetCore\.App\s+" + [regex]::Escape($majorMinor) + "\.")
+    $hasNet = $runtimes -match ("Microsoft\.NETCore\.App\s+" + [regex]::Escape($majorMinor) + "\.")
+    $sdkVersions = @()
+    foreach ($line in ($sdks -split "`r?`n")) {
+        if ($line -match '^\s*(\d+\.\d+\.\d+)') { $sdkVersions += $Matches[1] }
+    }
+    $hasRequiredSdk = @($sdkVersions | Where-Object { Test-DtSdkSatisfiesVersion -InstalledSdkVersion $_ -RequiredSdkVersion $requiredSdk }).Count -gt 0
+    $hasAnySdk = $sdkVersions.Count -gt 0
     $requireSdk = $effectiveMode -eq 'Publish'
-    if (-not $hasAspNet8) {
-        Add-PreflightResult '.NET 运行环境' 'FAIL' "缺少 Microsoft.AspNetCore.App 8.x（dotnet: $($dotnet.Source)）"
-    } elseif (-not $hasNet8) {
-        Add-PreflightResult '.NET 运行环境' 'WARN' '检测到 ASP.NET Core 8，但未检测到 Microsoft.NETCore.App 8.x'
-    } elseif ($requireSdk -and -not $hasSdk8) {
-        Add-PreflightResult '.NET 运行环境' 'FAIL' "缺少 .NET SDK 8+，无法执行 publish（dotnet: $($dotnet.Source)）"
+    if (-not $hasAspNet) {
+        Add-PreflightResult '.NET 运行环境' 'FAIL' "缺少 Microsoft.AspNetCore.App $majorMinor.x（dotnet: $($dotnet.Source)）"
+    } elseif (-not $hasNet) {
+        Add-PreflightResult '.NET 运行环境' 'WARN' "检测到 ASP.NET Core $majorMinor，但未检测到 Microsoft.NETCore.App $majorMinor.x"
+    } elseif ($requireSdk -and -not $hasRequiredSdk) {
+        Add-PreflightResult '.NET 运行环境' 'FAIL' "缺少满足 global.json 的 .NET SDK $requiredSdk（当前: $($sdkVersions -join ', ')），无法执行 publish"
     } else {
-        $sdkNote = if ($hasSdk8) { 'SDK 8+' } else { '仅运行时（未检测到 SDK 8+）' }
-        Add-PreflightResult '.NET 运行环境' 'PASS' "ASP.NET Core 8.x + .NET 8.x，$sdkNote"
+        $sdkNote = if ($hasRequiredSdk) { "SDK $requiredSdk" } elseif ($hasAnySdk) { "SDK 不满足 publish 要求（当前: $($sdkVersions -join ', ')）" } else { '仅运行时（未检测到 SDK）' }
+        Add-PreflightResult '.NET 运行环境' 'PASS' "ASP.NET Core $majorMinor.x + .NET $majorMinor.x，$sdkNote；目标框架 $($verInfo.TargetFramework)"
     }
 }
 
@@ -446,6 +466,9 @@ if ($prod) {
         $certStoreSetting = [string](Get-DtConfigValue $prod @('Kestrel', 'Certificates', 'Default', 'Store'))
     }
 }
+if (-not $httpsUrl -and $HttpsPort -gt 0) { $httpsUrl = "https://0.0.0.0:$HttpsPort" }
+if (-not $certPathSetting -and $CertPath) { $certPathSetting = $CertPath }
+if (-not $certKeyPathSetting -and $CertKeyPath) { $certKeyPathSetting = $CertKeyPath }
 if (-not $httpsUrl) { $httpsUrl = [string][Environment]::GetEnvironmentVariable('Kestrel__Endpoints__Https__Url') }
 if (-not $certPathSetting) { $certPathSetting = [string][Environment]::GetEnvironmentVariable('Kestrel__Endpoints__Https__Certificate__Path') }
 if (-not $certPassword) { $certPassword = [string][Environment]::GetEnvironmentVariable('Kestrel__Endpoints__Https__Certificate__Password') }
@@ -468,10 +491,19 @@ if ($prodError) {
         $ai = Get-DtConfigValue $prod @('Mcp', 'AllowInsecureHttp')
         if ($null -ne $ai) { $mcpAllowInsecure = [string]$ai -match '^(?i:true)$' }
     }
+    $allowHttpSetting = $AllowInsecureHttp -or ($env:DATATRACE_ALLOW_INSECURE_HTTP -eq '1')
+    if ($prod) {
+        $secAllow = Get-DtConfigValue $prod @('Security', 'AllowInsecureHttp')
+        if ($null -ne $secAllow -and ([string]$secAllow -match '^(?i:true)$')) { $allowHttpSetting = $true }
+    }
     if ($mcpEnabled -and $mcpRequireHttps -and -not $mcpAllowInsecure) {
         Add-PreflightResult 'HTTPS 证书' 'FAIL' 'MCP 已启用并要求 HTTPS，但未配置 Kestrel:Endpoints:Https 端点与证书。'
+    } elseif ($allowHttpSetting) {
+        Add-PreflightResult 'HTTPS 证书' 'WARN' '已显式允许生产 HTTP（Security:AllowInsecureHttp=true / -AllowInsecureHttp）；仅限隔离网络临时使用。'
+    } elseif ($effectiveMode -in @('Install', 'Upgrade')) {
+        Add-PreflightResult 'HTTPS 证书' 'FAIL' '生产环境默认拒绝 HTTP：首次安装/升级必须配置 Kestrel:Endpoints:Https 与证书（路径/密码不要写入仓库）。'
     } else {
-        Add-PreflightResult 'HTTPS 证书' 'WARN' '未配置 HTTPS 端点（纯 HTTP 部署请确认网络隔离；如需 HTTPS 请配置 Kestrel:Endpoints:Https 与证书）。'
+        Add-PreflightResult 'HTTPS 证书' 'WARN' '未配置 HTTPS 端点；生产正式启动将拒绝 HTTP，请配置 HTTPS 证书后再安装。'
     }
 } elseif ([string]::IsNullOrWhiteSpace($certPathSetting) -and -not [string]::IsNullOrWhiteSpace($certSubjectSetting)) {
     $storeNote = if ($certStoreSetting) { "Store=$certStoreSetting" } else { '默认 Store' }

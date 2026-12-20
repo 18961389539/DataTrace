@@ -17,6 +17,7 @@
 @inject DtToast Toast
 @inject IDialogService DialogService
 @inject IJsonFileDialog FileDialog
+@inject JsonUploadService JsonUploads
 @inject IJSRuntime Js
 @inject IConfigDraftStore Drafts
 @using System.Text.Json
@@ -331,6 +332,11 @@
                                         <MudIcon Icon="@Icons.Material.Filled.FolderOpen" Size="Size.Small" />
                                         <span>选择</span>
                                     </button>
+                                    @if (!OperatingSystem.IsWindows())
+                                    {
+                                        <InputFile OnChange="UploadDataFile" accept=".json" class="dt-path-upload"
+                                                   aria-label="上传 JSON 数据文件" />
+                                    }
                                 </div>
                                 @if (_dataPathWarning is not null)
                                 {
@@ -842,6 +848,46 @@
 
         _current.DataFilePath = path.Trim();
         ValidateStation();
+    }
+
+    /// <summary>非 Windows 浏览器上传 JSON：写入服务端安全目录，校验后填回路径。</summary>
+    private async Task UploadDataFile(InputFileChangeEventArgs e)
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+        var file = e.File;
+        if (file.Size > JsonUploads.Options.MaxBytes)
+        {
+            Toast.Add($"文件超过大小上限 {JsonUploads.Options.MaxBytes} 字节", Severity.Warning);
+            return;
+        }
+        _busy = true;
+        try
+        {
+            await using var stream = file.OpenReadStream(JsonUploads.Options.MaxBytes);
+            var result = await JsonUploads.UploadAsync(new JsonUploadRequest(file.Name, stream, "browser"));
+            if (!result.Success)
+            {
+                Toast.Add(result.Error ?? "上传校验失败", Severity.Error);
+                return;
+            }
+            if (!string.IsNullOrWhiteSpace(result.StoredRelativePath))
+            {
+                _current.DataFilePath = SafeUploadPath.Resolve(JsonUploads.SafeRoot, result.StoredRelativePath);
+            }
+            ValidateStation();
+            Toast.Add(result.SchemaValidated ? "已上传并通过 JSON Schema 校验" : "已上传并校验 JSON 格式", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add(ErrorMessages.ToUserMessage(ex), Severity.Error);
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     /// <summary>字段级校验：错误直接标在输入框上，不等提交时才弹提示。</summary>

@@ -11,15 +11,15 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: 8.0.x
+          global-json-file: global.json
       - name: Build
         run: dotnet build DataTrace.sln -c Release --nologo
-      - name: Install locked Playwright Chromium
-        run: pwsh tests\DataTrace.E2E.Tests\bin\Release\net8.0\playwright.ps1 install chromium
+      - name: Install and verify locked Playwright Chromium
+        run: pwsh tests\DataTrace.E2E.Tests\install-browsers.ps1 -Configuration Release
       - name: Record visual baselines
         run: dotnet test tests/DataTrace.E2E.Tests/DataTrace.E2E.Tests.csproj -c Release --no-build --nologo --filter FullyQualifiedName~ScreenshotsMatchTheirBaseline
         env:
-          DATATRACE_APP_DLL: ${{ github.workspace }}\src\DataTrace.Web\bin\Release\net8.0\DataTrace.Web.dll
+          DATATRACE_APP_DLL: ${{ github.workspace }}\src\DataTrace.Web\bin\Release\net10.0\DataTrace.Web.dll
           DATATRACE_E2E_BROWSER: chromium
           DATATRACE_E2E_GOLDEN: update
       - name: Upload candidate baselines for human review

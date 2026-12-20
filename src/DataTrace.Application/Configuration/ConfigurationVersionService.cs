@@ -1,5 +1,6 @@
 using DataTrace.Application.Identity;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain.Events;
 
 namespace DataTrace.Application.Configuration;
 
@@ -12,15 +13,18 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService
     private readonly IConfigRepository _repository;
     private readonly ICollectQuery? _collectQuery;
     private readonly IConfigurationAuthorizer? _authorizer;
+    private readonly IDomainEventPublisher? _domainEvents;
 
     public ConfigurationVersionService(
         IConfigRepository repository,
         ICollectQuery? collectQuery = null,
-        IConfigurationAuthorizer? authorizer = null)
+        IConfigurationAuthorizer? authorizer = null,
+        IDomainEventPublisher? domainEvents = null)
     {
         _repository = repository;
         _collectQuery = collectQuery;
         _authorizer = authorizer;
+        _domainEvents = domainEvents;
     }
 
     /// <summary>
@@ -114,9 +118,18 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService
     {
         ArgumentNullException.ThrowIfNull(request);
         await AuthorizeAsync(request.Actor, AppPermission.ConfigPublish, cancellationToken).ConfigureAwait(false);
-        return await _repository.PublishDraftRevisionAsync(
+        var published = await _repository.PublishDraftRevisionAsync(
             new PublishConfigurationDraftCommand(request.DraftId, request.ExpectedVersion, request.Actor, request.Reason),
             cancellationToken).ConfigureAwait(false);
+        _domainEvents.TryPublish(new ConfigurationPublishedEvent
+        {
+            OccurredAtUtc = DateTimeOffset.UtcNow,
+            Actor = request.Actor?.Trim() ?? "",
+            RevisionId = published.RevisionId,
+            ConfigVersion = published.ConfigVersion,
+            Reason = request.Reason
+        });
+        return published;
     }
 
     public async Task<ConfigurationVersionSnapshot> DeprecateAsync(

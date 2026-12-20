@@ -181,16 +181,21 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     private const short ResultCodesTrigger = 1;
 
-    public Task ConnectAsync(CancellationToken cancellationToken = default)
+    public async Task ConnectAsync(CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        if (Faults.ConnectTimeout > TimeSpan.Zero)
+        {
+            await Task.Delay(Faults.ConnectTimeout, cancellationToken).ConfigureAwait(false);
+            throw new PlcDriverException($"模拟连接超时（{Faults.ConnectTimeout.TotalMilliseconds:0}ms）");
+        }
+
         if (_failConnect)
         {
             throw new PlcDriverException("模拟连接失败");
         }
 
         _connected = true;
-        return Task.CompletedTask;
     }
 
     public Task DisconnectAsync(CancellationToken cancellationToken = default)
@@ -222,6 +227,23 @@ public sealed class InMemoryPlcDriver : IPlcDriver
             }
 
             ApplyReadFaults();
+
+            if (!string.IsNullOrWhiteSpace(Faults.SinglePointFailureAddress))
+            {
+                if (_parser.TryParse(Faults.SinglePointFailureAddress!, out var faultAddress)
+                    && faultAddress.Area.Equals(start.Area, StringComparison.OrdinalIgnoreCase)
+                    && start.Offset <= faultAddress.Offset
+                    && faultAddress.Offset < start.Offset + wordCount)
+                {
+                    throw new PlcDriverException($"模拟单点读取失败：{Faults.SinglePointFailureAddress}");
+                }
+            }
+
+            if (Faults.FailUnknownAddress
+                && !Enumerable.Range(0, wordCount).Any(i => _words.ContainsKey((start.Area, start.Offset + i))))
+            {
+                throw new PlcDriverException($"模拟地址不存在：{start.Area}{start.Offset}");
+            }
 
             var data = new ushort[wordCount];
             for (var i = 0; i < wordCount; i++)
@@ -316,6 +338,12 @@ public sealed class InMemoryPlcDriver : IPlcDriver
             case SimulatorInvalidDataMode.MarkerWord when data.Length > 0:
                 data[0] = Faults.InvalidMarkerWord;
                 break;
+            case SimulatorInvalidDataMode.Garbage:
+                for (var i = 0; i < data.Length; i++)
+                {
+                    data[i] = unchecked((ushort)(0xA5A5 ^ (i * 131)));
+                }
+                break;
         }
 
         return data;
@@ -348,9 +376,12 @@ public sealed class InMemoryPlcDriver : IPlcDriver
                 throw new PlcDriverException("模拟 PLC 回写失败");
             }
 
-            for (var i = 0; i < words.Length; i++)
+            if (!Faults.WriteSucceedsButReadBackFails)
             {
-                _words[(start.Area, start.Offset + i)] = words[i];
+                for (var i = 0; i < words.Length; i++)
+                {
+                    _words[(start.Area, start.Offset + i)] = words[i];
+                }
             }
         }
         finally

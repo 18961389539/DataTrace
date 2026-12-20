@@ -38,6 +38,9 @@ public sealed record BusinessShiftWindow(
 
     public TimeSpan RealDuration => EndUtc - StartUtc;
 
+    /// <summary>班次编号（按班次起点墙钟），跨年/跨月唯一。</summary>
+    public string ShiftCode => $"{StartLocal:yyyyMMdd-HHmm}";
+
     public string Label
     {
         get
@@ -87,6 +90,58 @@ public sealed class BusinessTimeZone
         {
             throw new ArgumentException($"找不到业务时区「{timeZoneId}」", nameof(timeZoneId), ex);
         }
+    }
+
+    /// <summary>某 UTC 瞬间在业务时区的夏令时状态、偏移量与相对标准时长的调整分钟数。</summary>
+    public BusinessDstInfo DstInfoAt(DateTimeOffset instant)
+    {
+        var utc = instant.ToUniversalTime();
+        var offset = TimeZone.GetUtcOffset(utc);
+        var isDaylight = TimeZone.IsDaylightSavingTime(utc);
+        var adjustment = (int)Math.Round((offset - TimeZone.BaseUtcOffset).TotalMinutes);
+        return new BusinessDstInfo(isDaylight, (int)offset.TotalMinutes, adjustment);
+    }
+
+    /// <summary>班次编号：按业务时区墙钟的班次起点（yyyyMMdd-HHmm），跨年/跨月不重号。</summary>
+    public string ShiftCodeFor(DateTimeOffset instant, int startHour, int lengthHours)
+    {
+        var shift = ShiftContaining(instant, startHour, lengthHours);
+        return $"{shift.StartLocal:yyyyMMdd-HHmm}";
+    }
+
+    /// <summary>由 UTC 瞬间生成完整业务时间戳。</summary>
+    public BusinessTimeStamp StampFromUtc(
+        DateTimeOffset instant,
+        int startHour,
+        int lengthHours,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+    {
+        var utc = instant.ToUniversalTime();
+        var local = ToLocal(utc);
+        var dst = DstInfoAt(utc);
+        return new BusinessTimeStamp(
+            utc,
+            local,
+            ShiftCodeFor(utc, startHour, lengthHours),
+            Id,
+            dst.UtcOffsetMinutes,
+            dst.AdjustmentMinutes,
+            dst.IsDaylightSaving);
+    }
+
+    /// <summary>
+    /// 由业务时区本地墙钟生成完整业务时间戳。
+    /// 夏令时跳过区间按“向后找到第一个有效本地时刻”收敛，避免采集因时钟跳变直接失败。
+    /// </summary>
+    public BusinessTimeStamp StampFromLocal(
+        DateTime localWallTime,
+        int startHour,
+        int lengthHours,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+    {
+        var wall = DateTime.SpecifyKind(localWallTime, DateTimeKind.Unspecified);
+        var utc = ToUtc(wall, resolution, rejectInvalidTime: false);
+        return StampFromUtc(utc, startHour, lengthHours, resolution);
     }
 
     /// <summary>本地墙钟时间 → UTC。无效时间（夏令时跳过）默认拒绝；ambiguous 按策略选择。</summary>

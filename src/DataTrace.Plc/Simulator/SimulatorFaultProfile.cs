@@ -22,7 +22,10 @@ public enum SimulatorInvalidDataMode
     ShortFrame = 1,
 
     /// <summary>读到的字被替换成非法标记值。</summary>
-    MarkerWord = 2
+    MarkerWord = 2,
+
+    /// <summary>读到的字全部变成乱码（确定性伪随机模式）。</summary>
+    Garbage = 3
 }
 
 /// <summary>模拟进程中途退出：不可恢复的致命故障，用于验证持久化与恢复路径。</summary>
@@ -45,6 +48,18 @@ public sealed class SimulatorFaultProfile
     /// <summary>大于 0 时读取按"超时"失败。</summary>
     public TimeSpan ReadTimeout { get; set; }
 
+    /// <summary>大于 0 时连接握手等待该时长后按超时失败。</summary>
+    public TimeSpan ConnectTimeout { get; set; }
+
+    /// <summary>指定单个地址读取失败（模拟单点读取失败），地址格式与 PLC 地址一致。</summary>
+    public string? SinglePointFailureAddress { get; set; }
+
+    /// <summary>开启后读取未写入过的地址按"地址不存在"失败。</summary>
+    public bool FailUnknownAddress { get; set; }
+
+    /// <summary>写入成功但读回校验失败：回写不生效，读回仍是旧值。</summary>
+    public bool WriteSucceedsButReadBackFails { get; set; }
+
     /// <summary>大于 0 时返回该错误码（模拟 PLC 的异常响应）。</summary>
     public int? ErrorCode { get; set; }
 
@@ -66,6 +81,10 @@ public sealed class SimulatorFaultProfile
 
     public bool IsClean => RandomDisconnectPercent == 0
         && ReadTimeout <= TimeSpan.Zero
+        && ConnectTimeout <= TimeSpan.Zero
+        && string.IsNullOrWhiteSpace(SinglePointFailureAddress)
+        && !FailUnknownAddress
+        && !WriteSucceedsButReadBackFails
         && ErrorCode is null
         && EventIdBehavior == SimulatorEventIdBehavior.Normal
         && InvalidDataMode == SimulatorInvalidDataMode.None

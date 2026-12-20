@@ -43,6 +43,18 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => new { x.RecipeCode, x.TriggerTime });
             e.HasIndex(x => new { x.StationId, x.CompleteTime });
             e.HasIndex(x => x.CompleteTime);
+            // 统一事件唯一性模型：防止 PLC 重复触发、重启重复落库、补传/并发送重复记录。
+            e.HasIndex(x => new { x.StationId, x.DeviceEventId })
+                .IsUnique()
+                .HasFilter("\"DeviceEventId\" IS NOT NULL");
+            e.HasIndex(x => new { x.StationId, x.PalletCode, x.TriggerTime })
+                .IsUnique()
+                .HasFilter("\"EventIdentity\" IS NOT NULL");
+            e.HasIndex(x => new { x.PalletCode, x.StationId, x.SerialNo })
+                .IsUnique()
+                .HasFilter("\"EventIdentity\" IS NOT NULL");
+            e.HasIndex(x => x.EventIdentity);
+            e.HasIndex(x => x.ShiftCode);
             e.HasOne(x => x.PalletSession)
                 .WithMany(x => x.Records)
                 .HasForeignKey(x => x.PalletSessionId)

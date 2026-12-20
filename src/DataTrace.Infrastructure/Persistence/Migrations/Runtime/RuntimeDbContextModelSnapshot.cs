@@ -33,10 +33,26 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("BusinessTimeZoneId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CollectionAttemptId")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("CompleteTime")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("CompleteTimeUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("ConfigurationRevisionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("DeviceEventId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("DstAdjustmentMinutes")
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("DurationMs")
@@ -46,6 +62,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .HasColumnType("TEXT");
 
                     b.Property<string>("EventIdentity")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ExplanationJson")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("Judgement")
@@ -69,6 +88,14 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ShiftCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SiteId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("StationCode")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -79,15 +106,25 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<DateTime>("TriggerTime")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("TriggerTimeUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("UtcOffsetMinutes")
+                        .HasColumnType("INTEGER");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CompleteTime");
 
                     b.HasIndex("ConfigurationRevisionId");
 
+                    b.HasIndex("EventIdentity");
+
                     b.HasIndex("PalletSessionId");
 
                     b.HasIndex("SerialNo");
+
+                    b.HasIndex("ShiftCode");
 
                     b.HasIndex("TriggerTime");
 
@@ -100,6 +137,18 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.HasIndex("StationId", "TriggerTime");
 
                     b.HasIndex("TriggerTime", "Id");
+
+                    b.HasIndex("PalletCode", "StationId", "SerialNo")
+                        .IsUnique()
+                        .HasFilter("\"EventIdentity\" IS NOT NULL");
+
+                    b.HasIndex("StationId", "DeviceEventId")
+                        .IsUnique()
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL");
+
+                    b.HasIndex("StationId", "PalletCode", "TriggerTime")
+                        .IsUnique()
+                        .HasFilter("\"EventIdentity\" IS NOT NULL");
 
                     b.ToTable("CollectRecords");
                 });
@@ -287,13 +336,23 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<short?>("AckValue")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("BusinessTimeZoneId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("CloseReason")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("DeviceTargetFingerprint")
                         .HasColumnType("TEXT");
 
+                    b.Property<int?>("DstAdjustmentMinutes")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("EndTime")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("EndTimeUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("EventIdentity")
@@ -331,13 +390,23 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("ShiftCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime>("StartTime")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("StartTimeUtc")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("Status")
                         .HasColumnType("INTEGER");
 
                     b.Property<short?>("TriggerValue")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("UtcOffsetMinutes")
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
@@ -536,6 +605,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.Property<int>("DataType")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("ExplanationJson")
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("IsOutOfLimit")
                         .HasColumnType("INTEGER");

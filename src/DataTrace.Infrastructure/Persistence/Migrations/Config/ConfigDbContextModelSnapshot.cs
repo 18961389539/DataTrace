@@ -718,6 +718,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.HasIndex("EventId")
                         .IsUnique();
 
+                    b.HasIndex("IdempotencyKey")
+                        .IsUnique()
+                        .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+
                     b.HasIndex("Status", "NextAttemptAt", "CreatedAt");
 
                     b.ToTable("MesOutbox");
@@ -873,6 +877,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
 
                     b.Property<int>("Severity")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("SnapshotJson")
+                        .HasColumnType("TEXT");
 
                     b.Property<long?>("SourceAlarmId")
                         .HasColumnType("INTEGER");

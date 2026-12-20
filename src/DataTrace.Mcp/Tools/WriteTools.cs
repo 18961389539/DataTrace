@@ -22,7 +22,8 @@ public sealed class WriteTools(
     IQualityIncidentService incidents,
     McpWriteIdempotencyStore idempotency,
     McpCallContext call,
-    ToolAudit audit)
+    ToolAudit audit,
+    McpWriteApprovalStore? approvalStore = null)
 {
     [McpServerTool(Name = "acknowledge_alarms", Destructive = false, Idempotent = true)]
     [Description("接手一条或多条报警。必须提供 requestId 幂等键与 expectedVersion（未接手状态固定传 0）；已接手的视为成功。最多 50 条。需要 MCP 启用、允许写入、write scope 与对应角色。")]
@@ -96,7 +97,7 @@ public sealed class WriteTools(
     }
 
     [McpServerTool(Name = "create_quality_incident", Destructive = true, Idempotent = true)]
-    [Description("创建质量异常单（重要操作，必须传 confirm=true）。requestId 为幂等键，重试时保持不变；新建固定传 expectedVersion=0。需要 MCP 启用、允许写入、write scope 与对应角色。")]
+    [Description("创建质量异常单（重要操作，必须传 confirm=true；可先传 previewOnly=true 预览影响范围并获取操作编号）。requestId 为幂等键，重试时保持不变；新建固定传 expectedVersion=0。需要 MCP 启用、允许写入、write scope 与对应角色。")]
     [Authorize(Policy = McpPolicies.Write)]
     public async Task<McpToolResult<QualityIncidentMutationDto>> CreateQualityIncident(
         [Description("客户端生成的幂等键 GUID")] Guid requestId,
@@ -105,7 +106,7 @@ public sealed class WriteTools(
         [Description("关联采集记录主键；不关联时传 0")] long recordId,
         [Description("标题")] string title,
         [Description("问题描述")] string description,
-        [Description("重要操作确认，必须传 true")] bool confirm,
+        [Description("重要操作确认，必须传 true（预览模式可省略）")] bool confirm,
         [Description("严重度：Low / Medium / High / Critical")] string severity = "Medium",
         [Description("工站主键")] int? stationId = null,
         [Description("工站编码")] string? stationCode = null,
@@ -113,6 +114,8 @@ public sealed class WriteTools(
         [Description("关联报警主键")] long? sourceAlarmId = null,
         [Description("影响范围起始时间，ISO 8601 带偏移")] DateTimeOffset? scopeFrom = null,
         [Description("影响范围截止时间，ISO 8601 带偏移")] DateTimeOffset? scopeTo = null,
+        [Description("仅预览影响范围与操作编号，不写入")] bool previewOnly = false,
+        [Description("预览返回的操作编号；确认写入时携带以校验参数一致")] string? previewOperationId = null,
         CancellationToken cancellationToken = default)
     {
         return await ExecuteWriteAsync(McpWriteOperations.CreateQualityIncident, requestId, async () =>
@@ -124,7 +127,10 @@ public sealed class WriteTools(
             {
                 throw new McpException("新建质量异常单固定传 expectedVersion=0。");
             }
-            call.RequireConfirmation(McpWriteOperations.CreateQualityIncident, confirm);
+            if (!previewOnly)
+            {
+                call.RequireConfirmation(McpWriteOperations.CreateQualityIncident, confirm);
+            }
             if (string.IsNullOrWhiteSpace(title) || string.IsNullOrWhiteSpace(description))
             {
                 throw new McpException("title 与 description 不能为空。");
@@ -151,6 +157,50 @@ public sealed class WriteTools(
                 sourceAlarmId?.ToString(CultureInfo.InvariantCulture) ?? "",
                 scopeFrom?.ToString("O", CultureInfo.InvariantCulture) ?? "",
                 scopeTo?.ToString("O", CultureInfo.InvariantCulture) ?? "");
+
+            if (previewOnly)
+            {
+                var impact = new
+                {
+                    monthKey,
+                    recordId,
+                    title = trimmedTitle,
+                    description = trimmedDescription,
+                    severity = parsedSeverity.ToString(),
+                    stationId,
+                    stationCode = trimmedStationCode,
+                    recipeCode = trimmedRecipeCode,
+                    sourceAlarmId,
+                    scopeFrom,
+                    scopeTo,
+                    createsNewIncident = true,
+                    linksRecord = recordId > 0,
+                    linksAlarm = sourceAlarmId.HasValue,
+                    requiresConfirmation = true,
+                    approvalLevel = McpWriteApprovalPolicy.Classify(McpWriteOperations.CreateQualityIncident).ToString()
+                };
+                var ticket = approvalStore?.Issue(
+                    McpWriteOperations.CreateQualityIncident, call.UserName, fingerprint, impact)
+                    ?? new McpWritePreviewTicket(
+                        $"preview-{requestId:N}", McpWriteOperations.CreateQualityIncident, call.UserName, fingerprint,
+                        impact, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow.AddMinutes(10));
+                await audit.RecordAsync("create_quality_incident", "Preview", 0,
+                        new { requestId, expectedVersion, monthKey, recordId, operationId = ticket.OperationId },
+                        cancellationToken)
+                    .ConfigureAwait(false);
+                return McpResults.Ok(
+                    call,
+                    new QualityIncidentMutationDto(
+                        0, 0, "Preview", "Preview",
+                        OperationId: ticket.OperationId,
+                        Preview: true,
+                        ApprovalLevel: McpWriteApprovalLevel.RequiresConfirmation.ToString(),
+                        Impact: impact),
+                    new { requestId, expectedVersion, monthKey, recordId, previewOnly = true },
+                    ["预览模式：未写入数据。确认后携带 previewOperationId 并传 confirm=true 执行。"],
+                    elapsedMs: call.ElapsedMs);
+            }
+
             if (idempotency.TryReplay<QualityIncidentMutationDto>(
                     McpWriteOperations.CreateQualityIncident, requestId, fingerprint, out var replay))
             {
@@ -160,6 +210,16 @@ public sealed class WriteTools(
                     new { requestId, expectedVersion, monthKey, recordId, severity = parsedSeverity.ToString() },
                     replay.Warnings,
                     elapsedMs: call.ElapsedMs);
+            }
+
+            if (!string.IsNullOrWhiteSpace(previewOperationId))
+            {
+                if (approvalStore is null)
+                {
+                    throw new McpException("服务端未启用预览操作编号校验，请重新预览。");
+                }
+                approvalStore.Consume(
+                    previewOperationId, McpWriteOperations.CreateQualityIncident, call.UserName, fingerprint);
             }
 
             var request = new CreateQualityIncidentRequest
@@ -195,7 +255,10 @@ public sealed class WriteTools(
                 details?.Incident.Status.ToString() ?? QualityIncidentStatus.Open.ToString(),
                 details is null
                     ? QualityWorkflowStep.Taken.ToString()
-                    : QualityIncidentWorkflow.ResolveStep(details.Incident.Status, details.Incident.WorkflowStep).ToString());
+                    : QualityIncidentWorkflow.ResolveStep(details.Incident.Status, details.Incident.WorkflowStep).ToString(),
+                OperationId: requestId.ToString("N"),
+                Preview: false,
+                ApprovalLevel: McpWriteApprovalLevel.RequiresConfirmation.ToString());
             idempotency.Save(
                 McpWriteOperations.CreateQualityIncident,
                 requestId,
@@ -249,6 +312,7 @@ public sealed class WriteTools(
             }
             if (normalized is "review" or "reopen")
             {
+                McpWriteApprovalPolicy.RequireAdministrator(call, McpWriteOperations.UpdateQualityIncident, normalized);
                 call.RequireConfirmation($"update_quality_incident:{normalized}", confirm);
             }
 
@@ -331,11 +395,15 @@ public sealed class WriteTools(
 
             var details = await incidents.GetAsync(id, cancellationToken).ConfigureAwait(false)
                 ?? throw new McpException($"质量异常单 {id} 不存在。");
+            var approvalLevel = McpWriteApprovalPolicy.Classify(McpWriteOperations.UpdateQualityIncident, normalized);
             var dto = new QualityIncidentMutationDto(
                 details.Incident.Id,
                 details.Incident.Version,
                 details.Incident.Status.ToString(),
-                QualityIncidentWorkflow.ResolveStep(details.Incident.Status, details.Incident.WorkflowStep).ToString());
+                QualityIncidentWorkflow.ResolveStep(details.Incident.Status, details.Incident.WorkflowStep).ToString(),
+                OperationId: requestId.ToString("N"),
+                Preview: false,
+                ApprovalLevel: approvalLevel.ToString());
             idempotency.Save(
                 McpWriteOperations.UpdateQualityIncident,
                 requestId,

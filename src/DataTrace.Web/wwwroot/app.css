@@ -5700,3 +5700,120 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         min-height: var(--dt-touch-min);
     }
 }
+
+/* 角色化工作台与可配置仪表盘 */
+.dt-workbench-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(240px, 1fr));
+    gap: var(--dt-card-gap);
+}
+
+.dt-workbench-card {
+    display: flex;
+    flex-direction: column;
+    min-height: 150px;
+}
+
+.dt-touch-target {
+    min-height: var(--dt-touch-min);
+    min-width: var(--dt-touch-min);
+}
+
+/* 现场平板/手机体验增强：触摸目标、横竖屏布局、报警卡片与弱网离线提示 */
+@media (max-width: 960px) {
+    .dt-main {
+        padding-left: 8px;
+        padding-right: 8px;
+    }
+
+    .dt-page-header {
+        flex-wrap: wrap;
+        gap: 8px;
+    }
+
+    .mud-table-cell,
+    .mud-button-root,
+    .mud-nav-link,
+    .mud-tab {
+        min-height: var(--dt-touch-min);
+    }
+
+    .mud-dialog {
+        max-width: calc(100vw - 16px) !important;
+        margin: 8px !important;
+    }
+
+    .dt-workbench-grid {
+        grid-template-columns: 1fr 1fr;
+    }
+
+    .dt-alarm-card,
+    .dt-station-card {
+        padding: var(--dt-card-padding-compact);
+        min-height: var(--dt-touch-min);
+    }
+}
+
+@media (max-width: 600px) {
+    .dt-workbench-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .dt-page-title {
+        font-size: 1.125rem;
+    }
+
+    .mud-table-container {
+        overflow-x: auto;
+        -webkit-overflow-scrolling: touch;
+    }
+
+    .dt-main .mud-input {
+        font-size: 16px; /* 避免 iOS 聚焦输入框时自动放大 */
+    }
+
+    .dt-action-bar {
+        position: sticky;
+        bottom: 0;
+        z-index: 5;
+        padding-bottom: env(safe-area-inset-bottom, 0px);
+        background: var(--mud-palette-surface);
+    }
+}
+
+@media (orientation: landscape) and (max-height: 600px) {
+    .dt-main {
+        padding-top: 4px;
+        padding-bottom: 4px;
+    }
+
+    .dt-workbench-card {
+        min-height: 120px;
+    }
+}
+
+/* 弱网络恢复：离线/重连时给出明确状态，不遮挡主要操作 */
+.dt-connection-banner {
+    position: fixed;
+    left: 50%;
+    bottom: 12px;
+    transform: translateX(-50%);
+    z-index: 2000;
+    padding: 8px 16px;
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-warning);
+    color: var(--mud-palette-warning-text, #fff);
+    font-size: var(--dt-text-caption);
+    box-shadow: 0 2px 8px rgba(0, 0, 0, 0.2);
+}
+
+.dt-connection-banner--offline {
+    background: var(--mud-palette-error);
+    color: var(--mud-palette-error-text, #fff);
+}
+
+/* 扫码枪输入：保持可见焦点与足够触控高度 */
+.dt-scan-input input {
+    min-height: var(--dt-touch-min);
+    font-size: 16px;
+}

@@ -85,11 +85,18 @@ public static class VisualGolden
     /// <param name="fingerprint">见 <see cref="Fingerprint"/>，仅在 <c>update</c> 时保存用于审核溯源。</param>
     public static string Verify(string name, byte[] png, string fingerprint)
     {
-        // off 只关掉像素比对，截图本身仍然要成功：区域不存在、被折叠成 0 高度、
-        // 或者渲染成一张空白，都得在这里红，而不是整条用例静默不做事。
-        // auto 是兼容旧配置的严格 compare 别名；缺基线时必须失败。
+        // off 只允许临时诊断；CI 或未显式声明时禁止长期用 capture-only 代替像素比对。
+        // 区域不存在、被折叠成 0 高度或者渲染成空白仍然要红，不能让用例静默不做事。
         if (Mode == "off")
         {
+            var explicitAllow = Environment.GetEnvironmentVariable("DATATRACE_E2E_ALLOW_CAPTURE_ONLY") == "1";
+            var isCi = string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase);
+            if (!explicitAllow || isCi)
+            {
+                throw new InvalidOperationException(
+                    "已禁止长期使用 capture-only（DATATRACE_E2E_GOLDEN=off）代替视觉比对。"
+                    + "请使用 compare；临时诊断需显式设置 DATATRACE_E2E_ALLOW_CAPTURE_ONLY=1 且不能在 CI 中运行。");
+            }
             Assert.True(png.Length > 1024, $"{name} 截出来的图只有 {png.Length} 字节，区域大概没渲染出来");
             return "capture-only: pixel comparison disabled";
         }

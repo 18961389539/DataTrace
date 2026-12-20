@@ -1,12 +1,14 @@
 using System.Globalization;
 using System.Text.Json;
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Events;
 using DataTrace.Domain.StateMachines;
 using DataTrace.Domain.ValueObjects;
 using Microsoft.EntityFrameworkCore;
@@ -19,17 +21,23 @@ public sealed class QualityIncidentStore : IQualityIncidentService
     private readonly ICollectQuery _collectQuery;
     private readonly IUserAdministration _users;
     private readonly IIdentitySessionValidator? _validator;
+    private readonly IDomainEventPublisher? _domainEvents;
+    private readonly IConfigRepository? _configs;
 
     public QualityIncidentStore(
         IDbContextFactory<ConfigDbContext> factory,
         ICollectQuery collectQuery,
         IUserAdministration users,
-        IIdentitySessionValidator? validator = null)
+        IIdentitySessionValidator? validator = null,
+        IDomainEventPublisher? domainEvents = null,
+        IConfigRepository? configs = null)
     {
         _factory = factory;
         _collectQuery = collectQuery;
         _users = users;
         _validator = validator;
+        _domainEvents = domainEvents;
+        _configs = configs;
     }
 
     /// <summary>
@@ -487,6 +495,9 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         incident.IncidentNumber = $"QI-{now:yyyyMMdd}-{incident.Id:D6}";
+        // 固化为异常发生当时的现场快照：配置后续变更也不影响历史判断依据。
+        incident.SnapshotJson = await BuildSnapshotJsonAsync(
+            db, incident, request, source, sourceAlarm, actor, now, cancellationToken).ConfigureAwait(false);
         if (sourceAlarm is not null)
         {
             sourceAlarm.QualityIncidentId = incident.Id;
@@ -507,6 +518,17 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+        _domainEvents.TryPublish(new QualityIncidentCreatedEvent
+        {
+            OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(now, DateTimeKind.Local)).ToUniversalTime(),
+            Actor = incident.CreatedBy,
+            IncidentId = incident.Id,
+            IncidentNumber = incident.IncidentNumber,
+            Severity = incident.Severity,
+            Title = incident.Title,
+            StationId = incident.StationId,
+            StationCode = incident.StationCode
+        });
         return incident.Id;
     }
 
@@ -1321,6 +1343,67 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
     private async Task<CollectRecord> RequireRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken)
         => await _collectQuery.GetRecordAsync(monthKey, recordId, cancellationToken).ConfigureAwait(false)
            ?? throw new QualityIncidentOperationException("关联的采集记录不存在或已按保留策略清理。");
+
+    private async Task<string?> BuildSnapshotJsonAsync(
+        ConfigDbContext db,
+        QualityIncident incident,
+        CreateQualityIncidentRequest request,
+        CollectRecord source,
+        AlarmIncident? sourceAlarm,
+        QualityIncidentActor actor,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var configuration = _configs is null
+                ? new AppConfigurationSnapshot()
+                : await _configs.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            PalletSession? session = null;
+            if (source.PalletSessionId > 0)
+            {
+                session = await _collectQuery.GetSessionAsync(request.MonthKey, source.PalletSessionId, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            var windowStart = now.AddMinutes(-30);
+            var alarmRows = await db.AlarmIncidents.AsNoTracking()
+                .Where(a => a.StationId == source.StationId && a.RaisedAt >= windowStart && a.RaisedAt <= now)
+                .OrderByDescending(a => a.RaisedAt)
+                .Take(20)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            var relatedAlarms = alarmRows.Select(a => new QualityIncidentRelatedAlarm
+            {
+                Id = a.Id,
+                Kind = ((LineAlarmKind)a.Kind).ToString(),
+                Message = a.Message,
+                Status = a.LifecycleState.ToString(),
+                RaisedAt = a.RaisedAt,
+                IsSource = sourceAlarm is not null && a.Id == sourceAlarm.Id
+            }).ToList();
+
+            var snapshot = QualityIncidentSnapshotBuilder.Build(new QualityIncidentSnapshotInput
+            {
+                MonthKey = request.MonthKey,
+                Record = source,
+                Session = session,
+                Configuration = configuration,
+                RecipeSnapshotJson = session?.RecipeSnapshot,
+                SourceAlarm = sourceAlarm,
+                RelatedAlarms = relatedAlarms,
+                Operator = incident.CreatedBy,
+                IncidentNumber = incident.IncidentNumber,
+                CapturedAt = now
+            });
+            return snapshot.ToJson();
+        }
+        catch
+        {
+            // 快照固化失败不得阻断建单；原始证据仍保存在 QualityIncidentEvidence 中。
+            return null;
+        }
+    }
 
     private static QualityIncidentEvidence ToEvidence(long incidentId, string monthKey, CollectRecord record,
         QualityEvidencePurpose purpose)

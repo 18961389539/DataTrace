@@ -257,13 +257,18 @@ public sealed class BrowserFixture : IAsyncLifetime
     {
         _playwright = await Playwright.CreateAsync();
         var useChromium = string.Equals(
-            Environment.GetEnvironmentVariable("DATATRACE_E2E_BROWSER"), "chromium", StringComparison.OrdinalIgnoreCase);
+            Environment.GetEnvironmentVariable("DATATRACE_E2E_BROWSER"), "chromium", StringComparison.OrdinalIgnoreCase)
+            || string.Equals(Environment.GetEnvironmentVariable("CI"), "true", StringComparison.OrdinalIgnoreCase);
 
         Browser = await _playwright.Chromium.LaunchAsync(new BrowserTypeLaunchOptions
         {
             Headless = true,
             Channel = useChromium ? null : "msedge"
         });
+        if (useChromium)
+        {
+            E2EBrowserVersionLock.EnsureBrowserVersion(Browser.Version);
+        }
     }
 
     public async Task DisposeAsync()
@@ -310,7 +315,13 @@ public abstract class E2ETestBase : IAsyncLifetime
 
     protected IPage Page { get; private set; } = null!;
 
+    /// <summary>基类是否已为该用例开启 trace；子类不要再重复 StartAsync。</summary>
+    protected bool TracingActive => _traceStarted;
+
     private bool _circuitReady;
+    private bool _traceStarted;
+    private string? _artifactBaseName;
+    private DateTimeOffset _startedAt;
 
     protected E2ETestBase(WebAppHost app, BrowserFixture browser)
     {
@@ -324,11 +335,81 @@ public abstract class E2ETestBase : IAsyncLifetime
         Context = await Browser.NewContextAsync();
         Page = await Context.NewPageAsync();
         Page.SetDefaultTimeout(20000);
+        _startedAt = DateTimeOffset.UtcNow;
+        if (E2EArtifacts.Enabled)
+        {
+            _artifactBaseName = $"{GetType().Name}-{Guid.NewGuid():N}";
+            Directory.CreateDirectory(Path.Combine(E2EArtifacts.Directory!, "screenshots"));
+            Directory.CreateDirectory(Path.Combine(E2EArtifacts.Directory!, "traces"));
+            Directory.CreateDirectory(Path.Combine(E2EArtifacts.Directory!, "tests"));
+            await Context.Tracing.StartAsync(new TracingStartOptions
+            {
+                Screenshots = true,
+                Snapshots = true,
+                Sources = true
+            });
+            _traceStarted = true;
+        }
     }
 
     public async Task DisposeAsync()
     {
-        await Context.DisposeAsync();
+        try
+        {
+            if (_artifactBaseName is not null && E2EArtifacts.Enabled)
+            {
+                // 失败时 fixture 已捕获异常并保留现场：trace/截图/元数据统一落盘，CI 上传 artifact。
+                try
+                {
+                    var screenshotPath = Path.Combine(E2EArtifacts.Directory!, "screenshots", _artifactBaseName + ".png");
+                    await Page.ScreenshotAsync(new PageScreenshotOptions { FullPage = true, Path = screenshotPath });
+                }
+                catch
+                {
+                }
+
+                if (_traceStarted)
+                {
+                    try
+                    {
+                        var tracePath = Path.Combine(E2EArtifacts.Directory!, "traces", _artifactBaseName + ".zip");
+                        await Context.Tracing.StopAsync(new TracingStopOptions { Path = tracePath });
+                    }
+                    catch
+                    {
+                    }
+                }
+
+                try
+                {
+                    var metadata = new
+                    {
+                        testClass = GetType().Name,
+                        startedAtUtc = _startedAt,
+                        finishedAtUtc = DateTimeOffset.UtcNow,
+                        browserVersion = Browser.Version,
+                        baseUrl = App.BaseUrl,
+                        url = Page.Url,
+                        artifactBaseName = _artifactBaseName,
+                        artifacts = new
+                        {
+                            screenshot = $"screenshots/{_artifactBaseName}.png",
+                            trace = $"traces/{_artifactBaseName}.zip"
+                        }
+                    };
+                    await File.WriteAllTextAsync(
+                        Path.Combine(E2EArtifacts.Directory!, "tests", _artifactBaseName + ".json"),
+                        System.Text.Json.JsonSerializer.Serialize(metadata, new System.Text.Json.JsonSerializerOptions { WriteIndented = true }));
+                }
+                catch
+                {
+                }
+            }
+        }
+        finally
+        {
+            await Context.DisposeAsync();
+        }
     }
 
     /// <summary>等某个元素出现。Blazor Server 的交互要等 SignalR circuit，用可见元素比固定等待稳。</summary>

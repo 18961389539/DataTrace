@@ -16,6 +16,9 @@ public sealed class CollectAssessment
     public bool ValidationError { get; init; }
     public bool QualityRejected { get; init; }
     public string? ValidationMessage { get; init; }
+
+    /// <summary>本次判定的规则解释集合（质量限值、曲线判据等），落库到 CollectRecord.ExplanationJson。</summary>
+    public IReadOnlyList<RuleExplanation> Explanations { get; init; } = [];
 }
 
 /// <summary>字段解码阶段的产物：空位占用、点位原值、曲线原始序列。尚未应用限值或判据。</summary>
@@ -52,6 +55,8 @@ public sealed class QualityEvaluationState
     public List<TagValue> TagValues { get; } = [];
 
     public List<CurvePayloadWrite> Curves { get; } = [];
+
+    public List<RuleExplanation> Explanations { get; } = [];
 
     public bool ValidationError { get; set; }
 
@@ -221,10 +226,38 @@ public static class QualityEvaluator
                     : frozenLimits is not null && frozenLimits.TryGetValue(tag.Id, out var frozenTagLimits)
                         ? frozenTagLimits
                         : RecipeLimitResolver.Resolve(tag, recipe);
-                var status = tag.DataType == PlcDataType.String || !canJudgeLimits
-                    ? LimitStatus.None
-                    : LimitEvaluator.Evaluate(limits, sample.Numeric, tag.IsRequired);
+                var limitEvaluation = tag.DataType == PlcDataType.String || !canJudgeLimits
+                    ? new LimitEvaluation(
+                        LimitStatus.None,
+                        new RuleExplanation
+                        {
+                            Rule = "NotApplicable",
+                            TagName = tag.Name,
+                            LowerLimit = limits.Lower,
+                            UpperLimit = limits.Upper,
+                            WarningLowerLimit = limits.WarningLower,
+                            WarningUpperLimit = limits.WarningUpper,
+                            Result = "None",
+                            Message = "该点位不参与限值判定"
+                        })
+                    : LimitEvaluator.Explain(limits, sample.Numeric, tag.IsRequired);
+                var status = limitEvaluation.Status;
                 var outOfLimit = status == LimitStatus.OutOfSpec;
+                var explanation = limitEvaluation.Explanation with
+                {
+                    TagName = tag.Name,
+                    LowerLimit = limits.Lower,
+                    UpperLimit = limits.Upper,
+                    WarningLowerLimit = limits.WarningLower,
+                    WarningUpperLimit = limits.WarningUpper
+                };
+                // 有判定语义（配置了限值、必填缺失、超限/预警）才固化解释，不参与判定的身份字段不写噪声。
+                string? explanationJson = null;
+                if (status != LimitStatus.None || limits.HasAny || outOfLimit)
+                {
+                    explanationJson = explanation.ToJson();
+                    state.Explanations.Add(explanation);
+                }
                 if (outOfLimit)
                 {
                     // 没读到数是采集失败；读到了、但越过规格，才是质量不合格。
@@ -260,7 +293,8 @@ public static class QualityEvaluator
                     LowerLimit = limits.Lower,
                     UpperLimit = limits.Upper,
                     WarningLowerLimit = limits.WarningLower,
-                    WarningUpperLimit = limits.WarningUpper
+                    WarningUpperLimit = limits.WarningUpper,
+                    ExplanationJson = explanationJson
                 });
             }
         }
@@ -337,6 +371,13 @@ public static class CurveProcessor
                             var reason = $"{curve.Name}波形异常：{reasons[0]}";
                             slot.NgReason ??= reason;
                             curveNgReason ??= reason;
+                            state.Explanations.Add(new RuleExplanation
+                            {
+                                Rule = $"CurveCriterion:{curve.Code}",
+                                TagName = curve.Name,
+                                Result = "Ng",
+                                Message = reason
+                            });
                         }
                     }
 
@@ -399,6 +440,7 @@ public static class CurveProcessor
             TagValues = state.TagValues,
             Products = products,
             Curves = state.Curves,
+            Explanations = state.Explanations,
             ValidationError = state.ValidationError,
             QualityRejected = state.QualityRejected,
             ValidationMessage = state.ValidationMessage

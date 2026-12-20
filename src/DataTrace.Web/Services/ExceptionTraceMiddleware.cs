@@ -46,8 +46,36 @@ public sealed class ExceptionTraceMiddleware
                 code,
                 context.Request.Method,
                 context.Request.Path);
+
+            // API / MCP / JSON 请求统一返回错误信封：{ code, traceId, message, details }
+            // 页面请求仍然交给 UseExceptionHandler(/Error) 显示回报码，日志保留完整异常。
+            if (!context.Response.HasStarted && WantsJson(context.Request))
+            {
+                var descriptor = ApiErrorEnvelopeFactory.Classify(ex);
+                var envelope = ApiErrorEnvelopeFactory.FromException(ex, code);
+                context.Response.Clear();
+                context.Response.StatusCode = descriptor.HttpStatus;
+                context.Response.ContentType = "application/json; charset=utf-8";
+                await context.Response.WriteAsJsonAsync(envelope, cancellationToken: context.RequestAborted);
+                return;
+            }
+
             throw;
         }
+    }
+
+    private static bool WantsJson(HttpRequest request)
+    {
+        var path = request.Path;
+        if (path.StartsWithSegments("/api", StringComparison.OrdinalIgnoreCase)
+            || path.StartsWithSegments("/mcp", StringComparison.OrdinalIgnoreCase))
+        {
+            return true;
+        }
+
+        var accept = request.Headers.Accept.ToString();
+        return accept.Contains("application/json", StringComparison.OrdinalIgnoreCase)
+               && !accept.Contains("text/html", StringComparison.OrdinalIgnoreCase);
     }
 }
 

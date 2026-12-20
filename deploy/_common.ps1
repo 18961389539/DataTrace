@@ -13,6 +13,91 @@ function Get-DataTraceWebProject {
     return (Join-Path $RepoRoot 'src\DataTrace.Web\DataTrace.Web.csproj')
 }
 
+function Get-DtRepoVersionInfo {
+    param([string]$RepoRoot)
+    if (-not $RepoRoot) { $RepoRoot = Get-DataTraceRepoRoot }
+    $propsPath = Join-Path $RepoRoot 'Directory.Build.props'
+    $globalPath = Join-Path $RepoRoot 'global.json'
+    $productVersion = ''
+    $targetFramework = ''
+    $mismatches = @()
+    if (Test-Path -LiteralPath $propsPath) {
+        try {
+            [xml]$props = Get-Content -LiteralPath $propsPath -Raw -Encoding UTF8
+            $versionNode = $props.SelectSingleNode("//PropertyGroup/Version")
+            if ($versionNode) { $productVersion = [string]$versionNode.InnerText.Trim() }
+        } catch { $mismatches += "无法解析 Directory.Build.props: $($_.Exception.Message)" }
+    } else {
+        $mismatches += '缺少 Directory.Build.props'
+    }
+    $sdkVersion = ''
+    $rollForward = ''
+    if (Test-Path -LiteralPath $globalPath) {
+        try {
+            $global = Get-Content -LiteralPath $globalPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($global.sdk) {
+                $sdkVersion = [string]$global.sdk.version
+                $rollForward = [string]$global.sdk.rollForward
+            }
+        } catch { $mismatches += "无法解析 global.json: $($_.Exception.Message)" }
+    } else {
+        $mismatches += '缺少 global.json'
+    }
+    if (-not $sdkVersion) { $mismatches += 'global.json 未指定 sdk.version' }
+    if (-not $productVersion) { $mismatches += 'Directory.Build.props 未指定 Version' }
+
+    $expectedTfm = ''
+    $tfmSet = @{}
+    $csprojFiles = @(Get-ChildItem -Path (Join-Path $RepoRoot 'src') -Recurse -Filter '*.csproj' -ErrorAction SilentlyContinue)
+    $csprojFiles += @(Get-ChildItem -Path (Join-Path $RepoRoot 'tests') -Recurse -Filter '*.csproj' -ErrorAction SilentlyContinue)
+    foreach ($proj in $csprojFiles) {
+        try {
+            [xml]$px = Get-Content -LiteralPath $proj.FullName -Raw -Encoding UTF8
+            $node = $px.SelectSingleNode("//PropertyGroup/TargetFramework")
+            if ($node) {
+                $tfm = [string]$node.InnerText.Trim()
+                if ($tfm) {
+                    $tfmSet[$tfm] = $true
+                    if (-not $expectedTfm) { $expectedTfm = $tfm }
+                    if ($tfm -ne $expectedTfm) {
+                        $mismatches += "TargetFramework 不一致: $($proj.Name)=$tfm，期望 $expectedTfm"
+                    }
+                }
+            }
+        } catch { $mismatches += "无法解析 $($proj.Name): $($_.Exception.Message)" }
+    }
+    if ($tfmSet.Count -eq 0) { $mismatches += '未找到 TargetFramework 定义' }
+    $majorMinor = ($sdkVersion -split '\.')[0..1] -join '.'
+    if ($productVersion -and ($productVersion -notmatch '^\d+\.\d+\.\d+')) {
+        $mismatches += "Directory.Build.props Version 非法: $productVersion"
+    }
+    return [pscustomobject]@{
+        ProductVersion  = $productVersion
+        SdkVersion      = $sdkVersion
+        SdkMajorMinor   = $majorMinor
+        RollForward     = $rollForward
+        TargetFramework = $expectedTfm
+        TargetFrameworks = @($tfmSet.Keys | Sort-Object)
+        Consistent      = ($mismatches.Count -eq 0)
+        Mismatches      = @($mismatches)
+    }
+}
+
+function Test-DtSdkSatisfiesVersion {
+    param([string]$InstalledSdkVersion, [string]$RequiredSdkVersion)
+    try {
+        $installed = [version]$InstalledSdkVersion
+        $required = [version]$RequiredSdkVersion
+        if ($installed.Major -ne $required.Major -or $installed.Minor -ne $required.Minor) { return $false }
+        # global.json rollForward=latestPatch：同 feature band 且 patch 不低于要求
+        $installedBand = [math]::Floor($installed.Build / 100)
+        $requiredBand = [math]::Floor($required.Build / 100)
+        return ($installedBand -eq $requiredBand) -and ($installed.Build -ge $required.Build)
+    } catch {
+        return $false
+    }
+}
+
 function Write-DtInfo([string]$Message)  { Write-Host "[INFO] $Message" -ForegroundColor Cyan }
 function Write-DtOk([string]$Message)    { Write-Host "[PASS] $Message" -ForegroundColor Green }
 function Write-DtWarn([string]$Message)  { Write-Host "[WARN] $Message" -ForegroundColor Yellow }
@@ -198,7 +283,11 @@ function Write-ProductionAppsettings {
         [string]$CustomerId = '',
         [string]$SiteName = '',
         [object]$SimulatorAutoRun = $null,
-        [string]$LogoPath = $null
+        [string]$LogoPath = $null,
+        [int]$HttpsPort = 0,
+        [string]$CertPath = '',
+        [string]$CertKeyPath = '',
+        [switch]$AllowInsecureHttp
     )
     $path = Join-Path $InstallDir 'appsettings.Production.json'
     $existing = $null
@@ -243,19 +332,52 @@ function Write-ProductionAppsettings {
             }
         }
     }
+    $endpoints = [ordered]@{
+        Http = [ordered]@{
+            Url = "http://0.0.0.0:$Port"
+        }
+    }
+    $existingHttps = $null
+    if ($existing -and $existing.PSObject.Properties['Kestrel'] -and $existing.Kestrel -and
+        $existing.Kestrel.PSObject.Properties['Endpoints'] -and $existing.Kestrel.Endpoints -and
+        $existing.Kestrel.Endpoints.PSObject.Properties['Https']) {
+        $existingHttps = $existing.Kestrel.Endpoints.Https
+    }
+    if ($HttpsPort -gt 0 -or $existingHttps) {
+        $https = [ordered]@{}
+        if ($existingHttps -and $existingHttps.PSObject.Properties['Url']) {
+            $https['Url'] = [string]$existingHttps.Url
+        }
+        if ($HttpsPort -gt 0) { $https['Url'] = "https://0.0.0.0:$HttpsPort" }
+        $cert = [ordered]@{}
+        if ($existingHttps -and $existingHttps.PSObject.Properties['Certificate'] -and $existingHttps.Certificate) {
+            foreach ($p in $existingHttps.Certificate.PSObject.Properties) {
+                # 证书密码绝不写入仓库/配置文件；如需密码请通过环境变量 Kestrel__Endpoints__Https__Certificate__Password 提供。
+                if ($p.Name -in @('Path', 'KeyPath', 'Subject', 'Store', 'Location', 'AllowInvalid')) {
+                    $cert[$p.Name] = $p.Value
+                }
+            }
+        }
+        if ($CertPath) { $cert['Path'] = $CertPath; $cert.Remove('Subject'); $cert.Remove('Store') }
+        if ($CertKeyPath) { $cert['KeyPath'] = $CertKeyPath }
+        if ($cert.Count -gt 0) { $https['Certificate'] = $cert }
+        $endpoints['Https'] = $https
+    }
     $obj = [ordered]@{
         DataRoot = $DataRoot
         Customer = $customer
         Backup = $backup
-        Kestrel  = @{
-            Endpoints = @{
-                Http = @{
-                    Url = "http://0.0.0.0:$Port"
-                }
-            }
+        Kestrel  = [ordered]@{
+            Endpoints = $endpoints
         }
     }
-    $json = $obj | ConvertTo-Json -Depth 6
+    if ($AllowInsecureHttp) {
+        $obj['Security'] = [ordered]@{ AllowInsecureHttp = $true }
+    } elseif ($existing -and $existing.PSObject.Properties['Security'] -and $existing.Security -and
+            $existing.Security.PSObject.Properties['AllowInsecureHttp'] -and [bool]$existing.Security.AllowInsecureHttp) {
+        $obj['Security'] = [ordered]@{ AllowInsecureHttp = $true }
+    }
+    $json = $obj | ConvertTo-Json -Depth 8
     [System.IO.File]::WriteAllText($path, $json, [System.Text.UTF8Encoding]::new($false))
 }
 

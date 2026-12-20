@@ -21,6 +21,12 @@ public sealed class McpOptions
     public int MaxConcurrentRequestsPerToken { get; set; } = 2;
     public long MaxQueryCost { get; set; } = 500_000;
     public bool MaskSensitiveFields { get; set; } = true;
+
+    /// <summary>只读查询短缓存秒数；0 表示关闭缓存。默认 15 秒。</summary>
+    public int CacheSeconds { get; set; } = 15;
+
+    /// <summary>查询缓存最大条目数，超出后淘汰最旧条目。默认 256。</summary>
+    public int CacheMaxEntries { get; set; } = 256;
 }
 
 public static class McpAuthentication

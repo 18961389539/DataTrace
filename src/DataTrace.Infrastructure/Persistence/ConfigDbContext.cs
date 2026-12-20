@@ -222,6 +222,10 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
         {
             e.HasIndex(x => new { x.Status, x.NextAttemptAt, x.CreatedAt });
             e.HasIndex(x => x.EventId).IsUnique();
+            // 幂等键唯一：同一业务事件重复创建 MES Outbox 时由数据库兜底拒绝。
+            e.HasIndex(x => x.IdempotencyKey)
+                .IsUnique()
+                .HasFilter("\"IdempotencyKey\" IS NOT NULL");
         });
     }
 }

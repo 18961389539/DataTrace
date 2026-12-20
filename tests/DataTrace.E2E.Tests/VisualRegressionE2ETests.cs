@@ -218,12 +218,15 @@ public class VisualRegressionE2ETests : E2ETestBase
         if (artifactsEnabled)
         {
             Directory.CreateDirectory(artifactsDirectory!);
-            await Context.Tracing.StartAsync(new TracingStartOptions
+            if (!TracingActive)
             {
-                Screenshots = true,
-                Snapshots = true,
-                Sources = true
-            });
+                await Context.Tracing.StartAsync(new TracingStartOptions
+                {
+                    Screenshots = true,
+                    Snapshots = true,
+                    Sources = true
+                });
+            }
         }
 
         Exception? failure = null;

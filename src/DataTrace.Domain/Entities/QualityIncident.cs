@@ -62,6 +62,9 @@ public sealed class QualityIncident
     public string? ClosedBy { get; set; }
     public string? CloseReason { get; set; }
 
+    /// <summary>质量异常创建时固化的完整现场快照 JSON（产品/托盘/工站/原始记录/当时配方/限值/PLC/曲线/版本/报警/操作员）。</summary>
+    public string? SnapshotJson { get; set; }
+
     public ICollection<QualityIncidentEvidence> Evidence { get; set; } = new List<QualityIncidentEvidence>();
     public ICollection<QualityIncidentActivity> Activities { get; set; } = new List<QualityIncidentActivity>();
 }

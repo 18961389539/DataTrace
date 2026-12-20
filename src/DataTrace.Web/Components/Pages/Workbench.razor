@@ -1,0 +1,37 @@
+@page "/workbench"
+@attribute [Authorize]
+@using DataTrace.Globalization
+@using DataTrace.Web.Services
+@inject RoleWorkspaceService Workspaces
+
+<PageTitle>@PageTitles.DocumentTitle("工作台")</PageTitle>
+
+<AuthorizeView>
+    <Authorized>
+        @{
+            var workspace = Workspaces.ForPrincipal(context.User);
+        }
+        <div class="dt-page-header">
+            <h1 class="dt-page-title">@workspace.Title</h1>
+            <div class="dt-muted">@workspace.Subtitle</div>
+        </div>
+        <div class="dt-workbench-grid">
+            @foreach (var card in workspace.Cards)
+            {
+                <MudPaper Outlined="true" Class="pa-4 dt-workbench-card" data-card-key="@card.Key">
+                    <MudText Typo="Typo.caption" Class="dt-muted">@card.Group</MudText>
+                    <MudText Typo="Typo.h6" Class="mb-1">@card.Title</MudText>
+                    <MudText Typo="Typo.body2" Class="dt-muted mb-3">@card.Description</MudText>
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@card.Href" Class="dt-touch-target">
+                        进入
+                    </MudButton>
+                </MudPaper>
+            }
+        </div>
+        <MudPaper Outlined="true" Class="pa-4 mt-4">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">仪表盘个性化</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-2">可自定义卡片布局、工站范围、时间范围、指标类型、报警筛选、刷新频率、颜色规则与大屏模式。</MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/dashboard/config" Class="dt-touch-target">打开仪表盘配置</MudButton>
+        </MudPaper>
+    </Authorized>
+</AuthorizeView>

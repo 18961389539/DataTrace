@@ -24,7 +24,8 @@ internal static class MigrationBootstrap
         "20261012113312_AddTagValueUnitSnapshot",
         "20261012120919_AddTagPurposeSnapshot",
         "20261218090000_AddRuntimeQueryIndexes",
-        "20261219020000_AddPalletSessionStateIdentity"
+        "20261219020000_AddPalletSessionStateIdentity",
+        "20261226000000_AddUnifiedEventIdentityAndTimeModel"
     ];
 
     public static bool NeedsLegacyBootstrap(DbContext db)

@@ -426,8 +426,14 @@ public interface ICollectWriter
         => Task.CompletedTask;
 }
 
-/// <summary>分阶段写入回执：月库事务提交后，会话索引更新所需的意图标识。</summary>
-public sealed record CollectCommitReceipt(long? IndexIntentId = null);
+/// <summary>
+/// 分阶段写入回执：月库事务提交后，会话索引更新所需的意图标识。
+/// <see cref="Duplicate"/> 为 true 表示命中统一事件唯一键，已按幂等语义跳过重复写入。
+/// </summary>
+public sealed record CollectCommitReceipt(
+    long? IndexIntentId = null,
+    bool Duplicate = false,
+    long? ExistingRecordId = null);
 
 /// <summary>
 /// 把「月库提交」与「提交后在制索引更新」拆成两个可独立治理的显式阶段。
@@ -455,6 +461,14 @@ public interface ICollectQuery
     /// <summary>补传幂等判断：同一流水号下的不同工站或不同触发必须分别入库。</summary>
     Task<bool> ExistsCollectAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default);
     Task<long?> FindCollectRecordIdAsync(string monthKey, string serialNo, int stationId, DateTime triggerTime, CancellationToken cancellationToken = default);
+
+    /// <summary>按统一事件身份判断记录是否已入库（防 PLC 重复触发、重启重复落库、补传重复写入）。</summary>
+    Task<bool> ExistsByEventIdentityAsync(string monthKey, string eventIdentity, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
+
+    /// <summary>按统一事件身份查找已入库记录主键；未找到返回 null。</summary>
+    Task<long?> FindRecordIdByEventIdentityAsync(string monthKey, string eventIdentity, CancellationToken cancellationToken = default)
+        => Task.FromResult<long?>(null);
     Task<PalletSession?> GetSessionAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CollectRecord>> GetSessionRecordsAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CollectSessionTrace>> FindSessionTracesBySerialNoAsync(string serialNo, CancellationToken cancellationToken = default);

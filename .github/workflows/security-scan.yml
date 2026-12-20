@@ -1,0 +1,25 @@
+name: security-scan
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "0 2 * * 1"
+
+jobs:
+  dependency-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Dependency vulnerability scan and SBOM
+        shell: pwsh
+        run: ./deploy/security-scan.ps1 -Solution DataTrace.sln -OutputDirectory artifacts/security
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: security-sbom
+          path: artifacts/security/

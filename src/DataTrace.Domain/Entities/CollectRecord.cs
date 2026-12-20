@@ -33,6 +33,36 @@ public class CollectRecord
     /// <summary>本次采集的稳定事件身份（站点 + 设备 + 事件号 + 采集批次），用于重放/补传去重。</summary>
     public string? EventIdentity { get; set; }
 
+    /// <summary>站点标识；与 StationId / PalletCode / DeviceEventId 共同构成统一事件唯一性模型。</summary>
+    public string SiteId { get; set; } = "";
+
+    /// <summary>设备侧持久事件号（条件确认协议启用时有值），用于 StationId + DeviceEventId 唯一约束。</summary>
+    public long? DeviceEventId { get; set; }
+
+    /// <summary>采集尝试标识：同一次事件的 spool 重试/补传保持同一值，便于追查幂等来源。</summary>
+    public string? CollectionAttemptId { get; set; }
+
+    /// <summary>触发时刻对应的 UTC 时间；统一时间模型要求数据库保存 UTC，页面展示再换算现场时区。</summary>
+    public DateTime? TriggerTimeUtc { get; set; }
+
+    /// <summary>采集完成时刻对应的 UTC 时间。</summary>
+    public DateTime? CompleteTimeUtc { get; set; }
+
+    /// <summary>业务时区标识（例如 Asia/Shanghai 或 Windows 时区 ID）。</summary>
+    public string BusinessTimeZoneId { get; set; } = "";
+
+    /// <summary>班次编号（按业务时区班次起点生成，跨年/跨月唯一）。</summary>
+    public string ShiftCode { get; set; } = "";
+
+    /// <summary>触发时刻业务时区相对 UTC 的偏移分钟数。</summary>
+    public int? UtcOffsetMinutes { get; set; }
+
+    /// <summary>夏令时调整信息：相对标准时长的分钟偏移（非夏令时为 0）。</summary>
+    public int? DstAdjustmentMinutes { get; set; }
+
+    /// <summary>规则判定解释 JSON（质量限值与曲线判据的 Rule/Actual/Limits/Result/RuleVersion）。</summary>
+    public string? ExplanationJson { get; set; }
+
     /// <summary>
     /// 本次采集读到的原始 JSON 文件的归档相对路径。空串表示该工站点位不来自文件。
     /// 设备每件覆写同一个文件，归档是唯一能事后回看"设备当时到底写了什么"的东西。

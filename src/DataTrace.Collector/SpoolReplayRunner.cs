@@ -127,12 +127,20 @@ public sealed class SpoolReplayRunner
             // 数据已写入但缓存没删掉时，命中才按已入库收尾。
             var query = scope.ServiceProvider.GetRequiredService<ICollectQuery>();
             var runtime = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
-            if (await query.ExistsCollectAsync(request.MonthKey, serial, request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false))
+            var eventIdentity = request.Record.EventIdentity;
+            var alreadyExists = !string.IsNullOrWhiteSpace(eventIdentity)
+                ? await query.ExistsByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
+                : await query.ExistsCollectAsync(request.MonthKey, serial, request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
+            if (alreadyExists)
             {
                 if (request.Record.Id <= 0)
                 {
-                    request.Record.Id = await query.FindCollectRecordIdAsync(request.MonthKey, serial,
-                        request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false)
+                    var existingId = !string.IsNullOrWhiteSpace(eventIdentity)
+                        ? await query.FindRecordIdByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
+                        : null;
+                    existingId ??= await query.FindCollectRecordIdAsync(request.MonthKey, serial,
+                        request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
+                    request.Record.Id = existingId
                         ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保留 spool 继续重试");
                 }
                 await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);

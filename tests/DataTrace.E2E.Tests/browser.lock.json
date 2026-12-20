@@ -1,0 +1,7 @@
+{
+  "package": "Microsoft.Playwright",
+  "packageVersion": "1.60.0",
+  "browser": "chromium",
+  "revision": "1223",
+  "browserVersion": "148.0.7778.96"
+}

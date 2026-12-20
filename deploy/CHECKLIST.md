@@ -6,7 +6,7 @@
 
 | 项 | 状态 | 备注 |
 |---|---|---|
-| 本机跑 `deploy\check-prereq.ps1`，.NET 8 ASP.NET Core 通过 | ☐ | 缺则装 Hosting Bundle / SDK |
+| 本机跑 `deploy\check-prereq.ps1`，.NET 10 ASP.NET Core 通过 | ☐ | 缺则装 Hosting Bundle / SDK |
 | 已跑 `preflight.ps1`（或由 `publish`/`install`/`upgrade` 自动执行）且无 FAIL | ☐ | 检查 .NET、端口、DataRoot 权限、磁盘、迁移、HTTPS 证书、服务账号、防火墙、备份、运行实例 |
 | 已 `publish.ps1` 与 `install.ps1 -CustomerId <客户>` 成功 | ☐ | 安装目录形如 `D:\Apps\DataTrace\<客户>` |
 | `verify.ps1` 全部 PASS | ☐ | |

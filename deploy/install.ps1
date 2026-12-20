@@ -36,6 +36,10 @@ param(
     [switch]$ForceData,
     [switch]$SkipPublish,
     [int]$MinFreeSpaceMB = 1024,
+    [int]$HttpsPort = 0,
+    [string]$CertPath = '',
+    [string]$CertKeyPath = '',
+    [switch]$AllowInsecureHttp,
     [switch]$SkipPreflight
 )
 $ErrorActionPreference = 'Stop'
@@ -106,8 +110,13 @@ Write-DtInfo "DataRoot   : $DataRootRelative"
 Write-DtInfo "Had data   : $hadData"
 
 if (-not $SkipPreflight) {
-    & (Join-Path $PSScriptRoot 'preflight.ps1') -Mode Install -InstallDir $InstallDir -DataRootPath $dataDir `
-        -Port $Port -Output $PublishDir -MinFreeSpaceMB $MinFreeSpaceMB
+    $pfArgs = @{
+        Mode = 'Install'; InstallDir = $InstallDir; DataRootPath = $dataDir
+        Port = $Port; Output = $PublishDir; MinFreeSpaceMB = $MinFreeSpaceMB
+        HttpsPort = $HttpsPort; CertPath = $CertPath; CertKeyPath = $CertKeyPath
+    }
+    if ($AllowInsecureHttp) { $pfArgs['AllowInsecureHttp'] = $true }
+    & (Join-Path $PSScriptRoot 'preflight.ps1') @pfArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 
@@ -235,8 +244,13 @@ try {
     if ($existingMeta -and $existingMeta.PSObject.Properties['SimulatorAutoRun']) {
         $existingSim = [bool]$existingMeta.SimulatorAutoRun
     }
-    Write-ProductionAppsettings -InstallDir $InstallDir -Port $Port -DataRoot $DataRootRelative `
-        -CustomerId $CustomerId -SiteName $SiteName -SimulatorAutoRun $existingSim -LogoPath $existingLogo
+    $psArgs = @{
+        InstallDir = $InstallDir; Port = $Port; DataRoot = $DataRootRelative
+        CustomerId = $CustomerId; SiteName = $SiteName; SimulatorAutoRun = $existingSim; LogoPath = $existingLogo
+        HttpsPort = $HttpsPort; CertPath = $CertPath; CertKeyPath = $CertKeyPath
+    }
+    if ($AllowInsecureHttp) { $psArgs['AllowInsecureHttp'] = $true }
+    Write-ProductionAppsettings @psArgs
     Write-CustomerMeta -InstallDir $InstallDir -CustomerId $CustomerId -Port $Port -DataRoot $DataRootRelative `
         -SiteName $SiteName -Environment Production
 

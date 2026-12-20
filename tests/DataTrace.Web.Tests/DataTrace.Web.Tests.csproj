@@ -1,12 +1,15 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
-    <TargetFramework>net8.0</TargetFramework>
+    <TargetFramework>net10.0</TargetFramework>
     <IsPackable>false</IsPackable>
     <IsTestProject>true</IsTestProject>
     <RootNamespace>DataTrace.Web.Tests</RootNamespace>
   </PropertyGroup>
   <ItemGroup>
     <PackageReference Include="bunit" />
+    <!-- bunit 2.11.3 传递引入 Microsoft.Extensions.Validation 10.0.10（CVE-2026-136568 / GHSA-rqwp-67g9-2w53）。
+         直接引用集中管理的 10.0.16 覆盖传递版本，NuGet 审计 NU1903 不再断构建。 -->
+    <PackageReference Include="Microsoft.Extensions.Validation" />
     <PackageReference Include="coverlet.collector" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" />
     <!-- MudBlazor 的 ISnackbar / IDialogService 成员很多且随版本增删，用 mock 接住比手写替身耐升级。 -->

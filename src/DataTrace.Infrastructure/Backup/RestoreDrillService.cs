@@ -554,6 +554,19 @@ public sealed class RestoreDrillService : IRestoreDrillService
         }
 
         var report = BuildReport(writtenReportPath);
+        try
+        {
+            var latestDirectory = Path.Combine(_paths.Root, "restore-drills");
+            Directory.CreateDirectory(latestDirectory);
+            await File.WriteAllTextAsync(
+                Path.Combine(latestDirectory, "latest-report.json"),
+                JsonSerializer.Serialize(report, ReportJsonOpts),
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            _logger.LogWarning(ex, "写入最近恢复演练摘要失败");
+        }
         if (!request.KeepIsolatedDirectory && Directory.Exists(isolatedDirectory))
         {
             try

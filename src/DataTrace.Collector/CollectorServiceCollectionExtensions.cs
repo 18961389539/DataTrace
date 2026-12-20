@@ -51,6 +51,10 @@ public static class CollectorServiceCollectionExtensions
         services.AddHostedService<SessionIndexReconciler>();
         services.AddHostedService<RetentionHostedService>();
         services.AddHostedService<CurveBaselineRefresher>();
+        // 采集调度与故障注入：调度指标化（计划/实际/跳过/超时/延迟分位）与 11 类故障场景。
+        services.AddSingleton(new CollectionScheduler());
+        services.AddSingleton(new CollectorFaultInjector());
+        services.AddSingleton(new StationIsolationGovernor());
         return services;
     }
 

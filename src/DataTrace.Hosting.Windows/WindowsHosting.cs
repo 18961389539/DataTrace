@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Hosting.WindowsServices;
 using Microsoft.Extensions.Logging;
@@ -21,6 +22,11 @@ public static class WindowsHosting
         if (OperatingSystem.IsWindows())
         {
             builder.UseWindowsService();
+            // 停止服务时等待采集任务/补传落盘完成，避免硬截断造成半成品文件。
+            builder.ConfigureServices((_, services) =>
+            {
+                services.Configure<HostOptions>(WindowsHostingOptions.EnsureShutdownTimeout);
+            });
         }
 
         return builder;

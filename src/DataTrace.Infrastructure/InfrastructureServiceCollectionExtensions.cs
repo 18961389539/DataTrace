@@ -17,6 +17,7 @@ using DataTrace.Infrastructure.Seeding;
 using DataTrace.Application.Backup;
 using DataTrace.Infrastructure.Backup;
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Events;
 using DataTrace.Domain.Validation;
 using DataTrace.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
@@ -82,6 +83,7 @@ public static class InfrastructureServiceCollectionExtensions
         IConfiguration? configuration = null)
     {
         Directory.CreateDirectory(dataRoot);
+        services.AddSingleton<IDomainEventPublisher>(_ => new InMemoryDomainEventPublisher());
         services.AddSingleton(new DataRootPaths(dataRoot));
         services.AddSingleton<IDataMaintenanceBarrier, DataMaintenanceBarrier>();
         services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
@@ -92,6 +94,11 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddQuartz();
         services.AddQuartzHostedService(options => options.WaitForJobsToComplete = true);
         services.AddHostedService<DatabaseBackupScheduleService>();
+        services.AddHostedService<AutoRestoreDrillHostedService>();
+        services.AddSingleton(sp => new RemoteBackupReplicator(
+            [new LocalDirectoryRemoteTransport()],
+            Path.Combine(dataRoot, "backups", "remote-replication.jsonl")));
+        services.AddSingleton(sp => new RetentionPreviewService(sp.GetRequiredService<DataRootPaths>().Root));
 
         var configPath = Path.Combine(dataRoot, "config.db");
         var runtimePath = Path.Combine(dataRoot, "runtime");
@@ -153,6 +160,12 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ICollectArchiveStore>(_ => new CollectArchiveFileStore(archivePath, storageCapacity));
         var spoolStore = new FileSpoolStore(spoolPath, storageCapacity.MaxSpoolTotalBytes, storageCapacity.MaxSpoolFileBytes);
         services.AddSingleton<ISpoolStore>(spoolStore);
+        services.AddSingleton(sp => new SpoolQueueMaintenanceService(
+            spoolPath,
+            sp.GetRequiredService<ISpoolStore>(),
+            configuration?.GetSection("Spool:Maintenance").Get<SpoolMaintenancePolicy>(),
+            alert => sp.GetService<ILogger<SpoolQueueMaintenanceService>>()?.LogWarning(
+                "补传队列告警 {Kind}: {Message}", alert.Kind, alert.Message)));
         // 积压 Gauge：补传队列的件数与最老一条的滞留秒数。回调只在监控端拉取时执行，
         // 只做目录枚举（无内容解析），秒级轮询也不构成负担。
         PersistenceMetrics.RegisterSpoolBacklogGauges(spoolStore.DescribeSnapshot);
@@ -164,7 +177,8 @@ public static class InfrastructureServiceCollectionExtensions
         {
             var queue = new MesOutboxQueue(
                 sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
-                sp.GetRequiredService<IDataMaintenanceBarrier>());
+                sp.GetRequiredService<IDataMaintenanceBarrier>(),
+                sp.GetService<IDomainEventPublisher>());
             // MES Outbox 容量守卫登记进总表，诊断页与报警同源。
             capacityRegistry.Register(queue.Capacity);
             return queue;
@@ -188,7 +202,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IConfigurationVersionService>(sp => new ConfigurationVersionService(
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetService<ICollectQuery>(),
-            sp.GetService<IConfigurationAuthorizer>()));
+            sp.GetService<IConfigurationAuthorizer>(),
+            sp.GetService<IDomainEventPublisher>()));
         services.AddScoped<ISettingsSave, SettingsSaveService>();
         services.AddScoped<IUserAdministration, UserAdministration>();
         services.AddScoped<IConfigurationAuthorizer, ConfigurationAuthorizer>();
@@ -196,6 +211,23 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
+        // 应用服务模块增强：配置仿真/双人审核、报警风暴与屏蔽、采集回放、恢复操作台、MES 适配器。
+        services.AddSingleton<ConfigurationSafetyAnalyzer>();
+        services.AddSingleton<IConfigurationSimulationService, ConfigurationSimulationService>();
+        services.AddScoped<IConfigurationDualReviewService>(sp => new ConfigurationDualReviewService(
+            sp.GetRequiredService<IConfigurationVersionService>(),
+            sp.GetService<ConfigurationDualReviewPolicy>(),
+            sp.GetService<IDomainEventPublisher>()));
+        services.AddSingleton<AlarmStormCoordinator>();
+        services.AddSingleton<AlarmSuppressionRegistry>();
+        services.AddSingleton<ICollectionReplayService, CollectionReplayService>();
+        services.AddScoped<RecoveryConsoleService>();
+        services.AddSingleton<DataRepairService>();
+        services.AddSingleton<IDatabaseDialectAdapter, SqliteDialectAdapter>();
+        services.AddSingleton<IMesClient, NullMesClient>();
+        services.AddSingleton<IMesPayloadSerializer, JsonMesPayloadSerializer>();
+        services.AddSingleton<IMesResponseInterpreter, DefaultMesResponseInterpreter>();
+        services.AddSingleton<IMesRetryPolicy, DefaultMesRetryPolicy>();
         services.AddScoped<AuditRetentionArchiveService>();
         services.AddScoped<IAuditRetention>(sp => sp.GetRequiredService<AuditRetentionArchiveService>());
         services.AddScoped<IActiveSessionStore, ActiveSessionStore>();

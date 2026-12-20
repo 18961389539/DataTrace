@@ -5,7 +5,8 @@
 #>
 param(
     [Parameter(Mandatory)][string]$InstallDir,
-    [string]$DisplayName = ''
+    [string]$DisplayName = '',
+    [int]$ServiceStartTimeoutSeconds = 60
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -92,16 +93,24 @@ if ($existing) {
     if ($wasRunning -and ($pathChanged -or $envChanged)) {
         Write-DtInfo "配置已变化，重启服务使新配置生效..."
         Restart-Service -Name $name -Force
-        $deadline = (Get-Date).AddSeconds(30)
+        $deadline = (Get-Date).AddSeconds($ServiceStartTimeoutSeconds)
         while ((Get-Service -Name $name -ErrorAction SilentlyContinue).Status -ne 'Running' -and (Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 500
         }
         if ((Get-Service -Name $name -ErrorAction SilentlyContinue).Status -ne 'Running') {
+            try {
+                if ([System.Diagnostics.EventLog]::SourceExists('DataTrace')) {
+                    Write-EventLog -LogName Application -Source 'DataTrace' -EntryType Error -EventId 1001 `
+                        -Message "DataTrace 服务重启超时: $name 在 ${ServiceStartTimeoutSeconds}s 内未进入 Running 状态。"
+                }
+            } catch { }
             Write-DtFail "服务 $name 重启后未进入 Running 状态，请检查事件日志。"
             exit 1
         }
     }
 
+    & (Join-Path $PSScriptRoot 'windows-service-recovery.ps1') -ServiceName $name -StartTimeoutSeconds $ServiceStartTimeoutSeconds
+    if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
     Write-DtOk "服务已存在且配置已校准（未重复创建）: $name"
     Write-DtInfo "当前状态: $((Get-Service -Name $name).Status)"
     exit 0
@@ -113,7 +122,12 @@ New-Service -Name $name -BinaryPathName $binPath -DisplayName $DisplayName -Star
 # 写入服务环境变量（ASPNETCORE_ENVIRONMENT / URL）
 New-ItemProperty -Path $regPath -Name Environment -PropertyType MultiString -Value $envValues -Force | Out-Null
 
+# 恢复策略：异常自动重启（延迟递增、最多 3 次）、失败写事件日志、启动超时检测。
+& (Join-Path $PSScriptRoot 'windows-service-recovery.ps1') -ServiceName $name -StartTimeoutSeconds $ServiceStartTimeoutSeconds
+if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
 Write-DtOk "服务已创建: $name"
 Write-DtInfo "启动: Start-Service -Name $name"
 Write-DtInfo "或: sc.exe start $name"
+Write-DtInfo "升级请使用 upgrade.ps1（停止服务前自动备份数据与二进制）"
 exit 0

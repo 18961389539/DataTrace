@@ -36,4 +36,7 @@ public class TagValue
     public double? UpperLimit { get; set; }
     public double? WarningLowerLimit { get; set; }
     public double? WarningUpperLimit { get; set; }
+
+    /// <summary>该点位判定解释 JSON（规则、实际值、限值、结论、规则版本），用于现场直接查看判废原因。</summary>
+    public string? ExplanationJson { get; set; }
 }

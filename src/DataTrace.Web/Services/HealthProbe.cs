@@ -109,6 +109,7 @@ public sealed class HealthProbe : IHealthProbe
     private readonly IRuntimeMonthRecovery? _monthRecovery;
     private readonly ICollectorHealthAggregator? _healthAggregator;
     private readonly IMesOutboxQueue? _mesOutbox;
+    private readonly ICertificateExpiryMonitor? _certificateMonitor;
 
     public HealthProbe(
         IDbContextFactory<ConfigDbContext> configFactory,
@@ -119,7 +120,8 @@ public sealed class HealthProbe : IHealthProbe
         ICollectorDiagnostics? collectorDiagnostics = null,
         IRuntimeMonthRecovery? monthRecovery = null,
         ICollectorHealthAggregator? healthAggregator = null,
-        IMesOutboxQueue? mesOutbox = null)
+        IMesOutboxQueue? mesOutbox = null,
+        ICertificateExpiryMonitor? certificateMonitor = null)
     {
         _configFactory = configFactory;
         _paths = paths;
@@ -130,6 +132,7 @@ public sealed class HealthProbe : IHealthProbe
         _monthRecovery = monthRecovery;
         _healthAggregator = healthAggregator;
         _mesOutbox = mesOutbox;
+        _certificateMonitor = certificateMonitor;
     }
 
     /// <summary>
@@ -190,6 +193,15 @@ public sealed class HealthProbe : IHealthProbe
             CheckMesDelivery(),
             CheckDataFreshness()
         };
+
+        var cert = _certificateMonitor?.Current;
+        if (cert is { Level: CertificateExpiryLevel.Warning or CertificateExpiryLevel.Expired or CertificateExpiryLevel.Missing })
+        {
+            checks.Add(new HealthCheck(
+                "https-certificate",
+                cert.Level is CertificateExpiryLevel.Warning,
+                cert.Message));
+        }
 
         ReportSubsystemHealth(checks);
 

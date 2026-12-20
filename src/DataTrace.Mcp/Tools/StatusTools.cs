@@ -7,7 +7,7 @@ using ModelContextProtocol.Server;
 namespace DataTrace.Mcp.Tools;
 
 [McpServerToolType]
-public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, ToolAudit audit)
+public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, ToolAudit audit, McpQueryCache? cache = null)
 {
     [McpServerTool(Name = "get_line_status", ReadOnly = true)]
     [Description("获取产线实时状态：各工站状态、PLC 连接、当前型号、最近采集记录、采集就绪与连续 NG。数据来自内存快照，不查历史库。")]
@@ -16,8 +16,27 @@ public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, Tool
     {
         call.RequireRead();
         using var scope = call.BeginQuery(cancellationToken);
+        var dataVersion = hub.LastCollectorAt == default
+            ? "none"
+            : hub.LastCollectorAt.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture);
+        var cacheKey = McpQueryCache.BuildKey(call, "get_line_status", dataVersion);
+        var result = cache is null
+            ? BuildLineStatus()
+            : await cache.GetOrAddAsync(cacheKey, _ => Task.FromResult(BuildLineStatus()), TimeSpan.FromSeconds(2), cancellationToken).ConfigureAwait(false);
+
+        await audit.RecordAsync("get_line_status", "Success", result.Stations.Count, cancellationToken: cancellationToken)
+            .ConfigureAwait(false);
+        return McpResults.Ok(
+            call,
+            result,
+            dataFreshness: hub.LastCollectorAt,
+            elapsedMs: scope.ElapsedMs);
+    }
+
+    private LineStatusDto BuildLineStatus()
+    {
         var readiness = hub.CollectionReadiness;
-        var result = new LineStatusDto(
+        return new LineStatusDto(
             hub.ActiveRecipeCode,
             hub.ActiveRecipeName,
             hub.LastCollectorAt,
@@ -52,13 +71,5 @@ public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, Tool
                 r.DurationMs, call.SanitizeError(r.Error))).ToList(),
             hub.NgStreaks.Select(n => new NgStreakDto(
                 n.StationId, n.StationCode, n.Count, n.Kind.ToString())).ToList());
-
-        await audit.RecordAsync("get_line_status", "Success", result.Stations.Count, cancellationToken: cancellationToken)
-            .ConfigureAwait(false);
-        return McpResults.Ok(
-            call,
-            result,
-            dataFreshness: hub.LastCollectorAt,
-            elapsedMs: scope.ElapsedMs);
     }
 }

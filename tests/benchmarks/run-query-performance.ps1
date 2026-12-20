@@ -1,5 +1,5 @@
 param(
-    [string]$DotnetPath = "$env:LOCALAPPDATA\DataTrace\dotnet8\dotnet.exe",
+    [string]$DotnetPath = "dotnet",
     [int]$RowsPerMonth = 10000,
     [int]$PageSize = 500,
     [int]$DeepSkip = 10000

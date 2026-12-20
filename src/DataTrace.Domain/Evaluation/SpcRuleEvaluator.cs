@@ -1,3 +1,5 @@
+using DataTrace.Domain.Snapshots;
+
 namespace DataTrace.Domain.Evaluation;
 
 /// <summary>
@@ -65,8 +67,71 @@ public static class SpcRuleEvaluator
             DetectTwoOfThreeBeyondTwoSigma(values, centerLine, sigma, violations);
         }
 
+        for (var i = 0; i < violations.Count; i++)
+        {
+            violations[i] = violations[i] with
+            {
+                Explanation = BuildExplanation(violations[i], values, summary)
+            };
+        }
+
         return violations;
     }
+
+    /// <summary>返回本次判异结果对应的规则解释列表（与 <see cref="Evaluate"/> 同一口径）。</summary>
+    public static IReadOnlyList<RuleExplanation> Explain(IReadOnlyList<double> values, SpcSummary summary, int? ruleMask = null)
+        => Evaluate(values, summary, ruleMask)
+            .Where(violation => violation.Explanation is not null)
+            .Select(violation => violation.Explanation!)
+            .ToList();
+
+    private static RuleExplanation BuildExplanation(SpcViolation violation, IReadOnlyList<double> values, SpcSummary summary)
+    {
+        double? actual = null;
+        if (violation.StartIndex >= 0 && violation.EndIndex < values.Count && violation.StartIndex <= violation.EndIndex)
+        {
+            if (violation.Rule == SpcRule.BeyondControlLimit)
+            {
+                // 取本段偏离中心线最远的点作为代表实际值。
+                var extreme = values[violation.StartIndex];
+                for (var i = violation.StartIndex + 1; i <= violation.EndIndex; i++)
+                {
+                    if (Math.Abs(values[i] - summary.CenterLine) > Math.Abs(extreme - summary.CenterLine))
+                    {
+                        extreme = values[i];
+                    }
+                }
+
+                actual = double.IsFinite(extreme) ? extreme : null;
+            }
+            else
+            {
+                var last = values[violation.EndIndex];
+                actual = double.IsFinite(last) ? last : null;
+            }
+        }
+
+        return new RuleExplanation
+        {
+            Rule = RuleName(violation.Rule),
+            Actual = actual,
+            LowerLimit = summary.LowerControlLimit,
+            UpperLimit = summary.UpperControlLimit,
+            Result = "Ng",
+            RuleVersion = EvaluationVersions.SpcRules,
+            Message = violation.Description
+        };
+    }
+
+    public static string RuleName(SpcRule rule) => rule switch
+    {
+        SpcRule.BeyondControlLimit => "SpcBeyondControlLimit",
+        SpcRule.NineOnOneSide => "SpcNineOnOneSide",
+        SpcRule.SixMonotonic => "SpcSixMonotonic",
+        SpcRule.FourteenAlternating => "SpcFourteenAlternating",
+        SpcRule.TwoOfThreeBeyondTwoSigma => "SpcTwoOfThreeBeyondTwoSigma",
+        _ => rule.ToString()
+    };
 
     /// <summary>规则 1：单点超出控制限。</summary>
     private static void DetectBeyondControlLimit(IReadOnlyList<double> values, SpcSummary summary, List<SpcViolation> target)

@@ -1,0 +1,78 @@
+<?xml version="1.0" encoding="utf-8"?>
+<root>
+  <resheader name="resmimetype">
+    <value>text/microsoft-resx</value>
+  </resheader>
+  <resheader name="version">
+    <value>2.0</value>
+  </resheader>
+  <resheader name="reader">
+    <value>System.Resources.ResXResourceReader, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <resheader name="writer">
+    <value>System.Resources.ResXResourceWriter, System.Windows.Forms, Version=4.0.0.0, Culture=neutral, PublicKeyToken=b77a5c561934e089</value>
+  </resheader>
+  <data name="Alarm.Severity.Low" xml:space="preserve">
+    <value>低</value>
+  </data>
+  <data name="Alarm.Severity.Medium" xml:space="preserve">
+    <value>中</value>
+  </data>
+  <data name="Alarm.Severity.High" xml:space="preserve">
+    <value>高</value>
+  </data>
+  <data name="Alarm.Severity.Critical" xml:space="preserve">
+    <value>严重</value>
+  </data>
+  <data name="Quality.Status.Open" xml:space="preserve">
+    <value>待处理</value>
+  </data>
+  <data name="Quality.Status.InProgress" xml:space="preserve">
+    <value>处理中</value>
+  </data>
+  <data name="Quality.Status.PendingReview" xml:space="preserve">
+    <value>待复核</value>
+  </data>
+  <data name="Quality.Status.Closed" xml:space="preserve">
+    <value>已关闭</value>
+  </data>
+  <data name="Common.Save" xml:space="preserve">
+    <value>保存</value>
+  </data>
+  <data name="Common.Cancel" xml:space="preserve">
+    <value>取消</value>
+  </data>
+  <data name="Common.Search" xml:space="preserve">
+    <value>查询</value>
+  </data>
+  <data name="Common.Export" xml:space="preserve">
+    <value>导出</value>
+  </data>
+  <data name="Common.Refresh" xml:space="preserve">
+    <value>刷新</value>
+  </data>
+  <data name="Common.NoData" xml:space="preserve">
+    <value>暂无数据</value>
+  </data>
+  <data name="Unit.Pieces" xml:space="preserve">
+    <value>件</value>
+  </data>
+  <data name="Unit.Percent" xml:space="preserve">
+    <value>%</value>
+  </data>
+  <data name="Unit.Second" xml:space="preserve">
+    <value>秒</value>
+  </data>
+  <data name="Unit.Minute" xml:space="preserve">
+    <value>分钟</value>
+  </data>
+  <data name="Unit.Hour" xml:space="preserve">
+    <value>小时</value>
+  </data>
+  <data name="Error.NotAuthorized" xml:space="preserve">
+    <value>没有权限执行此操作或登录已过期，请重新登录</value>
+  </data>
+  <data name="Error.Timeout" xml:space="preserve">
+    <value>请求处理超时，请缩小查询范围或稍后重试</value>
+  </data>
+</root>

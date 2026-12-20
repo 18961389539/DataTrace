@@ -4,6 +4,7 @@ using DataTrace.Application.Configuration;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Events;
 using DataTrace.Domain.StateMachines;
 using DataTrace.Domain.ValueObjects;
 using Microsoft.EntityFrameworkCore;
@@ -17,16 +18,22 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly IAuditLogger _audit;
     private readonly IAlarmActorDirectory _directory;
+    private readonly IDomainEventPublisher? _domainEvents;
 
     public AlarmIncidentStore(
         IDbContextFactory<ConfigDbContext> factory,
         IAuditLogger audit,
-        IAlarmActorDirectory directory)
+        IAlarmActorDirectory directory,
+        IDomainEventPublisher? domainEvents = null)
     {
         _factory = factory;
         _audit = audit;
         _directory = directory;
+        _domainEvents = domainEvents;
     }
+
+    private static DateTimeOffset UtcOf(DateTime time)
+        => new(DateTime.SpecifyKind(time, DateTimeKind.Local));
 
     /// <summary>去重策略；默认合并 5 分钟业务窗内相同指纹，保留每次原始证据并重新通知未接手报警。</summary>
     public AlarmDeduplicationPolicy Policy { get; set; } = AlarmDeduplicationPolicy.Default;
@@ -112,6 +119,17 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                 AddTransition(db, entity, AlarmIncidentState.Raised, AlarmIncidentState.Raised,
                     "Raise", "alarm-monitor", now, "记录报警发生", alarm, source: "AlarmIncidentStore");
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                _domainEvents.TryPublish(new AlarmRaisedEvent
+                {
+                    OccurredAtUtc = UtcOf(now).ToUniversalTime(),
+                    Actor = "alarm-monitor",
+                    IncidentId = entity.Id,
+                    AlarmKey = alarm.Key,
+                    Kind = (int)alarm.Kind,
+                    Severity = entity.Severity,
+                    StationId = entity.StationId,
+                    Message = alarm.Message
+                });
                 return;
             }
 
@@ -186,6 +204,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             }
 
             var evidenceIndex = await MaxOccurrenceIndexesAsync(db, rows.Select(item => item.Id).ToList(), cancellationToken).ConfigureAwait(false);
+            var domainEvents = new List<DomainEvent>();
             foreach (var draft in merged)
             {
                 if (draft.Id == 0)
@@ -208,6 +227,16 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                     AddEvidence(db, entity, 1, alarm, draft.RaisedAt, signature);
                     AddTransition(db, entity, AlarmIncidentState.Raised, newDraft.Status,
                         "Raise", "alarm-monitor", now, "记录报警发生", alarm, source: "AlarmIncidentStore");
+                    domainEvents.Add(new AlarmRaisedEvent
+                    {
+                        OccurredAtUtc = UtcOf(draft.RaisedAt).ToUniversalTime(),
+                        Actor = "alarm-monitor",
+                        AlarmKey = draft.Key,
+                        Kind = (int)draft.Kind,
+                        Severity = draft.Severity,
+                        StationId = draft.StationId,
+                        Message = draft.Message
+                    });
                     continue;
                 }
 
@@ -246,6 +275,18 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                             draft.RecipeCode, draft.DeviceId, draft.DeviceState, draft.Severity, draft.RawValue,
                             draft.CollectRecordMonthKey, draft.CollectRecordId),
                         source: "AlarmIncidentStore");
+                    if (toState == AlarmIncidentState.Recovered)
+                    {
+                        domainEvents.Add(new AlarmRecoveredEvent
+                        {
+                            OccurredAtUtc = UtcOf(now).ToUniversalTime(),
+                            Actor = "alarm-monitor",
+                            IncidentId = row.Id,
+                            AlarmKey = row.Key,
+                            Kind = row.Kind,
+                            StationId = row.StationId
+                        });
+                    }
                 }
 
                 row.Kind = (int)draft.Kind;
@@ -278,6 +319,11 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             }
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            foreach (var domainEvent in domainEvents)
+            {
+                _domainEvents.TryPublish(domainEvent);
+            }
+
             return await AttentionAsync(db, cancellationToken).ConfigureAwait(false);
         }
         finally

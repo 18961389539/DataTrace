@@ -1,0 +1,278 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "contractVersion": "1.0",
+  "schemas": {
+    "ApiErrorEnvelope": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "ApiErrorEnvelope",
+      "x-contract-version": "1.0",
+      "title": "ApiErrorEnvelope",
+      "type": "object",
+      "properties": {
+        "code": {
+          "type": "string"
+        },
+        "traceId": {
+          "type": "string"
+        },
+        "message": {
+          "type": "string"
+        },
+        "details": {
+          "type": "array",
+          "items": {
+            "properties": {
+              "field": {
+                "type": "string"
+              },
+              "message": {
+                "type": "string"
+              },
+              "code": {
+                "type": "string"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": true
+    },
+    "LineSeries": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "LineSeries",
+      "x-contract-version": "1.0",
+      "title": "LineSeries",
+      "type": "object",
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "xValues": {
+          "type": "array",
+          "items": {
+            "type": "number"
+          }
+        },
+        "timeValues": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "color": {
+          "type": "string"
+        },
+        "unit": {
+          "type": "string"
+        },
+        "isDiscrete": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "name",
+        "values",
+        "isDiscrete"
+      ],
+      "additionalProperties": true
+    },
+    "PagedResult\u00601": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "PagedResult\u00601",
+      "x-contract-version": "1.0",
+      "title": "PagedResult\u00601",
+      "type": "object",
+      "properties": {
+        "items": {
+          "type": "array",
+          "items": {
+            "properties": {
+              "name": {
+                "type": "string"
+              },
+              "values": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "xValues": {
+                "type": "array",
+                "items": {
+                  "type": "number"
+                }
+              },
+              "timeValues": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              "color": {
+                "type": "string"
+              },
+              "unit": {
+                "type": "string"
+              },
+              "isDiscrete": {
+                "type": "boolean"
+              }
+            },
+            "required": [
+              "name",
+              "values",
+              "isDiscrete"
+            ]
+          }
+        },
+        "page": {
+          "type": "integer"
+        },
+        "pageSize": {
+          "type": "integer"
+        },
+        "totalCount": {
+          "type": "integer"
+        },
+        "nextCursor": {
+          "type": "string"
+        },
+        "truncated": {
+          "type": "boolean"
+        },
+        "contractVersion": {
+          "type": "string"
+        },
+        "totalPages": {
+          "type": "integer"
+        },
+        "hasPrevious": {
+          "type": "boolean"
+        },
+        "hasNext": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "page",
+        "pageSize",
+        "totalCount",
+        "truncated",
+        "totalPages",
+        "hasPrevious",
+        "hasNext"
+      ],
+      "additionalProperties": true
+    },
+    "VersionedResponse\u00601": {
+      "$schema": "https://json-schema.org/draft/2020-12/schema",
+      "$id": "VersionedResponse\u00601",
+      "x-contract-version": "1.0",
+      "title": "VersionedResponse\u00601",
+      "type": "object",
+      "properties": {
+        "contractVersion": {
+          "type": "string"
+        },
+        "data": {
+          "properties": {
+            "items": {
+              "type": "array",
+              "items": {
+                "properties": {
+                  "name": {
+                    "type": "string"
+                  },
+                  "values": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "xValues": {
+                    "type": "array",
+                    "items": {
+                      "type": "number"
+                    }
+                  },
+                  "timeValues": {
+                    "type": "array",
+                    "items": {
+                      "type": "string"
+                    }
+                  },
+                  "color": {
+                    "type": "string"
+                  },
+                  "unit": {
+                    "type": "string"
+                  },
+                  "isDiscrete": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "name",
+                  "values",
+                  "isDiscrete"
+                ]
+              }
+            },
+            "page": {
+              "type": "integer"
+            },
+            "pageSize": {
+              "type": "integer"
+            },
+            "totalCount": {
+              "type": "integer"
+            },
+            "nextCursor": {
+              "type": "string"
+            },
+            "truncated": {
+              "type": "boolean"
+            },
+            "contractVersion": {
+              "type": "string"
+            },
+            "totalPages": {
+              "type": "integer"
+            },
+            "hasPrevious": {
+              "type": "boolean"
+            },
+            "hasNext": {
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "page",
+            "pageSize",
+            "totalCount",
+            "truncated",
+            "totalPages",
+            "hasPrevious",
+            "hasNext"
+          ]
+        },
+        "traceId": {
+          "type": "string"
+        },
+        "success": {
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "success"
+      ],
+      "additionalProperties": true
+    }
+  }
+}

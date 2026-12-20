@@ -42,6 +42,9 @@ public static class McpWriteOperations
         return ForbiddenPrefixes.Any(prefix => normalized.Contains(prefix, StringComparison.OrdinalIgnoreCase));
     }
 
+    public static bool IsAllowed(string operation)
+        => Allowed.Contains((operation ?? "").Trim());
+
     public static void RequireAllowed(string operation)
     {
         var normalized = (operation ?? "").Trim();

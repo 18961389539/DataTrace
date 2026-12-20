@@ -78,11 +78,8 @@ public static class CsvExporter
             foreach (var value in values)
             {
                 var text = value ?? "";
-                // Excel 会执行以 =、+、@ 开头的单元格；负号保留给正常负数。
-                if (text.Length > 0 && text[0] is '=' or '+' or '@')
-                {
-                    text = "'" + text;
-                }
+                // 统一公式注入防护：=、+、@、制表符、回车及非数值负号开头的内容前置单引号。
+                text = CsvFormulaGuard.Sanitize(text);
 
                 csv.WriteField(text);
             }

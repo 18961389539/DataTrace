@@ -8,17 +8,20 @@
 
 | 脚本                                              | 作用                                                    |
 | ----------------------------------------------- | ----------------------------------------------------- |
-| `check-prereq.ps1`                              | 检查 .NET 8 ASP.NET Core Runtime / SDK                  |
-| `preflight.ps1`                                 | 发布/安装/升级前检查（10 项；`publish`/`install`/`upgrade` 自动调用） |
+| `check-prereq.ps1`                              | 检查版本一致性与 .NET 10 ASP.NET Core Runtime / SDK（读取 global.json） |
+| `preflight.ps1`                                 | 发布/安装/升级前检查（含版本一致性、HTTPS 强制、备份等；`publish`/`install`/`upgrade` 自动调用） |
 | `publish.ps1`                                   | `dotnet publish` DataTrace.Web（Release）               |
-| `install.ps1`                                   | 安装/升级到 `D:\Apps\DataTrace\{CustomerId}\`，默认保留 `data\` |
+| `install.ps1`                                   | 安装/升级到 `D:\Apps\DataTrace\{CustomerId}\`，默认保留 `data\`；首次安装检查 HTTPS |
 | `start.ps1` / `stop.ps1` / `status.ps1`         | 控制台进程启停与状态（写 `.datatrace.pid`）                        |
 | `verify.ps1`                                    | 自检：文件、可写、端口、HTTP、品牌配置                                 |
-| `install-service.ps1` / `uninstall-service.ps1` | Windows 服务（需管理员；勿误停演示）                                |
+| `install-service.ps1` / `uninstall-service.ps1` | Windows 服务（需管理员；勿误停演示；含恢复策略与启动超时）                |
 | `set-firewall.ps1`                              | 可选：站内防火墙（需管理员）                                        |
 | `smoke-test.ps1`                                | 独立目录+备用端口端到端冒烟                                        |
+| `rotate-certificate.ps1`                        | HTTPS 证书轮换：校验私钥/有效期、备份配置、更新路径（不落盘密码）、失败回退 |
+| `gray-upgrade.ps1`                              | 灰度升级：预发布验证、版本兼容检查、备份升级、自动健康检查与回滚、报告/告警 |
+| `windows-service-recovery.ps1`                  | Windows 服务异常重启、失败事件日志与启动超时检测                       |
 | `CHECKLIST.md`                                  | 开通验收清单                                                |
-| `_common.ps1`                                   | 内部共用函数（勿单独改业务配置）                                      |
+| `_common.ps1`                                   | 内部共用函数（含统一版本读取 `Get-DtRepoVersionInfo`）                    |
 
 发布产物默认输出到 `deploy\publish\`（可参数覆盖）。
 
@@ -43,12 +46,12 @@
 
 | 检查项 | 检查内容 | 失败条件（FAIL） | 提醒（WARN） |
 | --- | --- | --- | --- |
-| .NET 运行环境 | dotnet、ASP.NET Core 8 / .NET 8 / SDK 8+ | 缺运行时；Publish 模式缺 SDK | 仅缺 .NETCore.App 8 |
+| .NET 运行环境 | dotnet、ASP.NET Core 10 / .NET 10 / SDK 10+ | 缺运行时；Publish 模式缺 SDK | 仅缺 .NETCore.App 10 |
 | 端口可用性 | netstat 占用者 + TcpListener 绑定 | 外部进程占用（退出码 3）、无法绑定 | 未指定端口/安装目录 |
 | 数据目录权限 | 按配置解析 DataRoot 并试写；检查只读 config.db | 不可写、DataRoot 非法、config.db 只读 | 未指定目标 |
 | 磁盘空间 | 目标盘可用空间 ≥ `-MinFreeSpaceMB`（默认 1024MB）+ 输出父目录可写 | 空间不足、输出不可写、磁盘未就绪 | 无目标路径 |
 | 数据库迁移状态 | `schema-state.json` 状态与程序版本 | 上次迁移状态为 Failed | 未迁移、版本不一致、标记缺失/不可解析 |
-| HTTPS 证书 | `Kestrel:Endpoints:Https` 或 `Kestrel:Certificates:Default` 证书路径/密码/私钥/有效期 | 已配置 HTTPS 但证书缺失/无法加载/无私钥/已过期；MCP 强制 HTTPS 但未配置 | 未配置 HTTPS（纯 HTTP 需网络隔离）、证书即将过期 |
+| HTTPS 证书 | `Kestrel:Endpoints:Https` 或 `Kestrel:Certificates:Default` 证书路径/密码/私钥/有效期 | 已配置 HTTPS 但证书缺失/无法加载/无私钥/已过期；MCP 强制 HTTPS 但未配置；**Install/Upgrade 模式未配置 HTTPS 且未显式 `-AllowInsecureHttp`** | 已显式允许 HTTP、证书即将过期 |
 | 服务账号权限 | 服务登录账号（SYSTEM/服务账号）对 DataRoot ACL 写权限；无服务时检查管理员会话 | 账号无法解析、存在写拒绝规则 | 未注册服务且非管理员、ACL 未显式授权（可能组继承） |
 | 防火墙规则 | `DataTrace-<客户>-<端口>` 启用/方向/动作/协议/端口/Profile | 已有规则配置错误或重复 | 未配置规则（仅本机访问可忽略） |
 | 备份可用性 | 备份目录可写；查找有效完整备份（manifest v2）或升级快照 | 备份目录不可写 | 尚无历史备份、Backup:Enabled=false |
@@ -69,9 +72,9 @@
 
 ## 前提
 
-1. 安装 [.NET 8](https://dotnet.microsoft.com/zh-cn/download/dotnet/8.0)
-   - **只跑已发布包**：ASP.NET Core 8.0 Runtime（推荐 Windows Hosting Bundle）
-   - **本机需要编译发布**：安装 .NET 8+ SDK
+1. 安装 [.NET 10](https://dotnet.microsoft.com/zh-cn/download/dotnet/10.0)
+   - **只跑已发布包**：ASP.NET Core 10.0 Runtime（推荐 Windows Hosting Bundle）
+   - **本机需要编译发布**：安装 .NET 10+ SDK
 2. 在仓库根目录有源码；脚本无需再 clone：
 
 ```powershell
@@ -87,8 +90,12 @@ cd D:\SourceCode\DataTrace\deploy
 # 1) 发布
 .\publish.ps1
 
-# 2) 安装到 D:\Apps\DataTrace\CustomerA ，端口 5080
-.\install.ps1 -CustomerId CustomerA -Port 5080 -SiteName "CustomerA一厂"
+# 2) 安装到 D:\Apps\DataTrace\CustomerA ，端口 5080，首次安装配置 HTTPS 证书
+#    证书密码不要写入仓库或 JSON，通过环境变量 Kestrel__Endpoints__Https__Certificate__Password 提供
+.\install.ps1 -CustomerId CustomerA -Port 5080 -HttpsPort 5443 -CertPath D:\Certs\datatrace.pfx -SiteName "CustomerA一厂"
+
+# 隔离网络临时使用明文 HTTP（不推荐，默认会阻止安装/启动）
+# .\install.ps1 -CustomerId CustomerA -Port 5080 -SiteName "CustomerA一厂" -AllowInsecureHttp
 
 # 3) 启动（控制台后台进程）
 .\start.ps1 -InstallDir D:\Apps\DataTrace\CustomerA
@@ -153,6 +160,21 @@ Production 首次初始化只创建 `admin` 管理员，不创建固定演示账
 `DatabaseBackupTests` 中的 `Synthetic_backup_records_real_maintenance_and_waiting_read_durations` 则调用真实 `DatabaseBackupService` 和维护屏障：它在独占维护锁期间计时等待读 lease 的请求，并输出 JSON（`payloadBytes`、`payloadFiles`、`sqliteDatabases`、`backupElapsedMilliseconds`、`maintenanceExclusiveMilliseconds`、`waitingReadLeaseMilliseconds`）。本机 8 MiB / 4 文件 / 1 个配置库的一次合成实测为备份 158.8 ms、独占维护 154.5 ms、等待读 lease 140.1 ms；这只代表当前机器与该小样本。可用 `DATATRACE_BACKUP_BENCHMARK_BYTES`（1–536870912）和 `DATATRACE_BACKUP_BENCHMARK_FILES`（1–1000）设置工作负载，并用 `DATATRACE_BACKUP_BENCHMARK_OUTPUT` 保存结果。容量评估应在无客户数据的隔离环境按目标文件数、文件总量与数据库数量分档实际运行（例如 64 MiB/16 文件、256 MiB/64 文件，再按计划规模补测），报告每档原始 JSON、备份独占时长和采集等待；不得把小样本线性推算成大规模性能结论。
 
 一客户一套部署：**不要为每个客户 fork 仓库**。统一源码 + `deploy\publish`，每客户独立 `InstallDir` + `data\config.db`。
+
+### 版本号与运行前提统一
+
+发布版本以仓库根文件为唯一来源，脚本、CI、预检和文档不再各自维护：
+
+| 位置 | 统一来源 |
+| --- | --- |
+| 产品版本 | `Directory.Build.props` 的 `<Version>`（当前 **1.1.0**） |
+| SDK 版本 | `global.json` 的 `sdk.version`（当前 **10.0.302**，`latestPatch`） |
+| 目标框架 | 全部工程 `TargetFramework` 统一 **net10.0** |
+| CI SDK | 所有 workflow 使用 `actions/setup-dotnet` + `global-json-file: global.json` |
+| 发布/预检 | `_common.ps1` 的 `Get-DtRepoVersionInfo` 校验上述一致性，`check-prereq.ps1` / `preflight.ps1` 失败即中止 |
+| 客户运行前提 | 仅运行发布包：ASP.NET Core 10.0 Runtime / Hosting Bundle；需本机发布：满足 global.json 的 SDK 10.0.302+ |
+
+完整部署与运维说明见 [docs/DEPLOYMENT.md](../docs/DEPLOYMENT.md)。
 
 ### 版本号
 

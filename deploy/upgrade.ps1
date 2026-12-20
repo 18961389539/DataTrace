@@ -31,6 +31,7 @@ param(
     [switch]$SkipStart,
     [switch]$SkipVerify,
     [int]$MinFreeSpaceMB = 1024,
+    [switch]$AllowInsecureHttp,
     [switch]$SkipPreflight
 )
 $ErrorActionPreference = 'Stop'
@@ -57,8 +58,12 @@ Write-DtInfo "Port       : $port"
 
 if (-not $SkipPreflight) {
     $publishDirForCheck = if ($PublishDir) { $PublishDir } else { Join-Path $PSScriptRoot 'publish' }
-    & (Join-Path $PSScriptRoot 'preflight.ps1') -Mode Upgrade -InstallDir $InstallDir -Port $port `
-        -Output $publishDirForCheck -MinFreeSpaceMB $MinFreeSpaceMB
+    $pfArgs = @{
+        Mode = 'Upgrade'; InstallDir = $InstallDir; Port = $port
+        Output = $publishDirForCheck; MinFreeSpaceMB = $MinFreeSpaceMB
+    }
+    if ($AllowInsecureHttp) { $pfArgs['AllowInsecureHttp'] = $true }
+    & (Join-Path $PSScriptRoot 'preflight.ps1') @pfArgs
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

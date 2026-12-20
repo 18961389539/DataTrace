@@ -143,4 +143,7 @@ public sealed record SpcViolation
     public int EndIndex { get; init; }
 
     public int Count => EndIndex - StartIndex + 1;
+
+    /// <summary>判异解释（规则、段落极值/实际值、控制限、结论与规则版本）。</summary>
+    public RuleExplanation? Explanation { get; init; }
 }

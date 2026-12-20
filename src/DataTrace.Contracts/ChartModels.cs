@@ -26,6 +26,7 @@ public readonly record struct ChartBox(
 }
 
 /// <summary>一条曲线：Values 为 Y 值，XValues 为空时按点序号作为 X。</summary>
+[ContractVersion(ContractVersions.V1)]
 public sealed class LineSeries
 {
     public required string Name { get; init; }

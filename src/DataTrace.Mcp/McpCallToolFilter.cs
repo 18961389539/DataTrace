@@ -51,7 +51,7 @@ public static class McpCallToolFilter
             return new CallToolResult
             {
                 IsError = true,
-                Content = [new TextContentBlock { Text = McpSensitiveData.ForClient(ex, traceId) }]
+                Content = [new TextContentBlock { Text = McpSensitiveData.ForClientEnvelope(ex, traceId) }]
             };
         }
     }

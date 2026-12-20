@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 14;
+    public const int CurrentVersion = 15;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -150,6 +150,45 @@ public static class RuntimeSchema
             }
 
             WriteVersion(ctx, 14);
+        }
+
+        if (version < 15)
+        {
+            // 与正式迁移 20261226000000_AddUnifiedEventIdentityAndTimeModel 保持同一组列与索引。
+            foreach (var (table, column, type) in new[]
+                     {
+                         ("CollectRecords", "SiteId", "TEXT NOT NULL DEFAULT ''"),
+                         ("CollectRecords", "DeviceEventId", "INTEGER NULL"),
+                         ("CollectRecords", "CollectionAttemptId", "TEXT NULL"),
+                         ("CollectRecords", "TriggerTimeUtc", "TEXT NULL"),
+                         ("CollectRecords", "CompleteTimeUtc", "TEXT NULL"),
+                         ("CollectRecords", "BusinessTimeZoneId", "TEXT NOT NULL DEFAULT ''"),
+                         ("CollectRecords", "ShiftCode", "TEXT NOT NULL DEFAULT ''"),
+                         ("CollectRecords", "UtcOffsetMinutes", "INTEGER NULL"),
+                         ("CollectRecords", "DstAdjustmentMinutes", "INTEGER NULL"),
+                         ("CollectRecords", "ExplanationJson", "TEXT NULL"),
+                         ("PalletSessions", "StartTimeUtc", "TEXT NULL"),
+                         ("PalletSessions", "EndTimeUtc", "TEXT NULL"),
+                         ("PalletSessions", "BusinessTimeZoneId", "TEXT NOT NULL DEFAULT ''"),
+                         ("PalletSessions", "ShiftCode", "TEXT NOT NULL DEFAULT ''"),
+                         ("PalletSessions", "UtcOffsetMinutes", "INTEGER NULL"),
+                         ("PalletSessions", "DstAdjustmentMinutes", "INTEGER NULL"),
+                         ("TagValues", "ExplanationJson", "TEXT NULL")
+                     })
+            {
+                SqliteSchema.AddColumnIfMissing(
+                    ctx,
+                    table,
+                    column,
+                    $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {type}");
+            }
+
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL""");
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_PalletCode_TriggerTime" ON "CollectRecords" ("StationId", "PalletCode", "TriggerTime") WHERE "EventIdentity" IS NOT NULL""");
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_PalletCode_StationId_SerialNo" ON "CollectRecords" ("PalletCode", "StationId", "SerialNo") WHERE "EventIdentity" IS NOT NULL""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_EventIdentity" ON "CollectRecords" ("EventIdentity")""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_ShiftCode" ON "CollectRecords" ("ShiftCode")""");
+            WriteVersion(ctx, 15);
         }
     }
 

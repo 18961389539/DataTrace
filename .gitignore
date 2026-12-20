@@ -9,6 +9,15 @@
 # DataTrace runtime data
 data/
 
+# HTTPS 证书与密钥：禁止入仓库（生产证书路径与密码通过部署环境/环境变量提供）
+*.pfx
+*.p12
+*.pem
+*.key
+certs/
+secrets/
+appsettings.Production.json
+
 # User-specific files
 *.rsuser
 *.suo

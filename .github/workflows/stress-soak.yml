@@ -1,0 +1,33 @@
+name: stress-soak-performance
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "0 4 * * 0"
+
+jobs:
+  stress-soak:
+    runs-on: windows-2022
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - name: Stress and soak tests (24h/7d virtual, 100 stations, lock contention, disk/MES/PLC outage)
+        shell: pwsh
+        run: ./tests/benchmarks/run-stress-soak.ps1 -Category All -Configuration Release -OutputDirectory artifacts/stress-soak
+      - name: Performance gate tests
+        shell: pwsh
+        run: |
+          dotnet test tests/DataTrace.Tests/DataTrace.Tests.csproj -c Release --no-build --nologo --filter "Category=Performance" --logger "trx;LogFileName=performance.trx" --results-directory artifacts/performance-test
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: stress-soak-results
+          path: |
+            artifacts/stress-soak/**
+            artifacts/performance-test/**
+          retention-days: 14

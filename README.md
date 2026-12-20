@@ -1,6 +1,6 @@
 # DataTrace 产线数据采集系统
 
-.NET 8 Blazor Server 应用：多品牌 PLC 采集、托盘会话、曲线外置、按月 SQLite 分库、Web 查询与报表。
+.NET 10 (LTS) Blazor Server 应用：多品牌 PLC 采集、托盘会话、曲线外置、按月 SQLite 分库、Web 查询与报表。
 
 ## 构建
 
@@ -8,9 +8,8 @@
 dotnet build DataTrace.sln -c Release
 ```
 
-- **SDK 版本由 `global.json` 固定为 .NET 8**（8.0.4xx，`latestFeature`），各工程 target `net8.0`，
-  SDK / MSBuild / TFM 三者一致。解决方案是 `.sln` 格式：`.slnx` 需要 9.0.200+ 的 MSBuild，
-  与固定 .NET 8 SDK 互斥，因此已回退（见 `.github/workflows/dotnet-test.yml`）。
+- **SDK 版本由 `global.json` 固定为 .NET 10**（10.0.302，`latestPatch`），各工程 target `net10.0`，
+  SDK / MSBuild / TFM 三者一致，支持周期至 2028-11。CI、部署脚本与发布检查使用同一 .NET 10 口径。
 - 包版本集中在 `Directory.Packages.props`（CPM）：`.csproj` 里只写 `Include`，改版本改一处。
 - `TreatWarningsAsErrors=true`：多出一个告警构建就红。确有需要临时放行时用 `WarningsNotAsErrors` 逐条列出。
 

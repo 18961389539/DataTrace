@@ -467,6 +467,29 @@ partial class RuntimeStore
                     .FirstOrDefaultAsync(ct),
                 cancellationToken);
 
+    public Task<bool> ExistsByEventIdentityAsync(string monthKey, string eventIdentity, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey) || string.IsNullOrWhiteSpace(eventIdentity)
+            ? Task.FromResult(false)
+            : _queries.ReadMonthAsync(
+                "record.exists.event-identity",
+                monthKey,
+                (db, ct) => db.CollectRecords.AsNoTracking()
+                    .AnyAsync(x => x.EventIdentity == eventIdentity, ct),
+                cancellationToken);
+
+    public Task<long?> FindRecordIdByEventIdentityAsync(string monthKey, string eventIdentity, CancellationToken cancellationToken = default)
+        => !_factory.Exists(monthKey) || string.IsNullOrWhiteSpace(eventIdentity)
+            ? Task.FromResult<long?>(null)
+            : _queries.ReadMonthAsync(
+                "record.find-id.event-identity",
+                monthKey,
+                (db, ct) => db.CollectRecords.AsNoTracking()
+                    .Where(x => x.EventIdentity == eventIdentity)
+                    .OrderBy(x => x.Id)
+                    .Select(x => (long?)x.Id)
+                    .FirstOrDefaultAsync(ct),
+                cancellationToken);
+
     public Task<PalletSession?> GetSessionAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
         => !_factory.Exists(monthKey)
             ? Task.FromResult<PalletSession?>(null)

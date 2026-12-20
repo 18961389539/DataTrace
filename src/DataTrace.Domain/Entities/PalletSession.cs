@@ -9,6 +9,25 @@ public class PalletSession
     public string PalletCode { get; set; } = "";
     public DateTime StartTime { get; set; }
     public DateTime? EndTime { get; set; }
+
+    /// <summary>会话开始时刻 UTC（与业务本地墙钟 StartTime 成对保存）。</summary>
+    public DateTime? StartTimeUtc { get; set; }
+
+    /// <summary>会话结束时刻 UTC。</summary>
+    public DateTime? EndTimeUtc { get; set; }
+
+    /// <summary>会话所属业务时区标识。</summary>
+    public string BusinessTimeZoneId { get; set; } = "";
+
+    /// <summary>会话开始班次编号。</summary>
+    public string ShiftCode { get; set; } = "";
+
+    /// <summary>开始时刻 UTC 偏移分钟数。</summary>
+    public int? UtcOffsetMinutes { get; set; }
+
+    /// <summary>开始时刻夏令时调整分钟数。</summary>
+    public int? DstAdjustmentMinutes { get; set; }
+
     public SessionStatus Status { get; set; } = SessionStatus.Open;
     public Judgement Judgement { get; set; } = Judgement.None;
 

@@ -9,7 +9,9 @@
 #>
 param(
     [Parameter(Mandatory)][string]$InstallDir,
-    [switch]$StopApp
+    [switch]$StopApp,
+    # 远程/异地备份目标目录（NAS 挂载点、SMB UNC 路径或同步目录）；可传多个，复制后逐一校验文件数与大小。
+    [string[]]$RemoteTarget = @()
 )
 
 $ErrorActionPreference = 'Stop'
@@ -145,6 +147,30 @@ try {
     Write-Host "BACKUPSET=$setDir"
     Write-Host "FILES=$($entries.Count)"
     Write-Host "DATABASES=$(@($entries | Where-Object { $_.kind -eq 'sqlite' }).Count)"
+
+    # 远程备份：本机同盘备份不能防止硬盘损坏，逐个目标复制完整备份集并校验文件数/大小。
+    $setName = Split-Path -Leaf $setDir
+    foreach ($target in $RemoteTarget) {
+        if ([string]::IsNullOrWhiteSpace($target)) { continue }
+        $remoteDest = Join-Path $target $setName
+        if ($remoteDest.TrimEnd('\', '/').Equals((Join-Path $backupRoot $setName).TrimEnd('\', '/'), [StringComparison]::OrdinalIgnoreCase)) {
+            throw "Remote target resolves to the local backup directory; configure an offsite/NAS/SMB target: $target"
+        }
+        New-Item -ItemType Directory -Path $remoteDest -Force | Out-Null
+        Copy-Item -Path (Join-Path $setDir '*') -Destination $remoteDest -Recurse -Force
+        $localFiles = @(Get-ChildItem -LiteralPath $setDir -File -Recurse)
+        $remoteFiles = @(Get-ChildItem -LiteralPath $remoteDest -File -Recurse)
+        if ($remoteFiles.Count -ne $localFiles.Count) {
+            throw "Remote backup verification failed (file count mismatch): $remoteDest"
+        }
+        $localBytes = ($localFiles | Measure-Object -Property Length -Sum).Sum
+        $remoteBytes = ($remoteFiles | Measure-Object -Property Length -Sum).Sum
+        if ($localBytes -ne $remoteBytes) {
+            throw "Remote backup verification failed (size mismatch): $remoteDest"
+        }
+        Write-DtOk "Remote backup replicated and verified: $remoteDest"
+        Write-Host "REMOTE_BACKUPSET=$remoteDest"
+    }
 } catch {
     Write-DtFail "Full-data backup failed: $($_.Exception.Message)"
     if ($staging -and (Test-Path -LiteralPath $staging)) {

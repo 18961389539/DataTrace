@@ -3,6 +3,7 @@ using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Events;
 using DataTrace.Domain.Operations;
 using DataTrace.Domain.StateMachines;
 using DataTrace.Domain.ValueObjects;
@@ -14,11 +15,16 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
 {
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly IDataMaintenanceBarrier? _maintenance;
+    private readonly IDomainEventPublisher? _domainEvents;
 
-    public MesOutboxQueue(IDbContextFactory<ConfigDbContext> factory, IDataMaintenanceBarrier? maintenance = null)
+    public MesOutboxQueue(
+        IDbContextFactory<ConfigDbContext> factory,
+        IDataMaintenanceBarrier? maintenance = null,
+        IDomainEventPublisher? domainEvents = null)
     {
         _factory = factory;
         _maintenance = maintenance;
+        _domainEvents = domainEvents;
         // 容量守卫（改进项 5）：Outbox 是库表队列，条数不设上限就等于把故障期的出站意图
         // 全部堆进配置库 —— MES 停一天、恢复前那一刻正是最需要保护库的时候。
         Capacity = new QueueCapacityGuard(
@@ -70,7 +76,7 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 {message.PalletCode}, {message.StationCode}, {message.MessageType}, {message.CreatedAt},
                 NULL, NULL, NULL, 0, {(int)MesOutboxStatus.Pending}, {(int)MesOutboxFailureKind.None},
                 {message.PayloadJson}, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
-            ON CONFLICT ("EventId") DO NOTHING
+            ON CONFLICT DO NOTHING
             """, cancellationToken).ConfigureAwait(false);
 
         Capacity.OnEnqueued(message.CreatedAt, message.SerialNo);
@@ -176,6 +182,7 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         var byId = rows.ToDictionary(x => x.Id);
+        var failures = new List<MesDeliveryFailedEvent>();
         foreach (var attempt in attempts)
         {
             if (!byId.TryGetValue(attempt.Id, out var row))
@@ -220,6 +227,18 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 row.LastError = attempt.Error;
                 row.FailureKind = attempt.FailureKind;
                 row.DeadLetteredAt = attempt.AttemptedAt;
+                failures.Add(new MesDeliveryFailedEvent
+                {
+                    OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(attempt.AttemptedAt, DateTimeKind.Local)).ToUniversalTime(),
+                    Actor = "mes-outbox",
+                    OutboxId = row.Id,
+                    MesEventId = row.EventId,
+                    SerialNo = row.SerialNo,
+                    AttemptCount = attempt.AttemptCount,
+                    FailureKind = attempt.FailureKind,
+                    DeadLettered = true,
+                    Error = attempt.Error
+                });
             }
             else
             {
@@ -233,10 +252,26 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
                 row.LastError = attempt.Error;
                 row.FailureKind = attempt.FailureKind;
+                failures.Add(new MesDeliveryFailedEvent
+                {
+                    OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(attempt.AttemptedAt, DateTimeKind.Local)).ToUniversalTime(),
+                    Actor = "mes-outbox",
+                    OutboxId = row.Id,
+                    MesEventId = row.EventId,
+                    SerialNo = row.SerialNo,
+                    AttemptCount = attempt.AttemptCount,
+                    FailureKind = attempt.FailureKind,
+                    DeadLettered = false,
+                    Error = attempt.Error
+                });
             }
         }
 
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var failure in failures)
+        {
+            _domainEvents.TryPublish(failure);
+        }
     }
 
     public async Task<bool> ResendAsync(long id, string actor, string reason, CancellationToken cancellationToken = default)

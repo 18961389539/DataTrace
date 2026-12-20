@@ -1,0 +1,120 @@
+name: quality-gates
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+  schedule:
+    - cron: "0 3 * * 1"
+
+permissions:
+  contents: read
+  security-events: write
+
+jobs:
+  quality:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore and build
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - name: Quality gates (secret scan, format, SAST, migrations, dependency scan + SBOM)
+        shell: pwsh
+        run: ./deploy/quality-gates.ps1 -Solution DataTrace.sln -OutputDirectory artifacts/quality
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: quality-gates-artifacts
+          path: artifacts/quality/
+          retention-days: 14
+
+  secret-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Gitleaks secret scan
+        uses: gitleaks/gitleaks-action@v2
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+
+  sast-codeql:
+    runs-on: ubuntu-latest
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: github/codeql-action/init@v3
+        with:
+          languages: csharp
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Build for CodeQL
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - uses: github/codeql-action/analyze@v3
+
+  coverage-trend:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: Restore and build
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - name: Collect coverage
+        run: dotnet test tests/DataTrace.Tests/DataTrace.Tests.csproj -c Release --no-build --nologo --collect:"XPlat Code Coverage" --results-directory artifacts/coverage --filter "Category!=Performance&Category!=Soak&Category!=Stress"
+      - name: Update coverage trend and compare baseline
+        shell: pwsh
+        run: ./tests/benchmarks/coverage-trend.ps1 -CoverageDirectory artifacts/coverage -TrendFile artifacts/quality/coverage-trend.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: coverage-trend
+          path: |
+            artifacts/coverage/**
+            artifacts/quality/coverage-trend.json
+          retention-days: 30
+
+  container-scan:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Detect container manifest
+        id: detect
+        shell: bash
+        run: |
+          if [ -f Dockerfile ] || [ -f deploy/Dockerfile ]; then
+            echo "found=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "found=false" >> "$GITHUB_OUTPUT"
+            echo "No Dockerfile in repository; container scan skipped."
+          fi
+      - name: Build container image
+        if: steps.detect.outputs.found == 'true'
+        shell: bash
+        run: |
+          FILE=Dockerfile
+          [ -f deploy/Dockerfile ] && FILE=deploy/Dockerfile
+          docker build -f "$FILE" -t datatrace:ci .
+      - name: Trivy image scan
+        if: steps.detect.outputs.found == 'true'
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: datatrace:ci
+          severity: HIGH,CRITICAL
+          exit-code: '1'
+          format: sarif
+          output: trivy-results.sarif
+      - name: Upload Trivy SARIF
+        if: steps.detect.outputs.found == 'true'
+        uses: github/codeql-action/upload-sarif@v3
+        with:
+          sarif_file: trivy-results.sarif

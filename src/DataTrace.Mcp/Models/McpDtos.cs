@@ -268,7 +268,15 @@ public sealed record AuditPageDto(int Total, IReadOnlyList<AuditLogDto> Items);
 
 public sealed record AlarmAckDto(int Taken, int AlreadyTaken, int Missing, string? AuditError);
 
-public sealed record QualityIncidentMutationDto(long Id, int Version, string Status, string WorkflowStep);
+public sealed record QualityIncidentMutationDto(
+    long Id,
+    int Version,
+    string Status,
+    string WorkflowStep,
+    string? OperationId = null,
+    bool Preview = false,
+    string? ApprovalLevel = null,
+    object? Impact = null);
 
 public sealed record DailyThroughputDto(
     DateTime Day,

@@ -9,7 +9,11 @@ namespace DataTrace.Mcp;
 public static partial class McpSensitiveData
 {
     private static readonly Regex SecretPattern = new(
-        @"(?i)(password|pwd|secret|token|apikey|api_key|connectionstring)\s*[=:]\s*[^;,\s]+",
+        @"(?i)(password|passwd|pwd|secret|token|apikey|api_key|connectionstring|certificatepassword|certpassword|plcpassword|credential|privatekey)\s*[=:]\s*[^;,\s]+",
+        RegexOptions.Compiled);
+
+    private static readonly Regex ErrorPathPattern = new(
+        @"(?i)(?:[A-Za-z]:\\[^\s""']+|\\\\[^\s""']+|(?<!\w)/(?:var|etc|home|opt|app|srv|tmp|data|mnt|root)/[^\s""']+)",
         RegexOptions.Compiled);
 
     /// <summary>托盘码、流水号等追溯标识默认保留首尾各两位，中间用 *** 代替。</summary>
@@ -57,7 +61,46 @@ public static partial class McpSensitiveData
             .Replace('\r', ' ')
             .Replace('\n', ' ')
             .Trim();
+        if (ErrorPathPattern.IsMatch(text))
+        {
+            text = ErrorPathPattern.Replace(text, "[内部路径已隐藏]");
+        }
         return text.Length > 200 ? text[..200] + "…" : text;
+    }
+
+    /// <summary>用户隐私脱敏：邮箱保留首字符与域名，手机号保留前 3 后 2，其余内容按标识符脱敏。</summary>
+    public static string MaskPrivacy(string? value, bool enabled = true)
+    {
+        if (!enabled || string.IsNullOrEmpty(value))
+        {
+            return value ?? "";
+        }
+        var at = value.IndexOf('@');
+        if (at > 0 && at < value.Length - 1)
+        {
+            return value[..1] + "***@" + value[(at + 1)..];
+        }
+        var digits = value.Count(char.IsAsciiDigit);
+        if (digits >= 7 && digits >= value.Length - 2)
+        {
+            var cleaned = new string(value.Where(char.IsAsciiDigit).ToArray());
+            return cleaned.Length >= 7 ? $"{cleaned[..3]}****{cleaned[^2..]}" : "***";
+        }
+        return MaskIdentifier(value, true) ?? "***";
+    }
+
+    /// <summary>结构化客户端错误信封 JSON；message 已脱敏且不包含堆栈。</summary>
+    public static string ForClientEnvelope(Exception exception, string? traceId)
+    {
+        var errorCode = McpErrorCodes.Classify(exception);
+        var message = ForClient(exception, null);
+        var envelope = new McpErrorEnvelope(
+            "DT-MCP-001",
+            errorCode,
+            string.IsNullOrWhiteSpace(traceId) ? "" : traceId!,
+            message,
+            []);
+        return System.Text.Json.JsonSerializer.Serialize(envelope, McpJson.Options);
     }
 
     /// <summary>返回给 MCP 客户端的错误：业务错误保留提示，内部异常只给通用文案 + traceId。</summary>

@@ -45,6 +45,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     // 在途工站任务登记表：统一顺序「登记任务 → 启动任务 → 执行任务 → 写入结果 → 标记完成」
     // （审计 Q04：杜绝「启动 → 完成 → 才登记」的竞态；停机时有限收尾 + 安全收尾）。
     private readonly StationTaskRegistry _tasks;
+    private readonly StationIsolationGovernor _stationIsolation;
     // 采集任务队列容量（改进项 5）：在途任务 + 被推迟触发共享一份预算，饱和后暂停调度新任务。
     private readonly QueueCapacityGuard _collectCapacity;
     // 日志队列（改进项 5）：有界环形缓冲，满则挤出最旧但保留最老任务信息。
@@ -95,6 +96,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         _stages = new CollectStageRunner(logger);
         _recoveryBarrier = new CollectionRecoveryBarrier(scopeFactory, status, logger);
         _tasks = new StationTaskRegistry(logger: logger);
+        _stationIsolation = new StationIsolationGovernor();
         _capacityRegistry = capacityRegistry;
         _collectCapacity = new QueueCapacityGuard(
             QueueCapacityKeys.CollectTask,
@@ -110,6 +112,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
     /// <summary>采集任务队列容量守卫：在途 + 推迟触发共享一份预算。</summary>
     public QueueCapacityGuard CollectCapacity => _collectCapacity;
+
+    /// <summary>工站级故障隔离治理器：每个工站独立的超时、取消、熔断、容量与并发状态。</summary>
+    public StationIsolationGovernor StationIsolation => _stationIsolation;
 
     /// <summary>日志队列（有界，满则挤出最旧但保留最老任务信息）。</summary>
     public BoundedLogQueue LogQueue => _logQueue;
@@ -1034,9 +1039,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                             continue;
                         }
 
-                        if (!StartStationWork(station.Id, async () =>
+                        if (!StartStationWork(station.Id, async ct =>
                         {
-                            await _pipeline.RetryPendingConfirmationAsync(station, plc, snapshot, queue, pending, cancellationToken).ConfigureAwait(false);
+                            await _pipeline.RetryPendingConfirmationAsync(station, plc, snapshot, queue, pending, ct).ConfigureAwait(false);
                         }, cancellationToken)) continue;
 
                         triggered++;
@@ -1061,9 +1066,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                         continue;
                     }
 
-                    if (!StartStationWork(station.Id, async () =>
+                    if (!StartStationWork(station.Id, async ct =>
                     {
-                        await _pipeline.ExecuteAsync(station, plc, snapshot, queue, cancellationToken).ConfigureAwait(false);
+                        await _pipeline.ExecuteAsync(station, plc, snapshot, queue, ct).ConfigureAwait(false);
                     }, cancellationToken))
                     {
                         // 上一件还在跑：不计入"跳过"，它不是配置问题，是节拍本身跟不上。
@@ -1159,7 +1164,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     /// 先登记占住工站槽位再交给调度器，「启动任务 → 任务已经完成 → 才登记任务」无从发生；
     /// 执行 → 写入结果 → 标记完成由 <see cref="StationTaskRegistry"/> 统一驱动，调用方不（也无从）自行收尾。
     /// </summary>
-    private bool StartStationWork(int stationId, Func<Task> work, CancellationToken cancellationToken)
+    private bool StartStationWork(int stationId, Func<CancellationToken, Task> work, CancellationToken cancellationToken)
     {
         // 停机阶段 1（停止接受新触发）的单收口：不再登记新任务，触发命中只跳过不启动。
         if (_stopIntake)
@@ -1178,9 +1183,21 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             return false;
         }
 
+        // 工站级故障隔离：熔断中/队列满/并发超限的工站直接跳过，不占用其他工站资源。
+        if (!_stationIsolation.TryAcquire(stationId, cancellationToken, out var lease, out var isolationReason))
+        {
+            _collectCapacity.ReportRejected(DateTime.Now, $"工站 {stationId} 隔离：{isolationReason}");
+            _collectCapacity.SetBacklogReason($"工站 {stationId} 当前被隔离：{isolationReason}");
+            _logQueue.Enqueue(DateTime.Now, "Warn",
+                $"工站 {stationId} 被隔离跳过：{isolationReason}", "station-isolation");
+            return false;
+        }
+
         // 登记任务（第 1 步）：任务身份写入在途表并占住工站槽位；已有在途任务或停机后返回 false。
         if (!_tasks.TryRegister(stationId, out var task))
         {
+            lease.Abandon();
+            lease.Dispose();
             // 工站忙：记一次推迟，积压原因写「上一件还在跑」—— 与配置错误的"跳过"区分开。
             _collectCapacity.ReportRejected(DateTime.Now, $"工站 {stationId} 忙");
             _collectCapacity.SetBacklogReason("工站上一件采集仍在途，新触发被推迟");
@@ -1196,11 +1213,29 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         {
             try
             {
-                await work().ConfigureAwait(false);
+                // 该工站独立超时/取消令牌：本工站超时只触发自身失败与熔断，不影响其他工站。
+                await work(lease.Token).ConfigureAwait(false);
+                lease.Complete(true);
                 return StationTaskResult.Ok();
+            }
+            catch (OperationCanceledException) when (lease.TimedOut)
+            {
+                lease.Complete(false, $"工站 {stationId} 执行超时", timedOut: true);
+                return StationTaskResult.Failed($"工站 {stationId} 执行超时");
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                lease.Abandon();
+                return StationTaskResult.Cancelled("宿主停机取消");
+            }
+            catch (Exception ex)
+            {
+                lease.Complete(false, ex.Message);
+                throw;
             }
             finally
             {
+                lease.Dispose();
                 _collectCapacity.ReportDepth(_tasks.Count);
                 if (_tasks.IsEmpty)
                 {

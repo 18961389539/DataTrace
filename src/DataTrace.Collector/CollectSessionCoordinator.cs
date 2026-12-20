@@ -1,14 +1,19 @@
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
+using DataTrace.Domain.Events;
 using DataTrace.Domain.Runtime;
+using DataTrace.Domain.Time;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -207,12 +212,21 @@ public sealed class CollectSessionCoordinator
         string? processError = null;
         string? frozenRecipe = null;
 
+        var completeTime = DateTime.Now;
+        var configurationRevisionId = (sessionDefinition ?? config).ConfigurationRevisionId;
+        ShiftWindow.Normalize(config.Settings.ShiftStartHour, config.Settings.ShiftLengthHours, out var shiftStartHour, out var shiftLengthHours);
+        var businessZone = BusinessTimeZone.Local;
+        var triggerStamp = businessZone.StampFromLocal(triggerTime, shiftStartHour, shiftLengthHours);
+        var completeStamp = businessZone.StampFromLocal(completeTime, shiftStartHour, shiftLengthHours);
+        var siteId = SiteIdentity.Current;
+        var collectionAttemptId = Guid.NewGuid().ToString("N");
+
         if (station.IsFirstStation)
         {
             var existing = await sessions.FindByPalletAsync(palletCode, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
-                await writer.MarkSessionAbnormalAsync(existing.MonthKey, existing.SessionId, DateTime.Now, cancellationToken)
+                await writer.MarkSessionAbnormalAsync(existing.MonthKey, existing.SessionId, completeTime, cancellationToken)
                     .ConfigureAwait(false);
                 await sessions.RemoveByPalletAsync(palletCode, cancellationToken).ConfigureAwait(false);
                 await NoteSupersededAsync(scope.ServiceProvider, palletCode, existing, cancellationToken).ConfigureAwait(false);
@@ -225,11 +239,16 @@ public sealed class CollectSessionCoordinator
                 SerialNo = serialNo,
                 PalletCode = palletCode,
                 StartTime = triggerTime,
+                StartTimeUtc = triggerStamp.UtcDateTime,
+                BusinessTimeZoneId = triggerStamp.TimeZoneId,
+                ShiftCode = triggerStamp.ShiftCode,
+                UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
+                DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
                 Status = SessionStatus.Open,
                 RecipeSnapshot = SessionRecipe.Snapshot(
                     config,
                     baseline,
-                    new DateTimeOffset(DateTime.SpecifyKind(triggerTime, DateTimeKind.Local)).ToUniversalTime())
+                    triggerStamp.Utc)
             };
             active = new ActiveSessionIndex
             {
@@ -261,6 +280,11 @@ public sealed class CollectSessionCoordinator
                     SerialNo = serialNo,
                     PalletCode = palletCode,
                     StartTime = triggerTime,
+                    StartTimeUtc = triggerStamp.UtcDateTime,
+                    BusinessTimeZoneId = triggerStamp.TimeZoneId,
+                    ShiftCode = triggerStamp.ShiftCode,
+                    UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
+                    DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
                     Status = SessionStatus.Abnormal
                 };
                 active = new ActiveSessionIndex
@@ -336,8 +360,18 @@ public sealed class CollectSessionCoordinator
             StationId = station.Id,
             StationCode = station.Code,
             TriggerTime = triggerTime,
-            CompleteTime = DateTime.Now,
-            DurationMs = (int)sw.ElapsedMilliseconds,
+            TriggerTimeUtc = triggerStamp.UtcDateTime,
+            CompleteTime = completeTime,
+            CompleteTimeUtc = completeStamp.UtcDateTime,
+            BusinessTimeZoneId = triggerStamp.TimeZoneId,
+            ShiftCode = triggerStamp.ShiftCode,
+            UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
+            DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
+            SiteId = siteId,
+            DeviceEventId = deviceEventId,
+            CollectionAttemptId = collectionAttemptId,
+            // Stopwatch 基于单调时钟（Stopwatch.GetTimestamp），不受系统时钟回拨/NTP 调整影响。
+            DurationMs = (int)Math.Min(int.MaxValue, Math.Max(0, sw.ElapsedMilliseconds)),
             ResultCode = result,
             Judgement = recordJudgement,
             ErrorMessage = assessment.ValidationMessage ?? processError,
@@ -347,6 +381,9 @@ public sealed class CollectSessionCoordinator
             ArchivePath = source?.ArchivePath ?? "",
             ArchiveFileSize = source?.ArchiveSize ?? 0,
             ArchiveCrc32 = source?.ArchiveCrc ?? 0,
+            ExplanationJson = assessment.Explanations.Count == 0
+                ? null
+                : RuleExplanation.SerializeList(assessment.Explanations),
             Products = assessment.Products,
             TagValues = assessment.TagValues
         };
@@ -371,8 +408,17 @@ public sealed class CollectSessionCoordinator
         var palletIdentity = CollectEventIdentity.NormalizePallet(palletCode);
         var deviceTargetFingerprint = DeviceTargetFingerprint.Of(targetConnection, confirming);
         var eventIdentity = deviceEventId is { } stableDeviceEventId
-            ? CollectEventIdentity.ForDeviceEvent(palletCode, station.Id, confirming.PlcConnectionId, stableDeviceEventId, serialNo)
-            : CollectEventIdentity.ForLocalBatch(palletCode, station.Id, confirming.PlcConnectionId, triggerTime, serialNo);
+            ? CollectEventIdentity.ForDeviceEvent(
+                palletCode, station.Id, confirming.PlcConnectionId, stableDeviceEventId, serialNo,
+                siteId: siteId,
+                triggerTimeUtc: triggerStamp.Utc,
+                configurationRevisionId: configurationRevisionId,
+                collectionAttemptId: collectionAttemptId)
+            : CollectEventIdentity.ForLocalBatch(
+                palletCode, station.Id, confirming.PlcConnectionId, triggerTime, serialNo,
+                siteId: siteId,
+                configurationRevisionId: configurationRevisionId,
+                collectionAttemptId: collectionAttemptId);
         var eventIdentityText = eventIdentity.Format();
         record.EventIdentity = eventIdentityText;
 
@@ -383,6 +429,14 @@ public sealed class CollectSessionCoordinator
             upsertSession.TriggerValue = confirming.TriggerValue;
             upsertSession.AckValue = result;
             upsertSession.DeviceTargetFingerprint = deviceTargetFingerprint;
+            if (upsertSession.StartTimeUtc is null)
+            {
+                upsertSession.StartTimeUtc = triggerStamp.UtcDateTime;
+                upsertSession.BusinessTimeZoneId = triggerStamp.TimeZoneId;
+                upsertSession.ShiftCode = triggerStamp.ShiftCode;
+                upsertSession.UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes;
+                upsertSession.DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes;
+            }
         }
 
         var sessionTrace = new SessionEventTrace(
@@ -405,7 +459,7 @@ public sealed class CollectSessionCoordinator
             CloseSession = close,
             ActiveSession = active,
             RemoveActiveSession = removeActive,
-            ConfigurationRevisionId = (sessionDefinition ?? config).ConfigurationRevisionId,
+            ConfigurationRevisionId = configurationRevisionId,
             ConfirmationPlcConnectionId = confirming.PlcConnectionId,
             ConfirmationTriggerAddress = confirming.TriggerAddress,
             ConfirmationTriggerValue = confirming.TriggerValue,
@@ -432,7 +486,9 @@ public sealed class CollectSessionCoordinator
         var rejects = await RejectsAsync(query, plan.MonthKey, record, cancellationToken).ConfigureAwait(false);
         return new MesOutboxIntent
         {
-            EventId = Guid.NewGuid().ToString("N"),
+            // 稳定事件号：同一件/同一事件的 MES 意图在重试、补传、并发创建中保持同一 EventId，
+            // 由数据库唯一索引保证只创建一条 Outbox 记录。
+            EventId = StableMesEventId(record),
             MonthKey = plan.MonthKey,
             PalletSessionId = record.PalletSessionId,
             SerialNo = record.SerialNo,
@@ -447,6 +503,94 @@ public sealed class CollectSessionCoordinator
                 record.CompleteTime,
                 rejects)
         };
+    }
+
+    private static DateTimeOffset UtcOf(DateTime? utc)
+        => utc is { } value
+            ? new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc))
+            : DateTimeOffset.UtcNow;
+
+    private static void PublishCommittedEvents(IDomainEventPublisher? publisher, CollectRecordPlan plan, CollectRecord record)
+    {
+        if (publisher is null)
+        {
+            return;
+        }
+
+        var occurred = UtcOf(record.CompleteTimeUtc);
+        publisher.TryPublish(new PalletEnteredStationEvent
+        {
+            OccurredAtUtc = occurred,
+            SiteId = record.SiteId,
+            Actor = "collector",
+            SerialNo = record.SerialNo,
+            PalletCode = record.PalletCode,
+            StationId = record.StationId,
+            StationCode = record.StationCode,
+            RecipeCode = record.RecipeCode,
+            EventIdentity = record.EventIdentity,
+            ConfigurationRevisionId = plan.ConfigurationRevisionId
+        });
+        publisher.TryPublish(new PalletLeftStationEvent
+        {
+            OccurredAtUtc = occurred,
+            SiteId = record.SiteId,
+            Actor = "collector",
+            SerialNo = record.SerialNo,
+            PalletCode = record.PalletCode,
+            StationId = record.StationId,
+            StationCode = record.StationCode,
+            ResultCode = record.ResultCode,
+            Judgement = record.Judgement,
+            DurationMs = record.DurationMs,
+            EventIdentity = record.EventIdentity,
+            ConfigurationRevisionId = plan.ConfigurationRevisionId
+        });
+        if (CollectionOutcomeRules.IsSucceeded(record.ResultCode))
+        {
+            publisher.TryPublish(new CollectionSucceededEvent
+            {
+                OccurredAtUtc = occurred,
+                SiteId = record.SiteId,
+                Actor = "collector",
+                RecordId = record.Id,
+                SerialNo = record.SerialNo,
+                PalletCode = record.PalletCode,
+                StationId = record.StationId,
+                StationCode = record.StationCode,
+                ResultCode = record.ResultCode,
+                Judgement = record.Judgement,
+                EventIdentity = record.EventIdentity,
+                ConfigurationRevisionId = plan.ConfigurationRevisionId
+            });
+        }
+        else
+        {
+            publisher.TryPublish(new CollectionFailedEvent
+            {
+                OccurredAtUtc = occurred,
+                SiteId = record.SiteId,
+                Actor = "collector",
+                RecordId = record.Id > 0 ? record.Id : null,
+                SerialNo = record.SerialNo,
+                PalletCode = record.PalletCode,
+                StationId = record.StationId,
+                StationCode = record.StationCode,
+                ResultCode = record.ResultCode,
+                ErrorMessage = record.ErrorMessage,
+                EventIdentity = record.EventIdentity,
+                ConfigurationRevisionId = plan.ConfigurationRevisionId
+            });
+        }
+    }
+
+    private static string StableMesEventId(CollectRecord record)
+    {
+        var source = !string.IsNullOrWhiteSpace(record.EventIdentity)
+            ? record.EventIdentity
+            : $"{record.SerialNo}|{record.PalletCode}|{record.StationId}|{record.TriggerTime:O}";
+        var hash = SHA256.HashData(Encoding.UTF8.GetBytes(source));
+        return "mes-" + Convert.ToHexString(hash, 0, 16).ToLowerInvariant();
     }
 
     /// <summary>按计划组装最终落库请求（可挂上 MES 意图）。</summary>
@@ -486,16 +630,23 @@ public sealed class CollectSessionCoordinator
         await using var scope = _scopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
         using var pieceScope = BeginPieceScope(save.Record.SerialNo);
+        var publisher = scope.ServiceProvider.GetService<IDomainEventPublisher>();
         var result = new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode);
         try
         {
             if (writer is ICollectStagedWriter staged)
             {
                 var receipt = await staged.CommitRecordAsync(save, cancellationToken).ConfigureAwait(false);
+                if (!receipt.Duplicate)
+                {
+                    PublishCommittedEvents(publisher, plan, save.Record);
+                }
+
                 return CollectCommitOutcome.Committed(result, save, receipt);
             }
 
             await writer.SaveAsync(save, cancellationToken).ConfigureAwait(false);
+            PublishCommittedEvents(publisher, plan, save.Record);
             return CollectCommitOutcome.Committed(result, save, receipt: null);
         }
         catch (PostCommitStateUpdateException ex)
@@ -529,6 +680,21 @@ public sealed class CollectSessionCoordinator
             _logger.LogWarning("已转存本地缓存 {SpoolFile}（{Serial}），补传循环会重试", spoolFile, save.Record.SerialNo);
             save.Record.ResultCode = ResultCodes.DatabaseWriteFailed;
             save.Record.ErrorMessage = ex.Message;
+            publisher.TryPublish(new CollectionFailedEvent
+            {
+                OccurredAtUtc = UtcOf(save.Record.CompleteTimeUtc),
+                SiteId = save.Record.SiteId,
+                Actor = "collector",
+                RecordId = save.Record.Id > 0 ? save.Record.Id : null,
+                SerialNo = save.Record.SerialNo,
+                PalletCode = save.Record.PalletCode,
+                StationId = save.Record.StationId,
+                StationCode = save.Record.StationCode,
+                ResultCode = ResultCodes.DatabaseWriteFailed,
+                ErrorMessage = ex.Message,
+                EventIdentity = save.Record.EventIdentity,
+                ConfigurationRevisionId = plan.ConfigurationRevisionId
+            });
             return CollectCommitOutcome.Spooled(
                 new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode),
                 save);
@@ -617,13 +783,21 @@ public sealed class CollectSessionCoordinator
         request.RequiresManualReviewOnPersistence = true;
         try
         {
-            if (await query.ExistsCollectAsync(request.MonthKey, request.Record.SerialNo,
-                    request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false))
+            var eventIdentity = request.Record.EventIdentity;
+            var alreadyExists = !string.IsNullOrWhiteSpace(eventIdentity)
+                ? await query.ExistsByEventIdentityAsync(request.MonthKey, eventIdentity, cancellationToken).ConfigureAwait(false)
+                : await query.ExistsCollectAsync(request.MonthKey, request.Record.SerialNo,
+                    request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false);
+            if (alreadyExists)
             {
                 if (request.Record.Id <= 0)
                 {
-                    request.Record.Id = await query.FindCollectRecordIdAsync(request.MonthKey, request.Record.SerialNo,
-                        request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false)
+                    var existingId = !string.IsNullOrWhiteSpace(eventIdentity)
+                        ? await query.FindRecordIdByEventIdentityAsync(request.MonthKey, eventIdentity, cancellationToken).ConfigureAwait(false)
+                        : null;
+                    existingId ??= await query.FindCollectRecordIdAsync(request.MonthKey, request.Record.SerialNo,
+                        request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false);
+                    request.Record.Id = existingId
                         ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保持保护并等待重试");
                 }
                 await writer.RepairPostCommitStateAsync(request, cancellationToken).ConfigureAwait(false);

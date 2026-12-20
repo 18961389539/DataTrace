@@ -11,7 +11,7 @@ param(
 
 $ErrorActionPreference = "Stop"
 $repo = (Resolve-Path (Join-Path $PSScriptRoot "..")).Path
-$exe = Join-Path $repo "src\DataTrace.Web\bin\Debug\net8.0\DataTrace.Web.exe"
+$exe = Join-Path $repo "src\DataTrace.Web\bin\Debug\net10.0\DataTrace.Web.exe"
 $url = "http://localhost:5080/"
 $health = "http://127.0.0.1:5080/healthz"
 

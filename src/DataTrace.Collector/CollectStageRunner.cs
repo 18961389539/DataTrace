@@ -30,6 +30,24 @@ public sealed record CollectStageTrace
     public required bool Blocked { get; init; }
 
     public string? Error { get; init; }
+
+    /// <summary>本次阶段执行开始时间（UTC），用于幂等边界审计。</summary>
+    public DateTime StartedAtUtc { get; init; }
+
+    /// <summary>本次阶段执行结束时间（UTC）。</summary>
+    public DateTime EndedAtUtc { get; init; }
+
+    /// <summary>输入摘要：工站、阶段键与尝试次数，响应体等高基数值不进摘要。</summary>
+    public string? InputSummary { get; init; }
+
+    /// <summary>输出摘要：成功时为结果类型/数值摘要，失败时为空。</summary>
+    public string? OutputSummary { get; init; }
+
+    /// <summary>阶段失败后是否可重试（声明为可重新执行）。</summary>
+    public bool Retryable { get; init; }
+
+    /// <summary>阶段失败后是否可补偿（存在已实现的补偿路径）。</summary>
+    public bool Compensatable { get; init; }
 }
 
 /// <summary>一次采集（或触发检测）的阶段链路轨迹，按执行顺序追加。</summary>
@@ -203,7 +221,7 @@ public sealed class CollectStageRunner
             if (HonorsHostCancellation(policy) && hostToken.IsCancellationRequested)
             {
                 Record(trace, policy, CollectStageOutcome.Cancelled, attempt - 1, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主已请求取消，阶段未开始");
+                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主已请求取消，阶段未开始", station: station);
                 throw new OperationCanceledException("采集在阶段开始前取消", hostToken);
             }
 
@@ -217,13 +235,14 @@ public sealed class CollectStageRunner
             {
                 var value = await body(attemptToken).ConfigureAwait(false);
                 Record(trace, policy, CollectStageOutcome.Succeeded, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.None, timedOut: false, cancelled: false, null);
+                    CollectErrorCategory.None, timedOut: false, cancelled: false, null,
+                    station: station, outputSummary: SummarizeValue(value));
                 return value;
             }
             catch (OperationCanceledException) when (policy.Cancellation == CollectCancellationPolicy.HonorImmediately && hostToken.IsCancellationRequested)
             {
                 Record(trace, policy, CollectStageOutcome.Cancelled, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主取消");
+                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主取消", station: station);
                 throw;
             }
             catch (OperationCanceledException ex) when (timeoutCts.IsCancellationRequested)
@@ -236,7 +255,7 @@ public sealed class CollectStageRunner
 
                 var timeout = new TimeoutException($"阶段「{policy.DisplayName}」({policy.Key}) 超过超时 {policy.Timeout.TotalMilliseconds:0}ms", ex);
                 Record(trace, policy, CollectStageOutcome.Failed, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.Timeout, timedOut: true, cancelled: false, timeout.Message);
+                    CollectErrorCategory.Timeout, timedOut: true, cancelled: false, timeout.Message, station: station);
                 _logger.LogWarning("采集阶段 {Stage} 超时 {TimeoutMs}ms（工站 {Station}，尝试 {Attempts} 次）",
                     policy.Key, policy.Timeout.TotalMilliseconds, station, attempt);
                 throw new CollectStageFailedException(policy, CollectErrorCategory.Timeout, timeout, attempt, timedOut: true);
@@ -251,7 +270,7 @@ public sealed class CollectStageRunner
 
                 var category = Classify(ex);
                 Record(trace, policy, CollectStageOutcome.Failed, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    category, timedOut: false, cancelled: false, ex.Message);
+                    category, timedOut: false, cancelled: false, ex.Message, station: station);
                 throw new CollectStageFailedException(policy, category, ex, attempt, timedOut: false);
             }
         }
@@ -280,7 +299,7 @@ public sealed class CollectStageRunner
             if (HonorsHostCancellation(policy) && hostToken.IsCancellationRequested)
             {
                 Record(trace, policy, CollectStageOutcome.Cancelled, attempt - 1, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主已请求取消，阶段未开始");
+                    CollectErrorCategory.Cancelled, timedOut: false, cancelled: true, "宿主已请求取消，阶段未开始", station: station);
                 throw new OperationCanceledException("采集在阶段开始前取消", hostToken);
             }
 
@@ -292,14 +311,15 @@ public sealed class CollectStageRunner
                 {
                     var timeout = new TimeoutException($"阶段「{policy.DisplayName}」({policy.Key}) 超过超时 {policy.Timeout.TotalMilliseconds:0}ms");
                     Record(trace, policy, CollectStageOutcome.Failed, attempt, totalSw.Elapsed.TotalMilliseconds,
-                        CollectErrorCategory.Timeout, timedOut: true, cancelled: false, timeout.Message);
+                        CollectErrorCategory.Timeout, timedOut: true, cancelled: false, timeout.Message, station: station);
                     _logger.LogWarning("采集阶段 {Stage} 超时 {TimeoutMs}ms（工站 {Station}，尝试 {Attempts} 次）",
                         policy.Key, policy.Timeout.TotalMilliseconds, station, attempt);
                     throw new CollectStageFailedException(policy, CollectErrorCategory.Timeout, timeout, attempt, timedOut: true);
                 }
 
                 Record(trace, policy, CollectStageOutcome.Succeeded, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    CollectErrorCategory.None, timedOut: false, cancelled: false, null);
+                    CollectErrorCategory.None, timedOut: false, cancelled: false, null,
+                    station: station, outputSummary: SummarizeValue(value));
                 return value;
             }
             catch (CollectStageFailedException)
@@ -318,7 +338,7 @@ public sealed class CollectStageRunner
 
                 var category = Classify(ex);
                 Record(trace, policy, CollectStageOutcome.Failed, attempt, totalSw.Elapsed.TotalMilliseconds,
-                    category, timedOut: false, cancelled: false, ex.Message);
+                    category, timedOut: false, cancelled: false, ex.Message, station: station);
                 throw new CollectStageFailedException(policy, category, ex, attempt, timedOut: false);
             }
         }
@@ -329,7 +349,7 @@ public sealed class CollectStageRunner
     {
         var policy = CollectStageCatalog.Get(stage);
         Record(trace, policy, CollectStageOutcome.Skipped, 0, 0, CollectErrorCategory.None,
-            timedOut: false, cancelled: false, reason);
+            timedOut: false, cancelled: false, reason, station: station);
     }
 
     private static bool HonorsHostCancellation(CollectStagePolicy policy)
@@ -349,7 +369,7 @@ public sealed class CollectStageRunner
             await Task.Delay(delay).ConfigureAwait(false);
     }
 
-    private static void Record(
+    private void Record(
         CollectExecutionTrace? trace,
         CollectStagePolicy policy,
         CollectStageOutcome outcome,
@@ -358,8 +378,11 @@ public sealed class CollectStageRunner
         CollectErrorCategory category,
         bool timedOut,
         bool cancelled,
-        string? error)
+        string? error,
+        string? station = null,
+        string? outputSummary = null)
     {
+        var endedAt = DateTime.UtcNow;
         trace?.Add(new CollectStageTrace
         {
             Stage = policy.Stage,
@@ -371,7 +394,24 @@ public sealed class CollectStageRunner
             TimedOut = timedOut,
             Cancelled = cancelled,
             Blocked = outcome == CollectStageOutcome.Failed && policy.BlocksStation,
-            Error = error
+            Error = error,
+            StartedAtUtc = endedAt.AddMilliseconds(-Math.Max(0, durationMs)),
+            EndedAtUtc = endedAt,
+            InputSummary = $"{policy.Key}|station={station ?? "-"}|attempts={attempts}",
+            OutputSummary = outputSummary,
+            Retryable = policy.ReRunnable,
+            Compensatable = policy.Compensatable
         });
     }
+
+    /// <summary>从阶段返回值提取有界输出摘要：不把整条曲线或长期载荷写进轨迹。</summary>
+    private static string SummarizeValue<T>(T value) => value switch
+    {
+        null => "null",
+        string s => s.Length <= 80 ? s : s[..80] + "…",
+        bool b => b ? "true" : "false",
+        int or long or short or byte or double or float or decimal => Convert.ToString(value, System.Globalization.CultureInfo.InvariantCulture) ?? "",
+        System.Collections.ICollection collection => $"{value.GetType().Name}(count={collection.Count})",
+        _ => value.GetType().Name
+    };
 }

@@ -6,8 +6,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
-$assembly = Join-Path $repo "tests\DataTrace.E2E.Tests\bin\$Configuration\net8.0\DataTrace.E2E.Tests.dll"
-$app = Join-Path $repo "src\DataTrace.Web\bin\$Configuration\net8.0\DataTrace.Web.dll"
+$assembly = Join-Path $repo "tests\DataTrace.E2E.Tests\bin\$Configuration\net10.0\DataTrace.E2E.Tests.dll"
+$app = Join-Path $repo "src\DataTrace.Web\bin\$Configuration\net10.0\DataTrace.Web.dll"
 if (-not (Test-Path -LiteralPath $assembly) -or -not (Test-Path -LiteralPath $app)) {
     throw "Build first: dotnet build DataTrace.sln -c $Configuration"
 }

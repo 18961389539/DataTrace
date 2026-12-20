@@ -114,6 +114,7 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<ISnackbar>(Toast.Mock.Object);
         Context.Services.AddSingleton<IDialogService>(Dialogs.Mock.Object);
         Context.Services.AddSingleton<IJsonFileDialog>(FileDialog);
+        Context.Services.AddSingleton(new JsonUploadService(Path.Combine(Path.GetTempPath(), "dt-web-tests-uploads")));
         CurveFiles.Setup(store => store.ReadAsync(It.IsAny<string>(), It.IsAny<uint?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new CurvePayload { PointCount = 0, Series = [] });
         Context.Services.AddSingleton(CurveFiles.Object);
