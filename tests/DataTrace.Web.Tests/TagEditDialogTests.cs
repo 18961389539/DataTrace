@@ -298,6 +298,51 @@ public class TagEditDialogTests : WebTestBase
     }
 
     [Fact]
+    public async Task Plc_source_shows_the_occupied_register_range_and_next_address()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var (provider, _) = await OpenAsync(PlcPressureTag(), station: station, connection: plc);
+
+        // D100 + Int16：1 个寄存器，2 字节，下一个地址 D101。
+        Assert.Contains("当前点位占用 D100，共1个寄存器，2字节。建议下一个地址为 D101。", provider.Markup);
+
+        var typeSelect = provider.FindComponent<MudSelect<PlcDataType>>();
+        await typeSelect.InvokeAsync(() => typeSelect.Instance.ValueChanged.InvokeAsync(PlcDataType.Int32));
+        provider.WaitForAssertion(() =>
+            Assert.Contains("当前点位占用 D100～D101，共2个寄存器，4字节。建议下一个地址为 D102。", provider.Markup));
+
+        provider.FindAll("input[aria-label=\"点位地址或字段名\"]").Single().Input("D103");
+        provider.WaitForAssertion(() =>
+            Assert.Contains("当前点位占用 D103～D104，共2个寄存器，4字节。建议下一个地址为 D105。", provider.Markup));
+    }
+
+    [Fact]
+    public async Task String_occupancy_follows_the_configured_length()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var (provider, _) = await OpenAsync(PlcPressureTag(), station: station, connection: plc);
+
+        var typeSelect = provider.FindComponent<MudSelect<PlcDataType>>();
+        await typeSelect.InvokeAsync(() => typeSelect.Instance.ValueChanged.InvokeAsync(PlcDataType.String));
+        provider.WaitForAssertion(() =>
+            Assert.Contains("当前点位占用 D100～D107，共8个寄存器，16字节。建议下一个地址为 D108。", provider.Markup));
+
+        provider.FindAll("input[aria-label=\"字符串长度\"]").Single().Change("4");
+        provider.WaitForAssertion(() =>
+            Assert.Contains("当前点位占用 D100～D101，共2个寄存器，4字节。建议下一个地址为 D102。", provider.Markup));
+    }
+
+    [Fact]
+    public async Task File_source_dialog_does_not_show_plc_occupancy_hint()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.DoesNotContain("当前点位占用", provider.Markup);
+    }
+
+    [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {
         var tag = Tag();

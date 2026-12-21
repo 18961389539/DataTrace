@@ -1,0 +1,180 @@
+using System.Globalization;
+using DataTrace.Domain.Enums;
+using DataTrace.Plc.Codec;
+
+namespace DataTrace.Plc.Addresses;
+
+/// <summary>
+/// 单点地址占用范围：起始地址 + 数据类型（+ 字符串长度）换算出占用字数、字节数、
+/// 结束地址与下一个可用地址。
+/// </summary>
+/// <param name="StartText">起始地址（按品牌习惯格式化，如 D100、DB1.DBW100、40001）。</param>
+/// <param name="EndText">最后一个寄存器地址（单寄存器时与起始相同）。</param>
+/// <param name="NextText">紧接占用范围之后的下一个地址。</param>
+/// <param name="WordCount">占用寄存器字数（与 <see cref="ValueCodec.WordCountOf"/> 一致）。</param>
+/// <param name="ByteCount">占用字节数（每字 2 字节）。</param>
+public sealed record PlcAddressOccupancy(
+    string StartText,
+    string EndText,
+    string NextText,
+    int WordCount,
+    int ByteCount)
+{
+    /// <summary>占用范围文本：单寄存器只显示一个地址，多寄存器显示「起始～结束」。</summary>
+    public string RangeText => WordCount <= 1 ? StartText : $"{StartText}～{EndText}";
+
+    /// <summary>给配置人员看的占用说明，格式固定，便于与 PLC 监控表逐项核对。</summary>
+    public string Hint => $"当前点位占用 {RangeText}，共{WordCount}个寄存器，{ByteCount}字节。建议下一个地址为 {NextText}。";
+
+    /// <summary>
+    /// 按品牌、起始地址、数据类型与字符串长度计算占用范围。
+    /// </summary>
+    /// <remarks>
+    /// 复用采集契约使用的同一套口径：<see cref="AddressParsers.For"/> 解析地址、
+    /// <see cref="ValueCodec.WordCountOf(PlcDataType, int)"/> 计算字数、
+    /// <see cref="PlcAddressRanges.TryValidate"/> 校验范围。
+    /// 位地址、非法写法、字符串长度非正或超出地址范围时返回 false，由界面决定是否展示提示。
+    /// </remarks>
+    public static bool TryCompute(
+        PlcBrand brand,
+        string? addressText,
+        PlcDataType dataType,
+        int stringLength,
+        out PlcAddressOccupancy occupancy)
+    {
+        occupancy = null!;
+
+        var trimmed = addressText?.Trim() ?? "";
+        if (trimmed.Length == 0)
+        {
+            return false;
+        }
+
+        if (!AddressParsers.For(brand).TryParse(trimmed, out var address) || address.IsBit)
+        {
+            return false;
+        }
+
+        if (dataType == PlcDataType.String && stringLength <= 0)
+        {
+            return false;
+        }
+
+        var wordCount = ValueCodec.WordCountOf(dataType, stringLength);
+        if (wordCount <= 0)
+        {
+            return false;
+        }
+
+        // 与 StationAcquisitionContract / PlcAddressRanges 一致：西门子偏移按字节、其余按字。
+        if (!PlcAddressRanges.TryValidate(
+                brand, address.Area, address.Offset, wordCount,
+                address.OffsetUnit, address.BitIndex, isBit: false, out _))
+        {
+            return false;
+        }
+
+        var stride = address.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var lastOffset = address.Offset + (wordCount - 1) * stride;
+        var nextOffset = address.Offset + wordCount * stride;
+        occupancy = new PlcAddressOccupancy(
+            Format(brand, address, address.Offset),
+            Format(brand, address, lastOffset),
+            Format(brand, address, nextOffset),
+            wordCount,
+            wordCount * 2);
+        return true;
+    }
+
+    private static string Format(PlcBrand brand, PlcAddress address, int offset) => brand switch
+    {
+        PlcBrand.ModbusTcp => FormatModbus(address.Area, offset),
+        PlcBrand.SiemensS7 => FormatSiemens(address, offset),
+        PlcBrand.OmronFins => FormatOmron(address.Area, offset),
+        _ => FormatMitsubishiLike(address.Area, offset)
+    };
+
+    /// <summary>三菱（及模拟器的 D/W 等区）：W/X/Y/B/SB/SW 的偏移是十六进制，其余十进制。</summary>
+    private static string FormatMitsubishiLike(string area, int offset)
+    {
+        if (area.Equals("MD", StringComparison.OrdinalIgnoreCase))
+        {
+            // 模拟器的 MD 索引在解析时已乘 2；偶数偏移还原成 MD 号，奇数偏移用 MW 表示。
+            return offset % 2 == 0
+                ? $"MD{(offset / 2).ToString(CultureInfo.InvariantCulture)}"
+                : $"MW{offset.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        if (area.Equals("MW", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"MW{offset.ToString(CultureInfo.InvariantCulture)}";
+        }
+
+        return IsMitsubishiHexArea(area)
+            ? $"{area}{offset.ToString("X", CultureInfo.InvariantCulture)}"
+            : $"{area}{offset.ToString(CultureInfo.InvariantCulture)}";
+    }
+
+    private static bool IsMitsubishiHexArea(string area)
+        => area.Equals("X", StringComparison.OrdinalIgnoreCase)
+           || area.Equals("Y", StringComparison.OrdinalIgnoreCase)
+           || area.Equals("B", StringComparison.OrdinalIgnoreCase)
+           || area.Equals("W", StringComparison.OrdinalIgnoreCase)
+           || area.Equals("SB", StringComparison.OrdinalIgnoreCase)
+           || area.Equals("SW", StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>欧姆龙：解析器会把 D/W/H/A 归一为 DM/WR/HR/AR，展示时还原成现场习惯写法。</summary>
+    private static string FormatOmron(string area, int offset)
+    {
+        var number = offset.ToString(CultureInfo.InvariantCulture);
+        return area.ToUpperInvariant() switch
+        {
+            "DM" => $"D{number}",
+            "WR" => $"W{number}",
+            "HR" => $"H{number}",
+            "AR" => $"A{number}",
+            _ => $"{area}{number}"
+        };
+    }
+
+    /// <summary>Modbus：保持寄存器 40001+偏移、输入寄存器 30001+偏移。</summary>
+    private static string FormatModbus(string area, int offset) => area.ToUpperInvariant() switch
+    {
+        "HOLDING" => (40001 + offset).ToString(CultureInfo.InvariantCulture),
+        "INPUT" => (30001 + offset).ToString(CultureInfo.InvariantCulture),
+        "DISCRETE" => (10001 + offset).ToString(CultureInfo.InvariantCulture),
+        "COIL" => (1 + offset).ToString(CultureInfo.InvariantCulture),
+        _ => offset.ToString(CultureInfo.InvariantCulture)
+    };
+
+    /// <summary>
+    /// 西门子：地址偏移按字节计。沿用用户输入的前缀写法（DB1.DBW / DB1.DBD / MW 等），
+    /// 只替换末尾偏移数字，使「建议下一个地址」与起始地址保持同一种写法。
+    /// </summary>
+    private static string FormatSiemens(PlcAddress address, int offset)
+    {
+        var number = offset.ToString(CultureInfo.InvariantCulture);
+        var original = address.Original?.Trim().ToUpperInvariant() ?? "";
+        var digitStart = original.Length;
+        while (digitStart > 0 && char.IsDigit(original[digitStart - 1]))
+        {
+            digitStart--;
+        }
+
+        if (digitStart < original.Length)
+        {
+            var prefix = original[..digitStart];
+            // 占用是按「字寄存器」算的，DBD/MD 这类双字前缀按字展示成 DBW/MW，避免把 2 个字说成 2 个双字。
+            if (prefix.EndsWith('D'))
+            {
+                prefix = prefix[..^1] + "W";
+            }
+
+            return prefix + number;
+        }
+
+        return address.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+            ? $"{address.Area}.DBW{number}"
+            : $"{address.Area}{number}";
+    }
+}

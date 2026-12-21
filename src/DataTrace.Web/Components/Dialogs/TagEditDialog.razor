@@ -60,6 +60,12 @@
                             @if (!IsFileSource)
                             {
                                 <InfoHint Topic="HelpTexts.BoolAddress" />
+                                @* 占用范围按"起始地址 + 数据类型 + 字符串长度"实时算出，改任一项都会跟着变。 *@
+                                @if (AddressOccupancyHint is { } occupancyHint)
+                                {
+                                    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-occupancy"
+                                             role="status">@occupancyHint</MudText>
+                                }
                             }
                         </div>
                         @if (TagUsesNumericLimits && !IsFileSource)
@@ -695,6 +701,25 @@
 
             var examples = PlcAddressExamples.Describe(brand);
             return examples.Length == 0 ? null : $"示例：{examples}";
+        }
+    }
+
+    /// <summary>
+    /// 当前点位占用范围提示：复用采集侧同一套字数计算与地址范围校验，
+    /// 地址非法、位地址或字符串长度非正时不展示（错误由校验文案负责说明）。
+    /// </summary>
+    private string? AddressOccupancyHint
+    {
+        get
+        {
+            if (IsFileSource || EffectiveBrand is not { } brand)
+            {
+                return null;
+            }
+
+            return PlcAddressOccupancy.TryCompute(brand, _tag.Address, _tag.DataType, _tag.Length, out var occupancy)
+                ? occupancy.Hint
+                : null;
         }
     }
 

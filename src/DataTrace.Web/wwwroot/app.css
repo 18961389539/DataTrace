@@ -6431,3 +6431,10 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .dt-tag-editor-readgrid--stale {
     opacity: 0.55;
 }
+
+/* 点位编辑弹窗：地址占用范围提示（文本框下方） */
+.dt-tag-editor-occupancy {
+    display: block;
+    margin: 2px 0 0;
+    line-height: 1.4;
+}
