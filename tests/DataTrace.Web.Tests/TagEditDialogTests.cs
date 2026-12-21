@@ -1,6 +1,7 @@
 using System.Globalization;
 using DataTrace.Application.Realtime;
 using DataTrace.Collector;
+using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -91,7 +92,9 @@ public class TagEditDialogTests : WebTestBase
         string dataFilePath = "D:/data/result.json",
         Station? station = null,
         PlcConnection? connection = null,
-        IReadOnlyList<Recipe>? recipes = null)
+        IReadOnlyList<Recipe>? recipes = null,
+        IReadOnlyList<TagDefinition>? siblings = null,
+        IReadOnlyList<Station>? peerStations = null)
     {
         Context.Services.AddSingleton<IDialogService, DialogService>();
         RenderPopoverHost();
@@ -103,7 +106,7 @@ public class TagEditDialogTests : WebTestBase
             ["IsNew"] = isNew,
             ["Brand"] = brand,
             ["DataFilePath"] = dataFilePath,
-            ["Siblings"] = Siblings()
+            ["Siblings"] = siblings ?? Siblings()
         };
         if (station is not null)
         {
@@ -118,6 +121,11 @@ public class TagEditDialogTests : WebTestBase
         if (recipes is not null)
         {
             parameters["Recipes"] = recipes;
+        }
+
+        if (peerStations is not null)
+        {
+            parameters["PeerStations"] = peerStations;
         }
 
         var reference = await dialogs.ShowAsync<TagEditDialog>("点位", parameters);
@@ -340,6 +348,250 @@ public class TagEditDialogTests : WebTestBase
         var (provider, _) = await OpenAsync(Tag());
 
         Assert.DoesNotContain("当前点位占用", provider.Markup);
+    }
+
+    /// <summary>把示例点位改成指定的 Id / 名称 / 地址 / 类型，并清掉限值避免误触限值一致性校验。</summary>
+    private static TagDefinition PlcTagAt(int id, string name, string address, PlcDataType dataType)
+    {
+        var tag = PlcPressureTag();
+        tag.Id = id;
+        tag.Name = name;
+        tag.Address = address;
+        tag.DataType = dataType;
+        tag.Unit = null;
+        tag.Length = 0;
+        tag.LowerLimit = null;
+        tag.WarningLowerLimit = null;
+        tag.TargetValue = null;
+        tag.WarningUpperLimit = null;
+        tag.UpperLimit = null;
+        return tag;
+    }
+
+    /// <summary>工站已配置的三个 PLC 点位：压力 D100 Float、位移 D102 Float、时间 D104 Int16。</summary>
+    private static IReadOnlyList<TagDefinition> ThreePlcTags() =>
+    [
+        PlcTagAt(31, "压力", "D100", PlcDataType.Float),
+        PlcTagAt(32, "位移", "D102", PlcDataType.Float),
+        PlcTagAt(33, "时间", "D104", PlcDataType.Int16)
+    ];
+
+    /// <summary>勾选冲突面板里的确认开关。</summary>
+    private static void ConfirmAddressConflict(IRenderedFragment provider)
+    {
+        var toggle = provider.Find(".dt-tag-editor-conflict input[type=checkbox]");
+        toggle.Change(true);
+    }
+
+    [Fact]
+    public async Task Plc_source_shows_no_conflict_notice_when_the_address_is_free()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D106", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        Assert.Contains("✓ 未发现地址冲突", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal("D106", Assert.IsType<TagDefinition>(result!.Data).Address);
+    }
+
+    [Fact]
+    public async Task Overlapping_address_warns_immediately_and_blocks_saving_until_confirmed()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D101", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        // 进入对话框立即按需求示例提示，并给出完整的排查对象清单。
+        Assert.Contains("地址冲突：占用范围部分重叠（强警告）", provider.Markup);
+        Assert.Contains(
+            "⚠ 地址 D101 与已有点位「压力」占用的 D100～D101 重叠，请检查数据类型或起始地址。",
+            provider.Markup);
+        Assert.Contains("建议检查以下对象：", provider.Markup);
+        foreach (var target in new[]
+                 {
+                     "当前工站其他点位。", "同一PLC下其他工站点位。", "触发地址。", "响应地址。",
+                     "条码地址。", "托盘号地址。", "曲线数据区域。", "报警地址。"
+                 })
+        {
+            Assert.Contains(target, provider.Markup);
+        }
+
+        Assert.Contains("我已知悉地址部分重叠，确认继续保存", provider.Markup);
+
+        // 未确认直接保存 → 拦下并提示先勾选确认。
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        provider.WaitForAssertion(
+            () => Assert.Contains("请先勾选确认地址冲突后再保存。", provider.Markup));
+
+        // 勾选确认后可正常保存。
+        ConfirmAddressConflict(provider);
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal("D101", Assert.IsType<TagDefinition>(result!.Data).Address);
+    }
+
+    [Fact]
+    public async Task Exact_duplicate_read_only_address_allows_confirmed_reuse()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Float);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        Assert.Contains("地址冲突：与只读点位占用范围完全相同（警告）", provider.Markup);
+        Assert.Contains(
+            "⚠ 地址 D100 与已有点位「压力」占用的 D100～D101 完全相同，如确认复用同一地址可继续保存。",
+            provider.Markup);
+        Assert.Contains("我确认允许复用同一地址", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        ConfirmAddressConflict(provider);
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal("D100", Assert.IsType<TagDefinition>(result!.Data).Address);
+    }
+
+    [Fact]
+    public async Task Write_region_conflict_is_high_risk_and_admin_can_confirm_override()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        station.TriggerAddress = "D100";
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("地址冲突：与 PLC 写入区域重叠（高风险）", provider.Markup);
+        Assert.Contains(
+            "⚠ 地址 D100 与触发 / 响应地址占用的 D100 重叠，该区域属于 PLC 写入区域，存在高风险，需管理员权限确认后才能保存。",
+            provider.Markup);
+        Assert.Contains("我已知悉高风险（与 PLC 写入区域重叠），确认仍要使用该地址", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        ConfirmAddressConflict(provider);
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal("D100", Assert.IsType<TagDefinition>(result!.Data).Address);
+    }
+
+    [Fact]
+    public async Task Engineer_cannot_confirm_a_write_region_conflict()
+    {
+        UseRole(AppRoles.Engineer);
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        station.TriggerAddress = "D100";
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        // 非管理员没有确认开关，只能改地址避开写入区域。
+        Assert.Contains("需要管理员权限确认", provider.Markup);
+        Assert.Contains("当前账号只能修改地址避开写入区域", provider.Markup);
+        Assert.DoesNotContain("确认地址冲突", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Peer_station_tag_conflict_mentions_the_other_station()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var peer = SampleStation(plc);
+        peer.Id = 20;
+        peer.Code = "ST020";
+        peer.Name = "测试工站";
+        peer.Tags = [PlcTagAt(101, "压力2", "D800", PlcDataType.Float)];
+        var tag = PlcTagAt(34, "温度", "D801", PlcDataType.Int16);
+        var (provider, _) = await OpenAsync(
+            tag,
+            station: station,
+            connection: plc,
+            siblings: Array.Empty<TagDefinition>(),
+            peerStations: [peer]);
+
+        Assert.Contains(
+            "⚠ 地址 D801 与工站 ST020 的点位「压力2」占用的 D800～D801 重叠，请检查数据类型或起始地址。",
+            provider.Markup);
+    }
+
+    [Fact]
+    public async Task Editing_an_existing_tag_does_not_conflict_with_itself()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var self = PlcTagAt(31, "压力", "D100", PlcDataType.Float);
+        var (provider, reference) = await OpenAsync(
+            self,
+            station: station,
+            connection: plc,
+            siblings: [self, PlcTagAt(32, "位移", "D102", PlcDataType.Float)]);
+
+        // 工站点位列表里天然包含正在编辑的这个点位：不排除自己的话一打开就报自冲突。
+        Assert.Contains("✓ 未发现地址冲突", provider.Markup);
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.NotNull(result?.Data);
+    }
+
+    [Fact]
+    public async Task Address_outside_the_driver_support_range_blocks_saving()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D65535", PlcDataType.Float);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("地址超出驱动支持范围", provider.Markup);
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Changing_the_address_after_confirming_requires_confirmation_again()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D101", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        ConfirmAddressConflict(provider);
+
+        // 改到另一个有冲突的地址：之前的确认必须作废，重新保存仍需再次勾选。
+        provider.FindAll("input[aria-label=\"点位地址或字段名\"]").Single().Input("D103");
+        provider.WaitForAssertion(() => Assert.Contains(
+            "⚠ 地址 D103 与已有点位「位移」占用的 D102～D103 重叠，请检查数据类型或起始地址。",
+            provider.Markup));
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        provider.WaitForAssertion(
+            () => Assert.Contains("请先勾选确认地址冲突后再保存。", provider.Markup));
+    }
+
+    [Fact]
+    public async Task File_source_dialog_does_not_show_the_conflict_panel()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.DoesNotContain("地址冲突检测", provider.Markup);
     }
 
     [Fact]

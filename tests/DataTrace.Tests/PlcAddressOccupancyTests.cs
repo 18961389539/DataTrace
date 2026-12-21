@@ -136,4 +136,68 @@ public class PlcAddressOccupancyTests
         Assert.Equal("D101", occupancy.NextText);
         Assert.Equal(1, occupancy.WordCount);
     }
+
+    [Fact]
+    public void Known_word_count_builds_a_range_without_a_data_type()
+    {
+        // 握手块、曲线区域不按 PlcDataType 取字数，直接给字数。
+        Assert.True(PlcAddressOccupancy.TryComputeWords(
+            PlcBrand.MitsubishiMc3E, "D300", 5, out var occupancy));
+        Assert.Equal("D300～D304", occupancy.RangeText);
+        Assert.Equal("D305", occupancy.NextText);
+        Assert.Equal(5, occupancy.WordCount);
+        Assert.Equal(10, occupancy.ByteCount);
+
+        Assert.False(PlcAddressOccupancy.TryComputeWords(PlcBrand.MitsubishiMc3E, "D300", 0, out _));
+        Assert.False(PlcAddressOccupancy.TryComputeWords(PlcBrand.MitsubishiMc3E, "D65534", 3, out _));
+    }
+
+    [Fact]
+    public void Overlap_requires_the_same_area_and_an_intersecting_closed_range()
+    {
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D100", PlcDataType.Float, 0, out var wide));
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D101", PlcDataType.Int16, 0, out var tail));
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D102", PlcDataType.Int16, 0, out var next));
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "W101", PlcDataType.Int16, 0, out var otherArea));
+
+        Assert.True(wide.Overlaps(tail));
+        Assert.True(tail.Overlaps(wide));
+        Assert.False(wide.Overlaps(next));
+        Assert.False(wide.Overlaps(otherArea));
+        Assert.False(wide.SameRange(tail));
+    }
+
+    [Fact]
+    public void Same_range_means_identical_area_unit_and_offsets_even_across_types()
+    {
+        // Float 与 Int32 都是 2 字：范围相同即可复用，类型不同不影响判定。
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D100", PlcDataType.Float, 0, out var f));
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D100", PlcDataType.Int32, 0, out var i));
+
+        Assert.True(f.SameRange(i));
+        Assert.True(f.Overlaps(i));
+        Assert.Equal("D100～D101", f.RangeText);
+    }
+
+    [Fact]
+    public void Siemens_offsets_are_compared_in_bytes_while_other_brands_use_words()
+    {
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.SiemensS7, "DB1.DBW100", PlcDataType.Float, 0, out var word));
+        Assert.Equal(100, word.StartOffset);
+        Assert.Equal(102, word.EndOffset);
+        Assert.Equal(OffsetUnit.Byte, word.OffsetUnit);
+
+        Assert.True(PlcAddressOccupancy.TryCompute(
+            PlcBrand.MitsubishiMc3E, "D100", PlcDataType.Float, 0, out var mitsubishi));
+        Assert.Equal(100, mitsubishi.StartOffset);
+        Assert.Equal(101, mitsubishi.EndOffset);
+        Assert.Equal(OffsetUnit.Word, mitsubishi.OffsetUnit);
+    }
 }

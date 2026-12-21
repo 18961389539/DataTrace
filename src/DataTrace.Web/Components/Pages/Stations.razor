@@ -1225,6 +1225,10 @@
             ["DataFilePath"] = station.DataFilePath ?? "",
             ["FileFormat"] = station.DataFileFormat,
             ["Siblings"] = station.Tags.ToList(),
+            // 同一 PLC 下其他工站：点位的地址冲突检测要跨工站比对点位/曲线/固定地址。
+            ["PeerStations"] = _stations
+                .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
+                .ToList(),
             // 上下文条与单点试读需要工站/PLC/型号数据；只传引用，对话框内不修改它们。
             ["Station"] = station,
             ["Connection"] = CurrentPlc,

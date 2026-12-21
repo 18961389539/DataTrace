@@ -6438,3 +6438,59 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     margin: 2px 0 0;
     line-height: 1.4;
 }
+
+/* 点位编辑弹窗：地址冲突检测面板（按分级着色） */
+.dt-tag-editor-conflict {
+    margin: 0 0 10px;
+    padding: 8px 12px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: var(--mud-palette-surface);
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-conflict-ok {
+    color: var(--mud-palette-success);
+}
+
+.dt-tag-editor-conflict--warning {
+    border-color: var(--mud-palette-warning);
+    background: color-mix(in srgb, var(--mud-palette-warning) 8%, var(--mud-palette-surface));
+}
+
+.dt-tag-editor-conflict--strong {
+    border-color: var(--mud-palette-warning);
+    background: color-mix(in srgb, var(--mud-palette-warning) 14%, var(--mud-palette-surface));
+}
+
+.dt-tag-editor-conflict--high {
+    border-color: var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, var(--mud-palette-surface));
+}
+
+.dt-tag-editor-conflict-head {
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-conflict-list {
+    margin: 4px 0 6px;
+    padding-left: 18px;
+}
+
+.dt-tag-editor-conflict-checklist {
+    margin: 4px 0 6px;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-tag-editor-conflict-checklist ul {
+    margin: 2px 0 0;
+    padding-left: 18px;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 12px;
+}
+
+.dt-tag-editor-conflict-block {
+    display: block;
+    margin-top: 4px;
+}

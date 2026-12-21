@@ -4,6 +4,7 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Realtime
 @using DataTrace.Collector
+@using DataTrace.Domain.Constants
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Domain.Validation
 @using DataTrace.Plc.Addresses
@@ -112,7 +113,7 @@
                         }
                         @if (TagIsString && !IsFileSource)
                         {
-                            <MudNumericField @bind-Value="_tag.Length" @bind-Value:after="Validate" Label="长度" Min="1" Max="256"
+                            <MudNumericField @bind-Value="_tag.Length" @bind-Value:after="OnLengthChanged" Label="长度" Min="1" Max="256"
                                              HelperText="字节数" Margin="Margin.Dense" Variant="Variant.Outlined"
                                              Error="@(_lengthError is not null)" ErrorText="@_lengthError"
                                              aria-label="字符串长度" />
@@ -133,6 +134,60 @@
                     </div>
                 </section>
             </div>
+
+            @if (!IsFileSource)
+            {
+                var conflicts = AddressConflicts;
+                <section class="dt-tag-editor-conflict @ConflictPanelClass(conflicts)" aria-label="地址冲突检测" role="status">
+                    @if (conflicts.Count == 0)
+                    {
+                        @if (!string.IsNullOrWhiteSpace(_tag.Address) && _addressError is null)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-tag-editor-conflict-ok">✓ 未发现地址冲突</MudText>
+                        }
+                    }
+                    else
+                    {
+                        <div class="dt-tag-editor-conflict-head">
+                            <strong>@ConflictPanelTitle(conflicts)</strong>
+                        </div>
+                        <ul class="dt-tag-editor-conflict-list">
+                            @foreach (var conflict in conflicts)
+                            {
+                                <li>@conflict.Message</li>
+                            }
+                        </ul>
+                        <div class="dt-tag-editor-conflict-checklist">
+                            <span>建议检查以下对象：</span>
+                            <ul>
+                                <li>当前工站其他点位。</li>
+                                <li>同一PLC下其他工站点位。</li>
+                                <li>触发地址。</li>
+                                <li>响应地址。</li>
+                                <li>条码地址。</li>
+                                <li>托盘号地址。</li>
+                                <li>曲线数据区域。</li>
+                                <li>报警地址。</li>
+                            </ul>
+                        </div>
+                        @if (!CanConfirmConflicts(conflicts))
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Error" Class="dt-tag-editor-conflict-block">
+                                与 PLC 写入区域重叠属于高风险，需要管理员权限确认；当前账号只能修改地址避开写入区域。
+                            </MudText>
+                        }
+                        else
+                        {
+                            <MudSwitch @bind-Value="_conflictConfirmed" Label="@ConflictConfirmLabel(conflicts)"
+                                       Color="Color.Warning" aria-label="确认地址冲突" />
+                        }
+                        @if (_conflictSubmitAttempted && !_conflictConfirmed)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Error">请先勾选确认地址冲突后再保存。</MudText>
+                        }
+                    }
+                </section>
+            }
 
             @if (IsFileSource && !StationHasFilePath)
             {
@@ -576,8 +631,11 @@
     /// <summary>工站数据文件的格式。决定文件源点位的地址是 JSON 字段还是 CSV 列名。</summary>
     [Parameter] public DataFileFormat FileFormat { get; set; } = DataFileFormat.Json;
 
-    /// <summary>同工站的其它点位，用于编码查重。</summary>
+    /// <summary>同工站的其它点位，用于编码查重与地址冲突检测。</summary>
     [Parameter] public IReadOnlyList<TagDefinition> Siblings { get; set; } = [];
+
+    /// <summary>同一 PLC 下其他工站：用于跨工站点位/曲线/固定地址的冲突检测。</summary>
+    [Parameter] public IReadOnlyList<Station> PeerStations { get; set; } = [];
 
     /// <summary>当前工站（含未保存的表单值）：上下文条显示工站编码/名称，并给文件试读提供路径与格式。</summary>
     [Parameter] public Station? Station { get; set; }
@@ -604,6 +662,15 @@
     private string? _addressError;
     private string? _lengthError;
     private string? _limitError;
+
+    /// <summary>用户是否已确认地址冲突（完全相同/部分重叠/写入区域）。地址、类型或长度改动后重置。</summary>
+    private bool _conflictConfirmed;
+
+    /// <summary>用户是否已点击过保存但尚未确认冲突：用于在复选框下方给出明确提示。</summary>
+    private bool _conflictSubmitAttempted;
+
+    /// <summary>当前登录账号是否为管理员：与 PLC 写入区域重叠属于高风险，仅管理员可确认。</summary>
+    private bool _canOverrideWriteRegion;
 
     private ReadSample? _lastSample;
 
@@ -721,6 +788,64 @@
                 ? occupancy.Hint
                 : null;
         }
+    }
+
+    /// <summary>
+    /// 当前地址的冲突检测结果：覆盖当前工站其他点位、同 PLC 其他工站点位、触发/响应/握手/托盘码/有料/曲线
+    /// 与 PLC 心跳等写入区域；地址非法或位地址时返回空列表（由地址校验负责报错）。
+    /// </summary>
+    private IReadOnlyList<PlcAddressConflict> AddressConflicts
+    {
+        get
+        {
+            if (IsFileSource || EffectiveBrand is not { } brand || string.IsNullOrWhiteSpace(_tag.Address))
+            {
+                return [];
+            }
+
+            // 编辑已有点位时排除自己；新增或「复制点位」生成的新点位不排除任何已有点位。
+            int? excludeTagId = _creating || _tag.Id <= 0 ? null : _tag.Id;
+            return PlcAddressConflictAnalyzer.Analyze(
+                brand,
+                _tag.Address,
+                _tag.DataType,
+                _tag.Length,
+                excludeTagId,
+                Siblings,
+                Station,
+                PeerStations,
+                Connection);
+        }
+    }
+
+    private static string ConflictPanelTitle(IReadOnlyList<PlcAddressConflict> conflicts)
+        => conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.HighRisk)
+            ? "地址冲突：与 PLC 写入区域重叠（高风险）"
+            : conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.StrongWarning)
+                ? "地址冲突：占用范围部分重叠（强警告）"
+                : "地址冲突：与只读点位占用范围完全相同（警告）";
+
+    private static string ConflictPanelClass(IReadOnlyList<PlcAddressConflict> conflicts)
+        => conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.HighRisk)
+            ? "dt-tag-editor-conflict--high"
+            : conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.StrongWarning)
+                ? "dt-tag-editor-conflict--strong"
+                : "dt-tag-editor-conflict--warning";
+
+    private bool CanConfirmConflicts(IReadOnlyList<PlcAddressConflict> conflicts)
+        => !conflicts.Any(c => c.RequiresAdministrator) || _canOverrideWriteRegion;
+
+    private static string ConflictConfirmLabel(IReadOnlyList<PlcAddressConflict> conflicts)
+        => conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.HighRisk)
+            ? "我已知悉高风险（与 PLC 写入区域重叠），确认仍要使用该地址"
+            : conflicts.Any(c => c.Severity == PlcAddressConflictSeverity.StrongWarning)
+                ? "我已知悉地址部分重叠，确认继续保存"
+                : "我确认允许复用同一地址";
+
+    private void ResetConflictConfirmation()
+    {
+        _conflictConfirmed = false;
+        _conflictSubmitAttempted = false;
     }
 
     private string StationLabel => Station is { } station && (!string.IsNullOrWhiteSpace(station.Code) || !string.IsNullOrWhiteSpace(station.Name))
@@ -1341,7 +1466,7 @@
 
     private bool CanRestore => HasDiffBaseline && Changes.Count > 0;
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _tag = Tag;
         _creating = IsNew;
@@ -1353,6 +1478,17 @@
         if (!IsNew)
         {
             Validate();
+        }
+
+        // 与 PLC 写入区域重叠属于高风险：只有管理员可以确认保存，工程师只能改地址避开。
+        try
+        {
+            var state = await Auth.GetAuthenticationStateAsync();
+            _canOverrideWriteRegion = state.User?.IsInRole(AppRoles.Administrator) == true;
+        }
+        catch
+        {
+            _canOverrideWriteRegion = false;
         }
     }
 
@@ -1389,7 +1525,16 @@
     private void OnAddressChanged()
     {
         // 地址变了，之前读到的值不再代表当前输入：停止连续读取并标记为已过期，而不是悄悄清空。
+        // 地址冲突的确认也随之失效：换了地址必须重新看清新的冲突提示并再次确认。
         MarkPreviewStale("地址已修改");
+        ResetConflictConfirmation();
+        Validate();
+    }
+
+    private void OnLengthChanged()
+    {
+        // 字符串长度改变会改变占用字数，旧的冲突确认作废。
+        ResetConflictConfirmation();
         Validate();
     }
 
@@ -1436,6 +1581,7 @@
         }
 
         MarkPreviewStale("数据类型已修改");
+        ResetConflictConfirmation();
         Validate();
     }
 
@@ -1455,6 +1601,7 @@
         }
 
         ResetPreview();
+        ResetConflictConfirmation();
         Validate();
     }
 
@@ -1482,10 +1629,30 @@
         {
             _addressError = IsCsv ? CsvColumnRules.Error(_tag.Address) : JsonFieldRules.Error(_tag.Address);
         }
-        else if (Brand is { } brand)
+        else if (EffectiveBrand is { } brand)
         {
-            _addressError = string.IsNullOrWhiteSpace(_tag.Address) ? "PLC 地址不能为空"
-                : PlcAddressValidator.TryValidate(brand, _tag.Address, out _, out var error) ? null : error;
+            if (string.IsNullOrWhiteSpace(_tag.Address))
+            {
+                _addressError = "PLC 地址不能为空";
+            }
+            else if (!PlcAddressValidator.TryValidate(brand, _tag.Address, out _, out var error))
+            {
+                _addressError = error;
+            }
+            else if (TagIsString && _tag.Length <= 0)
+            {
+                // 字符串长度非法由 _lengthError 单独提示，避免同一条问题在地址栏重复报错。
+                _addressError = null;
+            }
+            else if (!PlcAddressOccupancy.TryCompute(brand, _tag.Address, _tag.DataType, _tag.Length, out _))
+            {
+                // 语法合法但占用范围越过驱动地址空间（如 D65535 起读 Int32）：必须禁止保存。
+                _addressError = "地址超出驱动支持范围，请检查起始地址、数据类型或字符串长度";
+            }
+            else
+            {
+                _addressError = null;
+            }
         }
         else
         {
@@ -1517,6 +1684,7 @@
         _tag = copy;
         _copySourceName = sourceName;
         _creating = true;
+        ResetConflictConfirmation();
         Validate();
     }
 
@@ -1544,6 +1712,7 @@
         _tag = _original.Clone();
         _creating = false;
         _copySourceName = null;
+        ResetConflictConfirmation();
         Validate();
     }
 
@@ -1874,6 +2043,17 @@
         if (_nameError is not null || _addressError is not null || _lengthError is not null || _limitError is not null)
         {
             return;
+        }
+
+        // 地址冲突按分级处理：完全相同 / 部分重叠要求显式确认；与 PLC 写入区域重叠还要求管理员权限。
+        var conflicts = AddressConflicts;
+        if (conflicts.Count > 0)
+        {
+            if (!CanConfirmConflicts(conflicts) || !_conflictConfirmed)
+            {
+                _conflictSubmitAttempted = true;
+                return;
+            }
         }
 
         var stoppedContinuous = _continuous;

@@ -13,18 +13,40 @@ namespace DataTrace.Plc.Addresses;
 /// <param name="NextText">紧接占用范围之后的下一个地址。</param>
 /// <param name="WordCount">占用寄存器字数（与 <see cref="ValueCodec.WordCountOf"/> 一致）。</param>
 /// <param name="ByteCount">占用字节数（每字 2 字节）。</param>
+/// <param name="Area">解析器归一后的地址区（用于冲突比较）。</param>
+/// <param name="StartOffset">占用起始偏移（西门子为字节，其余为字）。</param>
+/// <param name="EndOffset">占用结束偏移（闭区间）。</param>
+/// <param name="OffsetUnit">偏移单位。</param>
 public sealed record PlcAddressOccupancy(
     string StartText,
     string EndText,
     string NextText,
     int WordCount,
-    int ByteCount)
+    int ByteCount,
+    string Area = "",
+    int StartOffset = 0,
+    int EndOffset = 0,
+    OffsetUnit OffsetUnit = OffsetUnit.Word)
 {
     /// <summary>占用范围文本：单寄存器只显示一个地址，多寄存器显示「起始～结束」。</summary>
     public string RangeText => WordCount <= 1 ? StartText : $"{StartText}～{EndText}";
 
     /// <summary>给配置人员看的占用说明，格式固定，便于与 PLC 监控表逐项核对。</summary>
     public string Hint => $"当前点位占用 {RangeText}，共{WordCount}个寄存器，{ByteCount}字节。建议下一个地址为 {NextText}。";
+
+    /// <summary>两个占用范围是否落在同一地址区且存在交集（含完全包含/完全相同）。</summary>
+    public bool Overlaps(PlcAddressOccupancy other)
+        => string.Equals(Area, other.Area, StringComparison.OrdinalIgnoreCase)
+           && OffsetUnit == other.OffsetUnit
+           && StartOffset <= other.EndOffset
+           && other.StartOffset <= EndOffset;
+
+    /// <summary>两个占用范围的起止位置是否完全一致。</summary>
+    public bool SameRange(PlcAddressOccupancy other)
+        => string.Equals(Area, other.Area, StringComparison.OrdinalIgnoreCase)
+           && OffsetUnit == other.OffsetUnit
+           && StartOffset == other.StartOffset
+           && EndOffset == other.EndOffset;
 
     /// <summary>
     /// 按品牌、起始地址、数据类型与字符串长度计算占用范围。
@@ -61,6 +83,41 @@ public sealed record PlcAddressOccupancy(
         }
 
         var wordCount = ValueCodec.WordCountOf(dataType, stringLength);
+        return TryBuild(brand, address, wordCount, out occupancy);
+    }
+
+    /// <summary>
+    /// 已知字数时直接计算占用范围（例如曲线区域、握手块这类不按 <see cref="PlcDataType"/> 取字数的地址）。
+    /// </summary>
+    public static bool TryComputeWords(
+        PlcBrand brand,
+        string? addressText,
+        int wordCount,
+        out PlcAddressOccupancy occupancy)
+    {
+        occupancy = null!;
+
+        var trimmed = addressText?.Trim() ?? "";
+        if (trimmed.Length == 0 || wordCount <= 0)
+        {
+            return false;
+        }
+
+        if (!AddressParsers.For(brand).TryParse(trimmed, out var address) || address.IsBit)
+        {
+            return false;
+        }
+
+        return TryBuild(brand, address, wordCount, out occupancy);
+    }
+
+    private static bool TryBuild(
+        PlcBrand brand,
+        PlcAddress address,
+        int wordCount,
+        out PlcAddressOccupancy occupancy)
+    {
+        occupancy = null!;
         if (wordCount <= 0)
         {
             return false;
@@ -82,7 +139,11 @@ public sealed record PlcAddressOccupancy(
             Format(brand, address, lastOffset),
             Format(brand, address, nextOffset),
             wordCount,
-            wordCount * 2);
+            wordCount * 2,
+            address.Area,
+            address.Offset,
+            lastOffset,
+            address.OffsetUnit);
         return true;
     }
 

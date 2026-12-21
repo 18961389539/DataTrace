@@ -43,6 +43,15 @@ public static class PlcAddressValidator
             return false;
         }
 
+        // 超出品牌地址空间的写法（如 D70000）同样禁止保存：采集侧按范围校验会直接拒读。
+        if (!PlcAddressRanges.TryValidate(
+                brand, address.Area, address.Offset, length: 1, address.OffsetUnit,
+                address.BitIndex, isBit: false, out var rangeError))
+        {
+            error = $"地址超出驱动支持范围：{rangeError}";
+            return false;
+        }
+
         return true;
     }
 }
