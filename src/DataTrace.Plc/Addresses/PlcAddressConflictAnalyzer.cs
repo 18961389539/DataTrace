@@ -47,6 +47,35 @@ public sealed record PlcAddressConflict(
     public bool RequiresConfirmation => true;
 }
 
+/// <summary>一条已占用的 PLC 地址记录（点位、固定地址、曲线区域或心跳），供冲突检测与占用清单共用。</summary>
+public sealed record PlcAddressUsage(
+    string Category,
+    string Name,
+    string? StationCode,
+    bool IsWrite,
+    PlcAddressOccupancy Occupancy)
+{
+    /// <summary>占用范围文本（如 D100～D101、D100）。</summary>
+    public string RangeText => Occupancy.RangeText;
+
+    /// <summary>供占用清单展示的名称：跨工站带工站编码，固定地址用分类名，点位带名称。</summary>
+    public string Label
+    {
+        get
+        {
+            var stationPrefix = string.IsNullOrWhiteSpace(StationCode) ? "" : $"工站 {StationCode} 的";
+            return Category switch
+            {
+                "点位" => $"{stationPrefix}点位「{Name}」",
+                _ => $"{stationPrefix}{Category}{(string.IsNullOrWhiteSpace(Name) ? "" : $"「{Name}」")}"
+            };
+        }
+    }
+
+    /// <summary>该占用是否属于采集端会写入的区域（写入区冲突需要管理员权限确认）。</summary>
+    public string AccessText => IsWrite ? "写入" : "只读";
+}
+
 /// <summary>
 /// 点位地址冲突检测：把待保存点位与当前工站、同一 PLC 下其他工站以及连接级写入区域逐一比对。
 /// </summary>
@@ -60,27 +89,18 @@ public sealed record PlcAddressConflict(
 public static class PlcAddressConflictAnalyzer
 {
     /// <summary>
-    /// 检测 <paramref name="addressText"/> 在当前配置下与已有地址占用的冲突。
-    /// 地址无法解析、位地址或越界时返回空列表（格式/范围由校验流程单独拦截）。
+    /// 收集同一 PLC 下全部已占用地址（当前工站点位与固定地址、同 PLC 其他工站点位与固定地址、PLC 心跳），
+    /// 按区域与起始偏移排序，供冲突检测、地址占用清单与推荐地址共用同一口径。
     /// </summary>
-    public static IReadOnlyList<PlcAddressConflict> Analyze(
+    public static IReadOnlyList<PlcAddressUsage> CollectUsages(
         PlcBrand brand,
-        string? addressText,
-        PlcDataType dataType,
-        int stringLength,
         int? excludeTagId,
         IReadOnlyList<TagDefinition>? currentStationTags,
         Station? currentStation,
         IReadOnlyList<Station>? peerStations,
         PlcConnection? connection)
     {
-        if (!PlcAddressOccupancy.TryCompute(brand, addressText, dataType, stringLength, out var candidate))
-        {
-            return [];
-        }
-
-        var usages = new List<AddressUsage>();
-        var currentCode = currentStation?.Code;
+        var usages = new List<PlcAddressUsage>();
         var plcId = connection?.Id ?? currentStation?.PlcConnectionId;
 
         // 1. 当前工站其他点位（页面对话框把列表放在 Siblings 里；没有时退回 Station.Tags）。
@@ -154,6 +174,37 @@ public static class PlcAddressConflictAnalyzer
                 isWrite: true, heartbeat.Address, PlcDataType.Int16, 0);
         }
 
+        return usages
+            .OrderBy(usage => usage.Occupancy.Area, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(usage => usage.Occupancy.StartOffset)
+            .ThenBy(usage => usage.Category, StringComparer.Ordinal)
+            .ThenBy(usage => usage.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>
+    /// 检测 <paramref name="addressText"/> 在当前配置下与已有地址占用的冲突。
+    /// 地址无法解析、位地址或越界时返回空列表（格式/范围由校验流程单独拦截）。
+    /// </summary>
+    public static IReadOnlyList<PlcAddressConflict> Analyze(
+        PlcBrand brand,
+        string? addressText,
+        PlcDataType dataType,
+        int stringLength,
+        int? excludeTagId,
+        IReadOnlyList<TagDefinition>? currentStationTags,
+        Station? currentStation,
+        IReadOnlyList<Station>? peerStations,
+        PlcConnection? connection)
+    {
+        if (!PlcAddressOccupancy.TryCompute(brand, addressText, dataType, stringLength, out var candidate))
+        {
+            return [];
+        }
+
+        var usages = CollectUsages(brand, excludeTagId, currentStationTags, currentStation, peerStations, connection);
+        var currentCode = currentStation?.Code;
+
         // 5. 逐项比对并分级。
         var conflicts = new List<PlcAddressConflict>();
         foreach (var usage in usages)
@@ -187,15 +238,8 @@ public static class PlcAddressConflictAnalyzer
             .ToList();
     }
 
-    private sealed record AddressUsage(
-        string Category,
-        string Name,
-        string? StationCode,
-        bool IsWrite,
-        PlcAddressOccupancy Occupancy);
-
     private static void AddTagUsage(
-        List<AddressUsage> usages,
+        List<PlcAddressUsage> usages,
         PlcBrand brand,
         TagDefinition tag,
         string? stationCode)
@@ -211,7 +255,7 @@ public static class PlcAddressConflictAnalyzer
     }
 
     private static void AddStationFixedUsages(
-        List<AddressUsage> usages,
+        List<PlcAddressUsage> usages,
         PlcBrand brand,
         Station station,
         string? stationCode,
@@ -296,7 +340,7 @@ public static class PlcAddressConflictAnalyzer
     }
 
     private static void AddUsage(
-        List<AddressUsage> usages,
+        List<PlcAddressUsage> usages,
         PlcBrand brand,
         string category,
         string name,
@@ -311,11 +355,11 @@ public static class PlcAddressConflictAnalyzer
             return;
         }
 
-        usages.Add(new AddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
+        usages.Add(new PlcAddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
     }
 
     private static void AddUsageWords(
-        List<AddressUsage> usages,
+        List<PlcAddressUsage> usages,
         PlcBrand brand,
         string category,
         string name,
@@ -329,12 +373,12 @@ public static class PlcAddressConflictAnalyzer
             return;
         }
 
-        usages.Add(new AddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
+        usages.Add(new PlcAddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
     }
 
     private static string BuildMessage(
         PlcAddressOccupancy candidate,
-        AddressUsage usage,
+        PlcAddressUsage usage,
         PlcAddressConflictKind kind,
         string? currentStationCode)
     {

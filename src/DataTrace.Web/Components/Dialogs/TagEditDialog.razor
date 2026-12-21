@@ -53,11 +53,23 @@
                             <MudSelectItem T="TagDataSource" Value="TagDataSource.JsonFile">数据文件</MudSelectItem>
                         </MudSelect>
                         <div>
-                            <MudTextField @bind-Value="_tag.Address" @bind-Value:after="OnAddressChanged"
-                                          Label="@AddressLabel" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
-                                          HelperText="@AddressHelper"
-                                          Error="@(_addressError is not null)" ErrorText="@_addressError"
-                                          aria-label="点位地址或字段名" />
+                            <div class="dt-tag-editor-address-row">
+                                <MudTextField @bind-Value="_tag.Address" @bind-Value:after="OnAddressChanged"
+                                              Label="@AddressLabel" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                              Class="dt-tag-editor-address-input"
+                                              HelperText="@AddressHelper"
+                                              Error="@(_addressError is not null)" ErrorText="@_addressError"
+                                              aria-label="点位地址或字段名" />
+                                @if (!IsFileSource)
+                                {
+                                    <div class="dt-tag-editor-address-actions">
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                                   OnClick="RecommendAddress" Disabled="@(EffectiveBrand is null)">推荐地址</MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                                   OnClick="ToggleAddressUsage">@(_showAddressUsage ? "收起地址占用" : "查看地址占用")</MudButton>
+                                    </div>
+                                }
+                            </div>
                             @if (!IsFileSource)
                             {
                                 <InfoHint Topic="HelpTexts.BoolAddress" />
@@ -66,6 +78,12 @@
                                 {
                                     <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-occupancy"
                                              role="status">@occupancyHint</MudText>
+                                }
+                                @if (_recommendNote is not null)
+                                {
+                                    <MudText Typo="Typo.caption"
+                                             Class="@RecommendNoteClass"
+                                             role="status">@_recommendNote</MudText>
                                 }
                             }
                         </div>
@@ -134,6 +152,35 @@
                     </div>
                 </section>
             </div>
+
+            @if (!IsFileSource && _showAddressUsage)
+            {
+                var usages = AddressUsages;
+                <section class="dt-tag-editor-usage" aria-label="地址占用清单" role="region">
+                    <div class="dt-tag-editor-usage-head">
+                        <strong>地址占用清单</strong>
+                        <span class="dt-tag-editor-usage-count">共 @usages.Count 项</span>
+                        <span class="dt-tag-editor-usage-note">同一 PLC 下的点位、触发/响应、确认握手、托盘码、有料、曲线与心跳地址</span>
+                    </div>
+                    @if (usages.Count == 0)
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted">同一 PLC 下还没有已配置的地址占用。</MudText>
+                    }
+                    else
+                    {
+                        <ul class="dt-tag-editor-usage-list">
+                            @foreach (var usage in usages)
+                            {
+                                <li class="dt-tag-editor-usage-item @(usage.IsWrite ? "dt-tag-editor-usage-item--write" : "")">
+                                    <span class="dt-tag-editor-usage-range">@usage.RangeText</span>
+                                    <span class="dt-tag-editor-usage-label">@usage.Label</span>
+                                    <span class="dt-tag-editor-usage-access">@usage.AccessText</span>
+                                </li>
+                            }
+                        </ul>
+                    }
+                </section>
+            }
 
             @if (!IsFileSource)
             {
@@ -672,6 +719,19 @@
     /// <summary>当前登录账号是否为管理员：与 PLC 写入区域重叠属于高风险，仅管理员可确认。</summary>
     private bool _canOverrideWriteRegion;
 
+    /// <summary>是否展开「地址占用清单」面板。</summary>
+    private bool _showAddressUsage;
+
+    /// <summary>最近一次「推荐地址」的结果说明；地址/类型/长度/来源改动后清空。</summary>
+    private string? _recommendNote;
+
+    /// <summary>推荐失败时用错误色提示。</summary>
+    private bool _recommendFailed;
+
+    private string RecommendNoteClass => _recommendFailed
+        ? "dt-tag-editor-recommend dt-tag-editor-recommend--error"
+        : "dt-tag-editor-recommend";
+
     private ReadSample? _lastSample;
 
     /// <summary>上次读取结果是否因地址/数据类型修改而失效：保留展示但明确标记为已过期。</summary>
@@ -816,6 +876,66 @@
                 PeerStations,
                 Connection);
         }
+    }
+
+    /// <summary>
+    /// 同一 PLC 下当前全部地址占用（点位、固定地址、曲线区域、心跳），供「查看地址占用」面板展示。
+    /// 与冲突检测共用同一份占用清单。
+    /// </summary>
+    private IReadOnlyList<PlcAddressUsage> AddressUsages
+    {
+        get
+        {
+            if (IsFileSource || EffectiveBrand is not { } brand)
+            {
+                return [];
+            }
+
+            int? excludeTagId = _creating || _tag.Id <= 0 ? null : _tag.Id;
+            return PlcAddressConflictAnalyzer.CollectUsages(
+                brand, excludeTagId, Siblings, Station, PeerStations, Connection);
+        }
+    }
+
+    /// <summary>
+    /// 自动推荐下一个可用地址并填入地址框：避开当前工站/同 PLC 其他工站/固定地址/曲线/心跳占用的区域。
+    /// </summary>
+    private void RecommendAddress()
+    {
+        if (IsFileSource || EffectiveBrand is not { } brand)
+        {
+            return;
+        }
+
+        int? excludeTagId = _creating || _tag.Id <= 0 ? null : _tag.Id;
+        if (PlcAddressRecommender.TryRecommend(
+                brand, _tag.DataType, _tag.Length, _tag.Address,
+                excludeTagId, Siblings, Station, PeerStations, Connection,
+                out var recommendation))
+        {
+            _tag.Address = recommendation.Address;
+            // 地址变了：旧试读结果标过期、旧冲突确认作废并重新校验；随后保留本次推荐依据。
+            OnAddressChanged();
+            _recommendNote = recommendation.Hint;
+            _recommendFailed = false;
+            return;
+        }
+
+        _recommendNote = RecommendFailureText();
+        _recommendFailed = true;
+    }
+
+    private string RecommendFailureText()
+        => TagIsString && _tag.Length <= 0
+            ? "未找到可用地址：请先填写大于 0 的字符串长度。"
+            : "未找到可用地址：当前区域剩余空间不足，请更换数据类型或起始地址区域。";
+
+    private void ToggleAddressUsage() => _showAddressUsage = !_showAddressUsage;
+
+    private void ClearRecommendNote()
+    {
+        _recommendNote = null;
+        _recommendFailed = false;
     }
 
     private static string ConflictPanelTitle(IReadOnlyList<PlcAddressConflict> conflicts)
@@ -1527,6 +1647,7 @@
         // 地址变了，之前读到的值不再代表当前输入：停止连续读取并标记为已过期，而不是悄悄清空。
         // 地址冲突的确认也随之失效：换了地址必须重新看清新的冲突提示并再次确认。
         MarkPreviewStale("地址已修改");
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }
@@ -1534,6 +1655,7 @@
     private void OnLengthChanged()
     {
         // 字符串长度改变会改变占用字数，旧的冲突确认作废。
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }
@@ -1581,6 +1703,7 @@
         }
 
         MarkPreviewStale("数据类型已修改");
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }
@@ -1601,6 +1724,7 @@
         }
 
         ResetPreview();
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }
@@ -1684,6 +1808,7 @@
         _tag = copy;
         _copySourceName = sourceName;
         _creating = true;
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }
@@ -1712,6 +1837,7 @@
         _tag = _original.Clone();
         _creating = false;
         _copySourceName = null;
+        ClearRecommendNote();
         ResetConflictConfirmation();
         Validate();
     }

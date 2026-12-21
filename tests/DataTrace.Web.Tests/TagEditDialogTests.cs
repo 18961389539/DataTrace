@@ -595,6 +595,136 @@ public class TagEditDialogTests : WebTestBase
     }
 
     [Fact]
+    public async Task Recommend_address_button_fills_the_next_free_address()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "", PlcDataType.Int16);
+        var (provider, reference) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        Assert.Contains("推荐地址", provider.Markup);
+        Assert.Contains("查看地址占用", provider.Markup);
+
+        ClickDialogButton(provider, "推荐地址");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                "D105",
+                provider.FindAll("input[aria-label=\"点位地址或字段名\"]").Single().GetAttribute("value"));
+            Assert.Contains(
+                "已推荐 D105：占用 D105，共1个寄存器，2字节。紧接已用最大地址 D104 之后。",
+                provider.Markup);
+            Assert.Contains("当前点位占用 D105，共1个寄存器，2字节。建议下一个地址为 D106。", provider.Markup);
+            Assert.Contains("✓ 未发现地址冲突", provider.Markup);
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal("D105", Assert.IsType<TagDefinition>(result!.Data).Address);
+    }
+
+    [Fact]
+    public async Task Recommend_address_from_current_address_skips_occupied_ranges()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Float);
+        var (provider, _) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        // 当前 D100 Float 与压力完全重合；点推荐地址后应跳到空闲的 D105 且冲突提示消失。
+        Assert.Contains("地址冲突：与只读点位占用范围完全相同（警告）", provider.Markup);
+
+        ClickDialogButton(provider, "推荐地址");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                "D105",
+                provider.FindAll("input[aria-label=\"点位地址或字段名\"]").Single().GetAttribute("value"));
+            Assert.Contains(
+                "已推荐 D105：占用 D105～D106，共2个寄存器，4字节。紧接当前地址之后，已跳过 2 处已占用区域。",
+                provider.Markup);
+            Assert.Contains("✓ 未发现地址冲突", provider.Markup);
+        });
+    }
+
+    [Fact]
+    public async Task Editing_the_address_clears_the_recommendation_note()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "", PlcDataType.Int16);
+        var (provider, _) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        ClickDialogButton(provider, "推荐地址");
+        provider.WaitForAssertion(() => Assert.Contains("已推荐 D105", provider.Markup));
+
+        provider.FindAll("input[aria-label=\"点位地址或字段名\"]").Single().Input("D120");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("已推荐 D105", provider.Markup));
+    }
+
+    [Fact]
+    public async Task Recommend_address_failure_is_explained()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcTagAt(34, "温度", "D65535", PlcDataType.Int16);
+        var (provider, _) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        ClickDialogButton(provider, "推荐地址");
+
+        provider.WaitForAssertion(
+            () => Assert.Contains("未找到可用地址：当前区域剩余空间不足", provider.Markup));
+    }
+
+    [Fact]
+    public async Task View_address_usage_toggles_the_occupied_range_list()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        station.TriggerAddress = "D0";
+        var tag = PlcTagAt(34, "温度", "D120", PlcDataType.Int16);
+        var (provider, _) = await OpenAsync(
+            tag, station: station, connection: plc, siblings: ThreePlcTags());
+
+        Assert.DoesNotContain("地址占用清单", provider.Markup);
+
+        ClickDialogButton(provider, "查看地址占用");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("地址占用清单", provider.Markup);
+            Assert.Contains("共 4 项", provider.Markup);
+            Assert.Contains("D100～D101", provider.Markup);
+            Assert.Contains("点位「压力」", provider.Markup);
+            Assert.Contains("D102～D103", provider.Markup);
+            Assert.Contains("点位「位移」", provider.Markup);
+            Assert.Contains("点位「时间」", provider.Markup);
+            Assert.Contains("触发 / 响应地址", provider.Markup);
+            Assert.Contains("dt-tag-editor-usage-item--write", provider.Markup);
+            Assert.Contains("收起地址占用", provider.Markup);
+        });
+
+        ClickDialogButton(provider, "收起地址占用");
+
+        provider.WaitForAssertion(() => Assert.DoesNotContain("地址占用清单", provider.Markup));
+    }
+
+    [Fact]
+    public async Task File_source_dialog_does_not_show_address_recommend_actions()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.DoesNotContain("推荐地址", provider.Markup);
+        Assert.DoesNotContain("查看地址占用", provider.Markup);
+    }
+
+    [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {
         var tag = Tag();

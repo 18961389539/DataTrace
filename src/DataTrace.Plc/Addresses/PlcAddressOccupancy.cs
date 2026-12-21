@@ -111,6 +111,34 @@ public sealed record PlcAddressOccupancy(
         return TryBuild(brand, address, wordCount, out occupancy);
     }
 
+    /// <summary>
+    /// 按指定区域与起始偏移构造占用范围（推荐地址时把偏移换算成该品牌的地址写法）。
+    /// </summary>
+    /// <param name="brand">PLC 品牌。</param>
+    /// <param name="area">解析器归一后的地址区（如 D、DB1、HOLDING、DM）。</param>
+    /// <param name="startOffset">起始偏移（西门子为字节，其余为字）。</param>
+    /// <param name="offsetUnit">偏移单位，需与区域一致。</param>
+    /// <param name="wordCount">占用寄存器字数。</param>
+    /// <param name="template">保留前缀写法的原始地址文本（如 DB1.DBW100、MW100）；非西门子品牌忽略。</param>
+    public static bool TryComputeAt(
+        PlcBrand brand,
+        string area,
+        int startOffset,
+        OffsetUnit offsetUnit,
+        int wordCount,
+        string? template,
+        out PlcAddressOccupancy occupancy)
+    {
+        occupancy = null!;
+        if (string.IsNullOrWhiteSpace(area) || wordCount <= 0)
+        {
+            return false;
+        }
+
+        var address = new PlcAddress(area, startOffset, -1, AddressKind.Word, template ?? "", offsetUnit);
+        return TryBuild(brand, address, wordCount, out occupancy);
+    }
+
     private static bool TryBuild(
         PlcBrand brand,
         PlcAddress address,
