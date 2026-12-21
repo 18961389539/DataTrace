@@ -6254,3 +6254,148 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         justify-content: flex-end;
     }
 }
+
+/* 单点实时试读：结果表、周期控件、统计与最近 60 秒趋势图 */
+.dt-tag-editor-period {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 6px;
+    margin-left: auto;
+}
+
+.dt-tag-editor-period .mud-input-control {
+    min-width: 118px;
+}
+
+.dt-tag-editor-readgrid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 0 14px;
+    margin: 8px 0 2px;
+    padding: 0;
+}
+
+.dt-tag-editor-readitem {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    min-width: 0;
+    padding: 4px 2px;
+    border-bottom: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-readitem dt {
+    flex-shrink: 0;
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--dt-text-caption);
+}
+
+.dt-tag-editor-readitem dd {
+    margin: 0;
+    min-width: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    overflow-wrap: anywhere;
+}
+
+.dt-tag-editor-stats {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-stats-head,
+.dt-tag-editor-trend-head {
+    display: flex;
+    align-items: baseline;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+}
+
+.dt-tag-editor-subtitle {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-stats-note {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--dt-text-caption);
+}
+
+.dt-tag-editor-stats .dt-tag-editor-metrics {
+    margin-top: 6px;
+    margin-bottom: 8px;
+}
+
+.dt-tag-editor-stats .dt-tag-editor-metric-value {
+    font-size: 1rem;
+}
+
+.dt-tag-editor-trend {
+    margin-top: 4px;
+}
+
+.dt-tag-editor-trend-head {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--dt-text-caption);
+}
+
+.dt-tag-editor-trend-chart {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 110px;
+    margin-top: 4px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: var(--dt-radius);
+    background: color-mix(in srgb, var(--mud-palette-text-primary) 3%, var(--mud-palette-surface));
+}
+
+.dt-tag-editor-trend-axis {
+    stroke: var(--mud-palette-lines-default);
+    stroke-width: 1;
+    vector-effect: non-scaling-stroke;
+}
+
+.dt-tag-editor-trend-line {
+    fill: none;
+    stroke: var(--mud-palette-primary);
+    stroke-width: 2;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+    vector-effect: non-scaling-stroke;
+}
+
+.dt-tag-editor-trend-dot {
+    fill: var(--mud-palette-primary);
+}
+
+.dt-tag-editor-trend-axis-labels {
+    display: flex;
+    justify-content: space-between;
+    margin-top: 2px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.7rem;
+}
+
+@media (max-width: 900px) {
+    .dt-tag-editor-period {
+        margin-left: 0;
+    }
+}
+
+@media (max-width: 600px) {
+    .dt-tag-editor-readgrid {
+        grid-template-columns: 1fr;
+    }
+
+    .dt-tag-editor-period {
+        width: 100%;
+    }
+}

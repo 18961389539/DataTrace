@@ -43,6 +43,12 @@ public sealed record PlcProbeResult(
 
     public long PointReadMs { get; init; }
 
+    /// <summary>
+    /// 带小数的端到端耗时（毫秒），供界面显示「3.2 ms」这类通信耗时。
+    /// 0 表示调用方未提供，显示时回退到取整的 <see cref="ElapsedMs"/>。
+    /// </summary>
+    public double ElapsedPreciseMs { get; init; }
+
     /// <summary>同一静态样本的逐点读与块读是否一致；单字地址天然一致。</summary>
     public bool? PointVsBlockMatch { get; init; }
 
@@ -197,7 +203,8 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
                 BlockReadMs = blockMs,
                 PointReadMs = pointMs,
                 PointVsBlockMatch = pointMatch,
-                PointVsBlockDetail = pointDetail
+                PointVsBlockDetail = pointDetail,
+                ElapsedPreciseMs = sw.Elapsed.TotalMilliseconds
             };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
@@ -425,5 +432,8 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
         PlcDataType dataType,
         bool? usedQueue,
         string error)
-        => new(at, sw.ElapsedMilliseconds, address, dataType, "", "", usedQueue, error);
+        => new(at, sw.ElapsedMilliseconds, address, dataType, "", "", usedQueue, error)
+        {
+            ElapsedPreciseMs = sw.Elapsed.TotalMilliseconds
+        };
 }

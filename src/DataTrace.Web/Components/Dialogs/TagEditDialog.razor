@@ -1,6 +1,7 @@
 @implements IDisposable
 @using System.Diagnostics
 @using System.Globalization
+@using System.Text
 @using DataTrace.Application.Realtime
 @using DataTrace.Collector
 @using DataTrace.Domain.Evaluation
@@ -137,32 +138,6 @@
                     <h3 class="dt-tag-editor-card-title">实时数据预览</h3>
                     <span class="dt-tag-editor-preview-note">@PreviewStatusText</span>
                 </div>
-                <div class="dt-tag-editor-metrics">
-                    <div class="dt-tag-editor-metric">
-                        <span class="dt-tag-editor-metric-label">原始值</span>
-                        <strong class="dt-tag-editor-metric-value">@RawDisplay</strong>
-                        <span class="dt-tag-editor-metric-sub">@RawWordCaption</span>
-                    </div>
-                    <div class="dt-tag-editor-metric">
-                        <span class="dt-tag-editor-metric-label">转换后数值</span>
-                        <strong class="dt-tag-editor-metric-value">@ConvertedDisplay</strong>
-                        <span class="dt-tag-editor-metric-sub">@ConversionCaption</span>
-                    </div>
-                    <div class="dt-tag-editor-metric">
-                        <span class="dt-tag-editor-metric-label">质量判定</span>
-                        <strong class="dt-tag-editor-metric-value dt-tag-editor-quality @QualityClass">@QualityText</strong>
-                        <span class="dt-tag-editor-metric-sub">@QualityDetail</span>
-                    </div>
-                    <div class="dt-tag-editor-metric">
-                        <span class="dt-tag-editor-metric-label">读取耗时</span>
-                        <strong class="dt-tag-editor-metric-value">@ReadElapsedDisplay</strong>
-                        <span class="dt-tag-editor-metric-sub">@ReadChannelText</span>
-                    </div>
-                </div>
-                @if (_lastSample is { Ok: false, Error: { } readError })
-                {
-                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1" role="alert">读取失败：@readError</MudText>
-                }
                 <div class="dt-tag-editor-preview-actions">
                     <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ReadOnceAsync"
                                Disabled="@(!CanStartRead)"
@@ -173,11 +148,161 @@
                                Disabled="@(!CanStartContinuous)">连续读取</MudButton>
                     <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="StopContinuous"
                                Disabled="@(!_continuous)">停止读取</MudButton>
+                    @* 周期只在连续读取时使用：默认 500 ms，兼顾刷新速度与 PLC 轮询压力；也可自定义。 *@
+                    <div class="dt-tag-editor-period">
+                        <MudSelect T="int" @bind-Value="_periodChoice" @bind-Value:after="OnPeriodChanged"
+                                   Label="读取周期" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                   aria-label="读取周期">
+                            <MudSelectItem T="int" Value="100">100 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="200">200 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="500">500 ms（建议）</MudSelectItem>
+                            <MudSelectItem T="int" Value="1000">1000 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="@CustomPeriodChoice">自定义周期</MudSelectItem>
+                        </MudSelect>
+                        @if (_periodChoice == CustomPeriodChoice)
+                        {
+                            <MudNumericField T="int?" @bind-Value="_customPeriodMs" @bind-Value:after="OnPeriodChanged"
+                                             Label="自定义 (ms)" Immediate="true" Margin="Margin.Dense"
+                                             Variant="Variant.Outlined" HelperText="@PeriodRangeText"
+                                             Error="@(PeriodError is not null)" ErrorText="@PeriodError"
+                                             aria-label="自定义周期" />
+                        }
+                    </div>
                     @if (PreviewBlockedReason is { } blocked)
                     {
                         <span class="dt-tag-editor-preview-blocked">@blocked</span>
                     }
                 </div>
+                @* 单点试读结果表：所有数值都来自当前输入（未保存）的真实读取，不写死示例值。 *@
+                <dl class="dt-tag-editor-readgrid" aria-label="单点试读结果">
+                    <div class="dt-tag-editor-readitem">
+                        <dt>PLC 品牌</dt>
+                        <dd>@PlcBrandDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>@AddressLabel</dt>
+                        <dd>@AddressDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>数据类型</dt>
+                        <dd>@DataTypeDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>原始十六进制</dt>
+                        <dd>@RawHexDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>原始十进制</dt>
+                        <dd>@RawDecimalDisplay</dd>
+                    </div>
+                    @if (!IsFileSource && TagUsesNumericLimits)
+                    {
+                        <div class="dt-tag-editor-readitem">
+                            <dt>倍率</dt>
+                            <dd>@FormatNumber(_tag.Scale)</dd>
+                        </div>
+                        <div class="dt-tag-editor-readitem">
+                            <dt>偏移</dt>
+                            <dd>@FormatNumber(_tag.Offset)</dd>
+                        </div>
+                    }
+                    <div class="dt-tag-editor-readitem">
+                        <dt>工程值</dt>
+                        <dd>@ConvertedDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>判定结果</dt>
+                        <dd class="@QualityClass" title="@QualityDetail">@QualityText</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>通信耗时</dt>
+                        <dd>@ReadElapsedDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-readitem">
+                        <dt>读取时间</dt>
+                        <dd>@ReadAtDisplay</dd>
+                    </div>
+                </dl>
+                @if (!string.IsNullOrEmpty(ReadChannelText))
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-preview-note">读取通道：@ReadChannelText</MudText>
+                }
+                @if (_lastSample is { Ok: false, Error: { } readError })
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1" role="alert">读取失败：@readError</MudText>
+                }
+                @if (_stats is { } stats)
+                {
+                    var trend = BuildTrendGeometry();
+                    <div class="dt-tag-editor-stats" aria-label="连续读取统计">
+                        <div class="dt-tag-editor-stats-head">
+                            <h4 class="dt-tag-editor-subtitle">连续读取统计</h4>
+                            <span class="dt-tag-editor-stats-note">周期 @_continuousPeriodMs ms · 共读取 @stats.Total 次</span>
+                        </div>
+                        <div class="dt-tag-editor-metrics">
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">当前值</span>
+                                <strong class="dt-tag-editor-metric-value">@FormatStatValue(stats.Current)</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">最大值</span>
+                                <strong class="dt-tag-editor-metric-value">@FormatStatValue(stats.Max)</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">最小值</span>
+                                <strong class="dt-tag-editor-metric-value">@FormatStatValue(stats.Min)</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">平均值</span>
+                                <strong class="dt-tag-editor-metric-value">@FormatStatValue(stats.Average)</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">读取次数</span>
+                                <strong class="dt-tag-editor-metric-value">@stats.Total</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">失败次数</span>
+                                <strong class="dt-tag-editor-metric-value">@stats.Failures</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">平均耗时</span>
+                                <strong class="dt-tag-editor-metric-value">@AverageElapsedDisplay(stats)</strong>
+                            </div>
+                            <div class="dt-tag-editor-metric">
+                                <span class="dt-tag-editor-metric-label">最大耗时</span>
+                                <strong class="dt-tag-editor-metric-value">@(stats.Total > 0 ? FormatMs(stats.MaxElapsedMs) : "—")</strong>
+                            </div>
+                        </div>
+                        @* 最近 60 秒的小型趋势图：用内联 SVG 绘制，无额外 JS 依赖，随每次采样重画并自动裁剪窗口。 *@
+                        <div class="dt-tag-editor-trend">
+                            <div class="dt-tag-editor-trend-head">
+                                <span>最近 60 秒趋势</span>
+                                <span class="dt-muted">@TrendSummary(trend)</span>
+                            </div>
+                            @if (trend.Count > 0)
+                            {
+                                <svg class="dt-tag-editor-trend-chart" viewBox="0 0 600 120" role="img"
+                                     aria-label="@TrendAriaLabel(trend)">
+                                    <line x1="@TrendPadX" y1="@(TrendViewHeight - TrendPadY)"
+                                          x2="@(TrendViewWidth - TrendPadX)" y2="@(TrendViewHeight - TrendPadY)"
+                                          class="dt-tag-editor-trend-axis" />
+                                    <polyline points="@trend.Polyline" class="dt-tag-editor-trend-line" />
+                                    <circle cx="@trend.LastX.ToString("0.#", CultureInfo.InvariantCulture)"
+                                            cy="@trend.LastY.ToString("0.#", CultureInfo.InvariantCulture)" r="3"
+                                            class="dt-tag-editor-trend-dot" />
+                                </svg>
+                                <div class="dt-tag-editor-trend-axis-labels" aria-hidden="true">
+                                    <span>60 秒前</span>
+                                    <span>现在</span>
+                                </div>
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.caption" Class="dt-muted">连续读取成功的数值读数会在这里绘制最近 60 秒的趋势。</MudText>
+                            }
+                        </div>
+                    </div>
+                }
             </section>
 
             @if (TagUsesNumericLimits)
@@ -395,7 +520,22 @@
 </MudDialog>
 
 @code {
-    private const int ContinuousIntervalMs = 1000;
+    /// <summary>连续读取的默认周期（毫秒）：兼顾刷新速度与 PLC 轮询压力。</summary>
+    private const int DefaultPeriodMs = 500;
+
+    /// <summary>自定义周期的下拉值：其余下拉值本身就是毫秒数。</summary>
+    private const int CustomPeriodChoice = -1;
+
+    private const int MinPeriodMs = 50;
+    private const int MaxPeriodMs = 60000;
+
+    /// <summary>小型趋势图的滚动窗口。</summary>
+    private const int TrendWindowSeconds = 60;
+
+    private const double TrendViewWidth = 600;
+    private const double TrendViewHeight = 120;
+    private const double TrendPadX = 8;
+    private const double TrendPadY = 12;
 
     [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
 
@@ -443,7 +583,22 @@
     private string? _limitError;
 
     private ReadSample? _lastSample;
-    private DateTime? _lastReadAt;
+
+    /// <summary>连续读取周期下拉值：100/200/500/1000 或 <see cref="CustomPeriodChoice"/>。</summary>
+    private int _periodChoice = DefaultPeriodMs;
+
+    /// <summary>自定义周期输入（毫秒）；仅当选择「自定义周期」时生效。</summary>
+    private int? _customPeriodMs = DefaultPeriodMs;
+
+    /// <summary>当前连续读取实际使用的周期；读取途中修改合法周期会从下一轮生效。</summary>
+    private int _continuousPeriodMs = DefaultPeriodMs;
+
+    /// <summary>本次连续读取会话的累计统计；未开始过连续读取时为 null，停止后保留供查看。</summary>
+    private ReadingStatistics? _stats;
+
+    /// <summary>最近 60 秒内成功读取的工程值，供小型趋势图绘制。</summary>
+    private readonly List<TrendPoint> _trend = [];
+
     private CancellationTokenSource? _continuousCts;
     private bool _continuous;
     private bool _reading;
@@ -599,7 +754,33 @@
 
     private bool CanStartRead => !_continuous && !_reading && PreviewBlockedReason is null;
 
-    private bool CanStartContinuous => !_continuous && !_reading && PreviewBlockedReason is null;
+    private bool CanStartContinuous => !_continuous && !_reading
+        && PreviewBlockedReason is null && PeriodError is null;
+
+    private string PeriodRangeText => $"{MinPeriodMs} ~ {MaxPeriodMs} ms";
+
+    /// <summary>自定义周期的合法性提示；选了固定档位时恒为 null。</summary>
+    private string? PeriodError
+    {
+        get
+        {
+            if (_periodChoice != CustomPeriodChoice)
+            {
+                return null;
+            }
+
+            if (_customPeriodMs is not int ms)
+            {
+                return "请输入自定义周期";
+            }
+
+            return ms is < MinPeriodMs or > MaxPeriodMs
+                ? $"周期范围 {PeriodRangeText}"
+                : null;
+        }
+    }
+
+    private int? SelectedPeriodMs => _periodChoice == CustomPeriodChoice ? _customPeriodMs : _periodChoice;
 
     private string PreviewStatusText
     {
@@ -607,7 +788,7 @@
         {
             if (_continuous)
             {
-                return $"连续读取中 · 每 {ContinuousIntervalMs} ms 一次";
+                return $"连续读取中 · 每 {_continuousPeriodMs} ms 一次";
             }
 
             if (_reading)
@@ -615,28 +796,67 @@
                 return "读取中…";
             }
 
-            return _lastReadAt is { } at
-                ? $"最近更新 {at:HH:mm:ss} · 只读取值，不写 PLC、不改配置"
+            return _lastSample is { } sample
+                ? $"最近更新 {sample.At:HH:mm:ss} · 只读取值，不写 PLC、不改配置"
                 : "只读取值，不写 PLC、不改配置";
         }
     }
 
-    private double? ConvertedNumeric
+    private double? ConvertedNumeric => ConvertedValueOf(_lastSample);
+
+    /// <summary>按当前倍率/偏移把一次样本换算成工程值；文件源原值不换算。</summary>
+    private double? ConvertedValueOf(ReadSample? sample)
+    {
+        if (sample is not { Ok: true } || sample.RawNumeric is not double raw)
+        {
+            return null;
+        }
+
+        return sample.ApplyScale
+            ? ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset)
+            : raw;
+    }
+
+    private string PlcBrandDisplay
     {
         get
         {
-            if (_lastSample is not { Ok: true } sample || sample.RawNumeric is not double raw)
+            if (IsFileSource)
             {
-                return null;
+                return "数据文件";
             }
 
-            return sample.ApplyScale
-                ? ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset)
-                : raw;
+            if (Connection is { } connection)
+            {
+                return BrandText(connection.Brand);
+            }
+
+            return Brand is { } brand ? BrandText(brand) : "—";
         }
     }
 
-    private string RawDisplay
+    private string AddressDisplay => string.IsNullOrWhiteSpace(_tag.Address) ? "—" : _tag.Address.Trim();
+
+    /// <summary>PLC 源直接显示数据类型枚举名（如 Int16），文件源只分数值/文本。</summary>
+    private string DataTypeDisplay => IsFileSource
+        ? (TagIsString ? "文本" : "数值")
+        : _tag.DataType.ToString();
+
+    /// <summary>原始寄存器字转成 0x020B 形式；多字按空格分隔，如 0x020B 0x0000。</summary>
+    private string RawHexDisplay
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample || string.IsNullOrWhiteSpace(sample.RawWords))
+            {
+                return "—";
+            }
+
+            return FormatRawHex(sample.RawWords);
+        }
+    }
+
+    private string RawDecimalDisplay
     {
         get
         {
@@ -645,18 +865,9 @@
                 return "—";
             }
 
-            if (sample.RawNumeric is double raw)
-            {
-                return FormatNumber(raw);
-            }
-
-            return string.IsNullOrEmpty(sample.Text) ? "（空）" : sample.Text;
+            return sample.RawNumeric is double raw ? FormatNumber(raw) : "—";
         }
     }
-
-    private string RawWordCaption => _lastSample is { Ok: true } sample && !string.IsNullOrWhiteSpace(sample.RawWords)
-        ? $"原始字 {sample.RawWords}"
-        : "";
 
     private string ConvertedDisplay
     {
@@ -673,26 +884,6 @@
             }
 
             return ConvertedNumeric is double value ? FormatNumber(value) + UnitSuffix : "—";
-        }
-    }
-
-    private string ConversionCaption
-    {
-        get
-        {
-            if (_lastSample is not { Ok: true } sample)
-            {
-                return "";
-            }
-
-            if (sample.Text is not null)
-            {
-                return "文本";
-            }
-
-            return sample.ApplyScale
-                ? $"× {FormatNumber(_tag.Scale)} + {FormatNumber(_tag.Offset)}"
-                : "文件字段原值（不换算）";
         }
     }
 
@@ -781,7 +972,12 @@
         }
     }
 
-    private string ReadElapsedDisplay => _lastSample is { } sample ? $"{sample.ElapsedMs} ms" : "—";
+    private string ReadElapsedDisplay => _lastSample is { } sample ? FormatMs(sample.ElapsedMs) : "—";
+
+    /// <summary>读取时间精确到毫秒，便于与 PLC 侧时序对照。</summary>
+    private string ReadAtDisplay => _lastSample is { } sample
+        ? sample.At.ToString("HH:mm:ss.fff", CultureInfo.InvariantCulture)
+        : "—";
 
     private string ReadChannelText
     {
@@ -804,6 +1000,73 @@
                 _ => "PLC 读取"
             };
         }
+    }
+
+    private string FormatStatValue(double? value)
+        => value is double numeric && double.IsFinite(numeric) ? FormatNumber(numeric) + UnitSuffix : "—";
+
+    private string AverageElapsedDisplay(ReadingStatistics stats)
+        => stats.AverageElapsedMs is double ms ? FormatMs(ms) : "—";
+
+    private string TrendSummary(TrendGeometry trend)
+        => trend.Count == 0
+            ? "等待读数"
+            : $"{trend.Count} 点 · 最低 {FormatNumber(trend.Min)}{UnitSuffix} / 最高 {FormatNumber(trend.Max)}{UnitSuffix}";
+
+    private string TrendAriaLabel(TrendGeometry trend)
+        => $"最近 60 秒趋势图：{trend.Count} 个读数，最低 {FormatNumber(trend.Min)}{UnitSuffix}，最高 {FormatNumber(trend.Max)}{UnitSuffix}";
+
+    /// <summary>
+    /// 把最近 60 秒的成功读数映射成内联 SVG 折线。横轴固定为最近 60 秒窗口（随最新样本滚动），
+    /// 纵轴按窗口内最小值/最大值留 10% 余量；只有一个读数或全平直时也保证 y 轴范围非零。
+    /// </summary>
+    private TrendGeometry BuildTrendGeometry()
+    {
+        if (_trend.Count == 0)
+        {
+            return TrendGeometry.Empty;
+        }
+
+        var end = _trend[^1].At;
+        var start = end.AddSeconds(-TrendWindowSeconds);
+        var min = double.MaxValue;
+        var max = double.MinValue;
+        foreach (var point in _trend)
+        {
+            if (point.Value < min) min = point.Value;
+            if (point.Value > max) max = point.Value;
+        }
+
+        var range = max - min;
+        var pad = range > 1e-9
+            ? range * 0.1
+            : Math.Max(Math.Abs(max) * 0.01, 1e-6);
+        var yMin = min - pad;
+        var yMax = max + pad;
+        var ySpan = yMax - yMin;
+
+        var builder = new StringBuilder(_trend.Count * 12);
+        var lastX = TrendPadX;
+        var lastY = TrendViewHeight - TrendPadY;
+        for (var i = 0; i < _trend.Count; i++)
+        {
+            var point = _trend[i];
+            var seconds = Math.Clamp((point.At - start).TotalSeconds, 0, TrendWindowSeconds);
+            var x = TrendPadX + seconds / TrendWindowSeconds * (TrendViewWidth - TrendPadX * 2);
+            var y = TrendPadY + (1 - (point.Value - yMin) / ySpan) * (TrendViewHeight - TrendPadY * 2);
+            if (i > 0)
+            {
+                builder.Append(' ');
+            }
+
+            builder.Append(x.ToString("0.#", CultureInfo.InvariantCulture));
+            builder.Append(',');
+            builder.Append(y.ToString("0.#", CultureInfo.InvariantCulture));
+            lastX = x;
+            lastY = y;
+        }
+
+        return new TrendGeometry(builder.ToString(), lastX, lastY, min, max, _trend.Count);
     }
 
     private string CurrentValueSummary
@@ -1155,12 +1418,27 @@
         Validate();
     }
 
+    /// <summary>读取周期变化时即时生效：连续读取途中改档位会从下一轮延时开始使用新周期。</summary>
+    private void OnPeriodChanged()
+    {
+        if (!_continuous || PeriodError is not null)
+        {
+            return;
+        }
+
+        if (SelectedPeriodMs is int ms)
+        {
+            _continuousPeriodMs = ms;
+        }
+    }
+
     private void ClearSample()
     {
         _readVersion++;
         _lastSample = null;
-        _lastReadAt = null;
         _reading = false;
+        _stats = null;
+        _trend.Clear();
     }
 
     private void ResetPreview()
@@ -1176,16 +1454,27 @@
             return;
         }
 
+        // 单点读取不混入上一次连续读取的统计与趋势，避免拿旧会话的数字对照新读数。
+        _stats = null;
+        _trend.Clear();
         await ReadOnceCoreAsync(CancellationToken.None);
     }
 
     private void StartContinuous()
     {
-        if (_continuous || _reading || PreviewBlockedReason is not null)
+        if (_continuous || _reading || PreviewBlockedReason is not null || PeriodError is not null)
         {
             return;
         }
 
+        if (SelectedPeriodMs is not int periodMs)
+        {
+            return;
+        }
+
+        _continuousPeriodMs = periodMs;
+        _stats = new ReadingStatistics();
+        _trend.Clear();
         var cts = new CancellationTokenSource();
         _continuousCts = cts;
         _continuous = true;
@@ -1252,7 +1541,7 @@
                         StateHasChanged();
                     }
                 });
-                await Task.Delay(ContinuousIntervalMs, cancellationToken);
+                await Task.Delay(_continuousPeriodMs, cancellationToken);
             }
         }
         catch (OperationCanceledException)
@@ -1290,7 +1579,7 @@
             }
 
             _lastSample = sample;
-            _lastReadAt = DateTime.Now;
+            RecordSample(sample);
         }
         catch (OperationCanceledException)
         {
@@ -1300,8 +1589,9 @@
         {
             if (!_disposed && version == _readVersion)
             {
-                _lastSample = ReadSample.Fail(ErrorMessages.ToUserMessage(ex), 0);
-                _lastReadAt = DateTime.Now;
+                var failed = ReadSample.Fail(ErrorMessages.ToUserMessage(ex), 0, DateTime.Now);
+                _lastSample = failed;
+                RecordSample(failed);
             }
         }
         finally
@@ -1313,31 +1603,56 @@
         }
     }
 
+    /// <summary>
+    /// 把一次读取结果计入连续读取会话：失败也计数并累计耗时，数值统计只取成功的工程值；
+    /// 成功数值同时进入最近 60 秒趋势窗口（按样本时间裁剪过期点）。
+    /// </summary>
+    private void RecordSample(ReadSample sample)
+    {
+        if (!_continuous || _stats is null)
+        {
+            return;
+        }
+
+        var value = ConvertedValueOf(sample);
+        _stats.Record(sample, value);
+        if (!sample.Ok || value is not double numeric || !double.IsFinite(numeric))
+        {
+            return;
+        }
+
+        _trend.Add(new TrendPoint(sample.At, numeric));
+        var cutoff = sample.At.AddSeconds(-TrendWindowSeconds);
+        _trend.RemoveAll(point => point.At < cutoff);
+    }
+
     private async Task<ReadSample> ReadPlcSampleAsync(CancellationToken cancellationToken)
     {
         var connection = Connection!;
         var result = await Probe.ReadAsync(connection, _tag.Address, _tag.DataType, _tag.Length, cancellationToken);
+        // 优先使用探针返回的亚毫秒耗时；测试替身/旧数据源没填时回退到取整毫秒。
+        var elapsedMs = result.ElapsedPreciseMs > 0 ? result.ElapsedPreciseMs : result.ElapsedMs;
         if (!result.Ok)
         {
-            return ReadSample.Fail(result.Error ?? "读取失败", result.ElapsedMs);
+            return ReadSample.Fail(result.Error ?? "读取失败", elapsedMs, result.At);
         }
 
         if (_tag.DataType == PlcDataType.String)
         {
             return new ReadSample(
-                true, null, null, result.Display, false, result.ElapsedMs,
-                result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue);
+                true, null, null, result.Display, false, elapsedMs,
+                result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue, result.At);
         }
 
         if (result.Words.Length == 0)
         {
-            return ReadSample.Fail("读取结果缺少原始字", result.ElapsedMs);
+            return ReadSample.Fail("读取结果缺少原始字", elapsedMs, result.At);
         }
 
         var raw = ValueCodec.DecodeRawNumeric(result.Words, _tag.DataType, connection.FloatWordOrder);
         return new ReadSample(
-            true, null, raw, null, true, result.ElapsedMs,
-            result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue);
+            true, null, raw, null, true, elapsedMs,
+            result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue, result.At);
     }
 
     /// <summary>
@@ -1346,6 +1661,7 @@
     /// </summary>
     private ReadSample ReadFileSample()
     {
+        var at = DateTime.Now;
         var sw = Stopwatch.StartNew();
         try
         {
@@ -1365,10 +1681,10 @@
             };
 
             var parsed = FileSourceContentParser.Parse(previewStation, bytes);
-            sw.Stop();
+            var elapsedMs = sw.Elapsed.TotalMilliseconds;
             if (parsed.Status != FileSourceReadStatus.Ok)
             {
-                return ReadSample.Fail(parsed.Error ?? "数据文件解析失败", sw.ElapsedMilliseconds);
+                return ReadSample.Fail(parsed.Error ?? "数据文件解析失败", elapsedMs, at);
             }
 
             if (!parsed.Values.TryGetValue(tag.Id, out var value))
@@ -1378,17 +1694,17 @@
                     missing.Field is { Length: > 0 } field
                         ? $"数据文件里缺少字段「{field}」"
                         : "数据文件里没有该字段，或字段值为空",
-                    sw.ElapsedMilliseconds);
+                    elapsedMs,
+                    at);
             }
 
             return new ReadSample(
-                true, null, value.Numeric, value.Text, false, sw.ElapsedMilliseconds,
-                "", "", "", null);
+                true, null, value.Numeric, value.Text, false, elapsedMs,
+                "", "", "", null, at);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {
-            sw.Stop();
-            return ReadSample.Fail($"数据文件读取失败：{ex.Message}", sw.ElapsedMilliseconds);
+            return ReadSample.Fail($"数据文件读取失败：{ex.Message}", sw.Elapsed.TotalMilliseconds, at);
         }
     }
 
@@ -1464,6 +1780,27 @@
 
     private static string FormatNumber(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 
+    /// <summary>毫秒显示：整数不补小数，有小数时保留 1 位（如 3 ms / 3.2 ms）。</summary>
+    private static string FormatMs(double milliseconds)
+        => milliseconds.ToString("0.#", CultureInfo.InvariantCulture) + " ms";
+
+    /// <summary>原始字十六进制串（如 020B 0000）加 0x 前缀，便于与 PLC 监控表逐字核对。</summary>
+    private static string FormatRawHex(string rawWords)
+    {
+        var tokens = rawWords.Split(' ', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (tokens.Length == 0)
+        {
+            return "—";
+        }
+
+        return string.Join(' ', tokens.Select(token =>
+            token is "…" or "..."
+                ? "…"
+                : token.StartsWith("0x", StringComparison.OrdinalIgnoreCase)
+                    ? token
+                    : "0x" + token));
+    }
+
     private static string BrandText(PlcBrand brand) => brand switch
     {
         PlcBrand.Simulator => "模拟器",
@@ -1474,21 +1811,80 @@
         _ => brand.ToString()
     };
 
-    /// <summary>一次试读的结果快照；成败都保留耗时，便于界面显示"读取耗时"与失败原因。</summary>
+    /// <summary>单次试读的结果快照；成败都保留耗时与读取时刻，便于界面展示完整试读表。</summary>
     private sealed record ReadSample(
         bool Ok,
         string? Error,
         double? RawNumeric,
         string? Text,
         bool ApplyScale,
-        long ElapsedMs,
+        double ElapsedMs,
         string RawWords,
         string ByteOrder,
         string BlockBoundary,
-        bool? UsedCollectorQueue)
+        bool? UsedCollectorQueue,
+        DateTime At)
     {
-        public static ReadSample Fail(string error, long elapsedMs)
-            => new(false, error, null, null, false, elapsedMs, "", "", "", null);
+        public static ReadSample Fail(string error, double elapsedMs, DateTime at)
+            => new(false, error, null, null, false, elapsedMs, "", "", "", null, at);
+    }
+
+    /// <summary>连续读取会话的累计统计：次数与耗时覆盖所有尝试，数值统计只取成功读到的工程值。</summary>
+    private sealed class ReadingStatistics
+    {
+        public int Total { get; private set; }
+        public int Failures { get; private set; }
+        public double SumElapsedMs { get; private set; }
+        public double MaxElapsedMs { get; private set; }
+        public double? Current { get; private set; }
+        public double? Max { get; private set; }
+        public double? Min { get; private set; }
+        public double SumValues { get; private set; }
+        public int ValueCount { get; private set; }
+
+        public double? Average => ValueCount > 0 ? SumValues / ValueCount : null;
+
+        public double? AverageElapsedMs => Total > 0 ? SumElapsedMs / Total : null;
+
+        public void Record(ReadSample sample, double? value)
+        {
+            Total++;
+            SumElapsedMs += sample.ElapsedMs;
+            if (sample.ElapsedMs > MaxElapsedMs)
+            {
+                MaxElapsedMs = sample.ElapsedMs;
+            }
+
+            if (!sample.Ok)
+            {
+                Failures++;
+                return;
+            }
+
+            if (value is not double numeric || !double.IsFinite(numeric))
+            {
+                return;
+            }
+
+            ValueCount++;
+            SumValues += numeric;
+            Current = numeric;
+            Max = Max is double max ? Math.Max(max, numeric) : numeric;
+            Min = Min is double min ? Math.Min(min, numeric) : numeric;
+        }
+    }
+
+    private readonly record struct TrendPoint(DateTime At, double Value);
+
+    private sealed record TrendGeometry(
+        string Polyline,
+        double LastX,
+        double LastY,
+        double Min,
+        double Max,
+        int Count)
+    {
+        public static TrendGeometry Empty { get; } = new("", 0, 0, 0, 0, 0);
     }
 
     private sealed record FieldChange(string Label, string Before, string After);

@@ -1,3 +1,4 @@
+using System.Globalization;
 using DataTrace.Application.Realtime;
 using DataTrace.Collector;
 using DataTrace.Domain.Entities;
@@ -133,6 +134,32 @@ public class TagEditDialogTests : WebTestBase
     /// <summary>点保存后断言"结果没有交回页面"——对话框里的红字拦住了这次提交。</summary>
     private static void AssertStillOpen(IDialogReference reference)
         => Assert.False(reference.Result.IsCompleted, "校验没通过却把结果交回了页面");
+
+    /// <summary>读取单点试读结果表：参数名 → 读取结果。</summary>
+    private static Dictionary<string, string> ReadTable(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-readitem").ToDictionary(
+            item => item.QuerySelector("dt")!.TextContent.Trim(),
+            item => item.QuerySelector("dd")!.TextContent.Trim());
+
+    /// <summary>读取连续读取统计：统计项 → 显示值。</summary>
+    private static Dictionary<string, string> ReadStats(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-stats .dt-tag-editor-metric").ToDictionary(
+            item => item.QuerySelector(".dt-tag-editor-metric-label")!.TextContent.Trim(),
+            item => item.QuerySelector(".dt-tag-editor-metric-value")!.TextContent.Trim());
+
+    private static PlcProbeResult SampleResult(ushort raw, long elapsedMs)
+        => new(
+            DateTime.Now,
+            elapsedMs,
+            "D100",
+            PlcDataType.Int16,
+            raw.ToString("X4", CultureInfo.InvariantCulture),
+            raw.ToString(CultureInfo.InvariantCulture),
+            true,
+            null)
+        {
+            Words = [raw]
+        };
 
     [Fact]
     public async Task File_source_dialog_treats_the_address_as_a_json_field_path()
@@ -409,6 +436,121 @@ public class TagEditDialogTests : WebTestBase
     }
 
     [Fact]
+    public async Task Reading_once_shows_the_full_single_point_read_table()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        var readAt = new DateTime(2026, 12, 21, 14, 32, 16, 235);
+        PlcProbe.Result = new PlcProbeResult(readAt, 3, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523],
+            ElapsedPreciseMs = 3.24
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            // 表格里的每个值都来自这次真实试读与当前未保存的配置，方便工程师逐项核对。
+            var rows = ReadTable(provider);
+            Assert.Equal("三菱 MC 3E", rows["PLC 品牌"]);
+            Assert.Equal("D100", rows["PLC 地址"]);
+            Assert.Equal("Int16", rows["数据类型"]);
+            Assert.Equal("0x020B", rows["原始十六进制"]);
+            Assert.Equal("523", rows["原始十进制"]);
+            Assert.Equal("0.01", rows["倍率"]);
+            Assert.Equal("0", rows["偏移"]);
+            Assert.Equal("5.23 MPa", rows["工程值"]);
+            Assert.Equal("OK", rows["判定结果"]);
+            Assert.Equal("3.2 ms", rows["通信耗时"]);
+            Assert.Equal("14:32:16.235", rows["读取时间"]);
+        });
+    }
+
+    [Fact]
+    public async Task Continuous_reading_uses_selected_period_and_accumulates_statistics_and_trend()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        // 第 1~3 次读到 5.23 / 5.68 / 4.93，之后持续失败：数值统计固定，次数与失败数继续增长。
+        PlcProbe.ResultFactory = call => call switch
+        {
+            1 => SampleResult(523, 2),
+            2 => SampleResult(568, 3),
+            3 => SampleResult(493, 4),
+            _ => new PlcProbeResult(DateTime.Now, 9, "D100", PlcDataType.Int16, "", "", true, "读取超时")
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        var periodSelect = provider.FindComponent<MudSelect<int>>();
+        await periodSelect.InvokeAsync(() => periodSelect.Instance.ValueChanged.InvokeAsync(100));
+        Assert.Contains("100 ms", provider.Markup);
+
+        ClickDialogButton(provider, "连续读取");
+        provider.WaitForAssertion(() => Assert.Contains("每 100 ms 一次", provider.Markup), TimeSpan.FromSeconds(3));
+        provider.WaitForAssertion(() =>
+        {
+            var stats = ReadStats(provider);
+            Assert.True(int.Parse(stats["读取次数"], CultureInfo.InvariantCulture) >= 4, $"读取次数为 {stats["读取次数"]}");
+            Assert.True(int.Parse(stats["失败次数"], CultureInfo.InvariantCulture) >= 1, $"失败次数为 {stats["失败次数"]}");
+            Assert.Equal("5.68 MPa", stats["最大值"]);
+            Assert.Equal("4.93 MPa", stats["最小值"]);
+            Assert.Equal("5.28 MPa", stats["平均值"]);
+            Assert.Equal("4.93 MPa", stats["当前值"]);
+            Assert.Equal("9 ms", stats["最大耗时"]);
+            Assert.EndsWith(" ms", stats["平均耗时"]);
+        }, TimeSpan.FromSeconds(5));
+
+        ClickDialogButton(provider, "停止读取");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("连续读取中", provider.Markup), TimeSpan.FromSeconds(3));
+
+        // 停止后统计保留供查看；最近 60 秒趋势图至少画出成功读数并带窗口标注。
+        Assert.Equal("5.68 MPa", ReadStats(provider)["最大值"]);
+        var chart = provider.Find("svg.dt-tag-editor-trend-chart");
+        Assert.Contains("最近 60 秒趋势图", chart.GetAttribute("aria-label"));
+        var polyline = chart.QuerySelector("polyline");
+        Assert.NotNull(polyline);
+        // 三次成功读数各落一个趋势点；后续失败不补点。
+        var trendPoints = polyline!.GetAttribute("points")!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, trendPoints.Length);
+        Assert.Contains("60 秒前", provider.Markup);
+        Assert.Contains("现在", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Custom_period_is_validated_before_continuous_reading()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = new PlcProbeResult(DateTime.Now, 1, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523]
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        var periodSelect = provider.FindComponent<MudSelect<int>>();
+        await periodSelect.InvokeAsync(() => periodSelect.Instance.ValueChanged.InvokeAsync(-1));
+        provider.FindAll("input[aria-label=\"自定义周期\"]").Single().Input("20");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("周期范围 50 ~ 60000 ms", provider.Markup);
+            var start = provider.FindAll("button").First(b => b.TextContent.Contains("连续读取"));
+            Assert.NotNull(start.GetAttribute("disabled"));
+        });
+
+        provider.FindAll("input[aria-label=\"自定义周期\"]").Single().Input("200");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("周期范围 50 ~ 60000 ms", provider.Markup));
+        ClickDialogButton(provider, "连续读取");
+        provider.WaitForAssertion(() => Assert.Contains("每 200 ms 一次", provider.Markup), TimeSpan.FromSeconds(3));
+        ClickDialogButton(provider, "停止读取");
+    }
+
+    [Fact]
     public async Task Preview_quality_follows_limit_edits_before_saving()
     {
         var plc = SamplePlc();
@@ -475,7 +617,13 @@ public class TagEditDialogTests : WebTestBase
         var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
 
         ClickDialogButton(provider, "连续读取");
-        provider.WaitForAssertion(() => Assert.Contains("连续读取中", provider.Markup), TimeSpan.FromSeconds(3));
+        provider.WaitForAssertion(() =>
+        {
+            // 默认周期 500 ms，连续读取一开始就展示统计区。
+            Assert.Contains("连续读取中", provider.Markup);
+            Assert.Contains("每 500 ms 一次", provider.Markup);
+            Assert.Contains("连续读取统计", provider.Markup);
+        }, TimeSpan.FromSeconds(3));
         provider.WaitForAssertion(
             () => Assert.True(PlcProbe.CallCount >= 2, $"连续读取只调用了 {PlcProbe.CallCount} 次"),
             TimeSpan.FromSeconds(6));

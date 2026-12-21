@@ -711,6 +711,9 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
 {
     public PlcProbeResult? Result { get; set; }
 
+    /// <summary>按调用序号（从 1 开始）生成结果：模拟连续读取时的数值波动与偶发失败。</summary>
+    public Func<int, PlcProbeResult>? ResultFactory { get; set; }
+
     public int CallCount { get; private set; }
 
     public string? LastAddress { get; private set; }
@@ -728,6 +731,11 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
     {
         CallCount++;
         LastAddress = address;
+        if (ResultFactory is { } factory)
+        {
+            return Task.FromResult(factory(CallCount));
+        }
+
         return Task.FromResult(Result ?? new PlcProbeResult(
             DateTime.Now, 1, address?.Trim() ?? "", dataType, "0001", "1", false, null));
     }
