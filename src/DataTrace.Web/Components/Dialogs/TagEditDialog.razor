@@ -185,11 +185,140 @@
                                              Immediate="true"
                                              Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="偏移" />
                         }
+                        <div>
+                            <MudSelect T="TagEvaluationMode" @bind-Value="_tag.EvaluationMode"
+                                       @bind-Value:after="OnEvaluationModeChanged"
+                                       Label="判定模式" HelperText="@EvaluationModeHelperText"
+                                       Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="判定模式">
+                                @foreach (var mode in Enum.GetValues<TagEvaluationMode>())
+                                {
+                                    <MudSelectItem Value="mode">@EvaluationModeText(mode)</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </div>
                         <div class="dt-tag-editor-switch">
                             <MudSwitch @bind-Value="_tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
                         </div>
                     </div>
                 </section>
+
+                @* 离散/状态码判定规则：等于/不等于/集合/状态码映射/仅记录的专属配置。 *@
+                @if (_tag.EvaluationMode != TagEvaluationMode.NumericRange)
+                {
+                    <section class="dt-tag-editor-card" aria-label="判定规则">
+                        <h3 class="dt-tag-editor-card-title">判定规则</h3>
+                        @if (_tag.EvaluationMode is TagEvaluationMode.Equals or TagEvaluationMode.NotEquals)
+                        {
+                            <div class="dt-tag-editor-fields">
+                                <MudTextField @bind-Value="_tag.MatchValue" Label="指定值"
+                                             HelperText="按原始码值比较（数字 1 与文本 1 等价，不区分大小写）"
+                                             Immediate="true"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="指定值" />
+                            </div>
+                        }
+                        else if (_tag.EvaluationMode is TagEvaluationMode.AllowedSet or TagEvaluationMode.ForbiddenSet)
+                        {
+                            <div class="dt-tag-editor-fields">
+                                <MudTextField @bind-Value="_matchSetDraft" Label="@MatchSetLabel"
+                                             HelperText="多个值用逗号分隔，例如 1,2,999"
+                                             Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             aria-label="值集合" />
+                            </div>
+                        }
+                        else if (_tag.EvaluationMode == TagEvaluationMode.StatusCodeMap)
+                        {
+                            <div class="dt-tag-editor-statusmap">
+                                <MudText Typo="Typo.caption" Class="dt-muted">
+                                    PLC 数值 → 显示名称 → 判定 → 显示颜色。只有判定 OK 才放行；NG 计质量判废；
+                                    待处理/异常按采集失败拦下（不算质量废，但绝不判合格）。
+                                </MudText>
+                                <table class="dt-tag-editor-statusmap-table" aria-label="状态码映射表">
+                                    <thead>
+                                        <tr>
+                                            <th>PLC 数值</th>
+                                            <th>显示名称</th>
+                                            <th>判定</th>
+                                            <th>显示颜色</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var row in _statusRows)
+                                        {
+                                            var captured = row;
+                                            <tr data-dt-status-code="@captured.Code">
+                                                <td>
+                                                    <MudTextField @bind-Value="captured.Code" Margin="Margin.Dense"
+                                                                  Variant="Variant.Outlined" aria-label="状态码值" />
+                                                </td>
+                                                <td>
+                                                    <MudTextField @bind-Value="captured.DisplayName" Margin="Margin.Dense"
+                                                                  Variant="Variant.Outlined" aria-label="显示名称" />
+                                                </td>
+                                                <td>
+                                                    <MudSelect T="StatusVerdict" @bind-Value="captured.Verdict"
+                                                               Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                               aria-label="状态判定">
+                                                        @foreach (var verdict in StatusVerdictOptions)
+                                                        {
+                                                            <MudSelectItem Value="verdict">@VerdictOptionText(verdict)</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </td>
+                                                <td>
+                                                    <MudSelect T="string" @bind-Value="captured.Color"
+                                                               Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                               aria-label="显示颜色">
+                                                        @foreach (var color in StatusColorOptions)
+                                                        {
+                                                            <MudSelectItem Value="color">@StatusColorText(color)</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </td>
+                                                <td>
+                                                    <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small"
+                                                                   OnClick="@(() => RemoveStatusRow(captured))"
+                                                                   aria-label="@($"删除状态码行 {captured.Code}")" />
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                                <div class="dt-tag-editor-statusmap-actions">
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                               OnClick="AddStatusRow" aria-label="添加状态码行">添加行</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                                               OnClick="FillStatusExample" aria-label="填入状态码示例">填入示例</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error"
+                                               OnClick="ClearStatusRows" aria-label="清空状态码映射">清空</MudButton>
+                                </div>
+                                @if (_statusMapAttempted && _statusMapErrors.Count > 0)
+                                {
+                                    <ul class="dt-tag-editor-statusmap-errors" role="alert" aria-label="状态码映射校验错误">
+                                        @foreach (var error in _statusMapErrors)
+                                        {
+                                            <li class="dt-text-error">⚠ @error</li>
+                                        }
+                                    </ul>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-tag-editor-mode-note">
+                                仅记录：只保存读数，不参与任何判定，不影响产品合格率。
+                            </MudText>
+                        }
+                        @if (_tag.Purpose is TagPurpose.Identity or TagPurpose.Diagnostic)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-tag-editor-mode-note" role="status">
+                                当前字段用途（@DisplayLabels.TagPurposeText(_tag.Purpose)）不参与产品质量判定：
+                                状态码映射只用于把码值翻译成显示名/结论，不会判废产品。
+                            </MudText>
+                        }
+                    </section>
+                }
             </div>
 
             @* 实时公式预览：直接展示当前倍率/偏移对最近一次试读原始值的换算过程与最终工程值。 *@
@@ -1425,12 +1554,16 @@
     /// <summary>
     /// 规格上下限：数值类型且用途为「质量测量」或「离散结果」时显示并参与判定；
     /// 身份追溯、诊断状态字段只记录，不配置规格限。
+    /// 判定模式非「数值范围」时限值不参与判定（改走离散规则/状态码映射），按草稿保留并提示。
     /// </summary>
+    private bool UsesNumericLimits => _tag.EvaluationMode == TagEvaluationMode.NumericRange;
+
     private bool ShowSpecLimits => IsNumeric
+        && UsesNumericLimits
         && _tag.Purpose is TagPurpose.QualityMeasurement or TagPurpose.DiscreteResult;
 
-    /// <summary>SPC 判异规则与预警上下限、目标值只适用于连续质量测量。</summary>
-    private bool ShowSpcRules => IsNumeric && _tag.Purpose == TagPurpose.QualityMeasurement;
+    /// <summary>SPC 判异规则与预警上下限、目标值只适用于连续质量测量，且只在数值范围模式下生效。</summary>
+    private bool ShowSpcRules => IsNumeric && UsesNumericLimits && _tag.Purpose == TagPurpose.QualityMeasurement;
 
     /// <summary>预警上下限与目标值跟随 SPC 判异规则：仅连续质量测量可用。</summary>
     private bool ShowWarningLimits => ShowSpcRules;
@@ -1520,6 +1653,27 @@
                 if (_tag.Offset != 0)
                 {
                     items.Add($"偏移（{FormatNumber(_tag.Offset)}）");
+                }
+            }
+
+            // 数值范围模式之外，离散规则/状态码映射不参与判定；反之亦然。
+            if (UsesNumericLimits)
+            {
+                if (!string.IsNullOrWhiteSpace(_tag.MatchValue))
+                {
+                    items.Add($"判定指定值（{_tag.MatchValue.Trim()}）");
+                }
+
+                var setValues = StatusCodeMap.ParseSet(_tag.MatchSetJson);
+                if (setValues.Count > 0)
+                {
+                    items.Add($"判定值集合（{string.Join("、", setValues)}）");
+                }
+
+                var mapEntries = StatusCodeMap.Parse(_tag.StatusCodeMapJson);
+                if (mapEntries.Count > 0)
+                {
+                    items.Add($"状态码映射（{mapEntries.Count} 条）");
                 }
             }
 
@@ -3064,6 +3218,18 @@
 
             Add("点位名称", before.Name, after.Name);
             Add("字段用途", DisplayLabels.TagPurposeText(before.Purpose), DisplayLabels.TagPurposeText(after.Purpose));
+            Add("判定模式", EvaluationModeText(before.EvaluationMode), EvaluationModeText(after.EvaluationMode));
+            if (before.EvaluationMode != TagEvaluationMode.NumericRange || after.EvaluationMode != TagEvaluationMode.NumericRange)
+            {
+                Add("判定指定值", before.MatchValue?.Trim() ?? "—", after.MatchValue?.Trim() ?? "—");
+                Add("判定值集合",
+                    string.Join("、", StatusCodeMap.ParseSet(before.MatchSetJson)) is { Length: > 0 } beforeSet ? beforeSet : "—",
+                    string.Join("、", StatusCodeMap.ParseSet(after.MatchSetJson)) is { Length: > 0 } afterSet ? afterSet : "—");
+                Add("状态码映射",
+                    $"{StatusCodeMap.Parse(before.StatusCodeMapJson).Count} 条",
+                    $"{StatusCodeMap.Parse(after.StatusCodeMapJson).Count} 条");
+            }
+
             Add("数据来源", SourceText(before), SourceText(after));
             Add("地址 / 字段", before.Address, after.Address);
             Add("数据类型", DataTypeText(before), DataTypeText(after));
@@ -3110,6 +3276,17 @@
         _original = IsNew ? null : Tag.Clone();
         // 型号限值预览默认展示当前生产型号；没有当前型号时退回第一个型号，方便现场直接查看覆盖情况。
         _previewRecipeId = CurrentProductionRecipe?.Id ?? RecipeOptions.FirstOrDefault()?.Id ?? 0;
+        // 离散/状态码草稿：从落库 JSON 还原成可编辑行，保存时再序列化回去。
+        _matchSetDraft = string.Join(", ", StatusCodeMap.ParseSet(_tag.MatchSetJson));
+        _statusRows = StatusCodeMap.Parse(_tag.StatusCodeMapJson)
+            .Select(entry => new StatusMapRow
+            {
+                Code = entry.Code,
+                DisplayName = entry.DisplayName,
+                Verdict = entry.Verdict,
+                Color = string.IsNullOrWhiteSpace(entry.Color) ? StatusVerdictRules.DefaultColor(entry.Verdict) : entry.Color
+            })
+            .ToList();
         RuntimeStatus.Changed += OnRuntimeStatusChanged;
 
         // 已经存下的点位进对话框就校验一遍：历史配置里可能留着采集读不到的地址，
@@ -3244,6 +3421,175 @@
         // 用途切换后预警限面板可能不再显示，之前生成的待确认草稿一并作废。
         _warningGenerated = false;
         Validate();
+    }
+
+    /// <summary>切换判定模式：数值限值与离散规则互斥生效，切换后按新的隐藏项清单重新确认。</summary>
+    private void OnEvaluationModeChanged()
+    {
+        ResetIgnoredConfirmation();
+        _statusMapAttempted = false;
+        Validate();
+    }
+
+    // ===== 离散结果与状态码映射 =====
+
+    /// <summary>状态码映射表的一行（可编辑草稿；保存时序列化回 Tags.StatusCodeMapJson）。</summary>
+    private sealed class StatusMapRow
+    {
+        public string Code { get; set; } = "";
+        public string DisplayName { get; set; } = "";
+        public StatusVerdict Verdict { get; set; } = StatusVerdict.Ok;
+        public string Color { get; set; } = "green";
+    }
+
+    private static readonly StatusVerdict[] StatusVerdictOptions =
+        [StatusVerdict.Ok, StatusVerdict.Ng, StatusVerdict.Pending, StatusVerdict.Abnormal];
+
+    private static readonly string[] StatusColorOptions = ["green", "red", "orange", "gray"];
+
+    private string _matchSetDraft = "";
+    private List<StatusMapRow> _statusRows = [];
+    private IReadOnlyList<string> _statusMapErrors = [];
+    private bool _statusMapAttempted;
+
+    private string MatchSetLabel => _tag.EvaluationMode == TagEvaluationMode.AllowedSet
+        ? "允许值集合"
+        : "禁止值集合";
+
+    private static string EvaluationModeText(TagEvaluationMode mode) => mode switch
+    {
+        TagEvaluationMode.NumericRange => "数值范围",
+        TagEvaluationMode.Equals => "等于指定值",
+        TagEvaluationMode.NotEquals => "不等于指定值",
+        TagEvaluationMode.AllowedSet => "允许值集合",
+        TagEvaluationMode.ForbiddenSet => "禁止值集合",
+        TagEvaluationMode.StatusCodeMap => "状态码映射",
+        _ => "仅记录"
+    };
+
+    private string EvaluationModeHelperText => _tag.EvaluationMode switch
+    {
+        TagEvaluationMode.NumericRange => "按规格限/预警限闭区间判定（默认）",
+        TagEvaluationMode.Equals => "原始码等于指定值判 OK，否则 NG",
+        TagEvaluationMode.NotEquals => "原始码等于指定值判 NG，否则 OK",
+        TagEvaluationMode.AllowedSet => "原始码在集合内判 OK，否则 NG",
+        TagEvaluationMode.ForbiddenSet => "原始码在集合内判 NG，否则 OK",
+        TagEvaluationMode.StatusCodeMap => "按映射表解释码值含义与结论（OK/NG/待处理/异常）",
+        _ => "只保存读数，不参与判定"
+    };
+
+    private static string VerdictOptionText(StatusVerdict verdict) => verdict switch
+    {
+        StatusVerdict.Ok => "OK（合格）",
+        StatusVerdict.Ng => "NG（不合格）",
+        StatusVerdict.Pending => "待处理",
+        _ => "异常"
+    };
+
+    private static string StatusColorText(string color) => color switch
+    {
+        "green" => "绿色",
+        "red" => "红色",
+        "orange" => "橙色",
+        _ => "灰色"
+    };
+
+    private void AddStatusRow()
+    {
+        _statusRows.Add(new StatusMapRow());
+        _statusMapAttempted = false;
+    }
+
+    private void RemoveStatusRow(StatusMapRow row)
+    {
+        _statusRows.Remove(row);
+        _statusMapAttempted = false;
+    }
+
+    private void ClearStatusRows()
+    {
+        _statusRows.Clear();
+        _statusMapAttempted = false;
+    }
+
+    /// <summary>用户示例的视觉检测设备状态码表：一键填入后按现场实际修改。</summary>
+    private void FillStatusExample()
+    {
+        _statusRows =
+        [
+            new StatusMapRow { Code = "0", DisplayName = "未检测", Verdict = StatusVerdict.Pending, Color = "gray" },
+            new StatusMapRow { Code = "1", DisplayName = "检测合格", Verdict = StatusVerdict.Ok, Color = "green" },
+            new StatusMapRow { Code = "2", DisplayName = "尺寸不合格", Verdict = StatusVerdict.Ng, Color = "red" },
+            new StatusMapRow { Code = "3", DisplayName = "外观不合格", Verdict = StatusVerdict.Ng, Color = "red" },
+            new StatusMapRow { Code = "4", DisplayName = "无产品", Verdict = StatusVerdict.Abnormal, Color = "orange" },
+            new StatusMapRow { Code = "999", DisplayName = "设备故障", Verdict = StatusVerdict.Abnormal, Color = "red" }
+        ];
+        _statusMapAttempted = false;
+    }
+
+    /// <summary>状态码映射表校验：码值必填且唯一、显示名必填；错误精确到行。</summary>
+    private IReadOnlyList<string> ValidateStatusMap()
+    {
+        var errors = new List<string>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        for (var i = 0; i < _statusRows.Count; i++)
+        {
+            var row = _statusRows[i];
+            var code = row.Code?.Trim() ?? "";
+            if (code.Length == 0)
+            {
+                errors.Add($"第 {i + 1} 行：PLC 数值不能为空");
+                continue;
+            }
+
+            if (!seen.Add(code))
+            {
+                errors.Add($"第 {i + 1} 行：PLC 数值 {code} 重复");
+            }
+
+            if (string.IsNullOrWhiteSpace(row.DisplayName))
+            {
+                errors.Add($"第 {i + 1} 行（{code}）：显示名称不能为空");
+            }
+        }
+
+        return errors;
+    }
+
+    /// <summary>
+    /// 保存前把离散/状态码草稿回写到点位并校验。
+    /// 校验不通过返回 false（错误已存入 _statusMapErrors 供输入框下方展示），调用方应拦下保存。
+    /// </summary>
+    private bool CommitDiscreteConfiguration()
+    {
+        // 值集合：逗号分隔文本 → JSON 数符串数组（去空白、去重）。
+        var setValues = (_matchSetDraft ?? "")
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        _tag.MatchSetJson = StatusCodeMap.SerializeSet(setValues);
+
+        if (_tag.EvaluationMode == TagEvaluationMode.StatusCodeMap)
+        {
+            _statusMapErrors = ValidateStatusMap();
+            if (_statusMapErrors.Count > 0)
+            {
+                _statusMapAttempted = true;
+                return false;
+            }
+
+            _tag.StatusCodeMapJson = StatusCodeMap.Serialize(
+                _statusRows.Select(row => new StatusCodeEntry(
+                    row.Code.Trim(),
+                    row.DisplayName.Trim(),
+                    row.Verdict,
+                    row.Color)));
+        }
+        else
+        {
+            _statusMapErrors = [];
+            // 非状态码模式下映射表保留为草稿（与限值草稿同策略），但不参与判定。
+        }
+
+        return true;
     }
 
     /// <summary>用途或数据类型变化后，之前的"不再参与计算"确认作废，需按新的隐藏项清单重新确认。</summary>
@@ -3743,6 +4089,12 @@
         if (IgnoredConfigurations.Count > 0 && !_ignoredAcknowledged)
         {
             _ignoredSubmitAttempted = true;
+            return;
+        }
+
+        // 离散/状态码规则草稿回写并校验：状态码映射行不合法时拦下保存。
+        if (!CommitDiscreteConfiguration())
+        {
             return;
         }
 

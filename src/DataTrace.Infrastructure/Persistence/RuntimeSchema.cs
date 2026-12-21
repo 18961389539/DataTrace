@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 18;
+    public const int CurrentVersion = 19;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -250,6 +250,16 @@ public static class RuntimeSchema
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_WorkOrderId_TriggerTime" ON "CollectRecords" ("WorkOrderId", "TriggerTime")""");
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_PalletSessions_WorkOrderId" ON "PalletSessions" ("WorkOrderId")""");
             WriteVersion(ctx, 18);
+        }
+
+        if (version < 19)
+        {
+            // 离散/状态码判定结论快照（与正式迁移 20270101000000_AddTagValueVerdictSnapshot 同一组列）。
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "VerdictSnapshot",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"VerdictSnapshot\" TEXT NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "StatusColorSnapshot",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"StatusColorSnapshot\" TEXT NULL");
+            WriteVersion(ctx, 19);
         }
     }
 

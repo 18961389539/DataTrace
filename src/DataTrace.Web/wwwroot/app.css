@@ -7486,3 +7486,50 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .dt-recipe-limit-matrix tr.dt-recipe-limit-row-focused > td {
     background: color-mix(in srgb, var(--mud-palette-primary) 12%, transparent);
 }
+
+/* 状态码结论着色：OK 绿 / NG 红 / 待处理 灰 / 异常 橙（与视觉设备状态灯惯例一致） */
+.dt-status-verdict {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-status-verdict--green { color: var(--mud-palette-success); }
+.dt-status-verdict--red { color: var(--mud-palette-error); }
+.dt-status-verdict--orange { color: var(--mud-palette-warning); }
+.dt-status-verdict--gray { color: var(--mud-palette-text-secondary); }
+
+/* 状态码映射编辑表（点位编辑弹窗） */
+.dt-tag-editor-statusmap {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dt-tag-editor-statusmap-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.dt-tag-editor-statusmap-table th,
+.dt-tag-editor-statusmap-table td {
+    border: 1px solid var(--mud-palette-lines-default);
+    padding: 4px 6px;
+    text-align: left;
+    vertical-align: middle;
+}
+
+.dt-tag-editor-statusmap-table th {
+    background: var(--mud-palette-table-striped);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-tag-editor-statusmap-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dt-tag-editor-mode-note {
+    color: var(--mud-palette-text-secondary);
+}

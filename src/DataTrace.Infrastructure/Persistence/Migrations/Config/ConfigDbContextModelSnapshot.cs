@@ -1704,6 +1704,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<bool>("Enabled")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("EvaluationMode")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER")
+                        .HasDefaultValue(0);
+
                     b.Property<bool>("IsRequired")
                         .HasColumnType("INTEGER");
 
@@ -1712,6 +1717,12 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
 
                     b.Property<double?>("LowerLimit")
                         .HasColumnType("REAL");
+
+                    b.Property<string>("MatchSetJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MatchValue")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Name")
                         .IsRequired()
@@ -1736,6 +1747,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
 
                     b.Property<int?>("SpcRuleMask")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("StatusCodeMapJson")
+                        .HasColumnType("TEXT");
 
                     b.Property<int>("StationId")
                         .HasColumnType("INTEGER");

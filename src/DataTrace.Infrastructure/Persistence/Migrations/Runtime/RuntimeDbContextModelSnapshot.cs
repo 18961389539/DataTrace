@@ -676,6 +676,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<double?>("Scale")
                         .HasColumnType("REAL");
 
+                    b.Property<string>("StatusColorSnapshot")
+                        .HasColumnType("TEXT");
+
                     b.Property<bool>("IsOutOfLimit")
                         .HasColumnType("INTEGER");
 
@@ -705,6 +708,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .HasColumnType("TEXT");
 
                     b.Property<string>("UnitSnapshot")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("VerdictSnapshot")
                         .HasColumnType("TEXT");
 
                     b.Property<double?>("UpperLimit")

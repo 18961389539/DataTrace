@@ -39,10 +39,17 @@ public static class TrialTagDecoder
     public const int MaxRawWords = 8;
 
     /// <summary>
-    /// 解析生效限值并判定单个工程值；字符串、身份/诊断字段一律不判定。
+    /// 解析生效限值并判定单个读数；字符串、身份/诊断字段一律不做数值限值判定。
+    /// 非数值范围模式（离散码比较/状态码映射/仅记录）走 <see cref="DiscreteEvaluator"/>，与正式采集同口径。
     /// </summary>
-    public static TagLimitEvaluation EvaluateLimits(TagDefinition tag, double? numeric, Recipe? recipe)
+    public static TagLimitEvaluation EvaluateLimits(TagDefinition tag, double? numeric, Recipe? recipe, string? text = null)
     {
+        if (tag.EvaluationMode != TagEvaluationMode.NumericRange)
+        {
+            var discrete = DiscreteEvaluator.Evaluate(tag, numeric, text);
+            return new TagLimitEvaluation(discrete.Status, discrete.Message, default);
+        }
+
         var limits = RecipeLimitResolver.Resolve(tag, recipe);
         if (tag.DataType == PlcDataType.String || !tag.Purpose.CanJudgeAgainstLimits())
         {
@@ -137,7 +144,7 @@ public static class TrialTagDecoder
         // 没读到值不等于超限：一个说"采集坏了"，一个说"这件不合格"，混在一起会误导现场。
         var evaluation = readFailed
             ? new TagLimitEvaluation(LimitStatus.None, "未读到值，不做限值判定", RecipeLimitResolver.Resolve(tag, recipe))
-            : EvaluateLimits(tag, engineeringValue, recipe);
+            : EvaluateLimits(tag, engineeringValue, recipe, text);
         var display = readFailed
             ? "—"
             : Display(tag.DataType == PlcDataType.String ? text : null, engineeringValue, tag.Unit);
@@ -152,7 +159,9 @@ public static class TrialTagDecoder
             evaluation.Message,
             evaluation.Limits,
             display,
-            DescribeLimits(evaluation.Limits));
+            tag.EvaluationMode == TagEvaluationMode.NumericRange
+                ? DescribeLimits(evaluation.Limits)
+                : DescribeRule(tag));
     }
 
     private static string Display(string? text, double? numeric, string? unit)
@@ -188,4 +197,15 @@ public static class TrialTagDecoder
             _ => "不判定"
         };
     }
+
+    /// <summary>非数值范围模式的判据描述：试读面板"判据"列不再显示数值限值区间。</summary>
+    private static string DescribeRule(TagDefinition tag) => tag.EvaluationMode switch
+    {
+        TagEvaluationMode.Equals => $"等于 {tag.MatchValue?.Trim() ?? "（未配置）"}",
+        TagEvaluationMode.NotEquals => $"不等于 {tag.MatchValue?.Trim() ?? "（未配置）"}",
+        TagEvaluationMode.AllowedSet => $"允许集合（{StatusCodeMap.ParseSet(tag.MatchSetJson).Count} 项）",
+        TagEvaluationMode.ForbiddenSet => $"禁止集合（{StatusCodeMap.ParseSet(tag.MatchSetJson).Count} 项）",
+        TagEvaluationMode.StatusCodeMap => $"状态码映射（{StatusCodeMap.Parse(tag.StatusCodeMapJson).Count} 条）",
+        _ => "仅记录"
+    };
 }

@@ -2745,6 +2745,12 @@ else
 
     private static string FormatTagExportValue(TagValue tag)
     {
+        // 状态码映射点位导出显示名（如"尺寸不合格"），原始码值仍保留在明细页的原值列。
+        if (tag.VerdictSnapshot is not null && !string.IsNullOrWhiteSpace(tag.TextValue))
+        {
+            return tag.TextValue;
+        }
+
         if (tag.NumericValue is { } number)
         {
             return CsvExporter.Number(number);

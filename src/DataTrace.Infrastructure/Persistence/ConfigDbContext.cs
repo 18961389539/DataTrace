@@ -68,6 +68,9 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.Purpose)
                 .HasColumnType("INTEGER")
                 .HasDefaultValue(DataTrace.Domain.Enums.TagPurpose.QualityMeasurement);
+            e.Property(x => x.EvaluationMode)
+                .HasColumnType("INTEGER")
+                .HasDefaultValue(DataTrace.Domain.Enums.TagEvaluationMode.NumericRange);
             e.HasIndex(x => new { x.StationId, x.Name }).IsUnique();
         });
         builder.Entity<StationAlarmDefinition>(e =>

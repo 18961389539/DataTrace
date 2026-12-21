@@ -188,6 +188,96 @@ public enum StationRuntimeState
 }
 
 /// <summary>
+/// 点位判定模式：数值范围之外还支持离散码比较与状态码映射。
+/// 枚举值直接落库（Tags.EvaluationMode），改动即破坏兼容；0 保持数值范围，旧配置行为不变。
+/// </summary>
+public enum TagEvaluationMode
+{
+    /// <summary>数值范围：按规格限/预警限闭区间判定（默认，行为与旧版一致）。</summary>
+    NumericRange = 0,
+
+    /// <summary>等于指定值：原始码等于 MatchValue 判 OK，否则 NG。</summary>
+    Equals = 1,
+
+    /// <summary>不等于指定值：原始码等于 MatchValue 判 NG，否则 OK。</summary>
+    NotEquals = 2,
+
+    /// <summary>允许值集合：原始码在集合内判 OK，否则 NG。</summary>
+    AllowedSet = 3,
+
+    /// <summary>禁止值集合：原始码在集合内判 NG，否则 OK。</summary>
+    ForbiddenSet = 4,
+
+    /// <summary>状态码映射：按映射表解释码值含义与结论（OK/NG/待处理/异常）。</summary>
+    StatusCodeMap = 5,
+
+    /// <summary>仅记录：只存值，不参与任何判定。</summary>
+    RecordOnly = 6
+}
+
+/// <summary>
+/// 状态码映射的判定结论（视觉/拧紧/压装/气密设备常见状态）。
+/// 落库为 <c>TagValues.VerdictSnapshot</c> 的英文短词（见 <see cref="StatusVerdictRules.TokenOf"/>）。
+/// </summary>
+public enum StatusVerdict
+{
+    /// <summary>检测合格（绿色）。</summary>
+    Ok = 0,
+
+    /// <summary>不合格（红色）：质量 NG，计入质量判废。</summary>
+    Ng = 1,
+
+    /// <summary>待处理/未检测（灰色）：流程未完成，不计质量废但不算合格。</summary>
+    Pending = 2,
+
+    /// <summary>异常（橙/红色）：设备故障、无产品等流程异常，按采集失败处理。</summary>
+    Abnormal = 3,
+
+    /// <summary>映射表未定义该码值（红色）：配置缺口，按无效数据处理。</summary>
+    Unknown = 4
+}
+
+/// <summary>状态码结论的稳定落库短词与默认显示色（映射行可单独指定颜色覆盖默认）。</summary>
+public static class StatusVerdictRules
+{
+    public const string OkToken = "OK";
+    public const string NgToken = "NG";
+    public const string PendingToken = "Pending";
+    public const string AbnormalToken = "Abnormal";
+    public const string UnknownToken = "Unknown";
+
+    /// <summary>落库短词：历史记录按它还原结论，改词即破坏历史数据兼容。</summary>
+    public static string TokenOf(StatusVerdict verdict) => verdict switch
+    {
+        StatusVerdict.Ok => OkToken,
+        StatusVerdict.Ng => NgToken,
+        StatusVerdict.Pending => PendingToken,
+        StatusVerdict.Abnormal => AbnormalToken,
+        _ => UnknownToken
+    };
+
+    public static StatusVerdict ParseToken(string? token) => token switch
+    {
+        OkToken => StatusVerdict.Ok,
+        NgToken => StatusVerdict.Ng,
+        PendingToken => StatusVerdict.Pending,
+        AbnormalToken => StatusVerdict.Abnormal,
+        UnknownToken => StatusVerdict.Unknown,
+        _ => StatusVerdict.Unknown
+    };
+
+    /// <summary>映射行未指定颜色时的默认色（与视觉设备状态灯惯例一致）。</summary>
+    public static string DefaultColor(StatusVerdict verdict) => verdict switch
+    {
+        StatusVerdict.Ok => "green",
+        StatusVerdict.Ng => "red",
+        StatusVerdict.Pending => "gray",
+        StatusVerdict.Abnormal => "orange",
+        _ => "red"
+    };
+}
+
+/// <summary>
 /// 点位限值判定结果。只有 <see cref="OutOfSpec"/> 会判废；
 /// <see cref="Warning"/> 表示落进预警带（黄区），只提示、不影响合格判定与 PLC 响应码。
 /// </summary>

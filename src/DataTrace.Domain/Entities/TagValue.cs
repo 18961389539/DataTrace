@@ -47,6 +47,15 @@ public class TagValue
     public bool IsWarning { get; set; }
 
     /// <summary>
+    /// 离散/状态码判定结论快照（OK / NG / Pending / Abnormal / Unknown，见 <see cref="Enums.StatusVerdictRules"/>）。
+    /// null = 数值限值判定或历史记录未记。结论按采集时刻快照，映射表后来改了也不影响历史解释。
+    /// </summary>
+    public string? VerdictSnapshot { get; set; }
+
+    /// <summary>状态码映射的显示颜色快照（如 green/red/orange/gray）；null 表示未映射或历史未记。</summary>
+    public string? StatusColorSnapshot { get; set; }
+
+    /// <summary>
     /// 判定这一刻实际生效的四道限值（点位默认值叠加当前型号覆盖后的结果）。
     /// 与 <see cref="CollectRecord.RecipeCode"/> 同一思路：不记下来，事后就无法解释
     /// "当时为什么判废"——限值随时会被工程师改掉。

@@ -3304,4 +3304,151 @@ public class TagEditDialogTests : WebTestBase
         await Task.Delay(1200);
         Assert.Equal(stoppedAt, PlcProbe.CallCount);
     }
+
+    // ===== 九、离散结果与状态码映射 =====
+
+    [Fact]
+    public async Task Evaluation_mode_selector_offers_all_seven_modes()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.Contains("判定模式", provider.Markup);
+        Assert.Contains("按规格限/预警限闭区间判定", provider.Markup);
+
+        // 选项以组件形式挂在下拉里（不展开也应齐备），逐个钉住七种判定模式。
+        var options = provider.FindComponents<MudSelectItem<TagEvaluationMode>>()
+            .Select(item => item.Instance.Value)
+            .ToArray();
+        Assert.Equal(Enum.GetValues<TagEvaluationMode>(), options);
+    }
+
+    [Fact]
+    public async Task Status_map_mode_shows_the_mapping_table_and_example_fill()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
+
+        Assert.Contains("判定规则", provider.Markup);
+        Assert.Contains("状态码映射表", provider.Markup);
+
+        ClickDialogButton(provider, "填入示例");
+
+        var rows = provider.FindAll("tr[data-dt-status-code]");
+        Assert.Equal(6, rows.Count);
+        var codes = rows.Select(row => row.GetAttribute("data-dt-status-code")).ToArray();
+        Assert.Equal(new[] { "0", "1", "2", "3", "4", "999" }, codes);
+        Assert.Contains("检测合格", provider.Markup);
+        Assert.Contains("设备故障", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Status_map_rows_save_into_the_tag_json()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
+        ClickDialogButton(provider, "填入示例");
+
+        // 原有数值限值在离散模式下不再参与计算：勾选确认后才能保存。
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(TagEvaluationMode.StatusCodeMap, edited.EvaluationMode);
+        var entries = StatusCodeMap.Parse(edited.StatusCodeMapJson);
+        Assert.Equal(6, entries.Count);
+        var ok = entries.Single(entry => entry.Code == "1");
+        Assert.Equal("检测合格", ok.DisplayName);
+        Assert.Equal(StatusVerdict.Ok, ok.Verdict);
+        Assert.Equal("green", ok.EffectiveColor);
+    }
+
+    [Fact]
+    public async Task Duplicate_status_codes_block_saving()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
+        ClickDialogButton(provider, "填入示例");
+
+        // 把第二行（1）的码值改成与第一行（0）重复。
+        var codeInputs = provider.FindAll("input[aria-label=状态码值]");
+        codeInputs[1].Change("0");
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+
+        AssertStillOpen(reference);
+        Assert.Contains("重复", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Equals_mode_saves_the_match_value()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.Equals));
+
+        Assert.Contains("指定值", provider.Markup);
+        TypeIntoAriaLabel(provider, "指定值", "1");
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(TagEvaluationMode.Equals, edited.EvaluationMode);
+        Assert.Equal("1", edited.MatchValue);
+    }
+
+    [Fact]
+    public async Task Discrete_mode_lists_numeric_limits_as_ignored_drafts()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
+
+        // 数值限值保留为草稿但不再参与判定，保存前必须明确确认。
+        Assert.Contains("不再参与计算", provider.Markup);
+        Assert.Contains("规格下限（5 kN）", provider.Markup);
+        Assert.Contains("规格上限（20 kN）", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Diagnostic_purpose_explains_status_map_does_not_judge_quality()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+        var purposeSelect = provider.FindComponent<MudSelect<TagPurpose>>();
+        await purposeSelect.InvokeAsync(
+            () => purposeSelect.Instance.ValueChanged.InvokeAsync(TagPurpose.Diagnostic));
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
+
+        Assert.Contains("不参与产品质量判定", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Set_mode_saves_the_values_as_a_json_set()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+        var modeSelect = provider.FindComponent<MudSelect<TagEvaluationMode>>();
+        await modeSelect.InvokeAsync(
+            () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.AllowedSet));
+
+        Assert.Contains("允许值集合", provider.Markup);
+        TypeIntoAriaLabel(provider, "值集合", "1, 2,2, 3");
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(TagEvaluationMode.AllowedSet, edited.EvaluationMode);
+        Assert.Equal(new[] { "1", "2", "3" }, StatusCodeMap.ParseSet(edited.MatchSetJson));
+    }
 }

@@ -146,6 +146,16 @@ public sealed partial class DatabaseSeeder
             await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "ControlCapturedBy",
                 "ALTER TABLE Tags ADD COLUMN ControlCapturedBy TEXT NULL", cancellationToken).ConfigureAwait(false);
 
+            // 点位判定模式与离散/状态码映射：老配置库缺这些列时，采集侧读配置会直接报 no such column。
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "EvaluationMode",
+                "ALTER TABLE Tags ADD COLUMN EvaluationMode INTEGER NOT NULL DEFAULT 0", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "MatchValue",
+                "ALTER TABLE Tags ADD COLUMN MatchValue TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "MatchSetJson",
+                "ALTER TABLE Tags ADD COLUMN MatchSetJson TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "StatusCodeMapJson",
+                "ALTER TABLE Tags ADD COLUMN StatusCodeMapJson TEXT NULL", cancellationToken).ConfigureAwait(false);
+
             // 旧版兼容列。保留以支持迁移，同时在启动时清除历史值。
             await SqliteSchema.AddColumnIfMissingAsync(_db, "AspNetUsers", "MustChangePassword",
                 """ALTER TABLE "AspNetUsers" ADD COLUMN "MustChangePassword" INTEGER NOT NULL DEFAULT 0""", cancellationToken).ConfigureAwait(false);
@@ -155,6 +165,8 @@ public sealed partial class DatabaseSeeder
             await CleanupOrphanRecipeLimitsAsync(cancellationToken).ConfigureAwait(false);
             MigrationBootstrap.MarkBaseline(_db);
             MigrationBootstrap.MarkMigrationApplied(_db, "20261012120908_AddTagPurpose");
+            // 上面已按补列方式加过判定模式四列，标记迁移已应用，避免 MigrateAsync 重复加列。
+            MigrationBootstrap.MarkMigrationApplied(_db, "20270101000000_AddTagEvaluationMode");
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);

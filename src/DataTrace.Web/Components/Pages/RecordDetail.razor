@@ -375,7 +375,12 @@ else
         <RowTemplate>
             <MudTd DataLabel="点位">@context.TagName</MudTd>
             <MudTd DataLabel="数值" Class="dt-nowrap">
-                @if (context.IsOutOfLimit)
+                @if (context.VerdictSnapshot is not null)
+                {
+                    @* 状态码映射：显示名按映射行颜色着色（OK 绿 / NG 红 / 待处理 灰 / 异常 橙）。 *@
+                    <strong class="@VerdictClass(context)">@DisplayWithUnit(context)</strong>
+                }
+                else if (context.IsOutOfLimit)
                 {
                     <strong class="dt-text-error">@DisplayWithUnit(context)</strong>
                 }
@@ -395,7 +400,11 @@ else
             <MudTd DataLabel="规格限" Class="dt-num dt-nowrap">@DisplayLimitRange(context)</MudTd>
             <MudTd DataLabel="预警限" Class="dt-num dt-nowrap">@DisplayLimitRange(context, warning: true)</MudTd>
             <MudTd DataLabel="判定">
-                @if (context.IsOutOfLimit)
+                @if (context.VerdictSnapshot is not null)
+                {
+                    <span class="@VerdictClass(context)">@VerdictText(context.VerdictSnapshot)</span>
+                }
+                else if (context.IsOutOfLimit)
                 {
                     <MudTooltip Arrow="true" RootClass="dt-help-popover">
                         <ChildContent>
@@ -1150,12 +1159,42 @@ else
 
     private static string TagJudgementText(TagValue value)
     {
+        if (value.MatchedRule == "RecordOnly")
+        {
+            return "仅记录";
+        }
+
         if (value.LowerLimit is not null || value.UpperLimit is not null)
         {
             return value.NumericValue is null ? "缺数据" : "正常";
         }
 
         return "未配置判定";
+    }
+
+    /// <summary>状态码结论的中文短词（落库英文短词见 StatusVerdictRules）。</summary>
+    private static string VerdictText(string token) => StatusVerdictRules.ParseToken(token) switch
+    {
+        StatusVerdict.Ok => "OK",
+        StatusVerdict.Ng => "NG",
+        StatusVerdict.Pending => "待处理",
+        StatusVerdict.Abnormal => "异常",
+        _ => "未知状态"
+    };
+
+    /// <summary>状态码结论着色：优先取映射行快照颜色，缺失时按结论默认色回退。</summary>
+    private static string VerdictClass(TagValue value)
+    {
+        var token = value.VerdictSnapshot ?? "";
+        var color = value.StatusColorSnapshot ?? StatusVerdictRules.DefaultColor(StatusVerdictRules.ParseToken(token));
+        var key = color.Trim().ToLowerInvariant() switch
+        {
+            "green" or "success" or "绿" => "green",
+            "gray" or "grey" or "灰" => "gray",
+            "orange" or "warning" or "橙" => "orange",
+            _ => "red"
+        };
+        return $"dt-status-verdict dt-status-verdict--{key}";
     }
 
     /// <summary>导出里留空而不是写 0：下游表格把 0 当成真实限值就会算出错误的合格率。</summary>

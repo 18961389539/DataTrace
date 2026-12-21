@@ -226,6 +226,14 @@ public static class QualityEvaluator
                     state.ValidationError = true;
                 }
 
+                // 非数值范围模式（离散码比较/状态码映射/仅记录）走离散判定链，
+                // 与试读（TrialTagDecoder）共用 DiscreteEvaluator，保证两边口径一致。
+                if (tag.EvaluationMode != TagEvaluationMode.NumericRange)
+                {
+                    EvaluateDiscreteTag(tag, sample, pos, state, slot);
+                    continue;
+                }
+
                 // 冻结的生效限值优先：后续工站用首站固化的那套判旧件，配置怎么改都不影响；
                 // 表里没有的点位（会话开始后新加）才回落当前定义，并按现状解析默认+覆盖。
                 var canJudgeLimits = tag.Purpose.CanJudgeAgainstLimits();
@@ -321,6 +329,82 @@ public static class QualityEvaluator
         }
 
         return state;
+    }
+
+    /// <summary>
+    /// 离散/状态码模式的单点位判定：产出 TagValue 快照（显示名、结论、颜色）、产品位初判与解释。
+    /// 语义见 <see cref="DiscreteEvaluator"/>：只有 OK 放行；NG 计质量判废；待处理/异常/未知码按采集失败拦下。
+    /// </summary>
+    private static void EvaluateDiscreteTag(
+        TagDefinition tag,
+        DecodedTagSample sample,
+        int pos,
+        QualityEvaluationState state,
+        QualityEvaluationState.PositionSlot slot)
+    {
+        var discrete = DiscreteEvaluator.Evaluate(tag, sample.Numeric, sample.Text);
+        if (discrete.ValidationError)
+        {
+            state.ValidationError = true;
+            slot.NgReason ??= $"{tag.Name}{(discrete.Verdict is StatusVerdict.Ng ? "不合格" : "状态异常")}";
+        }
+
+        if (discrete.QualityRejected)
+        {
+            state.QualityRejected = true;
+            slot.NgReason ??= $"{tag.Name}不合格";
+        }
+
+        if (discrete.Judgement != Judgement.None)
+        {
+            slot.Judgements.Add(discrete.Judgement);
+        }
+
+        var explanation = new RuleExplanation
+        {
+            Rule = discrete.Rule,
+            TagName = tag.Name,
+            Actual = sample.Numeric,
+            Result = discrete.Status switch
+            {
+                LimitStatus.InSpec => "Ok",
+                LimitStatus.OutOfSpec => "Ng",
+                _ => "None"
+            },
+            Message = discrete.Message
+        };
+
+        // 状态码映射的解释对诊断/状态用途也有价值（把码值翻译成人话），一律固化；
+        // 仅记录模式没有判定语义，不写解释噪声。
+        if (discrete.Rule != DiscreteEvaluator.RuleRecordOnly)
+        {
+            state.Explanations.Add(explanation);
+        }
+
+        state.TagValues.Add(new TagValue
+        {
+            TagId = tag.Id,
+            TagName = tag.Name,
+            UnitSnapshot = tag.Unit,
+            PurposeSnapshot = tag.Purpose,
+            PositionIndex = pos,
+            DataType = tag.DataType,
+            NumericValue = sample.Numeric,
+            // 状态码映射命中时显示名顶替文本值，原始码值仍在 RawValue / NumericValue 里可查。
+            TextValue = discrete.DisplayName ?? sample.Text,
+            RawValue = sample.RawNumeric,
+            Scale = tag.Scale,
+            Offset = tag.Offset,
+            ConvertedValue = sample.Numeric,
+            LimitSource = LimitSources.NotApplicable,
+            MatchedRule = explanation.Rule,
+            RuleVersion = explanation.RuleVersion,
+            IsOutOfLimit = discrete.Status == LimitStatus.OutOfSpec,
+            IsWarning = false,
+            VerdictSnapshot = discrete.Verdict is { } verdict ? StatusVerdictRules.TokenOf(verdict) : null,
+            StatusColorSnapshot = discrete.Color,
+            ExplanationJson = discrete.Rule == DiscreteEvaluator.RuleRecordOnly ? null : explanation.ToJson()
+        });
     }
 
     private static string ResolveLimitSource(

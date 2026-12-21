@@ -41,6 +41,25 @@ public class TagDefinition
     /// <summary>目标值。仅用于报表与偏移分析，不参与判定。</summary>
     public double? TargetValue { get; set; }
 
+    /// <summary>
+    /// 判定模式：数值范围（默认）/ 等于指定值 / 不等于指定值 / 允许值集合 / 禁止值集合 / 状态码映射 / 仅记录。
+    /// </summary>
+    /// <remarks>
+    /// 0 = 数值范围，旧配置行为不变。非数值范围模式不再读取数值限值，
+    /// 改由 <see cref="MatchValue"/> / <see cref="MatchSetJson"/> / <see cref="StatusCodeMapJson"/> 判定，
+    /// 口径见 <see cref="Evaluation.DiscreteEvaluator"/>。
+    /// </remarks>
+    public TagEvaluationMode EvaluationMode { get; set; } = TagEvaluationMode.NumericRange;
+
+    /// <summary>等于/不等于模式的指定值（按离散码归一比较，见 <see cref="Evaluation.DiscreteCode"/>）。</summary>
+    public string? MatchValue { get; set; }
+
+    /// <summary>允许/禁止值集合模式的集合（JSON 字符串数组，如 ["1","2"]）。</summary>
+    public string? MatchSetJson { get; set; }
+
+    /// <summary>状态码映射表（JSON 数组：Code / DisplayName / Verdict / Color），形状见 <see cref="Evaluation.StatusCodeEntry"/>。</summary>
+    public string? StatusCodeMapJson { get; set; }
+
     public bool IsRequired { get; set; } = true;
 
     /// <summary>固定为 1：点位属于托盘上的这一件。保存时由仓储写成 1。</summary>
