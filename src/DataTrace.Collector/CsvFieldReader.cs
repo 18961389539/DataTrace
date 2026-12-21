@@ -18,6 +18,69 @@ public static class CsvFieldReader
     public static bool TryParse(byte[] bytes, out Dictionary<string, string> row, out string? error)
         => TryParse(bytes, out row, out _, out error);
 
+    /// <summary>
+    /// 只列举表头与首行样例（配置期字段选择用）：保留重复列名交由配置层诊断，
+    /// 不像 <see cref="TryParse"/> 那样直接拒绝；多出来的数据行也不报错，只取第一行当样例。
+    /// </summary>
+    /// <param name="headers">原始表头（保留重复列名与空列名）。</param>
+    /// <param name="sampleRow">第一条数据行的各列文本；只有表头时为空。</param>
+    public static bool TryListHeaders(
+        byte[] bytes,
+        out IReadOnlyList<string> headers,
+        out IReadOnlyList<string> sampleRow,
+        out string? error)
+    {
+        headers = [];
+        sampleRow = [];
+        string text;
+        try
+        {
+            text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
+        }
+        catch (DecoderFallbackException)
+        {
+            error = "不是 UTF-8 文本（请把 CSV 另存为 UTF-8）";
+            return false;
+        }
+
+        if (text.Length > 0 && text[0] == '\uFEFF')
+        {
+            text = text[1..];
+        }
+
+        List<List<string>> records;
+        try
+        {
+            records = ParseRecords(text);
+        }
+        catch (CsvHelperException)
+        {
+            error = "CSV 格式无效";
+            return false;
+        }
+        catch (FormatException ex)
+        {
+            error = ex.Message;
+            return false;
+        }
+
+        var rows = records.Where(record => record.Any(cell => cell.Length > 0)).ToList();
+        if (rows.Count == 0)
+        {
+            error = "没有表头";
+            return false;
+        }
+
+        headers = rows[0].Select(cell => cell.Trim()).ToList();
+        if (rows.Count > 1)
+        {
+            sampleRow = rows[1];
+        }
+
+        error = null;
+        return true;
+    }
+
     /// <summary>解析 CSV 并同时返回表头列名，供"缺列/必填列"校验与上传预览使用。</summary>
     public static bool TryParse(
         byte[] bytes,

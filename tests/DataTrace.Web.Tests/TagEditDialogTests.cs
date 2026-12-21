@@ -2867,7 +2867,9 @@ public class TagEditDialogTests : WebTestBase
                 "当前型号 Model-A 已覆盖规格上限。修改默认上限不会改变该型号的实际判定上限。",
                 provider.Markup);
             Assert.NotEmpty(provider.FindAll(".dt-tag-editor-recipe-warning"));
-            Assert.Contains("修改默认限值将影响 1 个启用型号", provider.Markup);
+            // 提示只陈述「有多少启用型号覆盖了改动字段」，不能写成「将影响」。
+            Assert.Contains("有 1 个启用型号覆盖了本次修改的字段", provider.Markup);
+            Assert.DoesNotContain("将影响", provider.Markup);
 
             // 生效值仍按型号覆盖：默认上限改了 7，生效上限仍是 5.5。
             var rows = ReadRecipePreviewTable(provider);
@@ -2888,7 +2890,7 @@ public class TagEditDialogTests : WebTestBase
     }
 
     [Fact]
-    public async Task Editing_a_default_field_no_model_overrides_reports_zero_impact()
+    public async Task Editing_a_default_field_no_model_overrides_reports_no_overriding_models()
     {
         var recipe = PreviewRecipe(7, "R-001", "Model-A", true, PreviewLimit(1, 7, lower: 4.2));
         var (provider, _) = await OpenAsync(PlcPressureTag(), recipes: [recipe], activeRecipe: recipe);
@@ -2898,9 +2900,30 @@ public class TagEditDialogTests : WebTestBase
         provider.WaitForAssertion(() =>
         {
             Assert.Empty(provider.FindAll(".dt-tag-editor-recipe-warning"));
-            Assert.Contains("修改默认限值不影响任何已覆盖型号", provider.Markup);
+            Assert.Contains("没有启用型号覆盖本次修改的字段", provider.Markup);
             var rows = ReadRecipePreviewTable(provider);
             Assert.Equal(["7 MPa", "—", "7 MPa"], rows["规格上限"]);
+        });
+    }
+
+    [Fact]
+    public async Task Default_limit_change_hint_counts_only_enabled_models_overriding_the_changed_field()
+    {
+        // 默认上限 6 → 7：Model-A 覆盖上限 5.5（生效值仍 5.5，计入覆盖数）；
+        // Model-B 只覆盖下限、上限继承默认（生效上限 6 → 7，但没覆盖改动字段，不计入）；Model-C 已停用不计入。
+        var modelA = PreviewRecipe(7, "R-001", "Model-A", true, PreviewLimit(1, 7, upper: 5.5));
+        var modelB = PreviewRecipe(8, "R-002", "Model-B", true, PreviewLimit(2, 8, lower: 4.2));
+        var modelC = PreviewRecipe(9, "R-003", "Model-C", false, PreviewLimit(3, 9, upper: 5.0));
+        var (provider, _) = await OpenAsync(PlcPressureTag(),
+            recipes: [modelA, modelB, modelC], activeRecipe: modelA);
+
+        InputForAriaLabel(provider, "规格上限").Change("7");
+
+        provider.WaitForAssertion(() =>
+        {
+            var impact = provider.Find(".dt-tag-editor-recipe-impact");
+            Assert.Equal("有 1 个启用型号覆盖了本次修改的字段", impact.TextContent.Trim());
+            Assert.DoesNotContain("将影响", provider.Markup);
         });
     }
 
@@ -2917,7 +2940,7 @@ public class TagEditDialogTests : WebTestBase
         {
             Assert.Contains("当前型号 Model-A 已覆盖规格上限", provider.Markup);
             // 启用的覆盖型号只有 Model-A（Model-C 已停用不计）。
-            Assert.Contains("修改默认限值将影响 1 个启用型号", provider.Markup);
+            Assert.Contains("有 1 个启用型号覆盖了本次修改的字段", provider.Markup);
         });
 
         // 切换到 Model-B：它只覆盖规格下限，不再出现 Model-A 的覆盖警告。
@@ -3450,5 +3473,248 @@ public class TagEditDialogTests : WebTestBase
         var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
         Assert.Equal(TagEvaluationMode.AllowedSet, edited.EvaluationMode);
         Assert.Equal(new[] { "1", "2", "3" }, StatusCodeMap.ParseSet(edited.MatchSetJson));
+    }
+
+    // ===== 文件解析与字段选择（配置期，只读） =====
+
+    /// <summary>需求原文里的设备样例 JSON 文件。</summary>
+    private const string ProbeExampleJson = """
+        {
+          "barcode": "SN20260001",
+          "data": {
+            "pressure": 5.23,
+            "distance": 12.65,
+            "time": 2.36
+          },
+          "result": "OK"
+        }
+        """;
+
+    /// <summary>建临时数据文件并返回路径；调用方用完后 <see cref="DeleteTempDir"/> 清理。</summary>
+    private static string WriteTempDataFile(string content, string extension)
+    {
+        var dir = Path.Combine(Path.GetTempPath(), "DataTraceTagProbe", Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(dir);
+        var path = Path.Combine(dir, "result" + extension);
+        File.WriteAllText(path, content);
+        return path;
+    }
+
+    private static void DeleteTempDir(string filePath)
+    {
+        try
+        {
+            var dir = Path.GetDirectoryName(filePath);
+            if (dir is not null && Directory.Exists(dir))
+            {
+                Directory.Delete(dir, recursive: true);
+            }
+        }
+        catch (IOException)
+        {
+            // 清理失败不影响断言。
+        }
+    }
+
+    private static Station FileStation(string dataFilePath, DataFileFormat format) => new()
+    {
+        Id = 10,
+        PlcConnectionId = 1,
+        Code = "ST010",
+        Name = "压装工站",
+        Sequence = 10,
+        DataFilePath = dataFilePath,
+        DataFileFormat = format,
+        Enabled = true
+    };
+
+    private static void ClickFieldButton(IRenderedFragment provider, string fieldPath)
+    {
+        var button = provider.FindAll("button")
+            .FirstOrDefault(b => b.GetAttribute("aria-label") == $"选择字段 {fieldPath}");
+        Assert.NotNull(button);
+        button!.Click();
+    }
+
+    [Fact]
+    public async Task File_probe_lists_json_fields_and_selection_fills_address_and_type()
+    {
+        var path = WriteTempDataFile(ProbeExampleJson, ".json");
+        try
+        {
+            var (provider, reference) = await OpenAsync(
+                Tag(), dataFilePath: path, station: FileStation(path, DataFileFormat.Json),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+
+            // 字段清单：路径 / 样例值 / 推断类型 / 操作，四列齐全。
+            Assert.Contains("文件字段清单", provider.Markup);
+            var rows = provider.FindAll("tr[data-dt-file-field]")
+                .ToDictionary(r => r.GetAttribute("data-dt-file-field")!, r => r.TextContent);
+            Assert.Equal(
+                new[] { "barcode", "data.pressure", "data.distance", "data.time", "result" },
+                rows.Keys.ToArray());
+            Assert.Contains("SN20260001", rows["barcode"]);
+            Assert.Contains("文本", rows["barcode"]);
+            Assert.Contains("5.23", rows["data.pressure"]);
+            Assert.Contains("数值", rows["data.pressure"]);
+
+            // 选字段：地址与数据类型一起落到「数值」。
+            ClickFieldButton(provider, "data.pressure");
+            ClickDialogButton(provider, "保存并下发");
+
+            var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+            Assert.Equal("data.pressure", edited.Address);
+            Assert.Equal(PlcDataType.Double, edited.DataType);
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task File_probe_selection_of_a_text_field_falls_back_to_string_type()
+    {
+        var path = WriteTempDataFile(ProbeExampleJson, ".json");
+        try
+        {
+            var tag = Tag();
+            tag.DataType = PlcDataType.Double;
+            var (provider, reference) = await OpenAsync(
+                tag, dataFilePath: path, station: FileStation(path, DataFileFormat.Json),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+            ClickFieldButton(provider, "barcode");
+
+            // 落到文本后数值限值不再参与计算：草稿保留，保存前按既有交互要求勾选确认。
+            Assert.Contains("不再参与计算", provider.Markup);
+            provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+            ClickDialogButton(provider, "保存并下发");
+
+            var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+            Assert.Equal("barcode", edited.Address);
+            Assert.Equal(PlcDataType.String, edited.DataType);
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task File_probe_warns_when_the_address_is_not_in_the_parsed_fields()
+    {
+        var path = WriteTempDataFile(ProbeExampleJson, ".json");
+        try
+        {
+            var tag = Tag();
+            tag.Address = "data.missing";
+            var (provider, _) = await OpenAsync(
+                tag, dataFilePath: path, station: FileStation(path, DataFileFormat.Json),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+
+            Assert.Contains("在解析结果中不存在", provider.Markup);
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task File_probe_warns_when_numeric_type_points_at_a_text_sample()
+    {
+        var path = WriteTempDataFile(ProbeExampleJson, ".json");
+        try
+        {
+            // 数值点位却配了 barcode（文本样例）：采集会报「不是数字」，配置期就要拦出来。
+            var tag = Tag();
+            tag.Address = "barcode";
+            tag.DataType = PlcDataType.Double;
+            var (provider, _) = await OpenAsync(
+                tag, dataFilePath: path, station: FileStation(path, DataFileFormat.Json),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+
+            Assert.Contains("不是数字", provider.Markup);
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task Csv_duplicate_columns_are_flagged_and_not_selectable()
+    {
+        var path = WriteTempDataFile("force,force,temp\n1,2,3\n", ".csv");
+        try
+        {
+            var (provider, _) = await OpenAsync(
+                Tag(), dataFilePath: path, station: FileStation(path, DataFileFormat.Csv),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+
+            Assert.Contains("表头列名重复", provider.Markup);
+            Assert.Contains("采集会拒绝整个文件", provider.Markup);
+            // 重复列不让选：只能手工填，避免配出一个永远采集失败的字段；未重复的列照常可选。
+            static string RowText(IRenderedFragment provider, string path)
+                => provider.FindAll("tr[data-dt-file-field]")
+                    .Where(r => r.GetAttribute("data-dt-file-field") == path)
+                    .Select(r => r.TextContent)
+                    .First();
+            Assert.Contains("不可选", RowText(provider, "force"));
+            Assert.DoesNotContain("不可选", RowText(provider, "temp"));
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task File_probe_reports_metadata_and_the_read_only_promise()
+    {
+        var path = WriteTempDataFile(ProbeExampleJson, ".json");
+        try
+        {
+            var (provider, _) = await OpenAsync(
+                Tag(), dataFilePath: path, station: FileStation(path, DataFileFormat.Json),
+                siblings: Array.Empty<TagDefinition>());
+
+            ClickDialogButton(provider, "解析文件");
+
+            // 文件是否存在 / 最后修改时间 / 大小 / 编码一次性说清。
+            Assert.Contains("文件信息", provider.Markup);
+            Assert.Contains("最后修改", provider.Markup);
+            Assert.Contains("编码 UTF-8", provider.Markup);
+            // 只读承诺写在面板上：解析不移动、不删除、不归档生产文件。
+            Assert.Contains("只读解析", provider.Markup);
+            Assert.Contains("不归档", provider.Markup);
+        }
+        finally
+        {
+            DeleteTempDir(path);
+        }
+    }
+
+    [Fact]
+    public async Task File_probe_reports_a_missing_file_without_throwing()
+    {
+        var missing = Path.Combine(Path.GetTempPath(), "DataTraceTagProbe", "nope.json");
+        var (provider, _) = await OpenAsync(
+            Tag(), dataFilePath: missing, station: FileStation(missing, DataFileFormat.Json),
+            siblings: Array.Empty<TagDefinition>());
+
+        ClickDialogButton(provider, "解析文件");
+
+        Assert.Contains("不存在", provider.Markup);
     }
 }

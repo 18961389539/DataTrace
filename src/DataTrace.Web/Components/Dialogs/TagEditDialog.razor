@@ -71,6 +71,20 @@
                                                    OnClick="ToggleAddressUsage">@(_showAddressUsage ? "收起地址占用" : "查看地址占用")</MudButton>
                                     </div>
                                 }
+                                else
+                                {
+                                    @* 文件源：解析样例文件直接选字段，省掉手抄 JSON 字段名/CSV 列名的错别字。 *@
+                                    <div class="dt-tag-editor-address-actions">
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                                   OnClick="ProbeFile" Disabled="@_probing"
+                                                   aria-label="解析文件">解析文件</MudButton>
+                                        @if (_probeResult is not null)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                       OnClick="CloseProbe" aria-label="收起解析结果">收起</MudButton>
+                                        }
+                                    </div>
+                                }
                             </div>
                             @if (!IsFileSource)
                             {
@@ -87,6 +101,103 @@
                                              Class="@RecommendNoteClass"
                                              role="status">@_recommendNote</MudText>
                                 }
+                            }
+                            else if (_probeResult is { } probe)
+                            {
+                                @* 解析结果：文件信息 + 字段清单 + 三类一致性提示；全程只读，不碰生产文件。 *@
+                                <div class="dt-tag-editor-filefields" aria-label="文件解析结果">
+                                    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-filefields-info"
+                                             role="status" aria-label="文件信息">
+                                        @probe.Path
+                                        ｜最后修改 @FormatProbeTime(probe.LastWriteTime)
+                                        ｜大小 @FormatProbeSize(probe.FileSize)
+                                        ｜编码 @EncodingDisplay(probe.Encoding)
+                                        ｜字段 @probe.Fields.Count 个
+                                    </MudText>
+                                    @if (!probe.Ok)
+                                    {
+                                        <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined"
+                                                  role="alert">@probe.Error</MudAlert>
+                                    }
+                                    else
+                                    {
+                                        @if (ProbePathMismatch)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">
+                                                ⚠ 解析的文件与当前「数据文件路径」不一致，请重新解析。
+                                            </MudText>
+                                        }
+                                        @if (probe.DuplicateColumns.Count > 0)
+                                        {
+                                            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined"
+                                                      role="alert">
+                                                表头列名重复：@string.Join("、", probe.DuplicateColumns)。
+                                                采集会拒绝整个文件，重复列已标记为不可选。
+                                            </MudAlert>
+                                        }
+                                        @if (probe.Truncated)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">
+                                                ⚠ 字段过多，只显示前 @FileSchemaProbe.MaxFields 个；请收窄样例文件或直接填写字段名。
+                                            </MudText>
+                                        }
+                                        <table class="dt-tag-editor-filefields-table" aria-label="文件字段清单">
+                                            <thead>
+                                                <tr>
+                                                    <th>字段路径</th>
+                                                    <th>样例值</th>
+                                                    <th>推断类型</th>
+                                                    <th>操作</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var probeField in probe.Fields)
+                                                {
+                                                    var captured = probeField;
+                                                    <tr data-dt-file-field="@captured.Path"
+                                                        class="@(captured.Selectable ? "" : "dt-tag-editor-filefields-row--disabled")">
+                                                        <td>
+                                                            <span class="dt-tag-editor-filefields-path">@captured.Path</span>
+                                                            @if (captured.Note is not null)
+                                                            {
+                                                                <div class="dt-tag-editor-filefields-note">⚠ @captured.Note</div>
+                                                            }
+                                                        </td>
+                                                        <td class="dt-tag-editor-filefields-sample">@captured.Sample</td>
+                                                        <td>@captured.KindText</td>
+                                                        <td>
+                                                            @if (captured.Selectable)
+                                                            {
+                                                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                                                           OnClick="@(() => SelectFileField(captured))"
+                                                                           aria-label="@($"选择字段 {captured.Path}")">选择</MudButton>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="dt-muted">不可选</span>
+                                                            }
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                        @if (FieldExistenceWarning is { } existenceWarning)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@existenceWarning</MudText>
+                                        }
+                                        @if (FieldTypeWarning is { } typeWarning)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@typeWarning</MudText>
+                                        }
+                                        @if (FieldEmptyWarning is { } emptyWarning)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@emptyWarning</MudText>
+                                        }
+                                    }
+                                    <MudText Typo="Typo.caption" Class="dt-muted">
+                                        只读解析：不移动、不删除、不归档正式生产文件，也不写回任何内容。
+                                    </MudText>
+                                </div>
                             }
                         </div>
                         @if (IsNumeric && !IsFileSource)
@@ -1121,9 +1232,9 @@
                             @if (ModifiedDefaultFields.Count > 0)
                             {
                                 <div class="dt-tag-editor-recipe-impact" role="status">
-                                    @(AffectedRecipeCount > 0
-                                        ? $"修改默认限值将影响 {AffectedRecipeCount} 个启用型号"
-                                        : "修改默认限值不影响任何已覆盖型号")
+                                    @(OverridingRecipeCount > 0
+                                        ? $"有 {OverridingRecipeCount} 个启用型号覆盖了本次修改的字段"
+                                        : "没有启用型号覆盖本次修改的字段")
                                 </div>
                             }
                         }
@@ -1420,6 +1531,12 @@
 
     /// <summary>复制来源名称；非 null 表示当前这份是刚复制出来的新增点位。</summary>
     private string? _copySourceName;
+
+    /// <summary>数据文件解析结果（配置期字段选择）；null 表示还没点「解析文件」或已收起。</summary>
+    private FileSchemaProbeResult? _probeResult;
+
+    /// <summary>是否正在解析文件（按钮禁用态）。</summary>
+    private bool _probing;
 
     private string? _nameError;
     private string? _addressError;
@@ -3077,8 +3194,8 @@
         }
     }
 
-    /// <summary>修改默认限值会影响多少个启用型号（覆盖了至少一个已改动字段的型号数）。</summary>
-    private int AffectedRecipeCount
+    /// <summary>覆盖了至少一个已改动默认字段的启用型号数（这些型号的对应生效值仍取覆盖值，不随默认值变化）。</summary>
+    private int OverridingRecipeCount
     {
         get
         {
@@ -3614,12 +3731,174 @@
             _tag.DataType = PlcDataType.Double;
         }
 
+        // 来源切换后旧解析结果不再对应新的取值方式，直接收起。
+        _probeResult = null;
         ResetPreview();
         ClearRecommendNote();
         ResetConflictConfirmation();
         _warningGenerated = false;
         Validate();
     }
+
+    // ===== 文件解析与字段选择（配置期，只读） =====
+
+    /// <summary>
+    /// 解析数据文件并列出字段清单。全程只读：不移动、不删除、不归档正式生产文件。
+    /// </summary>
+    private void ProbeFile()
+    {
+        _probing = true;
+        try
+        {
+            _probeResult = FileSchemaProbe.ProbeFile(EffectiveDataFilePath, EffectiveFileFormat);
+        }
+        catch (Exception ex)
+        {
+            // ProbeFile 内部已兜住 IO/路径异常；这里再兜一层，界面绝不因解析崩掉。
+            _probeResult = new FileSchemaProbeResult(
+                false, EffectiveDataFilePath, null, 0, "unknown", false,
+                $"解析失败：{ex.Message}", [], [], false);
+        }
+        finally
+        {
+            _probing = false;
+        }
+
+        Validate();
+    }
+
+    private void CloseProbe() => _probeResult = null;
+
+    /// <summary>
+    /// 点「选择」：把字段路径写进地址，并按推断类型落到数值/文本。
+    /// </summary>
+    /// <remarks>
+    /// 数据类型按样例值字面类型落：JSON 数字 → 数值（Double），其余 → 文本（String）。
+    /// 像 "00123" 这类条码若是 JSON 字符串会落到文本，避免按数值采集静默丢前导零；
+    /// 行内备注会提示"内容是数字，可按数值采集"，需要数值判定时由工程师手动切。
+    /// </remarks>
+    private void SelectFileField(FileFieldInfo field)
+    {
+        if (!field.Selectable)
+        {
+            return;
+        }
+
+        _tag.Address = field.Path;
+        TagIsText = field.Kind != FileFieldKind.Number;
+        if (TagIsString && _tag.Length <= 0)
+        {
+            _tag.Length = 16;
+        }
+
+        // 与手动改地址/数据类型同一套副作用：过期旧试读、作废冲突确认、重算忽略项。
+        ResetIgnoredConfirmation();
+        _warningGenerated = false;
+        MarkPreviewStale("已从解析结果选择字段");
+        ClearRecommendNote();
+        ResetConflictConfirmation();
+        Validate();
+    }
+
+    /// <summary>解析的文件与当前工站数据文件路径不一致（换过文件却没重新解析）。</summary>
+    private bool ProbePathMismatch
+        => _probeResult is { } probe
+           && probe.FileExists
+           && !string.Equals(
+               probe.Path.Trim(), EffectiveDataFilePath.Trim(), StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>当前地址在解析结果里找不到对应字段。</summary>
+    private string? FieldExistenceWarning
+    {
+        get
+        {
+            if (_probeResult is not { Ok: true } probe || ProbePathMismatch)
+            {
+                return null;
+            }
+
+            var address = (_tag.Address ?? "").Trim();
+            if (address.Length == 0)
+            {
+                return null;
+            }
+
+            return probe.Fields.Any(probeField => string.Equals(probeField.Path, address, StringComparison.Ordinal))
+                ? null
+                : $"⚠ 字段「{address}」在解析结果中不存在，请检查字段名（JSON 字段区分大小写）或重新解析文件";
+        }
+    }
+
+    /// <summary>数值类型点位配了非数字样例字段：采集时会报「不是数字」。</summary>
+    private string? FieldTypeWarning
+    {
+        get
+        {
+            if (_probeResult is not { Ok: true } probe || ProbePathMismatch || TagIsText)
+            {
+                return null;
+            }
+
+            var probeField = FindProbeField(probe);
+            if (probeField is null || probeField.IsEmpty || probeField.IsNumeric)
+            {
+                return null;
+            }
+
+            return $"⚠ 字段「{probeField.Path}」的样例值「{probeField.Sample}」不是数字，而数据类型是数值：采集时会报「不是数字」，请改字段或把数据类型改成文本";
+        }
+    }
+
+    /// <summary>样例值为空：无法确认类型，提示留意必填设置。</summary>
+    private string? FieldEmptyWarning
+    {
+        get
+        {
+            if (_probeResult is not { Ok: true } probe || ProbePathMismatch)
+            {
+                return null;
+            }
+
+            var probeField = FindProbeField(probe);
+            if (probeField is not { IsEmpty: true })
+            {
+                return null;
+            }
+
+            return $"⚠ 字段「{probeField.Path}」的样例值为空，无法确认类型；若该字段可能缺值，请留意「必填」设置";
+        }
+    }
+
+    private FileFieldInfo? FindProbeField(FileSchemaProbeResult probe)
+    {
+        var address = (_tag.Address ?? "").Trim();
+        return address.Length == 0
+            ? null
+            : probe.Fields.FirstOrDefault(probeField =>
+                string.Equals(probeField.Path, address, StringComparison.Ordinal));
+    }
+
+    private static string FormatProbeTime(DateTime? time)
+        => time is { } value ? value.ToString("yyyy-MM-dd HH:mm:ss") : "未知";
+
+    private static string FormatProbeSize(long size)
+    {
+        return size switch
+        {
+            < 1024 => $"{size} B",
+            < 1024 * 1024 => $"{size / 1024.0:0.#} KB",
+            _ => $"{size / 1024.0 / 1024.0:0.##} MB"
+        };
+    }
+
+    private static string EncodingDisplay(string encoding) => encoding switch
+    {
+        "utf-8" => "UTF-8",
+        "utf-8-bom" => "UTF-8（带 BOM）",
+        "utf-16le" => "UTF-16 LE",
+        "utf-16be" => "UTF-16 BE",
+        _ => "无法识别"
+    };
 
     /// <summary>
     /// 勾选/取消一条判异规则。全勾时把掩码存回 null（= 没特别配置）：

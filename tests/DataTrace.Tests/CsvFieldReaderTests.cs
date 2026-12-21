@@ -45,4 +45,22 @@ public class CsvFieldReaderTests
         Assert.False(CsvFieldReader.TryParse(bytes, out _, out var error));
         Assert.Contains("重复", error);
     }
+
+    [Fact]
+    public void List_headers_keeps_duplicate_names_for_diagnostics()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("force,force,temp\n1,2,3\n");
+        Assert.True(CsvFieldReader.TryListHeaders(bytes, out var headers, out var sampleRow, out var error), error);
+        Assert.Equal(["force", "force", "temp"], headers.ToArray());
+        Assert.Equal(["1", "2", "3"], sampleRow.ToArray());
+    }
+
+    [Fact]
+    public void List_headers_returns_no_sample_row_when_only_the_header_exists()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("force,temp\n");
+        Assert.True(CsvFieldReader.TryListHeaders(bytes, out var headers, out var sampleRow, out var error), error);
+        Assert.Equal(["force", "temp"], headers.ToArray());
+        Assert.Empty(sampleRow);
+    }
 }

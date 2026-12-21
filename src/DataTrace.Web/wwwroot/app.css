@@ -7533,3 +7533,54 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .dt-tag-editor-mode-note {
     color: var(--mud-palette-text-secondary);
 }
+
+/* 文件解析字段清单（点位编辑弹窗 · 文件源「解析文件」） */
+.dt-tag-editor-filefields {
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dt-tag-editor-filefields-info {
+    word-break: break-all;
+}
+
+.dt-tag-editor-filefields-table {
+    width: 100%;
+    border-collapse: collapse;
+}
+
+.dt-tag-editor-filefields-table th,
+.dt-tag-editor-filefields-table td {
+    border: 1px solid var(--mud-palette-lines-default);
+    padding: 4px 6px;
+    text-align: left;
+    vertical-align: top;
+}
+
+.dt-tag-editor-filefields-table th {
+    background: var(--mud-palette-table-striped);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+/* 不可选行（数组 / 重复列名 / 超层级）整体压暗，但仍展示原因 */
+.dt-tag-editor-filefields-row--disabled {
+    opacity: 0.65;
+}
+
+.dt-tag-editor-filefields-path {
+    font-family: var(--mud-typography-default-family);
+    word-break: break-all;
+}
+
+.dt-tag-editor-filefields-sample {
+    word-break: break-all;
+    max-width: 22em;
+}
+
+.dt-tag-editor-filefields-note {
+    color: var(--mud-palette-warning);
+    font-size: 0.75rem;
+    margin-top: 2px;
+}

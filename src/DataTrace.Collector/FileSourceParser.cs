@@ -59,6 +59,14 @@ public static class FileSourceContentParser
             return "utf-16be";
         }
 
+        // 无 BOM 的 UTF-16 要先于 UTF-8 判：ASCII/数字组成的 UTF-16LE（含大量 0 字节）
+        // 本身就是合法 UTF-8（NUL 是合法字节），放到 UTF-8 失败之后再嗅探会被误判成 UTF-8，
+        // 解出来的是一串夹 NUL 的乱码。GBK/ANSI 没有这种 0 字节规律，仍按无法识别处理。
+        if (TrySniffBomlessUtf16(bytes, out var sniffed))
+        {
+            return sniffed;
+        }
+
         try
         {
             _ = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true).GetString(bytes);
@@ -66,26 +74,43 @@ public static class FileSourceContentParser
         }
         catch (DecoderFallbackException)
         {
-            // 无 BOM 的 UTF-16 常见特征是大量 0 字节；GBK/ANSI 等错误编码没有这种规律，按无法识别处理。
-            if (bytes.Length >= 4 && bytes.Length % 2 == 0)
-            {
-                var zeroEven = 0;
-                var zeroOdd = 0;
-                for (var i = 0; i < bytes.Length; i++)
-                {
-                    if (bytes[i] == 0)
-                    {
-                        if (i % 2 == 0) zeroEven++;
-                        else zeroOdd++;
-                    }
-                }
-
-                if (zeroOdd > bytes.Length / 4 && zeroEven < bytes.Length / 16) return "utf-16le";
-                if (zeroEven > bytes.Length / 4 && zeroOdd < bytes.Length / 16) return "utf-16be";
-            }
-
             return "unknown";
         }
+    }
+
+    /// <summary>按 0 字节在奇偶位上的分布识别无 BOM 的 UTF-16（判定条件与历史一致，只是提前到这里跑）。</summary>
+    private static bool TrySniffBomlessUtf16(byte[] bytes, out string encoding)
+    {
+        encoding = "";
+        if (bytes.Length < 4 || bytes.Length % 2 != 0)
+        {
+            return false;
+        }
+
+        var zeroEven = 0;
+        var zeroOdd = 0;
+        for (var i = 0; i < bytes.Length; i++)
+        {
+            if (bytes[i] == 0)
+            {
+                if (i % 2 == 0) zeroEven++;
+                else zeroOdd++;
+            }
+        }
+
+        if (zeroOdd > bytes.Length / 4 && zeroEven < bytes.Length / 16)
+        {
+            encoding = "utf-16le";
+            return true;
+        }
+
+        if (zeroEven > bytes.Length / 4 && zeroOdd < bytes.Length / 16)
+        {
+            encoding = "utf-16be";
+            return true;
+        }
+
+        return false;
     }
 
     public static bool TryDecodeText(byte[] bytes, string encoding, out string text)
@@ -104,7 +129,13 @@ public static class FileSourceContentParser
 
             if (encoding is "utf-16le" or "utf-16be")
             {
-                var start = bytes.Length >= 2 ? 2 : 0;
+                // 只有真的带着 BOM 才跳头两个字节：无 BOM 的 UTF-16（靠 0 字节嗅探出来的）
+                // 盲目跳 2 字节会把第一个字符丢掉（JSON 开头的 { 直接没了）。
+                var hasBom = bytes.Length >= 2
+                    && (encoding == "utf-16le"
+                        ? bytes[0] == 0xFF && bytes[1] == 0xFE
+                        : bytes[0] == 0xFE && bytes[1] == 0xFF);
+                var start = hasBom ? 2 : 0;
                 text = new UnicodeEncoding(encoding == "utf-16be", byteOrderMark: false, throwOnInvalidBytes: true)
                     .GetString(bytes, start, bytes.Length - start);
                 if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
