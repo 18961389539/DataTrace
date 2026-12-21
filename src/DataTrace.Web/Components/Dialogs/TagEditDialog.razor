@@ -1,82 +1,98 @@
+@implements IDisposable
+@using System.Diagnostics
+@using System.Globalization
+@using DataTrace.Application.Realtime
+@using DataTrace.Collector
 @using DataTrace.Domain.Evaluation
-@using DataTrace.Domain.Enums
 @using DataTrace.Domain.Validation
 @using DataTrace.Plc.Addresses
 @using DataTrace.Plc.Codec
+@using DataTrace.Plc.Compatibility
+@inject IPlcConnectionProbe Probe
+@inject IRuntimeStatusHub RuntimeStatus
 
-<MudDialog>
-    <TitleContent>
-        <h2 class="dt-section-title">@(IsNew ? "新增点位" : $"编辑点位 · {Tag.Name}")</h2>
-    </TitleContent>
+<MudDialog Class="dt-tag-editor-dialog">
     <DialogContent>
-        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
-            @(IsCsv
-                ? "取值为 CSV 表头里的列名；数字与数字串都收，文本只做必填校验。"
-                : IsFileSource
-                    ? "取值为 JSON 文件里的字段名（支持 data.force 这样的嵌套）；数字与数字串都收，文本只做必填校验。"
-                    : "取值按 PLC 地址读寄存器；位地址读不到值，请用字地址。")
-        </MudText>
-        <MudGrid>
-            <MudItem xs="12">
-                <MudTextField @bind-Value="Tag.Name" @bind-Value:after="Validate" Label="名称"
-                              Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError"
-                              aria-label="点位名称" />
-            </MudItem>
-            <MudItem xs="12">
-                <MudSelect T="TagPurpose" @bind-Value="Tag.Purpose" Label="字段用途"
-                           HelperText="@PurposeHelperText" aria-label="字段用途">
-                    @foreach (var purpose in Enum.GetValues<TagPurpose>())
-                    {
-                        <MudSelectItem Value="purpose">@DisplayLabels.TagPurposeText(purpose)</MudSelectItem>
-                    }
-                </MudSelect>
-            </MudItem>
-        </MudGrid>
-        <MudGrid>
-            <MudItem xs="12" md="6">
-                <MudText Typo="Typo.subtitle2" Class="mb-1">取值</MudText>
-                <MudGrid>
-                    <MudItem xs="12" sm="6">
+        <div class="dt-tag-editor">
+            @* 上下文：一眼看清正在改哪台工站、哪条 PLC 连接、当前是否在线。 *@
+            <div class="dt-tag-editor-context" role="group" aria-label="当前工站与 PLC">
+                <span class="dt-tag-editor-context-item">
+                    <span class="dt-tag-editor-context-label">工站</span>@StationLabel
+                </span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-context-item" title="@PlcCapabilityText">
+                    <span class="dt-tag-editor-context-label">PLC</span>@PlcLabel
+                </span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-context-item" title="@EndpointTitle">@EndpointLabel</span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-online @OnlineClass" role="status">
+                    <span class="dt-tag-editor-dot" aria-hidden="true"></span>@OnlineText
+                </span>
+            </div>
+            <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-hint">@SourceHint</MudText>
+
+            <div class="dt-tag-editor-columns">
+                <section class="dt-tag-editor-card" aria-label="基本信息">
+                    <h3 class="dt-tag-editor-card-title">基本信息</h3>
+                    <div class="dt-tag-editor-fields">
+                        <MudTextField @bind-Value="_tag.Name" @bind-Value:after="OnNameChanged" Label="点位名称"
+                                      Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                      Error="@(_nameError is not null)" ErrorText="@_nameError"
+                                      aria-label="点位名称" />
                         @* 来源按点位选：一个工站同时有"PLC 报的保压时间"和"传感器导出的力值"是常态。 *@
-                        <MudSelect T="TagDataSource" @bind-Value="Tag.Source" @bind-Value:after="OnSourceChanged"
-                                   Label="取值来源" HelperText="PLC 寄存器，或本工站的数据文件" aria-label="取值来源">
+                        <MudSelect T="TagDataSource" @bind-Value="_tag.Source" @bind-Value:after="OnSourceChanged"
+                                   Label="数据来源" HelperText="PLC 寄存器，或本工站的数据文件"
+                                   Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="数据来源">
                             <MudSelectItem T="TagDataSource" Value="TagDataSource.Plc">PLC 寄存器</MudSelectItem>
                             <MudSelectItem T="TagDataSource" Value="TagDataSource.JsonFile">数据文件</MudSelectItem>
                         </MudSelect>
-                        <InfoHint Topic="HelpTexts.TagDataSource" />
-                    </MudItem>
-                    <MudItem xs="12" sm="6">
-                        <MudTextField @bind-Value="Tag.Address" @bind-Value:after="Validate"
-                                      Label="@(IsCsv ? "CSV 列" : IsFileSource ? "JSON 字段" : "地址")" Immediate="true"
-                                      HelperText="@(IsCsv ? "表头里的列名" : IsFileSource ? "文件里的字段名，支持 a.b.c 嵌套" : null)"
-                                      Error="@(_addressError is not null)" ErrorText="@_addressError"
-                                      aria-label="点位地址或字段名" />
-                        @if (!IsFileSource)
+                        <div>
+                            <MudTextField @bind-Value="_tag.Address" @bind-Value:after="OnAddressChanged"
+                                          Label="@AddressLabel" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                          HelperText="@AddressHelper"
+                                          Error="@(_addressError is not null)" ErrorText="@_addressError"
+                                          aria-label="点位地址或字段名" />
+                            @if (!IsFileSource)
+                            {
+                                <InfoHint Topic="HelpTexts.BoolAddress" />
+                            }
+                        </div>
+                        @if (TagUsesNumericLimits && !IsFileSource)
                         {
-                            <InfoHint Topic="HelpTexts.BoolAddress" />
+                            <MudNumericField @bind-Value="_tag.Scale" Label="倍率" HelperText="默认 1"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="倍率" />
                         }
-                    </MudItem>
-                    @if (IsFileSource && !StationHasFilePath)
-                    {
-                        @* 路径在「点位」页签顶部：这里直接说清楚去哪儿补，别等落库才报错。 *@
-                        <MudItem xs="12">
-                            <MudText Typo="Typo.caption" Color="Color.Warning">
-                                本工站还没配「数据文件路径」：请先到「点位」页签顶部填写或选择，否则这个点位采集时读不到值。
-                            </MudText>
-                        </MudItem>
-                    }
-                    <MudItem xs="12" sm="6">
+                        <div class="dt-tag-editor-switch">
+                            <MudSwitch @bind-Value="_tag.IsRequired" Label="必填" Color="Color.Primary" aria-label="必填" />
+                        </div>
+                    </div>
+                </section>
+
+                <section class="dt-tag-editor-card" aria-label="配置内容">
+                    <h3 class="dt-tag-editor-card-title">配置内容</h3>
+                    <div class="dt-tag-editor-fields">
+                        <MudSelect T="TagPurpose" @bind-Value="_tag.Purpose" Label="字段用途"
+                                   HelperText="@PurposeHelperText" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                   aria-label="字段用途">
+                            @foreach (var purpose in Enum.GetValues<TagPurpose>())
+                            {
+                                <MudSelectItem Value="purpose">@DisplayLabels.TagPurposeText(purpose)</MudSelectItem>
+                            }
+                        </MudSelect>
                         @if (IsFileSource)
                         {
-                            <MudSelect T="bool" @bind-Value="TagIsText" @bind-Value:after="OnDataTypeChanged" Label="类型"
-                                       HelperText="数值参与限值判定，文本只做必填校验" aria-label="点位数据类型">
+                            <MudSelect T="bool" @bind-Value="TagIsText" @bind-Value:after="OnDataTypeChanged" Label="数据类型"
+                                       HelperText="数值参与限值判定，文本只做必填校验" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="点位数据类型">
                                 <MudSelectItem T="bool" Value="false">数值</MudSelectItem>
                                 <MudSelectItem T="bool" Value="true">文本</MudSelectItem>
                             </MudSelect>
                         }
                         else
                         {
-                            <MudSelect T="PlcDataType" @bind-Value="Tag.DataType" @bind-Value:after="OnDataTypeChanged" Label="类型"
+                            <MudSelect T="PlcDataType" @bind-Value="_tag.DataType" @bind-Value:after="OnDataTypeChanged"
+                                       Label="数据类型" Margin="Margin.Dense" Variant="Variant.Outlined"
                                        aria-label="点位数据类型">
                                 @foreach (var t in Enum.GetValues<PlcDataType>())
                                 {
@@ -84,121 +100,309 @@
                                 }
                             </MudSelect>
                         }
-                    </MudItem>
-                    @if (TagIsString && !IsFileSource)
-                    {
-                        <MudItem xs="12" sm="6">
-                            <MudNumericField @bind-Value="Tag.Length" @bind-Value:after="Validate" Label="长度" Min="1" Max="256"
-                                             HelperText="字节数" Error="@(_lengthError is not null)" ErrorText="@_lengthError"
+                        @if (TagIsString && !IsFileSource)
+                        {
+                            <MudNumericField @bind-Value="_tag.Length" @bind-Value:after="Validate" Label="长度" Min="1" Max="256"
+                                             HelperText="字节数" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             Error="@(_lengthError is not null)" ErrorText="@_lengthError"
                                              aria-label="字符串长度" />
-                        </MudItem>
-                    }
-                    @if (TagShowsUnit)
+                        }
+                        @if (TagShowsUnit)
+                        {
+                            <MudTextField @bind-Value="_tag.Unit" Label="@Units.Label" Margin="Margin.Dense"
+                                          Variant="Variant.Outlined" aria-label="单位" />
+                        }
+                        @if (TagUsesNumericLimits && !IsFileSource)
+                        {
+                            <MudNumericField @bind-Value="_tag.Offset" Label="偏移" HelperText="默认 0"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="偏移" />
+                        }
+                        <div class="dt-tag-editor-switch">
+                            <MudSwitch @bind-Value="_tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
+                        </div>
+                    </div>
+                </section>
+            </div>
+
+            @if (IsFileSource && !StationHasFilePath)
+            {
+                @* 路径在「点位」页签顶部：这里直接说清楚去哪儿补，别等落库才报错。 *@
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" role="alert">
+                    本工站还没配「数据文件路径」：请先到「点位」页签顶部填写或选择，否则这个点位采集时读不到值。
+                </MudAlert>
+            }
+
+            <section class="dt-tag-editor-card dt-tag-editor-preview" aria-label="实时数据预览">
+                <div class="dt-tag-editor-preview-head">
+                    <h3 class="dt-tag-editor-card-title">实时数据预览</h3>
+                    <span class="dt-tag-editor-preview-note">@PreviewStatusText</span>
+                </div>
+                <div class="dt-tag-editor-metrics">
+                    <div class="dt-tag-editor-metric">
+                        <span class="dt-tag-editor-metric-label">原始值</span>
+                        <strong class="dt-tag-editor-metric-value">@RawDisplay</strong>
+                        <span class="dt-tag-editor-metric-sub">@RawWordCaption</span>
+                    </div>
+                    <div class="dt-tag-editor-metric">
+                        <span class="dt-tag-editor-metric-label">转换后数值</span>
+                        <strong class="dt-tag-editor-metric-value">@ConvertedDisplay</strong>
+                        <span class="dt-tag-editor-metric-sub">@ConversionCaption</span>
+                    </div>
+                    <div class="dt-tag-editor-metric">
+                        <span class="dt-tag-editor-metric-label">质量判定</span>
+                        <strong class="dt-tag-editor-metric-value dt-tag-editor-quality @QualityClass">@QualityText</strong>
+                        <span class="dt-tag-editor-metric-sub">@QualityDetail</span>
+                    </div>
+                    <div class="dt-tag-editor-metric">
+                        <span class="dt-tag-editor-metric-label">读取耗时</span>
+                        <strong class="dt-tag-editor-metric-value">@ReadElapsedDisplay</strong>
+                        <span class="dt-tag-editor-metric-sub">@ReadChannelText</span>
+                    </div>
+                </div>
+                @if (_lastSample is { Ok: false, Error: { } readError })
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1" role="alert">读取失败：@readError</MudText>
+                }
+                <div class="dt-tag-editor-preview-actions">
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ReadOnceAsync"
+                               Disabled="@(!CanStartRead)"
+                               StartIcon="@(_reading && !_continuous ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)">
+                        读取一次
+                    </MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="StartContinuous"
+                               Disabled="@(!CanStartContinuous)">连续读取</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="StopContinuous"
+                               Disabled="@(!_continuous)">停止读取</MudButton>
+                    @if (PreviewBlockedReason is { } blocked)
                     {
-                        <MudItem xs="12" sm="6">
-                            <MudTextField @bind-Value="Tag.Unit" Label="@Units.Label" aria-label="单位" />
-                        </MudItem>
+                        <span class="dt-tag-editor-preview-blocked">@blocked</span>
                     }
-                    @if (TagUsesNumericLimits && !IsFileSource)
-                    {
-                        <MudItem xs="12" sm="3">
-                            <MudNumericField @bind-Value="Tag.Scale" Label="倍率" HelperText="默认 1" aria-label="倍率" />
-                        </MudItem>
-                        <MudItem xs="12" sm="3">
-                            <MudNumericField @bind-Value="Tag.Offset" Label="偏移" HelperText="默认 0" aria-label="偏移" />
-                        </MudItem>
-                    }
-                    <MudItem xs="6" sm="3" Class="d-flex align-center">
-                        <MudSwitch @bind-Value="Tag.IsRequired" Label="必填" Color="Color.Primary" aria-label="必填" />
-                    </MudItem>
-                    <MudItem xs="6" sm="3" Class="d-flex align-center">
-                        <MudSwitch @bind-Value="Tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
-                    </MudItem>
-                </MudGrid>
-            </MudItem>
-            <MudItem xs="12" md="6">
-                <MudText Typo="Typo.subtitle2" Class="mb-1">限值</MudText>
-                @if (!TagUsesNumericLimits)
-                {
-                    <MudText Typo="Typo.caption" Class="dt-muted">
-                        @(TagIsString ? "文本点位不设限值：必填校验看有没有取到非空文本。" : "布尔点位不设限值：判定只看非 0 即真。")
-                    </MudText>
-                }
-                else
-                {
-                    <MudGrid>
-                        <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.LowerLimit" @bind-Value:after="Validate" Label="规格下限" HelperText="留空不判定" aria-label="规格下限" />
-                        </MudItem>
-                        <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.UpperLimit" @bind-Value:after="Validate" Label="规格上限" HelperText="留空不判定" aria-label="规格上限" />
-                        </MudItem>
-                        <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.WarningLowerLimit" @bind-Value:after="Validate" Label="预警下限" HelperText="不判废" aria-label="预警下限" />
-                        </MudItem>
-                        <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.WarningUpperLimit" @bind-Value:after="Validate" Label="预警上限" HelperText="不判废" aria-label="预警上限" />
-                        </MudItem>
-                        <MudItem xs="6">
-                            <MudNumericField @bind-Value="Tag.TargetValue" @bind-Value:after="Validate" Label="目标值" HelperText="仅统计" aria-label="目标值" />
-                        </MudItem>
-                    </MudGrid>
-                    <MudText Typo="Typo.caption" Class="dt-muted">
-                        <b>规格限</b>是红线，超出即判废并让 PLC 收到 NG；<b>预警限</b>是黄线，落在黄区只在看板提示，不影响判定与响应码。
-                    </MudText>
-                }
-                @if (_limitError is not null)
-                {
-                    <MudText Typo="Typo.body2" Color="Color.Error">@_limitError</MudText>
-                }
-            </MudItem>
+                </div>
+            </section>
+
             @if (TagUsesNumericLimits)
             {
-                @* 按点位开关判异规则：有些点位天然带周期性，交替/趋势规则会长期误报。
-                   以前唯一的出路是停用整个点位，那会把超限这类真问题一起丢掉。 *@
-                <MudItem xs="12">
-                    <MudText Typo="Typo.subtitle2" Class="mb-1">判异规则</MudText>
-                    <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
-                        只影响趋势与过程能力里的判异，以及由它派生的漂移告警；关掉的规则不再产生判异记录。
-                        全部勾选等于"没特别配置"（新点位默认全部启用）。
+                <section class="dt-tag-editor-card dt-tag-editor-limits" aria-label="质量判定">
+                    <h3 class="dt-tag-editor-card-title">质量判定</h3>
+                    <div class="dt-tag-editor-limit-grid">
+                        <MudNumericField @bind-Value="_tag.LowerLimit" @bind-Value:after="Validate" Label="规格下限"
+                                         HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="规格下限" />
+                        <MudNumericField @bind-Value="_tag.WarningLowerLimit" @bind-Value:after="Validate" Label="预警下限"
+                                         HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="预警下限" />
+                        <MudNumericField @bind-Value="_tag.TargetValue" @bind-Value:after="Validate" Label="目标值"
+                                         HelperText="仅统计" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="目标值" />
+                        <MudNumericField @bind-Value="_tag.WarningUpperLimit" @bind-Value:after="Validate" Label="预警上限"
+                                         HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="预警上限" />
+                        <MudNumericField @bind-Value="_tag.UpperLimit" @bind-Value:after="Validate" Label="规格上限"
+                                         HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="规格上限" />
+                    </div>
+                    @if (_limitError is not null)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block" role="alert">@_limitError</MudText>
+                    }
+                    <div class="dt-tag-editor-zone" role="img" aria-label="判定分区：低于规格下限 NG，规格下限至预警下限为预警，预警限之间为正常，预警上限至规格上限为预警，高于规格上限 NG">
+                        <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                            <span class="dt-tag-editor-zone-name">NG</span>
+                            <span class="dt-tag-editor-zone-range">@LowNgZoneText</span>
+                        </div>
+                        <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--warn">
+                            <span class="dt-tag-editor-zone-name">预警</span>
+                            <span class="dt-tag-editor-zone-range">@LowWarningZoneText</span>
+                        </div>
+                        <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ok">
+                            <span class="dt-tag-editor-zone-name">正常</span>
+                            <span class="dt-tag-editor-zone-range">@NormalZoneText</span>
+                        </div>
+                        <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--warn">
+                            <span class="dt-tag-editor-zone-name">预警</span>
+                            <span class="dt-tag-editor-zone-range">@HighWarningZoneText</span>
+                        </div>
+                        <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                            <span class="dt-tag-editor-zone-name">NG</span>
+                            <span class="dt-tag-editor-zone-range">@HighNgZoneText</span>
+                        </div>
+                    </div>
+                    <MudText Typo="Typo.body2" Class="dt-tag-editor-limit-summary">@CurrentValueSummary</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted d-block">
+                        <b>规格限</b>是红线，超出即判废并让 PLC 收到 NG；<b>预警限</b>是黄线，落在黄区只在看板提示，不影响判定与响应码。
                     </MudText>
-                    <MudStack Row="true" Spacing="2" Class="flex-wrap">
-                        @foreach (var rule in SpcRuleMask.AllRules)
-                        {
-                            var captured = rule;
-                            <MudCheckBox T="bool" Dense="true" Color="Color.Primary"
-                                         Value="@SpcRuleMask.IsEnabled(Tag.SpcRuleMask, captured)"
-                                         ValueChanged="@(on => ToggleRule(captured, on))"
-                                         Label="@DisplayLabels.SpcRuleText(captured)"
-                                         aria-label="@($"判异规则 {DisplayLabels.SpcRuleText(captured)}")" />
-                        }
-                    </MudStack>
-                </MudItem>
+                </section>
             }
-        </MudGrid>
-        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-3">
-            修改地址、取值来源、数据类型或增删点位需要先停止采集；限值、单位与字段用途可热更新。
-        </MudAlert>
+
+            <MudExpansionPanels MultiExpansion="true" Elevation="0" Dense="true" Class="dt-tag-editor-panels">
+                <MudExpansionPanel Text="高级数据转换">
+                    <div class="dt-tag-editor-panel-body">
+                        @if (IsFileSource)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">
+                                @(IsCsv
+                                    ? "文件源按表头列名取值：数字按原值解析后参与判定，文本只做必填校验，不做数值换算。"
+                                    : "文件源按字段路径取值（支持 data.force 这样的嵌套）：数字按原值解析后参与判定，文本只做必填校验，不做数值换算。")
+                            </MudText>
+                        }
+                        else
+                        {
+                            <dl class="dt-tag-editor-kv">
+                                <dt>换算公式</dt>
+                                <dd>转换后数值 = 原始值 × 倍率 + 偏移</dd>
+                                <dt>当前参数</dt>
+                                <dd>原始值 × @FormatNumber(_tag.Scale) + @FormatNumber(_tag.Offset)@UnitSuffix</dd>
+                                @if (TagIsString)
+                                {
+                                    <dt>字符串长度</dt>
+                                    <dd>@_tag.Length 字节</dd>
+                                }
+                                @if (_lastSample is { Ok: true } sample)
+                                {
+                                    @if (!string.IsNullOrWhiteSpace(sample.RawWords))
+                                    {
+                                        <dt>最近原始字</dt>
+                                        <dd>@sample.RawWords</dd>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(sample.ByteOrder))
+                                    {
+                                        <dt>字节序 / 字序</dt>
+                                        <dd>@sample.ByteOrder</dd>
+                                    }
+                                    @if (!string.IsNullOrWhiteSpace(sample.BlockBoundary))
+                                    {
+                                        <dt>数据块边界</dt>
+                                        <dd>@sample.BlockBoundary</dd>
+                                    }
+                                }
+                            </dl>
+                            <MudText Typo="Typo.caption" Class="dt-muted">
+                                倍率与偏移只影响工程值换算与判定，保存后随点位一起下发采集器。
+                            </MudText>
+                        }
+                    </div>
+                </MudExpansionPanel>
+
+                @if (TagUsesNumericLimits)
+                {
+                    @* 按点位开关判异规则：有些点位天然带周期性，交替/趋势规则会长期误报。
+                       以前唯一的出路是停用整个点位，那会把超限这类真问题一起丢掉。 *@
+                    <MudExpansionPanel Text="@SpcPanelText">
+                        <div class="dt-tag-editor-panel-body">
+                            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                                只影响趋势与过程能力里的判异，以及由它派生的漂移告警；关掉的规则不再产生判异记录。
+                                全部勾选等于"没特别配置"（新点位默认全部启用）。
+                            </MudText>
+                            <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                                @foreach (var rule in SpcRuleMask.AllRules)
+                                {
+                                    var captured = rule;
+                                    <MudCheckBox T="bool" Dense="true" Color="Color.Primary"
+                                                 Value="@SpcRuleMask.IsEnabled(_tag.SpcRuleMask, captured)"
+                                                 ValueChanged="@(on => ToggleRule(captured, on))"
+                                                 Label="@DisplayLabels.SpcRuleText(captured)"
+                                                 aria-label="@($"判异规则 {DisplayLabels.SpcRuleText(captured)}")" />
+                                }
+                            </MudStack>
+                        </div>
+                    </MudExpansionPanel>
+                }
+
+                <MudExpansionPanel Text="@OverridePanelText">
+                    <div class="dt-tag-editor-panel-body">
+                        @if (_tag.Id <= 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">保存点位后，可在「型号」页面为各型号设置限值覆盖。</MudText>
+                        }
+                        else if (Recipes.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">当前没有配置任何型号，判定使用点位默认限值。</MudText>
+                        }
+                        else if (TagOverrides.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">暂无型号覆盖此点位限值，所有型号都使用点位默认限值。</MudText>
+                        }
+                        else
+                        {
+                            <ul class="dt-tag-editor-override-list">
+                                @foreach (var item in TagOverrides)
+                                {
+                                    var effective = TagLimits.From(_tag).Override(TagLimits.From(item.Limit));
+                                    <li>
+                                        <strong>@item.Recipe.Code @item.Recipe.Name</strong>@(item.Recipe.Enabled ? "" : "（已停用）")：
+                                        覆盖 @OverrideLimitText(item.Limit)
+                                        <span class="dt-muted">
+                                            · 生效规格 @DisplayLabels.LimitRange(effective.Lower, effective.Upper)@UnitSuffix
+                                        </span>
+                                    </li>
+                                }
+                            </ul>
+                            <MudText Typo="Typo.caption" Class="dt-muted d-block mt-1">
+                                覆盖行留空的字段沿用点位默认限值；此处显示的是按当前编辑中的默认限值合并后的生效值。
+                            </MudText>
+                        }
+                    </div>
+                </MudExpansionPanel>
+
+                <MudExpansionPanel Text="@ChangePanelText">
+                    <div class="dt-tag-editor-panel-body">
+                        @if (_creating)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">
+                                @(_copySourceName is null
+                                    ? "新增点位：保存后将新增一条点位定义并下发采集器，没有可对比的历史值。"
+                                    : $"新增点位（复制自「{_copySourceName}」）：保存后作为独立点位新增，不会修改原点位。")
+                            </MudText>
+                        }
+                        else if (Changes.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">与打开对话框时相比尚未修改任何字段。</MudText>
+                        }
+                        else
+                        {
+                            <ul class="dt-tag-editor-change-list">
+                                @foreach (var change in Changes)
+                                {
+                                    <li class="dt-tag-editor-change">
+                                        <span class="dt-tag-editor-change-label">@change.Label</span>
+                                        <span class="dt-tag-editor-change-before">@change.Before</span>
+                                        <span class="dt-tag-editor-change-arrow" aria-hidden="true">→</span>
+                                        <span class="dt-tag-editor-change-after">@change.After</span>
+                                    </li>
+                                }
+                            </ul>
+                        }
+                    </div>
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+        </div>
     </DialogContent>
     <DialogActions>
-        <MudText Typo="Typo.caption" Class="dt-muted align-self-center mr-auto">保存后立即下发采集器</MudText>
-        <MudButton OnClick="Cancel">取消</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存并下发</MudButton>
+        <div class="dt-tag-editor-actions">
+            <div class="dt-tag-editor-actions-left">
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyTag">复制点位</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreOriginal"
+                           Disabled="@(!CanRestore)">恢复原值</MudButton>
+            </div>
+            <span class="dt-tag-editor-actions-note">保存后立即下发采集器</span>
+            <div class="dt-tag-editor-actions-right">
+                <MudButton OnClick="Cancel">取消</MudButton>
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存并下发</MudButton>
+            </div>
+        </div>
     </DialogActions>
 </MudDialog>
 
 @code {
+    private const int ContinuousIntervalMs = 1000;
+
     [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
 
     /// <summary>待编辑的点位。页面传进来的是克隆体：取消时不能在跟踪上下文里留下脏实体。</summary>
     [Parameter] public TagDefinition Tag { get; set; } = new();
 
     [Parameter] public bool IsNew { get; set; }
-
-    /// <summary>该点位是否取自本工站的 JSON 文件。由 <see cref="Tag"/> 自己的来源决定，不是工站级的。</summary>
-    private bool IsFileSource => Tag.Source == TagDataSource.JsonFile;
-
-    private bool IsCsv => IsFileSource && FileFormat == DataFileFormat.Csv;
 
     /// <summary>所属 PLC 的品牌；为 null 表示还没选 PLC，此时页面已另有报错，这里不再叠加地址错。</summary>
     [Parameter] public PlcBrand? Brand { get; set; }
@@ -209,15 +413,62 @@
     /// <summary>工站数据文件的格式。决定文件源点位的地址是 JSON 字段还是 CSV 列名。</summary>
     [Parameter] public DataFileFormat FileFormat { get; set; } = DataFileFormat.Json;
 
-    private bool StationHasFilePath => !string.IsNullOrWhiteSpace(DataFilePath);
-
     /// <summary>同工站的其它点位，用于编码查重。</summary>
     [Parameter] public IReadOnlyList<TagDefinition> Siblings { get; set; } = [];
 
-    private bool TagIsString => Tag.DataType == PlcDataType.String;
-    private bool TagShowsUnit => Tag.DataType is not PlcDataType.Bool;
-    private bool TagUsesNumericLimits => Tag.DataType is not (PlcDataType.Bool or PlcDataType.String);
-    private string PurposeHelperText => Tag.Purpose switch
+    /// <summary>当前工站（含未保存的表单值）：上下文条显示工站编码/名称，并给文件试读提供路径与格式。</summary>
+    [Parameter] public Station? Station { get; set; }
+
+    /// <summary>所属 PLC 连接：上下文条显示连接/品牌/IP/在线状态，并用于单点试读。</summary>
+    [Parameter] public PlcConnection? Connection { get; set; }
+
+    /// <summary>全部型号（含限值覆盖行）：用于「型号限值覆盖」面板。</summary>
+    [Parameter] public IReadOnlyList<Recipe> Recipes { get; set; } = [];
+
+    /// <summary>当前编辑中的点位。复制/恢复时整个替换，绑定自动跟随。</summary>
+    private TagDefinition _tag = new();
+
+    /// <summary>打开对话框时的快照，用于「配置变更详情」与「恢复原值」。</summary>
+    private TagDefinition? _original;
+
+    /// <summary>是否处于新增语义：打开时就是新增，或在编辑中点过「复制点位」。</summary>
+    private bool _creating;
+
+    /// <summary>复制来源名称；非 null 表示当前这份是刚复制出来的新增点位。</summary>
+    private string? _copySourceName;
+
+    private string? _nameError;
+    private string? _addressError;
+    private string? _lengthError;
+    private string? _limitError;
+
+    private ReadSample? _lastSample;
+    private DateTime? _lastReadAt;
+    private CancellationTokenSource? _continuousCts;
+    private bool _continuous;
+    private bool _reading;
+    private int _readVersion;
+    private bool _disposed;
+    private string? _appliedTitle;
+
+    /// <summary>该点位是否取自本工站的数据文件。由点位自己的来源决定，不是工站级的。</summary>
+    private bool IsFileSource => _tag.Source == TagDataSource.JsonFile;
+
+    private bool IsCsv => IsFileSource && EffectiveFileFormat == DataFileFormat.Csv;
+
+    private string EffectiveDataFilePath
+        => Station is { } station ? station.DataFilePath ?? "" : DataFilePath;
+
+    private DataFileFormat EffectiveFileFormat
+        => Station is { } station ? station.DataFileFormat : FileFormat;
+
+    private bool StationHasFilePath => !string.IsNullOrWhiteSpace(EffectiveDataFilePath);
+
+    private bool TagIsString => _tag.DataType == PlcDataType.String;
+    private bool TagShowsUnit => _tag.DataType is not PlcDataType.Bool;
+    private bool TagUsesNumericLimits => _tag.DataType is not (PlcDataType.Bool or PlcDataType.String);
+
+    private string PurposeHelperText => _tag.Purpose switch
     {
         TagPurpose.QualityMeasurement => "连续质量测量：参与规格判定、SPC 趋势/漂移和预警连续件数。",
         TagPurpose.DiscreteResult => "离散检测结果：可按规格限判定，但不参与连续测量 SPC。",
@@ -225,6 +476,74 @@
         TagPurpose.Diagnostic => "诊断与状态字段：仅记录，不参与质量限值判定或 SPC。",
         _ => ""
     };
+
+    private string DialogTitle => _creating
+        ? (_copySourceName is null ? "新增点位" : $"新增点位 · 复制自 {_copySourceName}")
+        : $"编辑点位 · {_tag.Name}";
+
+    private string SourceHint => IsCsv
+        ? "取值为 CSV 表头里的列名；数字与数字串都收，文本只做必填校验。"
+        : IsFileSource
+            ? "取值为 JSON 文件里的字段名（支持 data.force 这样的嵌套）；数字与数字串都收，文本只做必填校验。"
+            : "取值按 PLC 地址读寄存器；位地址读不到值，请用字地址。";
+
+    private string AddressLabel => IsCsv ? "CSV 列" : IsFileSource ? "JSON 字段" : "PLC 地址";
+
+    private string? AddressHelper => IsCsv ? "表头里的列名" : IsFileSource ? "文件里的字段名，支持 a.b.c 嵌套" : null;
+
+    private string StationLabel => Station is { } station && (!string.IsNullOrWhiteSpace(station.Code) || !string.IsNullOrWhiteSpace(station.Name))
+        ? $"{station.Code} {station.Name}".Trim()
+        : "未关联工站";
+
+    private string PlcLabel
+    {
+        get
+        {
+            if (Connection is { } connection)
+            {
+                return string.IsNullOrWhiteSpace(connection.Name)
+                    ? BrandText(connection.Brand)
+                    : $"{connection.Name} · {BrandText(connection.Brand)}";
+            }
+
+            return Brand is { } brand ? BrandText(brand) : "未关联 PLC 连接";
+        }
+    }
+
+    private string PlcCapabilityText => Connection is { } connection
+        ? PlcConnectionCapabilityTable.For(connection).Describe()
+        : "";
+
+    private string EndpointLabel => Connection is { } connection ? connection.Host : "—";
+
+    private string EndpointTitle => Connection is { } connection ? $"{connection.Host}:{connection.Port}" : "";
+
+    private PlcRuntimeStatus? PlcStatus => Connection is { } connection
+        ? RuntimeStatus.Plcs.FirstOrDefault(status => status.PlcConnectionId == connection.Id)
+        : null;
+
+    private string OnlineText => Connection is null
+        ? "未关联 PLC"
+        : PlcStatus?.State switch
+        {
+            PlcConnectionState.Connected => "在线",
+            PlcConnectionState.Connecting => "连接中",
+            PlcConnectionState.CoolingDown => "断线冷却中",
+            PlcConnectionState.Disconnected => "离线",
+            _ => "状态未知"
+        };
+
+    private string OnlineClass => Connection is null
+        ? "dt-tag-editor-online--neutral"
+        : PlcStatus?.State switch
+        {
+            PlcConnectionState.Connected => "dt-tag-editor-online--ok",
+            PlcConnectionState.Connecting or PlcConnectionState.CoolingDown => "dt-tag-editor-online--warn",
+            PlcConnectionState.Disconnected => "dt-tag-editor-online--bad",
+            _ => "dt-tag-editor-online--neutral"
+        };
+
+    private string UnitSuffix => string.IsNullOrWhiteSpace(_tag.Unit) ? "" : $" {_tag.Unit.Trim()}";
 
     /// <summary>
     /// 文件源点位的「数值 / 文本」二选一。
@@ -236,17 +555,428 @@
     /// </remarks>
     private bool TagIsText
     {
-        get => Tag.DataType == PlcDataType.String;
-        set => Tag.DataType = value ? PlcDataType.String : PlcDataType.Double;
+        get => _tag.DataType == PlcDataType.String;
+        set => _tag.DataType = value ? PlcDataType.String : PlcDataType.Double;
     }
 
-    private string? _nameError;
-    private string? _addressError;
-    private string? _lengthError;
-    private string? _limitError;
+    private string? PreviewBlockedReason
+    {
+        get
+        {
+            if (IsFileSource)
+            {
+                if (!StationHasFilePath)
+                {
+                    return "工站尚未配置数据文件路径，无法试读";
+                }
+
+                if (string.IsNullOrWhiteSpace(_tag.Address))
+                {
+                    return "请先填写文件字段名";
+                }
+
+                return _addressError is not null ? "请先修正字段名后再读取" : null;
+            }
+
+            if (Connection is null)
+            {
+                return "未关联 PLC 连接，无法试读";
+            }
+
+            if (string.IsNullOrWhiteSpace(_tag.Address))
+            {
+                return "请先填写 PLC 地址";
+            }
+
+            if (_addressError is not null)
+            {
+                return "请先修正地址后再读取";
+            }
+
+            return _lengthError is not null ? "请先修正字符串长度后再读取" : null;
+        }
+    }
+
+    private bool CanStartRead => !_continuous && !_reading && PreviewBlockedReason is null;
+
+    private bool CanStartContinuous => !_continuous && !_reading && PreviewBlockedReason is null;
+
+    private string PreviewStatusText
+    {
+        get
+        {
+            if (_continuous)
+            {
+                return $"连续读取中 · 每 {ContinuousIntervalMs} ms 一次";
+            }
+
+            if (_reading)
+            {
+                return "读取中…";
+            }
+
+            return _lastReadAt is { } at
+                ? $"最近更新 {at:HH:mm:ss} · 只读取值，不写 PLC、不改配置"
+                : "只读取值，不写 PLC、不改配置";
+        }
+    }
+
+    private double? ConvertedNumeric
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample || sample.RawNumeric is not double raw)
+            {
+                return null;
+            }
+
+            return sample.ApplyScale
+                ? ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset)
+                : raw;
+        }
+    }
+
+    private string RawDisplay
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample)
+            {
+                return "—";
+            }
+
+            if (sample.RawNumeric is double raw)
+            {
+                return FormatNumber(raw);
+            }
+
+            return string.IsNullOrEmpty(sample.Text) ? "（空）" : sample.Text;
+        }
+    }
+
+    private string RawWordCaption => _lastSample is { Ok: true } sample && !string.IsNullOrWhiteSpace(sample.RawWords)
+        ? $"原始字 {sample.RawWords}"
+        : "";
+
+    private string ConvertedDisplay
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample)
+            {
+                return "—";
+            }
+
+            if (sample.Text is not null)
+            {
+                return string.IsNullOrEmpty(sample.Text) ? "（空）" : sample.Text;
+            }
+
+            return ConvertedNumeric is double value ? FormatNumber(value) + UnitSuffix : "—";
+        }
+    }
+
+    private string ConversionCaption
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample)
+            {
+                return "";
+            }
+
+            if (sample.Text is not null)
+            {
+                return "文本";
+            }
+
+            return sample.ApplyScale
+                ? $"× {FormatNumber(_tag.Scale)} + {FormatNumber(_tag.Offset)}"
+                : "文件字段原值（不换算）";
+        }
+    }
+
+    private LimitStatus? CurrentLimitStatus
+    {
+        get
+        {
+            if (!TagUsesNumericLimits || _lastSample is not { Ok: true } || ConvertedNumeric is not double value)
+            {
+                return null;
+            }
+
+            return LimitEvaluator.Evaluate(TagLimits.From(_tag), value, _tag.IsRequired);
+        }
+    }
+
+    private string QualityText
+    {
+        get
+        {
+            if (!TagUsesNumericLimits)
+            {
+                return "不判定";
+            }
+
+            if (_lastSample is null)
+            {
+                return "—";
+            }
+
+            if (!_lastSample.Ok)
+            {
+                return "读取失败";
+            }
+
+            return CurrentLimitStatus switch
+            {
+                LimitStatus.InSpec => "OK",
+                LimitStatus.Warning => "预警",
+                LimitStatus.OutOfSpec => "NG",
+                LimitStatus.None => "未判定",
+                _ => "—"
+            };
+        }
+    }
+
+    private string QualityClass => CurrentLimitStatus switch
+    {
+        LimitStatus.InSpec => "dt-tag-editor-quality--ok",
+        LimitStatus.Warning => "dt-tag-editor-quality--warning",
+        LimitStatus.OutOfSpec => "dt-tag-editor-quality--ng",
+        _ => "dt-tag-editor-quality--neutral"
+    };
+
+    private string QualityDetail
+    {
+        get
+        {
+            if (!TagUsesNumericLimits)
+            {
+                return TagIsString ? "文本只校验必填" : "布尔只看非 0 即真";
+            }
+
+            if (_lastSample is null)
+            {
+                return "尚未读取";
+            }
+
+            if (!_lastSample.Ok)
+            {
+                return "读取失败";
+            }
+
+            if (ConvertedNumeric is not double value)
+            {
+                return "读数不是数值";
+            }
+
+            var limits = TagLimits.From(_tag);
+            if (!limits.HasAny)
+            {
+                return "未配置规格限值";
+            }
+
+            return LimitEvaluator.Explain(limits, value, _tag.IsRequired).Explanation.Message ?? "已按当前限值判定";
+        }
+    }
+
+    private string ReadElapsedDisplay => _lastSample is { } sample ? $"{sample.ElapsedMs} ms" : "—";
+
+    private string ReadChannelText
+    {
+        get
+        {
+            if (_lastSample is not { Ok: true } sample)
+            {
+                return "";
+            }
+
+            if (IsFileSource)
+            {
+                return "数据文件";
+            }
+
+            return sample.UsedCollectorQueue switch
+            {
+                true => "采集器现有连接",
+                false => "临时连接",
+                _ => "PLC 读取"
+            };
+        }
+    }
+
+    private string CurrentValueSummary
+    {
+        get
+        {
+            if (_lastSample is null)
+            {
+                return "尚未读取：点击「读取一次」获取当前值并实时判定。";
+            }
+
+            if (!_lastSample.Ok)
+            {
+                return "读取失败：修正配置或连接后重试。";
+            }
+
+            if (ConvertedNumeric is not double value)
+            {
+                return "当前读数不是数值，无法计算与规格限的间距。";
+            }
+
+            var current = $"当前值 {FormatNumber(value)}{UnitSuffix}";
+            if (_tag.UpperLimit is { } upper)
+            {
+                var distance = upper - value;
+                return distance >= 0
+                    ? $"{current}，距规格上限 {FormatNumber(distance)}{UnitSuffix}"
+                    : $"{current}，已超出规格上限 {FormatNumber(-distance)}{UnitSuffix}";
+            }
+
+            if (_tag.LowerLimit is { } lower)
+            {
+                var distance = value - lower;
+                return distance >= 0
+                    ? $"{current}，距规格下限 {FormatNumber(distance)}{UnitSuffix}"
+                    : $"{current}，已低于规格下限 {FormatNumber(-distance)}{UnitSuffix}";
+            }
+
+            return $"{current}，未配置规格限值。";
+        }
+    }
+
+    private string LowNgZoneText => _tag.LowerLimit is { } lower ? $"< {FormatNumber(lower)}" : "规格下限未设";
+
+    private string LowWarningZoneText => _tag.WarningLowerLimit is { } warningLower
+        ? FormatRange(_tag.LowerLimit, warningLower)
+        : "预警下限未设";
+
+    private string NormalZoneText
+    {
+        get
+        {
+            var low = _tag.WarningLowerLimit ?? _tag.LowerLimit;
+            var high = _tag.WarningUpperLimit ?? _tag.UpperLimit;
+            if (low is null && high is null)
+            {
+                return "未配置限值";
+            }
+
+            return FormatRange(low, high);
+        }
+    }
+
+    private string HighWarningZoneText => _tag.WarningUpperLimit is { } warningUpper
+        ? FormatRange(warningUpper, _tag.UpperLimit)
+        : "预警上限未设";
+
+    private string HighNgZoneText => _tag.UpperLimit is { } upper ? $"> {FormatNumber(upper)}" : "规格上限未设";
+
+    private int EnabledRuleCount => SpcRuleMask.AllRules.Count(rule => SpcRuleMask.IsEnabled(_tag.SpcRuleMask, rule));
+
+    private string SpcPanelText => $"SPC 判异规则 · 已启用 {EnabledRuleCount}/{SpcRuleMask.AllRules.Count}";
+
+    private IReadOnlyList<(Recipe Recipe, RecipeLimit Limit)> TagOverrides
+    {
+        get
+        {
+            if (_tag.Id <= 0 || Recipes.Count == 0)
+            {
+                return [];
+            }
+
+            var overrides = new List<(Recipe Recipe, RecipeLimit Limit)>();
+            foreach (var recipe in Recipes)
+            {
+                foreach (var limit in recipe.Limits)
+                {
+                    if (limit.TagId == _tag.Id)
+                    {
+                        overrides.Add((recipe, limit));
+                    }
+                }
+            }
+
+            return overrides;
+        }
+    }
+
+    private string OverridePanelText => TagOverrides.Count == 0
+        ? "型号限值覆盖"
+        : $"型号限值覆盖 · {TagOverrides.Count} 个型号";
+
+    private bool HasDiffBaseline => !_creating && _original is not null;
+
+    /// <summary>当前表单相对打开时快照的字段级差异；随输入实时重算，供「配置变更详情」展示。</summary>
+    private IReadOnlyList<FieldChange> Changes
+    {
+        get
+        {
+            if (!HasDiffBaseline)
+            {
+                return [];
+            }
+
+            var before = _original!;
+            var after = _tag;
+            var changes = new List<FieldChange>();
+            void Add(string label, string oldValue, string newValue)
+            {
+                if (!string.Equals(oldValue, newValue, StringComparison.Ordinal))
+                {
+                    changes.Add(new FieldChange(label, oldValue, newValue));
+                }
+            }
+
+            Add("点位名称", before.Name, after.Name);
+            Add("字段用途", DisplayLabels.TagPurposeText(before.Purpose), DisplayLabels.TagPurposeText(after.Purpose));
+            Add("数据来源", SourceText(before), SourceText(after));
+            Add("地址 / 字段", before.Address, after.Address);
+            Add("数据类型", DataTypeText(before), DataTypeText(after));
+            if (before.Source == TagDataSource.Plc && after.Source == TagDataSource.Plc
+                && (before.DataType == PlcDataType.String || after.DataType == PlcDataType.String))
+            {
+                Add("长度", before.Length.ToString(CultureInfo.InvariantCulture), after.Length.ToString(CultureInfo.InvariantCulture));
+            }
+
+            Add("工程单位", before.Unit ?? "—", after.Unit ?? "—");
+            if (before.Source == TagDataSource.Plc && after.Source == TagDataSource.Plc
+                && (IsNumericType(before.DataType) || IsNumericType(after.DataType)))
+            {
+                Add("倍率", FormatNumber(before.Scale), FormatNumber(after.Scale));
+                Add("偏移", FormatNumber(before.Offset), FormatNumber(after.Offset));
+            }
+
+            Add("必填", YesNo(before.IsRequired), YesNo(after.IsRequired));
+            Add("启用", YesNo(before.Enabled), YesNo(after.Enabled));
+            if (IsNumericType(before.DataType) || IsNumericType(after.DataType))
+            {
+                Add("规格下限", DisplayLabels.LimitNum(before.LowerLimit), DisplayLabels.LimitNum(after.LowerLimit));
+                Add("预警下限", DisplayLabels.LimitNum(before.WarningLowerLimit), DisplayLabels.LimitNum(after.WarningLowerLimit));
+                Add("目标值", DisplayLabels.LimitNum(before.TargetValue), DisplayLabels.LimitNum(after.TargetValue));
+                Add("预警上限", DisplayLabels.LimitNum(before.WarningUpperLimit), DisplayLabels.LimitNum(after.WarningUpperLimit));
+                Add("规格上限", DisplayLabels.LimitNum(before.UpperLimit), DisplayLabels.LimitNum(after.UpperLimit));
+                Add("SPC 判异规则", SpcRuleSummary(before.SpcRuleMask), SpcRuleSummary(after.SpcRuleMask));
+            }
+
+            return changes;
+        }
+    }
+
+    private string ChangePanelText => HasDiffBaseline && Changes.Count > 0
+        ? $"配置变更详情 · {Changes.Count} 项修改"
+        : "配置变更详情";
+
+    private bool CanRestore => HasDiffBaseline && Changes.Count > 0;
 
     protected override void OnInitialized()
     {
+        _tag = Tag;
+        _creating = IsNew;
+        _original = IsNew ? null : Tag.Clone();
+        RuntimeStatus.Changed += OnRuntimeStatusChanged;
+
         // 已经存下的点位进对话框就校验一遍：历史配置里可能留着采集读不到的地址，
         // 别让用户非要去动一下那个输入框才看到红字。新增的点位一进来就满屏红字太吵，不预校验。
         if (!IsNew)
@@ -255,28 +985,65 @@
         }
     }
 
+    protected override void OnAfterRender(bool firstRender)
+    {
+        // MudDialogInstance 只在注册时拷贝一次 TitleContent；标题改为走 SetTitle，
+        // 复制/恢复/改名后标题才会跟着变（否则会停在"编辑点位 · 旧名称"）。
+        var title = DialogTitle;
+        if (!string.Equals(_appliedTitle, title, StringComparison.Ordinal))
+        {
+            _appliedTitle = title;
+            MudDialog?.SetTitle(title);
+        }
+    }
+
+    private void OnRuntimeStatusChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(() =>
+        {
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        });
+    }
+
+    private void OnNameChanged() => Validate();
+
+    private void OnAddressChanged()
+    {
+        ResetPreview();
+        Validate();
+    }
+
     private void OnDataTypeChanged()
     {
         if (!TagUsesNumericLimits)
         {
-            Tag.LowerLimit = null;
-            Tag.UpperLimit = null;
-            Tag.WarningLowerLimit = null;
-            Tag.WarningUpperLimit = null;
-            Tag.TargetValue = null;
+            _tag.LowerLimit = null;
+            _tag.UpperLimit = null;
+            _tag.WarningLowerLimit = null;
+            _tag.WarningUpperLimit = null;
+            _tag.TargetValue = null;
             _limitError = null;
         }
 
-        if (TagIsString && Tag.Length <= 0)
+        if (TagIsString && _tag.Length <= 0)
         {
-            Tag.Length = 16;
+            _tag.Length = 16;
         }
 
-        if (Tag.DataType == PlcDataType.Bool)
+        if (_tag.DataType == PlcDataType.Bool)
         {
-            Tag.Unit = null;
+            _tag.Unit = null;
         }
 
+        ResetPreview();
         Validate();
     }
 
@@ -290,11 +1057,12 @@
     /// </remarks>
     private void OnSourceChanged()
     {
-        if (IsFileSource && Tag.DataType == PlcDataType.Bool)
+        if (IsFileSource && _tag.DataType == PlcDataType.Bool)
         {
-            Tag.DataType = PlcDataType.Double;
+            _tag.DataType = PlcDataType.Double;
         }
 
+        ResetPreview();
         Validate();
     }
 
@@ -304,36 +1072,36 @@
     /// </summary>
     private void ToggleRule(SpcRule rule, bool enabled)
     {
-        var mask = SpcRuleMask.Set(Tag.SpcRuleMask, rule, enabled);
-        Tag.SpcRuleMask = mask == SpcRuleMask.All ? null : mask;
+        var mask = SpcRuleMask.Set(_tag.SpcRuleMask, rule, enabled);
+        _tag.SpcRuleMask = mask == SpcRuleMask.All ? null : mask;
     }
 
     private void Validate()
     {
-        _nameError = string.IsNullOrWhiteSpace(Tag.Name) ? "点位名称不能为空"
-            : Siblings.Any(t => t.Id != Tag.Id
-                && string.Equals(t.Name?.Trim(), Tag.Name.Trim(), StringComparison.OrdinalIgnoreCase))
-                ? $"点位名称 {Tag.Name.Trim()} 已存在"
+        _nameError = string.IsNullOrWhiteSpace(_tag.Name) ? "点位名称不能为空"
+            : Siblings.Any(t => t.Id != _tag.Id
+                && string.Equals(t.Name?.Trim(), _tag.Name.Trim(), StringComparison.OrdinalIgnoreCase))
+                ? $"点位名称 {_tag.Name.Trim()} 已存在"
                 : null;
 
         // 文件源点位的「地址」是 JSON 字段路径，不能也不该按 PLC 地址规则校验：
         // TryParseAddress 会把 force.peak 这类字段名当场判成非法。
         if (IsFileSource)
         {
-            _addressError = IsCsv ? CsvColumnRules.Error(Tag.Address) : JsonFieldRules.Error(Tag.Address);
+            _addressError = IsCsv ? CsvColumnRules.Error(_tag.Address) : JsonFieldRules.Error(_tag.Address);
         }
         else if (Brand is { } brand)
         {
-            _addressError = string.IsNullOrWhiteSpace(Tag.Address) ? "PLC 地址不能为空"
-                : PlcAddressValidator.TryValidate(brand, Tag.Address, out _, out var error) ? null : error;
+            _addressError = string.IsNullOrWhiteSpace(_tag.Address) ? "PLC 地址不能为空"
+                : PlcAddressValidator.TryValidate(brand, _tag.Address, out _, out var error) ? null : error;
         }
         else
         {
             _addressError = null;
         }
 
-        _lengthError = TagIsString && !IsFileSource && Tag.Length <= 0 ? "字符串长度必须大于 0" : null;
-        _limitError = TagUsesNumericLimits ? TagLimits.From(Tag).ConsistencyError() : null;
+        _lengthError = TagIsString && !IsFileSource && _tag.Length <= 0 ? "字符串长度必须大于 0" : null;
+        _limitError = TagUsesNumericLimits ? TagLimits.From(_tag).ConsistencyError() : null;
 
         // 选了 JSON 来源但工站还没配文件：**拦下**而不是只提示 ——
         // 这种配置采集时每个周期都失败（结果码 9），落库前说清楚比事后排查便宜。
@@ -343,7 +1111,292 @@
         }
     }
 
-    private void Cancel() => MudDialog?.Cancel();
+    private void CopyTag()
+    {
+        var sourceName = string.IsNullOrWhiteSpace(_tag.Name) ? "未命名点位" : _tag.Name.Trim();
+        var copy = _tag.Clone();
+        copy.Id = 0;
+        copy.StationId = Station?.Id ?? _tag.StationId;
+        copy.Name = NextCopyName(sourceName);
+        copy.PositionIndex = 1;
+
+        StopContinuousCore();
+        ClearSample();
+        _tag = copy;
+        _copySourceName = sourceName;
+        _creating = true;
+        Validate();
+    }
+
+    private string NextCopyName(string sourceName)
+    {
+        var candidate = $"{sourceName} 副本";
+        var suffix = 2;
+        while (Siblings.Any(tag => string.Equals(tag.Name?.Trim(), candidate, StringComparison.OrdinalIgnoreCase)))
+        {
+            candidate = $"{sourceName} 副本{suffix++}";
+        }
+
+        return candidate;
+    }
+
+    private void RestoreOriginal()
+    {
+        if (!CanRestore || _original is null)
+        {
+            return;
+        }
+
+        StopContinuousCore();
+        ClearSample();
+        _tag = _original.Clone();
+        _creating = false;
+        _copySourceName = null;
+        Validate();
+    }
+
+    private void ClearSample()
+    {
+        _readVersion++;
+        _lastSample = null;
+        _lastReadAt = null;
+        _reading = false;
+    }
+
+    private void ResetPreview()
+    {
+        StopContinuousCore();
+        ClearSample();
+    }
+
+    private async Task ReadOnceAsync()
+    {
+        if (_continuous || _reading || PreviewBlockedReason is not null)
+        {
+            return;
+        }
+
+        await ReadOnceCoreAsync(CancellationToken.None);
+    }
+
+    private void StartContinuous()
+    {
+        if (_continuous || _reading || PreviewBlockedReason is not null)
+        {
+            return;
+        }
+
+        var cts = new CancellationTokenSource();
+        _continuousCts = cts;
+        _continuous = true;
+        _ = RunContinuousAsync(cts.Token);
+    }
+
+    private void StopContinuous()
+    {
+        if (!_continuous && _continuousCts is null && !_reading)
+        {
+            return;
+        }
+
+        StopContinuousCore();
+        if (!_disposed)
+        {
+            StateHasChanged();
+        }
+    }
+
+    private void StopContinuousCore()
+    {
+        _continuous = false;
+        _reading = false;
+        _readVersion++;
+        var cts = _continuousCts;
+        _continuousCts = null;
+        if (cts is null)
+        {
+            return;
+        }
+
+        try
+        {
+            cts.Cancel();
+        }
+        catch (AggregateException)
+        {
+            // 取消回调由各服务注册；个别回调抛错不应阻断停止读取/关闭弹窗。
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+
+        cts.Dispose();
+    }
+
+    private async Task RunContinuousAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            while (!cancellationToken.IsCancellationRequested)
+            {
+                await InvokeAsync(async () =>
+                {
+                    if (cancellationToken.IsCancellationRequested || _disposed)
+                    {
+                        return;
+                    }
+
+                    await ReadOnceCoreAsync(cancellationToken);
+                    if (!_disposed)
+                    {
+                        StateHasChanged();
+                    }
+                });
+                await Task.Delay(ContinuousIntervalMs, cancellationToken);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 用户点了停止读取或关闭了弹窗。
+        }
+        catch (ObjectDisposedException)
+        {
+            // 弹窗已销毁，轮询自然结束。
+        }
+    }
+
+    private async Task ReadOnceCoreAsync(CancellationToken cancellationToken)
+    {
+        if (_reading || PreviewBlockedReason is not null)
+        {
+            return;
+        }
+
+        var version = ++_readVersion;
+        _reading = true;
+        if (!_disposed)
+        {
+            StateHasChanged();
+        }
+
+        try
+        {
+            var sample = IsFileSource
+                ? ReadFileSample()
+                : await ReadPlcSampleAsync(cancellationToken);
+            if (_disposed || version != _readVersion)
+            {
+                return;
+            }
+
+            _lastSample = sample;
+            _lastReadAt = DateTime.Now;
+        }
+        catch (OperationCanceledException)
+        {
+            // 连续读取被停止：保留上一次结果，不把取消当成读取失败。
+        }
+        catch (Exception ex)
+        {
+            if (!_disposed && version == _readVersion)
+            {
+                _lastSample = ReadSample.Fail(ErrorMessages.ToUserMessage(ex), 0);
+                _lastReadAt = DateTime.Now;
+            }
+        }
+        finally
+        {
+            if (!_disposed && version == _readVersion)
+            {
+                _reading = false;
+            }
+        }
+    }
+
+    private async Task<ReadSample> ReadPlcSampleAsync(CancellationToken cancellationToken)
+    {
+        var connection = Connection!;
+        var result = await Probe.ReadAsync(connection, _tag.Address, _tag.DataType, _tag.Length, cancellationToken);
+        if (!result.Ok)
+        {
+            return ReadSample.Fail(result.Error ?? "读取失败", result.ElapsedMs);
+        }
+
+        if (_tag.DataType == PlcDataType.String)
+        {
+            return new ReadSample(
+                true, null, null, result.Display, false, result.ElapsedMs,
+                result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue);
+        }
+
+        if (result.Words.Length == 0)
+        {
+            return ReadSample.Fail("读取结果缺少原始字", result.ElapsedMs);
+        }
+
+        var raw = ValueCodec.DecodeRawNumeric(result.Words, _tag.DataType, connection.FloatWordOrder);
+        return new ReadSample(
+            true, null, raw, null, true, result.ElapsedMs,
+            result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue);
+    }
+
+    /// <summary>
+    /// 文件源试读：与采集共用 <see cref="FileSourceContentParser"/> 的只读解析，不归档、不写任何状态。
+    /// 只放当前这一个点位进临时工站，避免其它点位的字段缺失/错误把本次预览带偏。
+    /// </summary>
+    private ReadSample ReadFileSample()
+    {
+        var sw = Stopwatch.StartNew();
+        try
+        {
+            var bytes = File.ReadAllBytes(EffectiveDataFilePath);
+            var tag = _tag.Clone();
+            tag.Id = _tag.Id > 0 ? _tag.Id : 1;
+            tag.Enabled = true;
+            tag.Source = TagDataSource.JsonFile;
+            var previewStation = new Station
+            {
+                Id = Station?.Id ?? 0,
+                Code = Station?.Code ?? "",
+                DataFilePath = EffectiveDataFilePath,
+                DataFileFormat = EffectiveFileFormat,
+                DataFileEventField = Station?.DataFileEventField ?? "",
+                Tags = [tag]
+            };
+
+            var parsed = FileSourceContentParser.Parse(previewStation, bytes);
+            sw.Stop();
+            if (parsed.Status != FileSourceReadStatus.Ok)
+            {
+                return ReadSample.Fail(parsed.Error ?? "数据文件解析失败", sw.ElapsedMilliseconds);
+            }
+
+            if (!parsed.Values.TryGetValue(tag.Id, out var value))
+            {
+                var missing = parsed.MissingFields.FirstOrDefault();
+                return ReadSample.Fail(
+                    missing.Field is { Length: > 0 } field
+                        ? $"数据文件里缺少字段「{field}」"
+                        : "数据文件里没有该字段，或字段值为空",
+                    sw.ElapsedMilliseconds);
+            }
+
+            return new ReadSample(
+                true, null, value.Numeric, value.Text, false, sw.ElapsedMilliseconds,
+                "", "", "", null);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        {
+            sw.Stop();
+            return ReadSample.Fail($"数据文件读取失败：{ex.Message}", sw.ElapsedMilliseconds);
+        }
+    }
+
+    private void Cancel()
+    {
+        StopContinuousCore();
+        MudDialog?.Cancel();
+    }
 
     private void Submit()
     {
@@ -353,10 +1406,90 @@
             return;
         }
 
-        Tag.Address = Tag.Address.Trim();
-        Tag.Name = Tag.Name.Trim();
-        Tag.PositionIndex = 1;
-        Tag.Unit = string.IsNullOrWhiteSpace(Tag.Unit) ? null : Tag.Unit.Trim();
-        MudDialog?.Close(DialogResult.Ok(Tag));
+        StopContinuousCore();
+        _tag.Address = _tag.Address.Trim();
+        _tag.Name = _tag.Name.Trim();
+        _tag.PositionIndex = 1;
+        _tag.Unit = string.IsNullOrWhiteSpace(_tag.Unit) ? null : _tag.Unit.Trim();
+        MudDialog?.Close(DialogResult.Ok(_tag));
     }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        RuntimeStatus.Changed -= OnRuntimeStatusChanged;
+        StopContinuousCore();
+    }
+
+    private static bool IsNumericType(PlcDataType dataType) => dataType is not (PlcDataType.Bool or PlcDataType.String);
+
+    private static string YesNo(bool value) => value ? "是" : "否";
+
+    private static string SourceText(TagDefinition tag)
+        => tag.Source == TagDataSource.Plc ? "PLC 寄存器" : "数据文件";
+
+    private static string DataTypeText(TagDefinition tag)
+        => tag.Source == TagDataSource.JsonFile
+            ? (tag.DataType == PlcDataType.String ? "文本" : "数值")
+            : DisplayLabels.DataType(tag.DataType);
+
+    private static string SpcRuleSummary(int? mask)
+    {
+        var total = SpcRuleMask.AllRules.Count;
+        var disabled = SpcRuleMask.AllRules
+            .Where(rule => !SpcRuleMask.IsEnabled(mask, rule))
+            .Select(rule => DisplayLabels.SpcRuleText(rule))
+            .ToList();
+        return disabled.Count == 0
+            ? "全部启用"
+            : $"已启用 {total - disabled.Count}/{total}（关闭：{string.Join("、", disabled)}）";
+    }
+
+    private static string OverrideLimitText(RecipeLimit limit)
+    {
+        var parts = new List<string>();
+        if (limit.LowerLimit is { } lower) parts.Add($"规格下限 {FormatNumber(lower)}");
+        if (limit.WarningLowerLimit is { } warningLower) parts.Add($"预警下限 {FormatNumber(warningLower)}");
+        if (limit.TargetValue is { } target) parts.Add($"目标值 {FormatNumber(target)}");
+        if (limit.WarningUpperLimit is { } warningUpper) parts.Add($"预警上限 {FormatNumber(warningUpper)}");
+        if (limit.UpperLimit is { } upper) parts.Add($"规格上限 {FormatNumber(upper)}");
+        return parts.Count == 0 ? "无覆盖字段" : string.Join("，", parts);
+    }
+
+    private static string FormatRange(double? low, double? high)
+        => low is null && high is null ? "—"
+            : low is null ? $"≤ {FormatNumber(high!.Value)}"
+            : high is null ? $"≥ {FormatNumber(low.Value)}"
+            : $"{FormatNumber(low.Value)} ~ {FormatNumber(high.Value)}";
+
+    private static string FormatNumber(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
+
+    private static string BrandText(PlcBrand brand) => brand switch
+    {
+        PlcBrand.Simulator => "模拟器",
+        PlcBrand.MitsubishiMc3E => "三菱 MC 3E",
+        PlcBrand.SiemensS7 => "西门子 S7",
+        PlcBrand.ModbusTcp => "Modbus TCP",
+        PlcBrand.OmronFins => "欧姆龙 FINS",
+        _ => brand.ToString()
+    };
+
+    /// <summary>一次试读的结果快照；成败都保留耗时，便于界面显示"读取耗时"与失败原因。</summary>
+    private sealed record ReadSample(
+        bool Ok,
+        string? Error,
+        double? RawNumeric,
+        string? Text,
+        bool ApplyScale,
+        long ElapsedMs,
+        string RawWords,
+        string ByteOrder,
+        string BlockBoundary,
+        bool? UsedCollectorQueue)
+    {
+        public static ReadSample Fail(string error, long elapsedMs)
+            => new(false, error, null, null, false, elapsedMs, "", "", "", null);
+    }
+
+    private sealed record FieldChange(string Label, string Before, string After);
 }

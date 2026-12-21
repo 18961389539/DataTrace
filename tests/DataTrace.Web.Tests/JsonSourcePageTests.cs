@@ -150,9 +150,44 @@ public class JsonSourcePageTests : WebTestBase
         Assert.Equal("D:/data/result.json", parameters.Get<string>("DataFilePath"));
         // 同站点的其它点位要带上：对话框用它做名称查重。
         Assert.NotNull(parameters.Get<IReadOnlyList<TagDefinition>>("Siblings"));
+        // 上下文条与实时试读还要拿到当前工站、所属 PLC 与型号覆盖数据。
+        Assert.Equal("ST010", parameters.Get<Station>("Station")!.Code);
+        Assert.Equal(1, parameters.Get<PlcConnection>("Connection")!.Id);
+        Assert.NotNull(parameters.Get<IReadOnlyList<Recipe>>("Recipes"));
 
         // 编辑对话框没返回结果（用户取消）时不能落库。
         Assert.Empty(Config.SavedTags);
+    }
+
+    [Fact]
+    public void Copy_tag_result_is_saved_as_a_new_tag()
+    {
+        var cut = RenderStations();
+        OpenTagTab(cut);
+        // 弹窗里的「复制点位」会带回 Id=0 的副本：页面必须走新增而不是按被编辑点位的 Id 覆盖。
+        Dialogs.DialogResult = DialogResult.Ok(new TagDefinition
+        {
+            Id = 0,
+            Name = "压力 副本",
+            Address = "D1110",
+            DataType = PlcDataType.Float,
+            Source = TagDataSource.Plc,
+            Unit = "kN",
+            LowerLimit = 5,
+            UpperLimit = 20,
+            IsRequired = true,
+            PositionIndex = 1,
+            Enabled = true
+        });
+
+        ClickByAriaLabel(cut, "编辑点位 压力");
+
+        var saved = Assert.Single(Config.SavedTags);
+        Assert.Equal("压力 副本", saved.Name);
+        Assert.Equal(0, saved.Id);
+        Assert.Equal(10, saved.StationId);
+        Assert.Contains(Toast.Messages, m => m.Contains("压力 副本 已添加"));
+        Assert.Contains(Dialogs.Summaries, s => s.Title == "新增点位 压力 副本");
     }
 
     [Fact]

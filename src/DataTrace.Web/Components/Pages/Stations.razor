@@ -1225,36 +1225,42 @@
             ["Brand"] = CurrentPlc?.Brand,
             ["DataFilePath"] = station.DataFilePath ?? "",
             ["FileFormat"] = station.DataFileFormat,
-            ["Siblings"] = station.Tags.ToList()
+            ["Siblings"] = station.Tags.ToList(),
+            // 上下文条与单点试读需要工站/PLC/型号数据；只传引用，对话框内不修改它们。
+            ["Station"] = station,
+            ["Connection"] = CurrentPlc,
+            ["Recipes"] = _recipes
         };
         var dialog = await DialogService.ShowAsync<TagEditDialog>(
             isNew ? "新增点位" : $"编辑点位 · {tag.Name}",
             parameters,
-            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not TagDefinition edited)
         {
             return;
         }
 
-        await Run(isNew ? "添加点位" : "保存点位", async () =>
+        // 弹窗里的「复制点位」会带着 Id=0 的副本回来：按新增走审核、审计与提示，而不是覆盖原点位。
+        var creating = isNew || edited.Id <= 0;
+        await Run(creating ? "添加点位" : "保存点位", async () =>
         {
             edited.StationId = station.Id;
-            if (!await ConfirmChildAsync(isNew ? $"新增点位 {edited.Name}" : $"保存点位 {edited.Name}",
+            if (!await ConfirmChildAsync(creating ? $"新增点位 {edited.Name}" : $"保存点位 {edited.Name}",
                     baselineStation => ReplaceTag(baselineStation, edited)))
             {
                 return;
             }
 
-            var oldTag = isNew ? null : station.Tags.FirstOrDefault(t => t.Id == edited.Id);
+            var oldTag = creating ? null : station.Tags.FirstOrDefault(t => t.Id == edited.Id);
             var oldSnap = oldTag is null ? null
                 : $"{oldTag.Address}; {oldTag.DataType}; limits={DisplayLabels.LimitRange(oldTag.LowerLimit, oldTag.UpperLimit)}";
             await Changes.SaveTagAsync(edited, await AuditOf(
-                isNew ? "Create" : "Save", "TagDefinition", $"{station.Code}/{edited.Name}", oldSnap,
+                creating ? "Create" : "Save", "TagDefinition", $"{station.Code}/{edited.Name}", oldSnap,
                 $"source={edited.Source}; {edited.Address}; {edited.DataType}; limits={DisplayLabels.LimitRange(edited.LowerLimit, edited.UpperLimit)}"));
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);
-            Toast.Add(isNew ? $"点位 {edited.Name} 已添加" : $"点位 {edited.Name} 已保存", Severity.Success);
+            Toast.Add(creating ? $"点位 {edited.Name} 已添加" : $"点位 {edited.Name} 已保存", Severity.Success);
         });
     }
 
