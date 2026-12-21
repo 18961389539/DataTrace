@@ -6399,3 +6399,35 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         width: 100%;
     }
 }
+
+
+/* 点位编辑弹窗：试读保护说明与「结果已过期」标记 */
+.dt-tag-editor-protection {
+    display: block;
+    margin: 0 0 8px;
+}
+
+.dt-tag-editor-stale-badge {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border-radius: 999px;
+    border: 1px solid var(--mud-palette-warning);
+    color: var(--mud-palette-warning);
+    font-size: 0.75rem;
+    line-height: 18px;
+    white-space: nowrap;
+}
+
+.dt-tag-editor-stale {
+    margin: 0 0 8px;
+    padding: 6px 10px;
+    border: 1px solid var(--mud-palette-warning);
+    border-radius: var(--dt-radius);
+    background: color-mix(in srgb, var(--mud-palette-warning) 12%, var(--mud-palette-surface));
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-readgrid--stale {
+    opacity: 0.55;
+}

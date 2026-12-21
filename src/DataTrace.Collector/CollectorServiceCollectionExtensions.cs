@@ -47,7 +47,11 @@ public static class CollectorServiceCollectionExtensions
         // 工站试读：只读读一次该工站的数据，复用采集队列与同一套读取/解码件。
         services.AddSingleton<IPlcQueueAccess>(sp => sp.GetRequiredService<CollectionHostedService>());
         services.AddSingleton<IStationTrialReader, StationTrialReader>();
-        // 连接页读取测试：有队列就复用，没有才临时连一次。与工站试读共用队列出口。
+        // 试读并发闸门：连接页读取测试、工站试读、点位单点试读共用同一实例，同一台 PLC 同时只允许一个试读在途。
+        services.AddSingleton<TrialRequestGate>();
+        // 点位编辑弹窗的单点只读试读：解码与判定复用 TrialTagDecoder，与正式采集同口径。
+        services.AddSingleton<ITagTrialReader, TagTrialReader>();
+        // 连接页读取测试：有队列就复用，没有才临时连一次。与工站试读共用队列出口与并发闸门。
         services.AddSingleton<IPlcConnectionProbe, PlcConnectionProbe>();
         // 补传重放：后台循环与手动补传必须共用同一个执行器，否则同一条缓存会被并发写两遍。
         services.AddSingleton<SpoolReplayRunner>();

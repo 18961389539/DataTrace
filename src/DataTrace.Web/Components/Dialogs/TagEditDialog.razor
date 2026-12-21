@@ -1,7 +1,7 @@
 @implements IDisposable
-@using System.Diagnostics
 @using System.Globalization
 @using System.Text
+@using DataTrace.Application.Configuration
 @using DataTrace.Application.Realtime
 @using DataTrace.Collector
 @using DataTrace.Domain.Evaluation
@@ -9,7 +9,10 @@
 @using DataTrace.Plc.Addresses
 @using DataTrace.Plc.Codec
 @using DataTrace.Plc.Compatibility
-@inject IPlcConnectionProbe Probe
+@inject ITagTrialReader Trial
+@inject IAuditLogger Audit
+@inject AuthenticationStateProvider Auth
+@inject DtToast Toast
 @inject IRuntimeStatusHub RuntimeStatus
 
 <MudDialog Class="dt-tag-editor-dialog">
@@ -136,6 +139,10 @@
             <section class="dt-tag-editor-card dt-tag-editor-preview" aria-label="实时数据预览">
                 <div class="dt-tag-editor-preview-head">
                     <h3 class="dt-tag-editor-card-title">实时数据预览</h3>
+                    @if (_sampleStale)
+                    {
+                        <span class="dt-tag-editor-stale-badge" role="status">已过期</span>
+                    }
                     <span class="dt-tag-editor-preview-note">@PreviewStatusText</span>
                 </div>
                 <div class="dt-tag-editor-preview-actions">
@@ -173,8 +180,18 @@
                         <span class="dt-tag-editor-preview-blocked">@blocked</span>
                     }
                 </div>
+                @* 试读保护说明：让工程师清楚这一屏的读取不会触碰生产链路。 *@
+                <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-protection">
+                    只读试读：不写 PLC、不触发工站采集握手、不生成生产记录，也不计入产量、良率和 SPC 统计；关闭弹窗自动停止连续读取。
+                </MudText>
+                @if (_sampleStale)
+                {
+                    <div class="dt-tag-editor-stale" role="status">
+                        结果已过期：@_staleReason，下方为修改前的结果，请重新读取。
+                    </div>
+                }
                 @* 单点试读结果表：所有数值都来自当前输入（未保存）的真实读取，不写死示例值。 *@
-                <dl class="dt-tag-editor-readgrid" aria-label="单点试读结果">
+                <dl class="@ReadGridClass" aria-label="单点试读结果">
                     <div class="dt-tag-editor-readitem">
                         <dt>PLC 品牌</dt>
                         <dd>@PlcBrandDisplay</dd>
@@ -512,8 +529,8 @@
             </div>
             <span class="dt-tag-editor-actions-note">保存后立即下发采集器</span>
             <div class="dt-tag-editor-actions-right">
-                <MudButton OnClick="Cancel">取消</MudButton>
-                <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存并下发</MudButton>
+                <MudButton OnClick="CancelAsync">取消</MudButton>
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync">保存并下发</MudButton>
             </div>
         </div>
     </DialogActions>
@@ -583,6 +600,12 @@
     private string? _limitError;
 
     private ReadSample? _lastSample;
+
+    /// <summary>上次读取结果是否因地址/数据类型修改而失效：保留展示但明确标记为已过期。</summary>
+    private bool _sampleStale;
+
+    /// <summary>结果过期的原因（地址已修改 / 数据类型已修改）。</summary>
+    private string? _staleReason;
 
     /// <summary>连续读取周期下拉值：100/200/500/1000 或 <see cref="CustomPeriodChoice"/>。</summary>
     private int _periodChoice = DefaultPeriodMs;
@@ -748,7 +771,14 @@
                 return "请先修正地址后再读取";
             }
 
-            return _lengthError is not null ? "请先修正字符串长度后再读取" : null;
+            if (_lengthError is not null)
+            {
+                return "请先修正字符串长度后再读取";
+            }
+
+            // 非生产工作闸门 + 并发闸门：正式采集优先或已有试读在途时禁止再发试读。
+            // 读取过程中不查闸门，避免"读取中"的界面被自己占位的闸门误报成被阻塞。
+            return _continuous || _reading ? null : Trial.UnavailableReason(Connection.Id);
         }
     }
 
@@ -796,11 +826,20 @@
                 return "读取中…";
             }
 
+            if (_sampleStale)
+            {
+                return $"已过期（{_staleReason}） · 请重新读取";
+            }
+
             return _lastSample is { } sample
                 ? $"最近更新 {sample.At:HH:mm:ss} · 只读取值，不写 PLC、不改配置"
                 : "只读取值，不写 PLC、不改配置";
         }
     }
+
+    private string ReadGridClass => _sampleStale
+        ? "dt-tag-editor-readgrid dt-tag-editor-readgrid--stale"
+        : "dt-tag-editor-readgrid";
 
     private double? ConvertedNumeric => ConvertedValueOf(_lastSample);
 
@@ -891,7 +930,7 @@
     {
         get
         {
-            if (!TagUsesNumericLimits || _lastSample is not { Ok: true } || ConvertedNumeric is not double value)
+            if (!TagUsesNumericLimits || _sampleStale || _lastSample is not { Ok: true } || ConvertedNumeric is not double value)
             {
                 return null;
             }
@@ -912,6 +951,11 @@
             if (_lastSample is null)
             {
                 return "—";
+            }
+
+            if (_sampleStale)
+            {
+                return "已过期";
             }
 
             if (!_lastSample.Ok)
@@ -950,6 +994,11 @@
             if (_lastSample is null)
             {
                 return "尚未读取";
+            }
+
+            if (_sampleStale)
+            {
+                return $"结果已过期：{_staleReason}，请重新读取";
             }
 
             if (!_lastSample.Ok)
@@ -1076,6 +1125,11 @@
             if (_lastSample is null)
             {
                 return "尚未读取：点击「读取一次」获取当前值并实时判定。";
+            }
+
+            if (_sampleStale)
+            {
+                return $"结果已过期：{_staleReason}，请重新读取后再判定。";
             }
 
             if (!_lastSample.Ok)
@@ -1280,8 +1334,29 @@
 
     private void OnAddressChanged()
     {
-        ResetPreview();
+        // 地址变了，之前读到的值不再代表当前输入：停止连续读取并标记为已过期，而不是悄悄清空。
+        MarkPreviewStale("地址已修改");
         Validate();
+    }
+
+    /// <summary>
+    /// 修改地址/数据类型后把已有试读结果标记为已过期。
+    /// </summary>
+    /// <remarks>
+    /// 不直接清空：工程师往往需要对照「改之前读到什么」来判断是地址写错还是值本身变了。
+    /// 同时停掉连续读取并作废在途请求，避免旧地址的读数继续刷进表格。
+    /// </remarks>
+    private void MarkPreviewStale(string reason)
+    {
+        var hadResult = _lastSample is not null || _stats is not null;
+        StopContinuousCore();
+        if (!hadResult)
+        {
+            return;
+        }
+
+        _sampleStale = true;
+        _staleReason = reason;
     }
 
     private void OnDataTypeChanged()
@@ -1306,7 +1381,7 @@
             _tag.Unit = null;
         }
 
-        ResetPreview();
+        MarkPreviewStale("数据类型已修改");
         Validate();
     }
 
@@ -1439,6 +1514,8 @@
         _reading = false;
         _stats = null;
         _trend.Clear();
+        _sampleStale = false;
+        _staleReason = null;
     }
 
     private void ResetPreview()
@@ -1457,10 +1534,18 @@
         // 单点读取不混入上一次连续读取的统计与趋势，避免拿旧会话的数字对照新读数。
         _stats = null;
         _trend.Clear();
-        await ReadOnceCoreAsync(CancellationToken.None);
+        var target = TrialTargetSummary();
+        var sample = await ReadOnceCoreAsync(CancellationToken.None);
+        if (sample is not null)
+        {
+            var summary = sample.Ok
+                ? $"单点试读 {target}：成功，耗时 {FormatMs(sample.ElapsedMs)}，判定 {QualityText}"
+                : $"单点试读 {target}：失败，{sample.Error}";
+            await AuditTrialAsync(summary, sample.Ok);
+        }
     }
 
-    private void StartContinuous()
+    private async Task StartContinuous()
     {
         if (_continuous || _reading || PreviewBlockedReason is not null || PeriodError is not null)
         {
@@ -1479,21 +1564,34 @@
         _continuousCts = cts;
         _continuous = true;
         _ = RunContinuousAsync(cts.Token);
+        await AuditTrialAsync($"开始连续试读 {TrialTargetSummary()}：周期 {periodMs} ms", true);
     }
 
-    private void StopContinuous()
+    private async Task StopContinuous()
     {
         if (!_continuous && _continuousCts is null && !_reading)
         {
             return;
         }
 
+        var stoppedContinuous = _continuous;
+        var summary = ContinuousStopSummary();
         StopContinuousCore();
         if (!_disposed)
         {
             StateHasChanged();
         }
+
+        if (stoppedContinuous)
+        {
+            await AuditTrialAsync(summary, true);
+        }
     }
+
+    /// <summary>连续读取会话的停止摘要：只记次数、周期与目标，不记任何读数。</summary>
+    private string ContinuousStopSummary()
+        => $"停止连续试读 {TrialTargetSummary()}：周期 {_continuousPeriodMs} ms，" +
+           $"共读取 {_stats?.Total ?? 0} 次，失败 {_stats?.Failures ?? 0} 次";
 
     private void StopContinuousCore()
     {
@@ -1554,11 +1652,11 @@
         }
     }
 
-    private async Task ReadOnceCoreAsync(CancellationToken cancellationToken)
+    private async Task<ReadSample?> ReadOnceCoreAsync(CancellationToken cancellationToken)
     {
         if (_reading || PreviewBlockedReason is not null)
         {
-            return;
+            return null;
         }
 
         var version = ++_readVersion;
@@ -1570,20 +1668,22 @@
 
         try
         {
-            var sample = IsFileSource
-                ? ReadFileSample()
-                : await ReadPlcSampleAsync(cancellationToken);
+            var sample = await ReadSampleAsync(cancellationToken);
             if (_disposed || version != _readVersion)
             {
-                return;
+                return null;
             }
 
             _lastSample = sample;
+            _sampleStale = false;
+            _staleReason = null;
             RecordSample(sample);
+            return sample;
         }
         catch (OperationCanceledException)
         {
             // 连续读取被停止：保留上一次结果，不把取消当成读取失败。
+            return null;
         }
         catch (Exception ex)
         {
@@ -1591,8 +1691,13 @@
             {
                 var failed = ReadSample.Fail(ErrorMessages.ToUserMessage(ex), 0, DateTime.Now);
                 _lastSample = failed;
+                _sampleStale = false;
+                _staleReason = null;
                 RecordSample(failed);
+                return failed;
             }
+
+            return null;
         }
         finally
         {
@@ -1626,95 +1731,90 @@
         _trend.RemoveAll(point => point.At < cutoff);
     }
 
-    private async Task<ReadSample> ReadPlcSampleAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// 单点只读试读：统一走 <see cref="ITagTrialReader"/>（PLC 走现成只读探针，文件源只读解析），
+    /// 解码与限值判定和工站试读、正式采集同口径；本方法只负责把结果转换成界面样本。
+    /// </summary>
+    private async Task<ReadSample> ReadSampleAsync(CancellationToken cancellationToken)
     {
-        var connection = Connection!;
-        var result = await Probe.ReadAsync(connection, _tag.Address, _tag.DataType, _tag.Length, cancellationToken);
-        // 优先使用探针返回的亚毫秒耗时；测试替身/旧数据源没填时回退到取整毫秒。
-        var elapsedMs = result.ElapsedPreciseMs > 0 ? result.ElapsedPreciseMs : result.ElapsedMs;
+        var request = new TagTrialRequest(
+            _tag,
+            Station,
+            Connection,
+            Recipe: null,
+            EffectiveDataFilePath,
+            EffectiveFileFormat);
+        var result = await Trial.ReadAsync(request, cancellationToken);
         if (!result.Ok)
         {
-            return ReadSample.Fail(result.Error ?? "读取失败", elapsedMs, result.At);
+            return ReadSample.Fail(result.Error ?? "读取失败", result.ElapsedMs, result.At);
         }
 
-        if (_tag.DataType == PlcDataType.String)
-        {
-            return new ReadSample(
-                true, null, null, result.Display, false, elapsedMs,
-                result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue, result.At);
-        }
-
-        if (result.Words.Length == 0)
-        {
-            return ReadSample.Fail("读取结果缺少原始字", elapsedMs, result.At);
-        }
-
-        var raw = ValueCodec.DecodeRawNumeric(result.Words, _tag.DataType, connection.FloatWordOrder);
+        // PLC 数值点位：RawNumeric 是解码后的原始值，显示时按当前编辑中的倍率/偏移换算；
+        // 文件源原值与字符串不做换算（与 TrialTagDecoder、正式采集同口径）。
+        var applyScale = result.Source == TagDataSource.Plc && result.DataType != PlcDataType.String;
         return new ReadSample(
-            true, null, raw, null, true, elapsedMs,
-            result.RawText, result.ByteOrder, result.BlockBoundary, result.UsedCollectorQueue, result.At);
+            true,
+            null,
+            result.RawNumeric,
+            result.Text,
+            applyScale,
+            result.ElapsedMs,
+            result.RawText,
+            result.ByteOrder,
+            result.BlockBoundary,
+            result.UsedCollectorQueue,
+            result.At);
     }
+
+    /// <summary>当前试读目标的审计摘要：工站 + 地址/字段 + 数据类型（不含读数）。</summary>
+    private string TrialTargetSummary()
+        => $"{StationLabel} · {(IsFileSource ? "字段" : "地址")} {AddressDisplay}（{DataTypeDisplay}）";
 
     /// <summary>
-    /// 文件源试读：与采集共用 <see cref="FileSourceContentParser"/> 的只读解析，不归档、不写任何状态。
-    /// 只放当前这一个点位进临时工站，避免其它点位的字段缺失/错误把本次预览带偏。
+    /// 试读留痕：试读不改配置，但"谁在什么时候试读了哪个点位、成败如何"需要可查。
     /// </summary>
-    private ReadSample ReadFileSample()
+    private async Task AuditTrialAsync(string summary, bool success)
     {
-        var at = DateTime.Now;
-        var sw = Stopwatch.StartNew();
         try
         {
-            var bytes = File.ReadAllBytes(EffectiveDataFilePath);
-            var tag = _tag.Clone();
-            tag.Id = _tag.Id > 0 ? _tag.Id : 1;
-            tag.Enabled = true;
-            tag.Source = TagDataSource.JsonFile;
-            var previewStation = new Station
-            {
-                Id = Station?.Id ?? 0,
-                Code = Station?.Code ?? "",
-                DataFilePath = EffectiveDataFilePath,
-                DataFileFormat = EffectiveFileFormat,
-                DataFileEventField = Station?.DataFileEventField ?? "",
-                Tags = [tag]
-            };
-
-            var parsed = FileSourceContentParser.Parse(previewStation, bytes);
-            var elapsedMs = sw.Elapsed.TotalMilliseconds;
-            if (parsed.Status != FileSourceReadStatus.Ok)
-            {
-                return ReadSample.Fail(parsed.Error ?? "数据文件解析失败", elapsedMs, at);
-            }
-
-            if (!parsed.Values.TryGetValue(tag.Id, out var value))
-            {
-                var missing = parsed.MissingFields.FirstOrDefault();
-                return ReadSample.Fail(
-                    missing.Field is { Length: > 0 } field
-                        ? $"数据文件里缺少字段「{field}」"
-                        : "数据文件里没有该字段，或字段值为空",
-                    elapsedMs,
-                    at);
-            }
-
-            return new ReadSample(
-                true, null, value.Numeric, value.Text, false, elapsedMs,
-                "", "", "", null, at);
+            var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var key = string.IsNullOrWhiteSpace(_tag.Name)
+                ? _tag.Address?.Trim() ?? ""
+                : _tag.Name.Trim();
+            await Audit.WriteAsync(
+                user,
+                "Trial",
+                "TagDefinition",
+                key,
+                null,
+                summary,
+                outcome: success ? "Success" : "Failure");
         }
-        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
+        catch (Exception ex)
         {
-            return ReadSample.Fail($"数据文件读取失败：{ex.Message}", sw.Elapsed.TotalMilliseconds, at);
+            // 与工站试读同口径：审计写失败不阻断读取，但必须提示，否则"谁试读过"永久缺一条。
+            if (!_disposed)
+            {
+                Toast.Add(ErrorMessages.AuditRecordFailed(ErrorMessages.ToUserMessage(ex)), Severity.Warning);
+            }
         }
     }
 
-    private void Cancel()
+    private async Task CancelAsync()
     {
+        var stoppedContinuous = _continuous;
+        var summary = ContinuousStopSummary();
         StopContinuousCore();
+        if (stoppedContinuous)
+        {
+            await AuditTrialAsync(summary, true);
+        }
+
         MudDialog?.Cancel();
     }
 
-    private void Submit()
+    private async Task SubmitAsync()
     {
         Validate();
         if (_nameError is not null || _addressError is not null || _lengthError is not null || _limitError is not null)
@@ -1722,11 +1822,18 @@
             return;
         }
 
+        var stoppedContinuous = _continuous;
+        var summary = ContinuousStopSummary();
         StopContinuousCore();
         _tag.Address = _tag.Address.Trim();
         _tag.Name = _tag.Name.Trim();
         _tag.PositionIndex = 1;
         _tag.Unit = string.IsNullOrWhiteSpace(_tag.Unit) ? null : _tag.Unit.Trim();
+        if (stoppedContinuous)
+        {
+            await AuditTrialAsync(summary, true);
+        }
+
         MudDialog?.Close(DialogResult.Ok(_tag));
     }
 
@@ -1734,7 +1841,14 @@
     {
         _disposed = true;
         RuntimeStatus.Changed -= OnRuntimeStatusChanged;
+        var stoppedContinuous = _continuous;
+        var summary = ContinuousStopSummary();
         StopContinuousCore();
+        if (stoppedContinuous)
+        {
+            // Esc/路由切换等关闭路径不会走取消或保存按钮：停止读取的同时补一条审计，失败也不再弹提示。
+            _ = AuditTrialAsync(summary, true);
+        }
     }
 
     private static bool IsNumericType(PlcDataType dataType) => dataType is not (PlcDataType.Bool or PlcDataType.String);

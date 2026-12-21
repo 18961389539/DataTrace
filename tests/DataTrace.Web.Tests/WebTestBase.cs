@@ -57,6 +57,12 @@ public abstract class WebTestBase : IAsyncLifetime
     /// <summary>PLC 连接读取测试替身。对话框渲染时从这里取结果。</summary>
     protected FakePlcConnectionProbe PlcProbe { get; } = new();
 
+    /// <summary>试读并发闸门：用例可预先占用它以模拟"已有试读在途"。</summary>
+    protected TrialRequestGate TrialRequests { get; } = new();
+
+    /// <summary>非生产工作闸门：默认放行；用例可设置节流原因模拟"正式采集优先"。</summary>
+    protected FakeNonProductionWorkGate NonProductionGate { get; } = new();
+
     /// <summary>popover 宿主只渲染一次：重复渲染会让同一批浮层挂到两个 provider 上。</summary>
     private bool _popoverHostRendered;
 
@@ -121,8 +127,22 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<IConfigDraftStore, BrowserConfigDraftStore>();
         Context.Services.AddSingleton<IStationTrialReader>(Trial);
         Context.Services.AddSingleton<IPlcConnectionProbe>(PlcProbe);
+        // 单点试读用真身包住探针替身：解码/判定/闸门都走真实实现，只有底层读寄存器被替身接管。
+        Context.Services.AddSingleton<INonProductionWorkGate>(NonProductionGate);
+        Context.Services.AddSingleton<ITagTrialReader>(_ => new TagTrialReader(
+            PlcProbe,
+            NullLogger<TagTrialReader>.Instance,
+            NonProductionGate,
+            TrialRequests));
         Context.Services.AddSingleton(Branding);
         Context.Services.AddSingleton(Audit.Object);
+        // 审计默认返回已完成任务：页面与弹窗都会 await 它，替身返回 null 会炸在组件里。
+        Audit
+            .Setup(a => a.WriteAsync(
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<CancellationToken>(),
+                It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Returns(Task.CompletedTask);
         McpTokens.Setup(store => store.ListAsync(It.IsAny<CancellationToken>()))
             .ReturnsAsync([]);
         Context.Services.AddSingleton(McpTokens.Object);

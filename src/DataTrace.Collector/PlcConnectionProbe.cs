@@ -97,21 +97,29 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
 
     private const int MaxRawWords = 8;
 
+    /// <summary>
+    /// 试读统一走低配额通道：正式采集（高/普通优先级）先拿到 PLC，试读只占用剩余窗口。
+    /// </summary>
+    private const PlcQueuePriority TrialReadPriority = PlcQueuePriority.Low;
+
     private readonly IPlcQueueAccess _queues;
     private readonly IPlcDriverFactory _drivers;
     private readonly ILogger<PlcConnectionProbe> _logger;
     private readonly INonProductionWorkGate _nonProductionGate;
+    private readonly TrialRequestGate _requests;
 
     public PlcConnectionProbe(
         IPlcQueueAccess queues,
         IPlcDriverFactory drivers,
         ILogger<PlcConnectionProbe> logger,
-        INonProductionWorkGate? nonProductionGate = null)
+        INonProductionWorkGate? nonProductionGate = null,
+        TrialRequestGate? requests = null)
     {
         _queues = queues;
         _drivers = drivers;
         _logger = logger;
         _nonProductionGate = nonProductionGate ?? AlwaysOpenNonProductionWorkGate.Instance;
+        _requests = requests ?? new TrialRequestGate();
     }
 
     public async Task<PlcProbeResult> ReadAsync(
@@ -130,6 +138,34 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
             return Failed(at, sw, addressText, dataType, null, throttleReason ?? "慢工站/积压期间已暂停非生产读取测试。");
         }
 
+        // 同一台 PLC 同时只允许一个试读请求在途：与工站试读、点位单点试读共用闸门，
+        // 后到者直接拒绝，避免两个试读互相抢队列让读数看起来像"地址读不到"。
+        var gateKey = TrialRequestGate.PlcKey(connection.Id);
+        if (!_requests.TryEnter(gateKey, out var busyReason))
+        {
+            return Failed(at, sw, addressText, dataType, null, busyReason ?? TrialRequestGate.BusyMessage);
+        }
+
+        try
+        {
+            return await ReadCoreAsync(connection, addressText, dataType, stringLength, at, sw, cancellationToken)
+                .ConfigureAwait(false);
+        }
+        finally
+        {
+            _requests.Exit(gateKey);
+        }
+    }
+
+    private async Task<PlcProbeResult> ReadCoreAsync(
+        PlcConnection connection,
+        string addressText,
+        PlcDataType dataType,
+        int stringLength,
+        DateTime at,
+        Stopwatch sw,
+        CancellationToken cancellationToken)
+    {
         var capability = PlcConnectionCapabilityTable.For(connection);
 
         var chars = dataType == PlcDataType.String ? Math.Clamp(stringLength, 1, MaxStringChars) : 0;
@@ -158,13 +194,13 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
                 }
 
                 var blockSw = Stopwatch.StartNew();
-                // 工程师读取测试使用高优先级，避免被正常轮询长时间排在后面。
+                // 试读是非生产工作：走低配额通道，把高优先级额度留给正式采集/回写。
                 words = await queue.ReadWordsAsync(
-                    parsed, wordCount, PlcQueuePriority.High, linked.Token).ConfigureAwait(false);
+                    parsed, wordCount, TrialReadPriority, linked.Token).ConfigureAwait(false);
                 blockSw.Stop();
                 blockMs = blockSw.ElapsedMilliseconds;
                 (pointWords, pointMs) = await ReadPointByPointAsync(
-                    (addr, count, token) => queue.ReadWordsAsync(addr, count, PlcQueuePriority.High, token),
+                    (addr, count, token) => queue.ReadWordsAsync(addr, count, TrialReadPriority, token),
                     parsed, wordCount, blockMs, linked.Token).ConfigureAwait(false);
             }
             else

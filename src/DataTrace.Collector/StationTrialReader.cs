@@ -34,28 +34,38 @@ public sealed class StationTrialReader : IStationTrialReader
     /// <summary>单次试读上限。PLC 未连接时会先走重连（3 次 × 2 秒），必须有个头。</summary>
     private const int TimeoutMs = 10_000;
 
-    /// <summary>原始字最多显示几个，超出省略 —— 曲线块动辄上千字，全铺出来只会淹没页面。</summary>
-    private const int MaxRawWords = 8;
+    /// <summary>
+    /// 试读统一走低配额通道：正式采集（高/普通优先级）优先占用 PLC，试读只用剩余窗口。
+    /// </summary>
+    private const PlcQueuePriority TrialReadPriority = PlcQueuePriority.Low;
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPlcQueueAccess _queues;
     private readonly ILogger<StationTrialReader> _logger;
     private readonly INonProductionWorkGate _nonProductionGate;
+    private readonly TrialRequestGate _requests;
 
     public StationTrialReader(
         IServiceScopeFactory scopeFactory,
         IPlcQueueAccess queues,
         ILogger<StationTrialReader> logger,
-        INonProductionWorkGate? nonProductionGate = null)
+        INonProductionWorkGate? nonProductionGate = null,
+        TrialRequestGate? requests = null)
     {
         _scopeFactory = scopeFactory;
         _queues = queues;
         _logger = logger;
         _nonProductionGate = nonProductionGate ?? AlwaysOpenNonProductionWorkGate.Instance;
+        _requests = requests ?? new TrialRequestGate();
     }
 
     public string? UnavailableReason(int plcConnectionId)
     {
+        if (_requests.IsBusy(TrialRequestGate.PlcKey(plcConnectionId)))
+        {
+            return TrialRequestGate.BusyMessage;
+        }
+
         if (_nonProductionGate.IsThrottled(plcConnectionId, NonProductionWorkKind.TrialRead, out var throttleReason))
         {
             return throttleReason;
@@ -85,6 +95,30 @@ public sealed class StationTrialReader : IStationTrialReader
             return Failed(at, sw, throttleReason ?? "慢工站/积压期间已暂停非生产试读。");
         }
 
+        // 同一台 PLC 同时只允许一个试读请求在途：与单点试读、连接页读取测试共用闸门。
+        var gateKey = TrialRequestGate.PlcKey(connection.Id);
+        if (!_requests.TryEnter(gateKey, out var busyReason))
+        {
+            return Failed(at, sw, busyReason ?? TrialRequestGate.BusyMessage);
+        }
+
+        try
+        {
+            return await ReadCoreAsync(station, connection, at, sw, cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _requests.Exit(gateKey);
+        }
+    }
+
+    private async Task<StationTrialResult> ReadCoreAsync(
+        Station station,
+        PlcConnection connection,
+        DateTime at,
+        Stopwatch sw,
+        CancellationToken cancellationToken)
+    {
         if (!_queues.TryGetTrialQueue(connection.Id, out var queue, out var reason))
         {
             return Failed(at, sw, reason ?? "该工站的 PLC 连接不可用。");
@@ -115,9 +149,9 @@ public sealed class StationTrialReader : IStationTrialReader
         IReadOnlyList<long> blockElapsedMs;
         try
         {
-            // 工程师试读是交互式操作，使用高优先级；配额仍保证正常采集的最低份额。
+            // 试读是非生产工作：走低配额通道，正式采集/回写（高优先级）先拿到 PLC。
             var blockRead = await StationBlockReader.ReadTimedAsync(
-                plan, queue, timeout.Token, PlcQueuePriority.High).ConfigureAwait(false);
+                plan, queue, timeout.Token, TrialReadPriority).ConfigureAwait(false);
             buffers = blockRead.Buffers;
             blockElapsedMs = blockRead.BlockElapsedMs;
         }
@@ -135,7 +169,7 @@ public sealed class StationTrialReader : IStationTrialReader
         try
         {
             comparisons = await StationBlockReader.ComparePointAndBlockAsync(
-                plan, queue, buffers, blockElapsedMs, timeout.Token, PlcQueuePriority.High).ConfigureAwait(false);
+                plan, queue, buffers, blockElapsedMs, timeout.Token, TrialReadPriority).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
@@ -218,7 +252,7 @@ public sealed class StationTrialReader : IStationTrialReader
         try
         {
             var words = await queue.ReadWordsAsync(
-                address, 1, PlcQueuePriority.High, cancellationToken).ConfigureAwait(false);
+                address, 1, TrialReadPriority, cancellationToken).ConfigureAwait(false);
             sw.Stop();
             if (words.Length == 0)
             {
@@ -333,10 +367,6 @@ public sealed class StationTrialReader : IStationTrialReader
         foreach (var tag in station.Tags.Where(t => t.Enabled))
         {
             var fromFile = tag.Source == TagDataSource.JsonFile;
-            string rawText;
-            string? text = null;
-            double? numeric = null;
-            bool failed;
             var key = $"tag_{tag.Id}";
             var (boundary, elapsed) = fromFile
                 ? ("", 0L)
@@ -345,61 +375,37 @@ public sealed class StationTrialReader : IStationTrialReader
                 ? comparison.Match
                 : null;
 
+            // 解码与判定统一交给 TrialTagDecoder：与单点试读、正式采集同一条解释链。
+            TrialTagDecodeResult decoded;
             if (fromFile)
             {
-                // 文件源没有"原始字"这回事；字段名已经在地址列里，这里留空避免重复。
-                rawText = "";
+                double? numeric = null;
+                string? text = null;
                 if (fileValues.TryGetValue(tag.Id, out var source))
                 {
                     text = source.Text;
                     numeric = source.Numeric;
                 }
 
-                failed = tag.DataType == PlcDataType.String
-                    ? string.IsNullOrWhiteSpace(text)
-                    : numeric is null;
+                decoded = TrialTagDecoder.DecodeFile(tag, numeric, text, recipe);
             }
             else
             {
                 // 块短了也算没读到：完整数据拿不到，就不该拿半截去解码。
-                var read = TryGetWords(plan, buffers, $"tag_{tag.Id}", out var words);
-                failed = !read || words.Length == 0;
-                rawText = failed
-                    ? ""
-                    : string.Join(' ', words.Take(MaxRawWords).Select(w => $"0x{w:X4}"))
-                      + (words.Length > MaxRawWords ? $" …（共 {words.Length} 字）" : "");
-
-                if (!failed)
-                {
-                    if (tag.DataType == PlcDataType.String)
-                    {
-                        text = ValueCodec.DecodeAscii(words, tag.Length, connection.StringHighByteFirst);
-                    }
-                    else
-                    {
-                        numeric = ValueCodec.DecodeNumeric(
-                            words, tag.DataType, connection.FloatWordOrder, tag.Scale, tag.Offset);
-                    }
-                }
+                var words = TryGetWords(plan, buffers, key, out var read) ? read : Array.Empty<ushort>();
+                decoded = TrialTagDecoder.DecodePlc(tag, connection, words, recipe);
             }
-
-            var limits = RecipeLimitResolver.Resolve(tag, recipe);
-
-            // 字符串点位不判限（与真采一致）；"没读到"也不算"超限" —— 那是两件事。
-            var status = failed || tag.DataType == PlcDataType.String
-                ? LimitStatus.None
-                : LimitEvaluator.Evaluate(limits, numeric, tag.IsRequired);
 
             result.Add(new StationTrialTag(
                 tag.Name,
                 tag.Address,
                 fromFile,
-                rawText,
-                failed ? "—" : Display(tag.DataType == PlcDataType.String ? text : null, numeric, tag.Unit),
-                failed,
-                status == LimitStatus.OutOfSpec,
-                status == LimitStatus.Warning,
-                DescribeLimits(limits))
+                decoded.RawText,
+                decoded.Display,
+                decoded.ReadFailed,
+                decoded.Status == LimitStatus.OutOfSpec,
+                decoded.Status == LimitStatus.Warning,
+                decoded.LimitText)
             {
                 Unit = tag.Unit ?? "",
                 BlockBoundary = boundary,
@@ -569,38 +575,6 @@ public sealed class StationTrialReader : IStationTrialReader
             _logger.LogWarning(ex, "试读读取配置快照失败，改用点位默认限值");
             return null;
         }
-    }
-
-    private static string Display(string? text, double? numeric, string? unit)
-    {
-        if (text is not null)
-        {
-            return string.IsNullOrWhiteSpace(text) ? "（空）" : text;
-        }
-
-        if (numeric is not double value)
-        {
-            return "—";
-        }
-
-        return string.IsNullOrWhiteSpace(unit) ? value.ToString("0.###") : $"{value.ToString("0.###")} {unit}";
-    }
-
-    private static string DescribeLimits(TagLimits limits)
-    {
-        if (!limits.HasAny)
-        {
-            return "不判定";
-        }
-
-        static string Number(double value) => value.ToString("0.###");
-        return (limits.Lower, limits.Upper) switch
-        {
-            (double lower, double upper) => $"{Number(lower)}–{Number(upper)}",
-            (double lower, null) => $"≥ {Number(lower)}",
-            (null, double upper) => $"≤ {Number(upper)}",
-            _ => "不判定"
-        };
     }
 
     private static StationTrialResult Failed(DateTime at, Stopwatch sw, string error)

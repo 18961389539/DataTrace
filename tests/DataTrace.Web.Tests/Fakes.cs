@@ -706,6 +706,21 @@ public sealed class FakeStationTrialReader : IStationTrialReader
         null);
 }
 
+/// <summary>非生产工作闸门替身：默认放行，可设置原因模拟慢工站/积压期间的节流。</summary>
+public sealed class FakeNonProductionWorkGate : INonProductionWorkGate
+{
+    public string? ThrottleReason { get; set; }
+
+    public int CallCount { get; private set; }
+
+    public bool IsThrottled(int plcConnectionId, NonProductionWorkKind kind, out string? reason)
+    {
+        CallCount++;
+        reason = ThrottleReason;
+        return ThrottleReason is not null;
+    }
+}
+
 /// <summary>PLC 连接读取测试替身。页面测试只确认按钮把连接交出去，不真的连 PLC。</summary>
 public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
 {
