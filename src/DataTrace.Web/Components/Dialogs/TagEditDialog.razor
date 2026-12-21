@@ -89,9 +89,21 @@
                         </div>
                         @if (TagUsesNumericLimits && !IsFileSource)
                         {
-                            <MudNumericField @bind-Value="_tag.Scale" Label="倍率" HelperText="默认 1"
-                                             Immediate="true"
-                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="倍率" />
+                            <div>
+                                <MudNumericField @bind-Value="_tag.Scale" Label="倍率" HelperText="默认 1"
+                                                 Immediate="true"
+                                                 Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="倍率" />
+                                @* 常用倍率快捷选择：连续配置同类点位时一键填入常见缩放系数。 *@
+                                <div class="dt-tag-editor-scale-presets" role="group" aria-label="常用倍率快捷选择">
+                                    @foreach (var preset in ScalePresets)
+                                    {
+                                        var captured = preset;
+                                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                                   Class="@ScalePresetClass(captured)"
+                                                   OnClick="@(() => SelectScalePreset(captured))">@ScalePresetLabel(captured)</MudButton>
+                                    }
+                                </div>
+                            </div>
                         }
                         <div class="dt-tag-editor-switch">
                             <MudSwitch @bind-Value="_tag.IsRequired" Label="必填" Color="Color.Primary" aria-label="必填" />
@@ -167,6 +179,18 @@
                         }
                         <span class="dt-tag-editor-formula-note">@FormulaPreviewNote</span>
                     </div>
+                    @if (ConversionIssues.Count > 0)
+                    {
+                        <div class="dt-tag-editor-conversion-issues" aria-label="换算参数校验">
+                            @foreach (var issue in ConversionIssues)
+                            {
+                                <div class="dt-tag-editor-conversion-issue @IssueClass(issue)"
+                                     role="@(issue.BlocksSave ? "alert" : "status")">
+                                    @IssuePrefix(issue)@issue.Message
+                                </div>
+                            }
+                        </div>
+                    }
                     <dl class="dt-tag-editor-formula-table" aria-label="换算参数与最终工程值">
                         <div class="dt-tag-editor-formula-item">
                             <dt>PLC原始值</dt>
@@ -808,6 +832,12 @@
     /// <summary>常用模拟验证点（原始值 0 / 100 / 500 / 1000），按当前参数实时换算供快速对照。</summary>
     private static readonly double[] SimulationPresets = [0, 100, 500, 1000];
 
+    /// <summary>常用倍率快捷选择：一键填入常见缩放系数。</summary>
+    private static readonly double[] ScalePresets = [1, 0.1, 0.01, 0.001, 10, 100];
+
+    /// <summary>换算参数校验中阻断保存的错误（NaN/Infinity、转换结果溢出）；无错误时为 null。</summary>
+    private string? _conversionError;
+
     private string RecommendNoteClass => _recommendFailed
         ? "dt-tag-editor-recommend dt-tag-editor-recommend--error"
         : "dt-tag-editor-recommend";
@@ -1306,6 +1336,26 @@
         var value = ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset);
         return double.IsFinite(value) ? FormatNumber(value) + UnitSuffix : "—";
     }
+
+    /// <summary>当前倍率/偏移换算参数的异常提示（仅 PLC 数值点位；警告不阻断保存，错误禁止保存）。</summary>
+    private IReadOnlyList<TagConversionIssue> ConversionIssues
+        => TagUsesNumericLimits && !IsFileSource ? TagConversionValidator.Analyze(_tag) : [];
+
+    private static string ScalePresetLabel(double scale) => $"×{FormatNumber(scale)}";
+
+    private string ScalePresetClass(double preset)
+        => _tag.Scale == preset
+            ? "dt-tag-editor-scale-preset dt-tag-editor-scale-preset--active"
+            : "dt-tag-editor-scale-preset";
+
+    private void SelectScalePreset(double scale) => _tag.Scale = scale;
+
+    private static string IssueClass(TagConversionIssue issue)
+        => issue.BlocksSave
+            ? "dt-tag-editor-conversion-issue--error"
+            : "dt-tag-editor-conversion-issue--warning";
+
+    private static string IssuePrefix(TagConversionIssue issue) => issue.BlocksSave ? "✖ " : "⚠ ";
 
     private string PlcBrandDisplay
     {
@@ -1938,6 +1988,9 @@
         _lengthError = TagIsString && !IsFileSource && _tag.Length <= 0 ? "字符串长度必须大于 0" : null;
         _limitError = TagUsesNumericLimits ? TagLimits.From(_tag).ConsistencyError() : null;
 
+        // 换算出 NaN/Infinity 或结果溢出时禁止保存；零倍率、负倍率、规格限越界只作警告提示。
+        _conversionError = ConversionIssues.FirstOrDefault(issue => issue.BlocksSave)?.Message;
+
         // 选了 JSON 来源但工站还没配文件：**拦下**而不是只提示 ——
         // 这种配置采集时每个周期都失败（结果码 9），落库前说清楚比事后排查便宜。
         if (IsFileSource && !StationHasFilePath)
@@ -2318,7 +2371,8 @@
     private async Task SubmitAsync()
     {
         Validate();
-        if (_nameError is not null || _addressError is not null || _lengthError is not null || _limitError is not null)
+        if (_nameError is not null || _addressError is not null || _lengthError is not null
+            || _limitError is not null || _conversionError is not null)
         {
             return;
         }

@@ -904,6 +904,143 @@ public class TagEditDialogTests : WebTestBase
     }
 
     [Fact]
+    public async Task Scale_preset_buttons_offer_common_scales_and_fill_the_scale()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Scale = 0.01;
+        tag.Offset = -0.2;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        var labels = provider.FindAll(".dt-tag-editor-scale-presets button")
+            .Select(button => button.TextContent.Trim())
+            .ToList();
+        Assert.Equal(new[] { "×1", "×0.1", "×0.01", "×0.001", "×10", "×100" }, labels);
+        Assert.Equal("×0.01", provider.Find(".dt-tag-editor-scale-preset--active").TextContent.Trim());
+
+        ClickDialogButton(provider, "×0.001");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("0.001", provider.FindAll("input[aria-label=\"倍率\"]").Single().GetAttribute("value"));
+            Assert.Equal("×0.001", provider.Find(".dt-tag-editor-scale-preset--active").TextContent.Trim());
+            Assert.Contains("工程值 = 原始值 × 0.001 - 0.2", provider.Markup);
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal(0.001, Assert.IsType<TagDefinition>(result!.Data).Scale);
+    }
+
+    [Fact]
+    public async Task Zero_scale_shows_a_clear_warning_and_still_allows_saving()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Scale = 0;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("dt-tag-editor-conversion-issue--warning", provider.Markup);
+        Assert.Contains(
+            "⚠ 倍率为 0：所有原始值都会换算成同一个偏移值，无法反映测量变化，请填写非 0 倍率",
+            provider.Markup);
+
+        // 零倍率属于明确警告，不阻断保存。
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal(0, Assert.IsType<TagDefinition>(result!.Data).Scale);
+    }
+
+    [Fact]
+    public async Task Negative_scale_shows_direction_reversal_warning()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Scale = -0.01;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains(
+            "⚠ 倍率为负数（-0.01）：数值方向反转，原始值越大工程值越小，请确认与 PLC 数据定义一致",
+            provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal(-0.01, Assert.IsType<TagDefinition>(result!.Data).Scale);
+    }
+
+    [Fact]
+    public async Task Non_finite_scale_is_rejected_and_blocks_saving()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Scale = double.NaN;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("dt-tag-editor-conversion-issue--error", provider.Markup);
+        Assert.Contains("✖ 倍率不能是 NaN 或 Infinity（非有限数值），请填写有效数字", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        // 改成有效倍率后错误立即消失，可以正常保存。
+        TypeIntoAriaLabel(provider, "倍率", "0.01");
+        provider.WaitForAssertion(
+            () => Assert.DoesNotContain("倍率不能是 NaN 或 Infinity", provider.Markup));
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal(0.01, Assert.IsType<TagDefinition>(result!.Data).Scale);
+    }
+
+    [Fact]
+    public async Task Non_finite_offset_is_rejected_and_blocks_saving()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Offset = double.PositiveInfinity;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("✖ 偏移不能是 NaN 或 Infinity（非有限数值），请填写有效数字", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Conversion_overflow_is_rejected_and_blocks_saving()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Double);
+        tag.Scale = 10;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains(
+            "✖ 换算结果溢出：Double 的原始值范围按当前倍率（10）和偏移（0）换算后超出可表示数值，请减小倍率绝对值或调整偏移",
+            provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Spec_limits_outside_the_data_type_range_are_flagged()
+    {
+        var tag = PlcTagAt(34, "温度", "D100", PlcDataType.Int16);
+        tag.Scale = 0.01;
+        tag.Offset = -0.2;
+        tag.Unit = "MPa";
+        tag.LowerLimit = -400;
+        tag.UpperLimit = 400;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains(
+            "⚠ 规格下限 -400 MPa 超出 Int16 在当前倍率/偏移下可表示的范围 -327.88～327.47 MPa，规格限与数据类型可表示范围不匹配",
+            provider.Markup);
+        Assert.Contains(
+            "⚠ 规格上限 400 MPa 超出 Int16 在当前倍率/偏移下可表示的范围 -327.88～327.47 MPa，规格限与数据类型可表示范围不匹配",
+            provider.Markup);
+
+        // 规格限与可表示范围不匹配属于警告，允许保存但明确提示。
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        Assert.Equal(-400, Assert.IsType<TagDefinition>(result!.Data).LowerLimit);
+    }
+
+    [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {
         var tag = Tag();

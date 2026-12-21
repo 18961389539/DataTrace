@@ -6768,3 +6768,52 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     color: var(--mud-palette-text-secondary);
     font-weight: 500;
 }
+
+/* 常用倍率快捷选择：倍率输入框下方的一排小按钮。 */
+.dt-tag-editor-scale-presets {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px;
+    margin-top: 2px;
+}
+
+.dt-tag-editor-scale-preset {
+    min-width: 0 !important;
+    padding: 2px 8px !important;
+    font-size: 0.75rem !important;
+    line-height: 1.4 !important;
+    text-transform: none !important;
+}
+
+.dt-tag-editor-scale-preset--active {
+    background: color-mix(in srgb, var(--mud-palette-primary) 16%, transparent) !important;
+    border-color: var(--mud-palette-primary) !important;
+    font-weight: 600;
+}
+
+/* 换算参数校验：错误阻断保存，警告仅提示。 */
+.dt-tag-editor-conversion-issues {
+    display: grid;
+    gap: 4px;
+    margin-bottom: 6px;
+}
+
+.dt-tag-editor-conversion-issue {
+    padding: 4px 8px;
+    border-radius: 3px;
+    border-left: 3px solid transparent;
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-conversion-issue--warning {
+    border-left-color: var(--mud-palette-warning);
+    background: color-mix(in srgb, var(--mud-palette-warning) 10%, transparent);
+    color: var(--mud-palette-warning);
+}
+
+.dt-tag-editor-conversion-issue--error {
+    border-left-color: var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent);
+    color: var(--mud-palette-error);
+    font-weight: 600;
+}
