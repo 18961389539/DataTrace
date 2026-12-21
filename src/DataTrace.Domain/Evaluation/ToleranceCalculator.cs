@@ -129,20 +129,10 @@ public static class ToleranceCalculator
 
         return new ToleranceComputation(
             true,
-            lower is { } normalizedLower ? Normalize(normalizedLower) : null,
-            upper is { } normalizedUpper ? Normalize(normalizedUpper) : null,
+            lower is { } normalizedLower ? NumericRounding.Normalize(normalizedLower) : null,
+            upper is { } normalizedUpper ? NumericRounding.Normalize(normalizedUpper) : null,
             null);
     }
-
-    /// <summary>
-    /// 规整换算结果：二进制浮点做加减会出现尾差（如 5 - 0.2 = 4.7999999999999998），
-    /// 直接写进规格限会在输入框里显示一长串数字。按 15 位有效数字规整（double 的可靠精度内），
-    /// 既消除尾差又不损失有意义的小数位。
-    /// </summary>
-    private static double Normalize(double value)
-        => value == 0
-            ? 0
-            : double.Parse(value.ToString("G15", CultureInfo.InvariantCulture), CultureInfo.InvariantCulture);
 
     private static string Format(double value) => value.ToString("0.######", CultureInfo.InvariantCulture);
 }

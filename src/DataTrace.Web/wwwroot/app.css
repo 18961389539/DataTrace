@@ -7221,3 +7221,110 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .dt-tag-editor-tolerance-actions .dt-tag-editor-tolerance-hint {
     margin-top: 0;
 }
+
+/* 7.3 预警限自动生成：按规格范围与内缩比例生成预警上下限，确认后应用 */
+.dt-tag-editor-warning-gen {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-warning-gen-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-warning-gen-note {
+    margin-left: auto;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-warning-gen-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.dt-tag-editor-warning-gen-row .mud-input-control {
+    flex: 0 1 170px;
+    margin-top: 0;
+}
+
+.dt-tag-editor-warning-gen-result {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border-left: 3px solid var(--mud-palette-primary);
+    background: color-mix(in srgb, var(--mud-palette-primary) 8%, transparent);
+}
+
+.dt-tag-editor-warning-gen-values {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 16px;
+}
+
+.dt-tag-editor-warning-gen-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.dt-tag-editor-warning-gen-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-warning-gen-value {
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-warning-gen-expression {
+    display: block;
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-lines-default) 12%, transparent);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.8125rem;
+    word-break: break-all;
+}
+
+.dt-tag-editor-warning-gen-error {
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border-left: 3px solid var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent);
+    color: var(--mud-palette-error);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-warning-gen-hint {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-warning-gen-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.dt-tag-editor-warning-gen-actions .mud-button-root,
+.dt-tag-editor-warning-gen-row .mud-button-root {
+    min-width: 0;
+    padding: 4px 12px;
+    font-size: 0.8125rem;
+    text-transform: none;
+}
