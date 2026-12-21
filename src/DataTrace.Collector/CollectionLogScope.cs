@@ -13,6 +13,9 @@ public static class CollectionLogScope
     /// <summary>工站编码。</summary>
     public const string Station = "CollectStation";
 
+    /// <summary>单件采集关联 ID（高基数只进日志/轨迹，不作为监控指标标签）。</summary>
+    public const string Correlation = "CollectCorrelation";
+
     /// <summary>这一件的触发时刻（含毫秒）。同一工站同一毫秒触发两次时，它是唯一还能区分的字段。</summary>
     public const string Trigger = "CollectTrigger";
 

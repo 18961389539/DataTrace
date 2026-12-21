@@ -70,6 +70,9 @@ public static class StationWriteNormalizer
         station.Code = station.Code.Trim();
         station.Name = station.Name.Trim();
         station.DataFilePath = (station.DataFilePath ?? "").Trim();
+        station.DataFileEventField = (station.DataFileEventField ?? "").Trim();
+        station.DataFileStabilityWindowMs = Math.Clamp(station.DataFileStabilityWindowMs, 0, 10_000);
+        station.DataFileMaxAgeMs = Math.Clamp(station.DataFileMaxAgeMs, 0, 86_400_000);
         station.EventIdAddress = (station.EventIdAddress ?? "").Trim();
         station.ConfirmationRequestAddress = (station.ConfirmationRequestAddress ?? "").Trim();
         station.ConfirmationAckAddress = (station.ConfirmationAckAddress ?? "").Trim();

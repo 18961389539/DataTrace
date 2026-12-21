@@ -46,6 +46,34 @@ public class Station
     /// <summary>数据文件按 JSON 字段还是 CSV 列名解析。默认 JSON。</summary>
     public DataFileFormat DataFileFormat { get; set; } = DataFileFormat.Json;
 
+    /// <summary>
+    /// 文件内用于证明归属的事件号/条码/仪器生成序号字段（JSON 字段路径或 CSV 列名）。
+    /// 留空表示旧设备：只能依赖稳定窗口与最近一次已消费的文件标识判断是否为新文件。
+    /// </summary>
+    public string DataFileEventField { get; set; } = "";
+
+    /// <summary>旧设备原地覆写同一文件时的稳定窗口（毫秒）：文件在该窗口内仍在变化则视为尚未写完。</summary>
+    public int DataFileStabilityWindowMs { get; set; } = 200;
+
+    /// <summary>文件最后写入时间早于当前时间超过该值时视为上一件残留（毫秒）；0 表示关闭该保护。</summary>
+    public int DataFileMaxAgeMs { get; set; } = 300000;
+
+    /// <summary>兼容别名：事件标识字段。</summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public string DataFileEventIdentityField
+    {
+        get => DataFileEventField;
+        set => DataFileEventField = value;
+    }
+
+    /// <summary>兼容别名：稳定窗口（毫秒）。</summary>
+    [System.ComponentModel.DataAnnotations.Schema.NotMapped]
+    public int DataFileStabilityMs
+    {
+        get => DataFileStabilityWindowMs;
+        set => DataFileStabilityWindowMs = value;
+    }
+
     public ICollection<ProductPositionDefinition> Positions { get; set; } = new List<ProductPositionDefinition>();
     public ICollection<TagDefinition> Tags { get; set; } = new List<TagDefinition>();
     public ICollection<CurveDefinition> Curves { get; set; } = new List<CurveDefinition>();

@@ -83,8 +83,12 @@ public static class InfrastructureServiceCollectionExtensions
         IConfiguration? configuration = null)
     {
         Directory.CreateDirectory(dataRoot);
+        var storageCapacity = (configuration?.GetSection(StorageCapacityOptions.SectionName).Get<StorageCapacityOptions>()
+            ?? new StorageCapacityOptions()).Normalize();
+        var spoolPath = DataRootPaths.ResolveSpool(dataRoot, storageCapacity.SpoolPath);
+        Directory.CreateDirectory(spoolPath);
         services.AddSingleton<IDomainEventPublisher>(_ => new InMemoryDomainEventPublisher());
-        services.AddSingleton(new DataRootPaths(dataRoot));
+        services.AddSingleton(new DataRootPaths(dataRoot, spoolPath));
         services.AddSingleton<IDataMaintenanceBarrier, DataMaintenanceBarrier>();
         services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
         services.AddSingleton<IRestoreDrillService>(sp => new RestoreDrillService(
@@ -127,9 +131,6 @@ public static class InfrastructureServiceCollectionExtensions
 
         var curvePath = Path.Combine(dataRoot, "curves");
         var archivePath = Path.Combine(dataRoot, "archive");
-        var spoolPath = Path.Combine(dataRoot, "spool");
-        var storageCapacity = (configuration?.GetSection(StorageCapacityOptions.SectionName).Get<StorageCapacityOptions>()
-            ?? new StorageCapacityOptions()).Normalize();
 
         // optionsLifetime 必须是 Singleton：下面的工厂也是单例，它注入的就是这份 options，
         // 让单例去解析一个 scoped 服务会在运行时直接报"不能从根容器解析 scoped 服务"。
@@ -155,10 +156,19 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<DataRootPaths>(),
             sp.GetRequiredService<RuntimeDbFactory>(),
             storageCapacity,
-            sp.GetRequiredService<IDataMaintenanceBarrier>()));
-        services.AddSingleton<ICurveFileStore>(_ => new CurveFileStore(curvePath, storageCapacity));
-        services.AddSingleton<ICollectArchiveStore>(_ => new CollectArchiveFileStore(archivePath, storageCapacity));
-        var spoolStore = new FileSpoolStore(spoolPath, storageCapacity.MaxSpoolTotalBytes, storageCapacity.MaxSpoolFileBytes);
+            sp.GetRequiredService<IDataMaintenanceBarrier>(),
+            sp.GetService<IDbContextFactory<ConfigDbContext>>()));
+        services.AddSingleton(sp => new CurveFileStore(curvePath, storageCapacity));
+        services.AddSingleton<ICurveFileStore>(sp => sp.GetRequiredService<CurveFileStore>());
+        services.AddSingleton(sp => new CollectArchiveFileStore(archivePath, storageCapacity));
+        services.AddSingleton<ICollectArchiveStore>(sp => sp.GetRequiredService<CollectArchiveFileStore>());
+        services.AddSingleton<IStorageUsageMonitor, StorageUsageMonitor>();
+        services.AddHostedService<StorageUsageReconcileHostedService>();
+        var spoolStore = new FileSpoolStore(
+            spoolPath,
+            storageCapacity.MaxSpoolTotalBytes,
+            storageCapacity.MaxSpoolFileBytes,
+            storageCapacity.MinFreeDiskBytes);
         services.AddSingleton<ISpoolStore>(spoolStore);
         services.AddSingleton(sp => new SpoolQueueMaintenanceService(
             spoolPath,
@@ -183,27 +193,61 @@ public static class InfrastructureServiceCollectionExtensions
             capacityRegistry.Register(queue.Capacity);
             return queue;
         });
-        services.AddSingleton<IMesOutboxRelay, MesOutboxRelay>();
+        services.AddSingleton<IMesOutboxRelay>(sp => new MesOutboxRelay(
+            sp.GetRequiredService<RuntimeDbFactory>(),
+            sp.GetRequiredService<IMesOutboxQueue>(),
+            sp.GetService<IDataMaintenanceBarrier>(),
+            sp.GetRequiredService<IServiceScopeFactory>()));
+        services.AddScoped<IMesReconciliationService, MesReconciliationService>();
         // 在制索引意图对账：启动对账 + 周期兜底（见 SessionIndexReconciler）。
         // 必须是 Scoped：它依赖 Scoped 的 IActiveSessionStore（持 ConfigDbContext），
         // 注册成 Singleton 会在 Development 的 ValidateScopes 下直接让 builder.Build() 失败。
         services.AddScoped<ISessionIndexRelay, SessionIndexRelay>();
         // 待确认回写留证：采集幂等的月库存取。
         services.AddSingleton<IPendingWriteBackStore, PendingWriteBackStore>();
+        // 双持久化失效时无法证明的设备事件留痕（独立于月库与 spool）。
+        services.AddSingleton<IUnprovenDeviceEventStore, FileUnprovenDeviceEventStore>();
+        // 五类积压统一汇总：诊断、报警与启动对账共用。
+        services.AddSingleton<ICollectionBacklogService, CollectionBacklogService>();
         // 基线缓存必须是单例：后台服务写、采集流水线读，两边看到的必须是同一份。
         services.AddSingleton<ICurveBaselineCache, CurveBaselineCache>();
 
+        var reviewSection = configuration?.GetSection("ConfigurationDualReview");
+        if (reviewSection is null || !reviewSection.GetChildren().Any())
+        {
+            reviewSection = configuration?.GetSection("DataTrace:ConfigurationDualReview");
+        }
+        var dualReviewPolicy = reviewSection is not null && reviewSection.GetChildren().Any()
+            ? reviewSection.Get<ConfigurationDualReviewPolicy>() ?? ConfigurationDualReviewPolicy.Production
+            : ConfigurationDualReviewPolicy.Production;
+        services.AddSingleton(dualReviewPolicy);
+        services.AddSingleton<IConfigurationRuntimeReloadState, ConfigurationRuntimeReloadState>();
         services.AddScoped<IConfigRepository, ConfigRepository>();
+        services.AddScoped<ICurrentWorkOrderReader, CurrentWorkOrderReader>();
+        services.AddScoped<IWorkOrderProgressService, WorkOrderProgressService>();
+        services.AddScoped<IWorkOrderAssociationService, WorkOrderAssociationService>();
         services.AddScoped<IIdentitySessionValidator, IdentitySessionValidator>();
         services.AddScoped<IIdentityAccountDirectory, IdentityAccountDirectory>();
         services.AddScoped<IStepUpVerifier, StepUpVerifier>();
         services.AddScoped<IMcpTokenStore, McpTokenStore>();
-        services.AddScoped<IConfigurationChanges, ConfigurationChangeService>();
+        services.AddScoped<IConfigurationChanges>(sp => new ConfigurationChangeService(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetRequiredService<IAuditLogger>(),
+            sp.GetService<IConfigurationAuthorizer>(),
+            sp.GetService<IDataMaintenanceBarrier>(),
+            sp.GetService<IRuntimeStatusHub>(),
+            sp.GetService<ICurveBaselineCache>(),
+            sp.GetRequiredService<ConfigurationDualReviewPolicy>(),
+            sp.GetRequiredService<IConfigurationRuntimeReloadState>(),
+            sp.GetRequiredService<IConfigurationVersionService>(),
+            sp.GetRequiredService<IConfigurationDualReviewService>()));
         services.AddScoped<IConfigurationVersionService>(sp => new ConfigurationVersionService(
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetService<ICollectQuery>(),
             sp.GetService<IConfigurationAuthorizer>(),
-            sp.GetService<IDomainEventPublisher>()));
+            sp.GetService<IDomainEventPublisher>(),
+            sp.GetRequiredService<ConfigurationDualReviewPolicy>(),
+            sp.GetRequiredService<IRecipeRecalculationService>()));
         services.AddScoped<ISettingsSave, SettingsSaveService>();
         services.AddScoped<IUserAdministration, UserAdministration>();
         services.AddScoped<IConfigurationAuthorizer, ConfigurationAuthorizer>();
@@ -214,9 +258,12 @@ public static class InfrastructureServiceCollectionExtensions
         // 应用服务模块增强：配置仿真/双人审核、报警风暴与屏蔽、采集回放、恢复操作台、MES 适配器。
         services.AddSingleton<ConfigurationSafetyAnalyzer>();
         services.AddSingleton<IConfigurationSimulationService, ConfigurationSimulationService>();
+        services.AddScoped<IRecipeRecalculationService>(sp => new RecipeRecalculationService(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetService<IRuntimeStore>()));
         services.AddScoped<IConfigurationDualReviewService>(sp => new ConfigurationDualReviewService(
             sp.GetRequiredService<IConfigurationVersionService>(),
-            sp.GetService<ConfigurationDualReviewPolicy>(),
+            sp.GetRequiredService<ConfigurationDualReviewPolicy>(),
             sp.GetService<IDomainEventPublisher>()));
         services.AddSingleton<AlarmStormCoordinator>();
         services.AddSingleton<AlarmSuppressionRegistry>();
@@ -234,6 +281,8 @@ public static class InfrastructureServiceCollectionExtensions
         // 流水号生成现在无状态（自增交给数据库），注册为单例：
         // 它的实例级锁不再承担互斥职责，作用域生命周期只会有误导性。
         services.AddSingleton<ISerialNumberGenerator, SerialNumberGenerator>();
+        services.AddScoped<IBusinessTimeZoneProvider, ConfigBusinessTimeZoneProvider>();
+        services.AddScoped<IDatabaseInventoryService, DatabaseInventoryService>();
         services.AddScoped<RuntimeStore>();
         services.AddScoped<IRuntimeStore>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<ICollectWriter>(sp => sp.GetRequiredService<RuntimeStore>());
@@ -243,8 +292,11 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IPalletSessionRecoveryStore>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IReportService, ReportService>();
         services.AddScoped<ISpcService, SpcService>();
-        services.AddScoped<ICurveTemplateService, CurveTemplateService>();
+        services.AddScoped<CurveTemplateService>();
+        services.AddScoped<ICurveTemplateService>(sp => sp.GetRequiredService<CurveTemplateService>());
+        services.AddScoped<ICurveBaselineVersionService>(sp => sp.GetRequiredService<CurveTemplateService>());
         services.AddScoped<DatabaseSeeder>();
+        services.AddScoped<ILegacyProductPositionMigrationService, DataTrace.Infrastructure.Seeding.LegacyProductPositionMigrationService>();
 
         services.AddSingleton(sp =>
         {

@@ -1,4 +1,5 @@
 using System.Diagnostics.Metrics;
+using DataTrace.Plc.Abstractions;
 
 namespace DataTrace.Plc;
 
@@ -23,12 +24,54 @@ public static class PlcMetrics
         unit: "ms",
         description: "单次 PLC 交互耗时，含按需重连（标签：op=read/write）");
 
+    private static readonly Histogram<double> DriverConnectDuration = Meter.CreateHistogram<double>(
+        "dt.plc.driver.connect_duration",
+        unit: "ms",
+        description: "驱动连接握手耗时（标签：brand/success）");
+
+    private static readonly Histogram<double> DriverReadDuration = Meter.CreateHistogram<double>(
+        "dt.plc.driver.read_duration",
+        unit: "ms",
+        description: "驱动读取耗时（标签：brand/success）");
+
+    private static readonly Histogram<double> DriverWriteDuration = Meter.CreateHistogram<double>(
+        "dt.plc.driver.write_duration",
+        unit: "ms",
+        description: "驱动写入耗时（标签：brand/success）");
+
+    private static readonly Counter<long> DriverCancelled = Meter.CreateCounter<long>(
+        "dt.plc.driver.cancelled",
+        description: "驱动取消次数（标签：brand/op/outcome）");
+
     public const string OpRead = "read";
     public const string OpWrite = "write";
+    public const string OpConnect = "connect";
 
-    public static void RecordQueueWait(double milliseconds, string op)
-        => QueueWait.Record(milliseconds, new KeyValuePair<string, object?>("op", op));
+    public static void RecordQueueWait(double milliseconds, string op, string? plc = null)
+        => QueueWait.Record(milliseconds,
+            new KeyValuePair<string, object?>("op", op),
+            new KeyValuePair<string, object?>("plc", plc));
 
-    public static void RecordIo(double milliseconds, string op)
-        => IoDuration.Record(milliseconds, new KeyValuePair<string, object?>("op", op));
+    public static void RecordIo(double milliseconds, string op, string? plc = null)
+        => IoDuration.Record(milliseconds,
+            new KeyValuePair<string, object?>("op", op),
+            new KeyValuePair<string, object?>("plc", plc));
+
+    public static void RecordDriverConnect(double milliseconds, string brand, bool success)
+        => DriverConnectDuration.Record(milliseconds, new KeyValuePair<string, object?>("brand", brand),
+            new KeyValuePair<string, object?>("success", success));
+
+    public static void RecordDriverRead(double milliseconds, string brand, bool success)
+        => DriverReadDuration.Record(milliseconds, new KeyValuePair<string, object?>("brand", brand),
+            new KeyValuePair<string, object?>("success", success));
+
+    public static void RecordDriverWrite(double milliseconds, string brand, bool success)
+        => DriverWriteDuration.Record(milliseconds, new KeyValuePair<string, object?>("brand", brand),
+            new KeyValuePair<string, object?>("success", success));
+
+    public static void RecordDriverCancellation(string brand, string op, PlcCancellationOutcome outcome)
+        => DriverCancelled.Add(1,
+            new KeyValuePair<string, object?>("brand", brand),
+            new KeyValuePair<string, object?>("op", op),
+            new KeyValuePair<string, object?>("outcome", outcome));
 }

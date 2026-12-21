@@ -185,7 +185,7 @@ public class IoTClientDriverTests
     }
 
     [Fact]
-    public async Task Modbus_read_multiWord_returnsRegistersInReversedWordOrder()
+    public async Task Modbus_read_multiWord_returnsRegistersInPlcOrder()
     {
         await using var server = new FakeModbusTcpServer();
         await using var driver = new IoTClientPlcDriver(Connection(PlcBrand.ModbusTcp, server.Port));
@@ -196,13 +196,13 @@ public class IoTClientDriverTests
 
         var words = await driver.ReadWordsAsync(address, 2);
 
-        // IoTClient 把整个响应字节数组反转，驱动再按小端组字：单寄存器值原样保留，
-        // 但多字读取的字序被整体倒置。
-        Assert.Equal(new ushort[] { 0x3344, 0x1122 }, words);
+        // IoTClient 会把整段响应字节倒序，驱动必须把字序再倒回来，保证所有多字块按 PLC 地址升序返回，
+        // 这样合并块读的切片才能与单点读逐字一致。
+        Assert.Equal(new ushort[] { 0x1122, 0x3344 }, words);
     }
 
     [Fact]
-    public async Task Modbus_floatReadWithDefaultCdabOrder_decodesBigEndianDeviceValue()
+    public async Task Modbus_floatReadWithAbcdOrder_decodesBigEndianDeviceValue()
     {
         await using var server = new FakeModbusTcpServer();
         await using var driver = new IoTClientPlcDriver(Connection(PlcBrand.ModbusTcp, server.Port));
@@ -213,11 +213,11 @@ public class IoTClientDriverTests
         Assert.True(driver.TryParseAddress("40001", out var address));
 
         var words = await driver.ReadWordsAsync(address, 2);
-        var decoded = ValueCodec.DecodeFloat(words, FloatWordOrder.CDAB);
+        var decoded = ValueCodec.DecodeFloat(words, FloatWordOrder.ABCD);
 
-        // 驱动倒置字序 + 默认 CDAB 再倒回来，二者合成后正好还原设备的 ABCD 值。
+        // 驱动返回逻辑字序，设备的 ABCD 存储直接对应 ABCD 解码配置。
         Assert.Equal(12.5f, decoded, 6);
-        Assert.NotEqual(decoded, ValueCodec.DecodeFloat(words, FloatWordOrder.ABCD));
+        Assert.NotEqual(decoded, ValueCodec.DecodeFloat(words, FloatWordOrder.CDAB));
     }
 
     [Fact]
@@ -274,7 +274,7 @@ public class IoTClientDriverTests
     }
 
     [Fact]
-    public async Task Modbus_writeMultiple_storesWordsInReversedOrder()
+    public async Task Modbus_writeMultiple_storesWordsInPlcOrder()
     {
         await using var server = new FakeModbusTcpServer();
         await using var driver = new IoTClientPlcDriver(Connection(PlcBrand.ModbusTcp, server.Port));
@@ -284,8 +284,8 @@ public class IoTClientDriverTests
         await driver.WriteWordsAsync(address, new ushort[] { 0x0001, 0xA5A5, 0xFFFF });
 
         Assert.Equal((byte)16, server.FunctionCodes.Single());
-        // 与读路径互逆：设备按大端收到的是倒序后的字，也就是它自己的存放顺序。
-        Assert.Equal("FFFF A5A5 0001", server.HoldingDump(0, 3));
+        // 与读路径互逆：字按地址升序、每字大端落到设备寄存器。
+        Assert.Equal("0001 A5A5 FFFF", server.HoldingDump(0, 3));
     }
 
     [Fact]
@@ -316,8 +316,8 @@ public class IoTClientDriverTests
         var words = ValueCodec.EncodeFloat(12.5f, connection.FloatWordOrder);
         await driver.WriteWordsAsync(address, words);
 
-        // 12.5f = 0x41480000：默认 CDAB 编码 + 写路径倒序，落到大端设备上正好是 ABCD。
-        Assert.Equal("4148 0000", server.HoldingDump(0, 2));
+        // 12.5f 按默认 CDAB 编码成两个逻辑字 [0000, 4148]，设备按地址升序、字内大端存储。
+        Assert.Equal("0000 4148", server.HoldingDump(0, 2));
 
         var readBack = await driver.ReadWordsAsync(address, 2);
         Assert.Equal(12.5f, ValueCodec.DecodeFloat(readBack, connection.FloatWordOrder), 6);

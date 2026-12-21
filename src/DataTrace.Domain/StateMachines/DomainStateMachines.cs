@@ -308,18 +308,37 @@ public static class MesOutboxTransitions
     public const string TriggerDeadLetter = "DeadLetter";
     public const string TriggerResend = "Resend";
     public const string TriggerVoid = "Void";
+    public const string TriggerBook = "Book";
+    public const string TriggerAccept = "Accept";
+    public const string TriggerReject = "Reject";
+    public const string TriggerManualReview = "ManualReview";
 
     public static StateMachine<MesOutboxStatus> Machine { get; } = new(EntityType,
     [
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Pending, TriggerBeginSend, MesOutboxStatus.Sending),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.RetryWaiting, TriggerBeginSend, MesOutboxStatus.Sending),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerDeliver, MesOutboxStatus.Sent),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerBook, MesOutboxStatus.Booked),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerAccept, MesOutboxStatus.Accepted),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerReject, MesOutboxStatus.BusinessRejected, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerManualReview, MesOutboxStatus.ManualReview, RequireReason: true),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerFail, MesOutboxStatus.RetryWaiting, RequireReason: true),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Sending, TriggerDeadLetter, MesOutboxStatus.DeadLetter, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Accepted, TriggerBook, MesOutboxStatus.Booked),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Accepted, TriggerReject, MesOutboxStatus.BusinessRejected, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Accepted, TriggerFail, MesOutboxStatus.RetryWaiting, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Accepted, TriggerManualReview, MesOutboxStatus.ManualReview, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Accepted, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.DeadLetter, TriggerResend, MesOutboxStatus.Pending, RequireReason: true),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.DeadLetter, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.RetryWaiting, TriggerResend, MesOutboxStatus.Pending, RequireReason: true),
         new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.RetryWaiting, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
-        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Pending, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true)
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.Pending, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.BusinessRejected, TriggerResend, MesOutboxStatus.Pending, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.BusinessRejected, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.ManualReview, TriggerResend, MesOutboxStatus.Pending, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.ManualReview, TriggerVoid, MesOutboxStatus.ManuallyResolved, RequireReason: true),
+        new StateTransitionRule<MesOutboxStatus>(MesOutboxStatus.ManuallyResolved, TriggerResend, MesOutboxStatus.Pending, RequireReason: true)
     ]);
 
     public static StateTransitionRecord<MesOutboxStatus> Transition(

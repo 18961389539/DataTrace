@@ -395,7 +395,24 @@ else
                         }
                         else if (_previewPayload is not null)
                         {
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap mb-2" Spacing="2">
+                                <MudCheckBox T="bool" Value="_overlayBaseline" ValueChanged="OnOverlayBaselineChanged"
+                                             Label="叠加合格基线" Dense="true" Color="Color.Secondary" />
+                                <MudSelect T="long?" Value="_referenceRecordId" ValueChanged="OnReferenceChanged"
+                                           Label="指定对照件" Clearable="true" Dense="true" Style="max-width:260px"
+                                           HelperText="叠加当前件、合格基线与指定对照件，光标可查看原始值">
+                                    @foreach (var candidate in _report.Recent)
+                                    {
+                                        <MudSelectItem T="long?" Value="@((long?)candidate.CurveRecordId)">
+                                            @candidate.PalletCode · @candidate.Time.ToString("HH:mm:ss") · @VerdictLabel(candidate.Verdict)
+                                        </MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </MudStack>
                             <CurveChart Payload="_previewPayload"
+                                        BaselinePayload="_baselineOverlayPayload"
+                                        ReferencePayload="_referenceOverlayPayload"
+                                        ReferenceLabel="@ReferenceLabel"
                                         AuditKey="@PreviewAuditKey(_selected)"
                                         Unit="@_report.Unit"
                                         SamplingText="@SamplingFrequencyText(SelectedFrequency(_selected), SelectedInterval(_selected))"
@@ -467,6 +484,98 @@ else
                 }
             </MudPaper>
         </MudItem>
+
+        <MudItem xs="12">
+            <MudPaper Class="pa-4">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                    <UiSectionTitle Title="基线版本与批准" />
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                               OnClick="CreateBaselineCandidateAsync">建立候选基线</MudButton>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        新基线先观察历史合格与异常样本的误判变化；批准后仅对之后新入线的托盘生效。
+                    </MudText>
+                </MudStack>
+                @if (_versionMessage is not null)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-2">@_versionMessage</MudAlert>
+                }
+                @if (_versions.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">尚无持久化基线版本；当前仅使用历史合格样本实时估算。</MudText>
+                }
+                else
+                {
+                    <MudTable T="CurveBaselineVersion" Items="_versions" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>版本</MudTh>
+                            <MudTh>状态</MudTh>
+                            <MudTh>型号</MudTh>
+                            <MudTh>工站</MudTh>
+                            <MudTh>系列</MudTh>
+                            <MudTh>来源样本</MudTh>
+                            <MudTh>历史误判观察（旧→新）</MudTh>
+                            <MudTh>批准时间</MudTh>
+                            <MudTh>操作</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="版本">v@(context.Version)</MudTd>
+                            <MudTd DataLabel="状态">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                                         Color="@(context.Status == CurveBaselineStatus.Approved ? Color.Success : context.Status == CurveBaselineStatus.Rejected ? Color.Error : Color.Warning)">
+                                    @VersionStatusText(context.Status)
+                                </MudChip>
+                            </MudTd>
+                            <MudTd DataLabel="型号">@RecipeText(context.RecipeCode)</MudTd>
+                            <MudTd DataLabel="工站">@context.StationCode</MudTd>
+                            <MudTd DataLabel="系列">@context.SeriesName</MudTd>
+                            <MudTd DataLabel="来源样本">@context.SourceSampleCount 件</MudTd>
+                            <MudTd DataLabel="历史误判观察">
+                                合格误报 @context.ObservationOldFalsePositive→@context.ObservationNewFalsePositive；
+                                异常漏报 @context.ObservationOldFalseNegative→@context.ObservationNewFalseNegative
+                                （合格 @context.ObservationQualifiedChecked / 异常 @context.ObservationAbnormalChecked）
+                            </MudTd>
+                            <MudTd DataLabel="批准时间">@(context.ApprovedAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "未批准")</MudTd>
+                            <MudTd DataLabel="操作">
+                                <MudStack Row="true" Spacing="1">
+                                    @if (context.Status != CurveBaselineStatus.Approved)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Success"
+                                                   OnClick="@(() => ApproveVersionAsync(context))">批准</MudButton>
+                                    }
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                               OnClick="@(() => RecalculateVersionAsync(context))">历史重算对照</MudButton>
+                                </MudStack>
+                            </MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+                @if (_recalcReport is not null)
+                {
+                    <MudDivider Class="my-3" />
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">
+                        历史波形按基线 v@(_recalcReport.VersionId) 重算：检查 @_recalcReport.Checked 件，与原判对照变化 @_recalcReport.ChangedCount 件
+                    </MudText>
+                    <MudTable Items="_recalcReport.Items.Take(50)" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>时间</MudTh>
+                            <MudTh>托盘码</MudTh>
+                            <MudTh>原判</MudTh>
+                            <MudTh>新基线结论</MudTh>
+                            <MudTh>RMS z</MudTh>
+                            <MudTh>对照</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="时间">@context.Time.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                            <MudTd DataLabel="托盘码">@context.PalletCode</MudTd>
+                            <MudTd DataLabel="原判">@DisplayLabels.JudgementTextLong(context.OriginalJudgement)</MudTd>
+                            <MudTd DataLabel="新基线结论">@VerdictLabel(context.NewBaselineVerdict)</MudTd>
+                            <MudTd DataLabel="RMS z">@Num(context.NewRmsZ, "0.00")</MudTd>
+                            <MudTd DataLabel="对照">@(context.Changed ? "有变化" : "一致")</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </MudPaper>
+        </MudItem>
     </MudGrid>
 }
 
@@ -503,6 +612,13 @@ else
     private DateTime? _to = DateTime.Today;
 
     private CurveBaselineReport? _report;
+    private IReadOnlyList<CurveBaselineVersion> _versions = [];
+    private CurveBaselineRecalculationReport? _recalcReport;
+    private string? _versionMessage;
+    private bool _overlayBaseline;
+    private long? _referenceRecordId;
+    private CurvePayload? _baselineOverlayPayload;
+    private CurvePayload? _referenceOverlayPayload;
     private CurveTemplateScore? _selected;
     private CurvePayload? _previewPayload;
     private bool _previewLoading;
@@ -713,6 +829,8 @@ else
                     _selected = null;
                     ResetPreview();
                     _loadError = null;
+                    _recalcReport = null;
+                    await LoadVersionsAsync(curveId, seriesName);
                 }
                 catch (Exception ex)
                 {
@@ -746,7 +864,164 @@ else
         _previewPayload = null;
         _previewError = null;
         _previewLoading = false;
+        _baselineOverlayPayload = null;
+        _referenceOverlayPayload = null;
     }
+
+    private string ReferenceLabel => _referenceRecordId is { } id
+        ? _report?.Recent.FirstOrDefault(score => score.CurveRecordId == id)?.PalletCode ?? ""
+        : "";
+
+    private async Task OnOverlayBaselineChanged(bool value)
+    {
+        _overlayBaseline = value;
+        await LoadOverlaysAsync();
+    }
+
+    private async Task OnReferenceChanged(long? recordId)
+    {
+        _referenceRecordId = recordId;
+        await LoadOverlaysAsync();
+    }
+
+    private async Task LoadOverlaysAsync()
+    {
+        if (_report is null || _selected is null)
+        {
+            return;
+        }
+
+        var version = _previewVersion;
+        try
+        {
+            if (_overlayBaseline)
+            {
+                var baselineSample = _report.Recent.FirstOrDefault(score =>
+                    score.CurveRecordId != _selected.CurveRecordId
+                    && score.ActualJudgement == Judgement.Ok
+                    && !string.IsNullOrWhiteSpace(score.CurveFileRelativePath));
+                _baselineOverlayPayload = baselineSample is null
+                    ? null
+                    : await Curves.ReadAsync(baselineSample.CurveFileRelativePath,
+                        baselineSample.CurveFileCrc32 == 0 ? null : baselineSample.CurveFileCrc32);
+            }
+            else
+            {
+                _baselineOverlayPayload = null;
+            }
+
+            if (_referenceRecordId is { } referenceId)
+            {
+                var reference = _report.Recent.FirstOrDefault(score => score.CurveRecordId == referenceId);
+                _referenceOverlayPayload = reference is null || string.IsNullOrWhiteSpace(reference.CurveFileRelativePath)
+                    ? null
+                    : await Curves.ReadAsync(reference.CurveFileRelativePath,
+                        reference.CurveFileCrc32 == 0 ? null : reference.CurveFileCrc32);
+            }
+            else
+            {
+                _referenceOverlayPayload = null;
+            }
+        }
+        catch
+        {
+            if (version == _previewVersion)
+            {
+                _baselineOverlayPayload = null;
+                _referenceOverlayPayload = null;
+            }
+        }
+    }
+
+    private async Task LoadVersionsAsync(int curveId, string? seriesName)
+    {
+        try
+        {
+            var task = TemplateService.ListBaselineVersionsAsync(curveId, seriesName);
+            _versions = (task is null ? null : await task) ?? [];
+        }
+        catch
+        {
+            _versions = [];
+        }
+    }
+
+    private async Task CreateBaselineCandidateAsync()
+    {
+        if (_curveId == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _versionMessage = null;
+            var from = DateRangeFilter.StartOf(_from, DefaultFrom);
+            var to = DateRangeFilter.EndOfInclusive(_to);
+            var task = TemplateService.CreateBaselineCandidateAsync(
+                _curveId,
+                _seriesName == PrimarySeries ? null : _seriesName,
+                from,
+                to,
+                "工程师");
+            var created = task is null ? null : await task;
+            _versionMessage = created is null
+                ? "当前服务未启用基线版本管理"
+                : $"已建立候选基线 v{created.Version}：来源样本 {created.SourceSampleCount} 件，需观察历史误判并批准后才对新入线件生效";
+            await Load();
+        }
+        catch (Exception ex)
+        {
+            _versionMessage = ErrorMessages.ToUserMessage(ex);
+        }
+    }
+
+    private async Task ApproveVersionAsync(CurveBaselineVersion version)
+    {
+        try
+        {
+            _versionMessage = null;
+            var task = TemplateService.ApproveBaselineVersionAsync(version.Id, "工程师");
+            var approved = task is null ? null : await task;
+            _versionMessage = approved is null
+                ? "当前服务未启用基线版本管理"
+                : $"基线 v{approved.Version} 已批准生效（{approved.ApprovedAt:yyyy-MM-dd HH:mm:ss}），仅对之后新入线的托盘生效";
+            await Load();
+        }
+        catch (Exception ex)
+        {
+            _versionMessage = ErrorMessages.ToUserMessage(ex);
+        }
+    }
+
+    private async Task RecalculateVersionAsync(CurveBaselineVersion version)
+    {
+        try
+        {
+            _versionMessage = null;
+            var from = DateRangeFilter.StartOf(_from, DefaultFrom);
+            var to = DateRangeFilter.EndOfInclusive(_to);
+            var task = TemplateService.RecalculateBaselineHistoryAsync(version.Id, from, to);
+            _recalcReport = task is null ? null : await task;
+            _versionMessage = _recalcReport is null
+                ? "当前服务未启用基线版本管理"
+                : $"已按基线 v{version.Version} 重算历史波形 {_recalcReport.Checked} 件，与原判对照变化 {_recalcReport.ChangedCount} 件";
+        }
+        catch (Exception ex)
+        {
+            _versionMessage = ErrorMessages.ToUserMessage(ex);
+        }
+    }
+
+    private static string VersionStatusText(CurveBaselineStatus status) => status switch
+    {
+        CurveBaselineStatus.Draft => "草稿",
+        CurveBaselineStatus.Observing => "观察中（未批准）",
+        CurveBaselineStatus.Approved => "已批准",
+        CurveBaselineStatus.Rejected => "已拒绝",
+        CurveBaselineStatus.Superseded => "已被替换",
+        _ => status.ToString()
+    };
 
     /// <summary>按需读取选中样本的原始波形；只加载用户点开的那一条，不随基线报告全量读取。</summary>
     private async Task LoadPreviewAsync(CurveTemplateScore? score)
@@ -779,6 +1054,7 @@ else
             }
 
             _previewPayload = payload;
+            await LoadOverlaysAsync();
         }
         catch (InvalidDataException ex)
         {

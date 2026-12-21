@@ -139,7 +139,7 @@ builder.Services.AddScoped<DataTrace.Application.Quality.IQualityIncidentActorPr
     DataTrace.Web.Services.QualityIncidentActorProvider>();
 builder.Services.AddDataTracePlc();
 builder.Services.AddIoTClientDrivers();
-builder.Services.AddDataTraceCollector();
+builder.Services.AddDataTraceCollector(builder.Configuration);
 if (mcpOptions.Enabled)
 {
     builder.Services.AddScoped<McpCallContext>();
@@ -234,7 +234,9 @@ builder.Services.AddMudServices(config =>
 builder.Services.AddTransient<MudLocalizer, DataTraceMudLocalizer>();
 builder.Services.AddScoped<DataTrace.Web.Services.DtToast>();
 builder.Services.AddSingleton<DataTrace.Web.Services.IQueryPresetStore, DataTrace.Web.Services.FileQueryPresetStore>();
-builder.Services.AddDataTraceFileDialogs(Path.Combine(dataRoot, "uploads"));
+builder.Services.AddDataTraceFileDialogs(
+    Path.Combine(dataRoot, "uploads"),
+    new JsonUploadOptions(AllowedExtensions: [".json", ".csv"]));
 builder.Services.AddScoped<DataTrace.Web.Services.IConfigDraftStore, DataTrace.Web.Services.BrowserConfigDraftStore>();
 // HTTPS 证书到期自动监测/告警（日志 Warning/Error，同时进入 /metrics 与 /healthz）。
 builder.Services.AddSingleton<CertificateExpiryMonitor>();

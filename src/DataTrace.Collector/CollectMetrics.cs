@@ -48,6 +48,10 @@ public static class CollectMetrics
     public const string StageEvaluate = "evaluate";
     public const string StagePersist = "persist";
     public const string StageWriteBack = "writeback";
+    public const string StageScheduleLateness = "schedule_lateness";
+    public const string StageQueueWait = "queue_wait";
+    public const string StageDriver = "driver";
+    public const string StageDeviceConfirm = "device_confirm";
 
     public static void RecordStage(string stage, Stopwatch stopwatch, string station, string? plc = null)
         => RecordStage(stage, stopwatch.Elapsed.TotalMilliseconds, station, plc);

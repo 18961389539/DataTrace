@@ -1,4 +1,5 @@
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Enums;
 
 namespace DataTrace.Domain.Entities;
 
@@ -29,6 +30,36 @@ public class SystemSettings
     public bool MesEnabled { get; set; }
     public string? MesEndpoint { get; set; }
     public int MesTimeoutSeconds { get; set; } = 10;
+
+    /// <summary>客户回执模式：旧接口保持 2xx 即完成，结构化接口按下列字段显式映射。</summary>
+    public MesReceiptMode MesReceiptMode { get; set; } = MesReceiptMode.LegacyHttp2xx;
+
+    /// <summary>结构化回执：业务成功字段名（默认 success）。</summary>
+    public string MesSuccessField { get; set; } = "success";
+
+    /// <summary>结构化回执：业务码字段名（默认 code）。</summary>
+    public string MesBusinessCodeField { get; set; } = "code";
+
+    /// <summary>结构化回执：客户回执号字段名（默认 receiptNo）。</summary>
+    public string MesReceiptNoField { get; set; } = "receiptNo";
+
+    /// <summary>结构化回执：错误原因字段名（默认 message）。</summary>
+    public string MesErrorMessageField { get; set; } = "message";
+
+    /// <summary>结构化回执：是否允许重试字段名（默认 retryable）。</summary>
+    public string MesRetryableField { get; set; } = "retryable";
+
+    /// <summary>结构化回执：视为业务成功的取值（逗号分隔，忽略大小写）。</summary>
+    public string MesSuccessValues { get; set; } = "true,0,OK,SUCCESS";
+
+    /// <summary>结构化回执：视为已受理的取值（逗号分隔，忽略大小写）。</summary>
+    public string MesAcceptedValues { get; set; } = "202,ACCEPTED,PENDING,PROCESSING";
+
+    /// <summary>异步接口状态回查地址（可选）；留空时仅等待回调。</summary>
+    public string? MesQueryEndpoint { get; set; }
+
+    /// <summary>已受理消息超过多少分钟未回查/回调则告警并转人工核对。</summary>
+    public int MesAcceptedTimeoutMinutes { get; set; } = 30;
     public bool SimulatorAutoRun { get; set; } = true;
     public int SimulatorIntervalMs { get; set; } = 2500;
     public int SimulatorNgPercent { get; set; } = 8;
@@ -45,6 +76,12 @@ public class SystemSettings
 
     /// <summary>每一班多少小时。只能是 8、12 或 24。</summary>
     public int ShiftLengthHours { get; set; } = SystemDefaults.ShiftLengthHours;
+
+    /// <summary>
+    /// 固定业务时区 ID（如 Asia/Shanghai）。留空表示尚未确认，继承旧安装环境的宿主本地时区；
+    /// 确认保存后，会话归档月、记录触发时刻与班次换算均固定使用该时区，不再随宿主时区变化。
+    /// </summary>
+    public string BusinessTimeZoneId { get; set; } = "";
 
     /// <summary>
     /// 异常呼叫地址。留空则只在已打开的页面响铃；填写后采集中断、MES 积压和连续 NG

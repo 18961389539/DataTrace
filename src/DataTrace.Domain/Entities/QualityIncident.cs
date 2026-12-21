@@ -14,6 +14,13 @@ public sealed class QualityIncident
     public int? StationId { get; set; }
     public string StationCode { get; set; } = "";
     public string RecipeCode { get; set; } = "";
+
+    /// <summary>源记录首站锁定的工单稳定标识与快照；质量单沿用同一会话值，不随工单改名/删除变化。</summary>
+    public int? WorkOrderId { get; set; }
+    public string? WorkOrderCodeSnapshot { get; set; }
+    public string? WorkOrderModelSnapshot { get; set; }
+    public DateTime? WorkOrderBoundAt { get; set; }
+
     public long? SourceAlarmId { get; set; }
     public DateTime? ScopeFrom { get; set; }
     public DateTime? ScopeTo { get; set; }

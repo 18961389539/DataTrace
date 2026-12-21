@@ -1,4 +1,5 @@
 using System.Collections.Concurrent;
+using System.Text;
 using System.Text.Json;
 using DataTrace.Application.Storage;
 
@@ -6,7 +7,8 @@ namespace DataTrace.Infrastructure.Storage;
 
 /// <summary>
 /// 每个存储根目录下的文件清单（相对路径、业务键、大小、CRC32、SHA-256、一致性状态）。
-/// 清单放在 _meta 子目录并使用 .meta 扩展名，不参与业务文件枚举与备份完整性歧义。
+/// 写路径以追加 JSON 行（NDJSON）记录增量，单次写入不加载/重写全部历史条目；
+/// 扫描或修复时可压缩成单行完整文档。清单放在 _meta 子目录并使用 .meta 扩展名，不参与业务文件枚举。
 /// </summary>
 internal sealed class StorageManifestStore
 {
@@ -43,89 +45,42 @@ internal sealed class StorageManifestStore
         }
     }
 
+    /// <summary>追加一条已写入文件记录，不读取历史清单。</summary>
     public async Task RecordWrittenAsync(StorageFileManifestEntry entry, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            var entries = LoadUnsafe();
-            entries[Normalize(entry.RelativePath)] = entry with { RelativePath = Normalize(entry.RelativePath) };
-            SaveUnsafe(entries);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+        var normalized = entry with { RelativePath = Normalize(entry.RelativePath) };
+        await AppendOperationAsync(new ManifestOperation { Entry = normalized }, cancellationToken).ConfigureAwait(false);
     }
 
+    /// <summary>追加一致性状态变更（如 Pending → Committed），不重写历史清单。</summary>
     public async Task<bool> TryUpdateStateAsync(
         string relativePath,
         StorageConsistencyState state,
         CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await AppendOperationAsync(new ManifestOperation
         {
-            var entries = LoadUnsafe();
-            var key = Normalize(relativePath);
-            if (!entries.TryGetValue(key, out var existing))
-            {
-                return false;
-            }
-
-            entries[key] = existing with { State = state, UpdatedAt = DateTime.Now };
-            SaveUnsafe(entries);
-            return true;
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            UpdatePath = Normalize(relativePath),
+            State = state,
+            UpdatedAt = DateTime.Now
+        }, cancellationToken).ConfigureAwait(false);
+        return true;
     }
 
     public async Task RemoveAsync(string relativePath, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await AppendOperationAsync(new ManifestOperation
         {
-            var entries = LoadUnsafe();
-            if (entries.Remove(Normalize(relativePath)))
-            {
-                SaveUnsafe(entries);
-            }
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            Remove = Normalize(relativePath)
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task RemovePrefixAsync(string prefix, CancellationToken cancellationToken = default)
     {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+        await AppendOperationAsync(new ManifestOperation
         {
-            var entries = LoadUnsafe();
-            var normalizedPrefix = Normalize(prefix);
-            var keys = entries.Keys
-                .Where(key => key.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase))
-                .ToArray();
-            if (keys.Length == 0)
-            {
-                return;
-            }
-
-            foreach (var key in keys)
-            {
-                entries.Remove(key);
-            }
-
-            SaveUnsafe(entries);
-        }
-        finally
-        {
-            _gate.Release();
-        }
+            RemovePrefix = Normalize(prefix)
+        }, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task SaveAsync(
@@ -150,48 +105,149 @@ internal sealed class StorageManifestStore
         }
     }
 
+    private async Task AppendOperationAsync(ManifestOperation operation, CancellationToken cancellationToken)
+    {
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(_manifestPath)!);
+            var needsNewline = false;
+            if (File.Exists(_manifestPath))
+            {
+                using var probe = new FileStream(_manifestPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+                if (probe.Length > 0)
+                {
+                    probe.Seek(-1, SeekOrigin.End);
+                    needsNewline = probe.ReadByte() != '\n';
+                }
+            }
+
+            var line = JsonSerializer.SerializeToUtf8Bytes(operation, JsonOptions);
+            await using var stream = new FileStream(
+                _manifestPath,
+                FileMode.Append,
+                FileAccess.Write,
+                FileShare.Read,
+                4096,
+                FileOptions.Asynchronous);
+            if (needsNewline)
+            {
+                await stream.WriteAsync("\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);
+            }
+
+            await stream.WriteAsync(line, cancellationToken).ConfigureAwait(false);
+            await stream.WriteAsync("\n"u8.ToArray(), cancellationToken).ConfigureAwait(false);
+            await stream.FlushAsync(cancellationToken).ConfigureAwait(false);
+        }
+        finally
+        {
+            _gate.Release();
+        }
+    }
+
     private Dictionary<string, StorageFileManifestEntry> LoadUnsafe()
     {
+        var result = new Dictionary<string, StorageFileManifestEntry>(StringComparer.Ordinal);
         if (!File.Exists(_manifestPath))
         {
-            return new Dictionary<string, StorageFileManifestEntry>(StringComparer.Ordinal);
+            return result;
         }
 
         try
         {
-            using var stream = new FileStream(_manifestPath, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-            var document = JsonSerializer.Deserialize<ManifestDocument>(stream, JsonOptions);
-            var result = new Dictionary<string, StorageFileManifestEntry>(StringComparer.Ordinal);
-            if (document?.Entries is null)
+            foreach (var rawLine in File.ReadLines(_manifestPath))
             {
-                return result;
-            }
+                var line = rawLine.Trim();
+                if (line.Length == 0)
+                {
+                    continue;
+                }
 
-            foreach (var pair in document.Entries)
-            {
-                result[Normalize(pair.Key)] = pair.Value with { RelativePath = Normalize(pair.Value.RelativePath) };
+                ManifestOperation? operation;
+                try
+                {
+                    operation = JsonSerializer.Deserialize<ManifestOperation>(line, JsonOptions);
+                }
+                catch (JsonException)
+                {
+                    // 单行损坏不阻断其余记录；容量账本与扫描任务负责发现并修复。
+                    continue;
+                }
+
+                if (operation is null)
+                {
+                    continue;
+                }
+
+                if (operation.Entries is not null)
+                {
+                    result.Clear();
+                    foreach (var pair in operation.Entries)
+                    {
+                        result[Normalize(pair.Key)] = pair.Value with { RelativePath = Normalize(pair.Value.RelativePath) };
+                    }
+                }
+
+                if (operation.Entry is not null)
+                {
+                    var key = Normalize(operation.Entry.RelativePath);
+                    result[key] = operation.Entry with { RelativePath = key };
+                }
+
+                if (!string.IsNullOrWhiteSpace(operation.UpdatePath))
+                {
+                    var key = Normalize(operation.UpdatePath);
+                    if (result.TryGetValue(key, out var existing))
+                    {
+                        result[key] = existing with
+                        {
+                            State = operation.State ?? existing.State,
+                            UpdatedAt = operation.UpdatedAt ?? DateTime.Now
+                        };
+                    }
+                }
+
+                if (!string.IsNullOrWhiteSpace(operation.Remove))
+                {
+                    result.Remove(Normalize(operation.Remove));
+                }
+
+                if (!string.IsNullOrWhiteSpace(operation.RemovePrefix))
+                {
+                    var normalizedPrefix = Normalize(operation.RemovePrefix);
+                    foreach (var key in result.Keys.Where(key => key.StartsWith(normalizedPrefix, StringComparison.OrdinalIgnoreCase)).ToArray())
+                    {
+                        result.Remove(key);
+                    }
+                }
             }
 
             return result;
         }
-        catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
         {
-            // 清单是加速与审计元数据，损坏时退回空清单；扫描任务会从磁盘与数据库重建。
             return new Dictionary<string, StorageFileManifestEntry>(StringComparer.Ordinal);
         }
     }
 
     private void SaveUnsafe(Dictionary<string, StorageFileManifestEntry> entries)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(new ManifestDocument { Entries = entries }, JsonOptions);
+        Directory.CreateDirectory(Path.GetDirectoryName(_manifestPath)!);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(new ManifestOperation { Version = 1, Entries = entries }, JsonOptions);
         StorageIo.WriteAtomicBytes(_manifestPath, bytes);
     }
 
     private static string Normalize(string path) => StorageIo.NormalizeRelativePath(path);
 
-    private sealed class ManifestDocument
+    private sealed class ManifestOperation
     {
-        public int Version { get; set; } = 1;
-        public Dictionary<string, StorageFileManifestEntry> Entries { get; set; } = new(StringComparer.Ordinal);
+        public int Version { get; set; } = 2;
+        public Dictionary<string, StorageFileManifestEntry>? Entries { get; set; }
+        public StorageFileManifestEntry? Entry { get; set; }
+        public string? UpdatePath { get; set; }
+        public StorageConsistencyState? State { get; set; }
+        public DateTime? UpdatedAt { get; set; }
+        public string? Remove { get; set; }
+        public string? RemovePrefix { get; set; }
     }
 }

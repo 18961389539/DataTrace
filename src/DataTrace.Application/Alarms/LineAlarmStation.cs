@@ -13,7 +13,7 @@ public static class LineAlarmStation
         }
 
         if (kind is not (LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift
-            or LineAlarmKind.StationFault or LineAlarmKind.ConsecutiveProcess))
+            or LineAlarmKind.StationFault or LineAlarmKind.ConsecutiveProcess or LineAlarmKind.MemoryHold))
         {
             return 0;
         }

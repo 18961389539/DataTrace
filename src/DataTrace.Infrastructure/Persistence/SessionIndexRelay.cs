@@ -2,6 +2,8 @@ using System.Text.Json;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Runtime;
+using DataTrace.Domain.StateMachines;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
 
@@ -55,6 +57,11 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
         await using var maintenanceLease = _maintenanceBarrier is null
             ? null
             : await _maintenanceBarrier.EnterReadAsync(cancellationToken).ConfigureAwait(false);
+        return await RelayPendingCoreAsync(takePerMonth, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<int> RelayPendingCoreAsync(int takePerMonth, CancellationToken cancellationToken)
+    {
         var applied = 0;
         foreach (var monthKey in _runtimeFactory.ListMonthKeys().Where(RuntimeDbFactory.IsValidMonthKey))
         {
@@ -99,6 +106,128 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
         return applied;
     }
 
+    private sealed record OpenSessionCandidate(
+        string MonthKey,
+        PalletSession Session,
+        string RecipeCode,
+        int LastStationId,
+        string LastStationCode,
+        DateTime? LastActivityAt);
+
+    /// <summary>
+    /// 从月库未关闭会话 + 未完成索引意图重建在制索引：
+    /// 1) 先按既有规则重放未完成意图；
+    /// 2) 扫描各月库 Open 且未结束的会话，取每个托盘最新会话作为权威指向；
+    /// 3) 索引指向不存在/已关闭会话时清理或修复；已正确的索引保持不变（幂等）。
+    /// </summary>
+    public async Task<int> RebuildFromRuntimeAsync(CancellationToken cancellationToken = default)
+    {
+        await using var maintenanceLease = _maintenanceBarrier is null
+            ? null
+            : await _maintenanceBarrier.EnterReadAsync(cancellationToken).ConfigureAwait(false);
+
+        var restored = await RelayPendingCoreAsync(200, cancellationToken).ConfigureAwait(false);
+        var openByPallet = new Dictionary<string, OpenSessionCandidate>(StringComparer.Ordinal);
+        foreach (var monthKey in _runtimeFactory.ListMonthKeys().Where(RuntimeDbFactory.IsValidMonthKey))
+        {
+            await using var db = _runtimeFactory.Open(monthKey);
+            var openSessions = await db.PalletSessions.AsNoTracking()
+                .Where(x => x.Status != SessionStatus.Closed && x.EndTime == null)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var session in openSessions)
+            {
+                if (string.IsNullOrWhiteSpace(session.PalletCode))
+                {
+                    continue;
+                }
+
+                var latestRecord = await db.CollectRecords.AsNoTracking()
+                    .Where(x => x.PalletSessionId == session.Id || x.PalletCode == session.PalletCode && x.SerialNo == session.SerialNo)
+                    .OrderByDescending(x => x.TriggerTimeUtc)
+                    .ThenByDescending(x => x.TriggerTime)
+                    .ThenByDescending(x => x.Id)
+                    .Select(x => new
+                    {
+                        x.RecipeCode,
+                        x.StationId,
+                        x.StationCode,
+                        x.CompleteTime
+                    })
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                var candidate = new OpenSessionCandidate(
+                    monthKey,
+                    session,
+                    latestRecord?.RecipeCode ?? "",
+                    latestRecord?.StationId ?? 0,
+                    latestRecord?.StationCode ?? "",
+                    latestRecord?.CompleteTime ?? session.StartTime);
+                if (!openByPallet.TryGetValue(session.PalletCode, out var existingCandidate)
+                    || IsNewer(candidate, existingCandidate))
+                {
+                    openByPallet[session.PalletCode] = candidate;
+                }
+            }
+        }
+
+        var existingIndexes = await _activeSessions.ListAsync(cancellationToken).ConfigureAwait(false);
+        var existingByPallet = existingIndexes
+            .GroupBy(x => x.PalletCode, StringComparer.Ordinal)
+            .ToDictionary(group => group.Key, group => group.OrderByDescending(x => x.Id).First(), StringComparer.Ordinal);
+        var pallets = new HashSet<string>(openByPallet.Keys, StringComparer.Ordinal);
+        pallets.UnionWith(existingByPallet.Keys);
+
+        foreach (var pallet in pallets)
+        {
+            openByPallet.TryGetValue(pallet, out var candidate);
+            existingByPallet.TryGetValue(pallet, out var current);
+            if (candidate is not null)
+            {
+                if (current is not null
+                    && string.Equals(current.SerialNo, candidate.Session.SerialNo, StringComparison.Ordinal)
+                    && string.Equals(current.MonthKey, candidate.MonthKey, StringComparison.Ordinal)
+                    && current.SessionId == candidate.Session.Id
+                    && (current.LastActivityAt ?? DateTime.MinValue) >= (candidate.LastActivityAt ?? DateTime.MinValue))
+                {
+                    continue;
+                }
+
+                await _activeSessions.UpsertAsync(new ActiveSessionIndex
+                {
+                    PalletCode = candidate.Session.PalletCode,
+                    SerialNo = candidate.Session.SerialNo,
+                    SessionId = candidate.Session.Id,
+                    MonthKey = candidate.MonthKey,
+                    StartTime = candidate.Session.StartTime,
+                    RecipeCode = candidate.RecipeCode,
+                    RecipeSnapshot = candidate.Session.RecipeSnapshot,
+                    LastStationId = candidate.LastStationId,
+                    LastStationCode = candidate.LastStationCode,
+                    LastActivityAt = candidate.LastActivityAt
+                }, cancellationToken).ConfigureAwait(false);
+                restored++;
+                continue;
+            }
+
+            if (current is not null)
+            {
+                // 指向的会话不存在、已关闭或已被替换：清理过期在制索引，避免后续站写错月库。
+                await _activeSessions.RemoveByPalletAsync(pallet, cancellationToken).ConfigureAwait(false);
+                restored++;
+            }
+        }
+
+        return restored;
+    }
+
+    private static bool IsNewer(OpenSessionCandidate candidate, OpenSessionCandidate current)
+    {
+        var left = candidate.Session.StartTimeUtc ?? candidate.Session.StartTime;
+        var right = current.Session.StartTimeUtc ?? current.Session.StartTime;
+        return left > right || left == right && candidate.Session.Id > current.Session.Id;
+    }
+
     public async Task<int> CountPendingAsync(CancellationToken cancellationToken = default)
     {
         await using var maintenanceLease = _maintenanceBarrier is null
@@ -117,6 +246,11 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
     {
         var current = await _activeSessions.FindByPalletAsync(intent.PalletCode, cancellationToken)
             .ConfigureAwait(false);
+
+        if (intent.Operation == 2)
+        {
+            return await ApplyReplacementAsync(intent, current, cancellationToken).ConfigureAwait(false);
+        }
 
         if (intent.Operation == 1)
         {
@@ -189,6 +323,86 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
 
         payload.SessionId = session.Id;
         await _activeSessions.UpsertAsync(payload, cancellationToken).ConfigureAwait(false);
+        return IntentOutcome.Applied;
+    }
+
+    private async Task<IntentOutcome> ApplyReplacementAsync(
+        SessionIndexIntent intent,
+        ActiveSessionIndex? current,
+        CancellationToken cancellationToken)
+    {
+        SessionIndexReplacementPayload? payload;
+        try
+        {
+            payload = JsonSerializer.Deserialize<SessionIndexReplacementPayload>(intent.PayloadJson, JsonOptions);
+        }
+        catch (JsonException ex)
+        {
+            _logger.LogWarning(ex, "替换索引意图 {IntentId}（流水 {Serial}）载荷 JSON 损坏，已暂缓", intent.Id, intent.SerialNo);
+            return IntentOutcome.Deferred;
+        }
+
+        if (payload?.ActiveSession is null || string.IsNullOrWhiteSpace(payload.ActiveSession.PalletCode))
+        {
+            _logger.LogWarning("替换索引意图 {IntentId}（流水 {Serial}）载荷无法解析，已暂缓", intent.Id, intent.SerialNo);
+            return IntentOutcome.Deferred;
+        }
+
+        // 新事件已提交但尚未切索引，或已被另一个更新的流水接管：旧事件意图不得覆盖新索引。
+        if (current is not null
+            && current.SerialNo != intent.SerialNo
+            && current.SerialNo != payload.OldSerialNo)
+        {
+            return IntentOutcome.Voided;
+        }
+
+        try
+        {
+            if (_runtimeFactory.Exists(payload.OldMonthKey) && payload.OldSessionId > 0)
+            {
+                await using var oldDb = _runtimeFactory.Open(payload.OldMonthKey);
+                var oldSession = await oldDb.PalletSessions.FindAsync([payload.OldSessionId], cancellationToken)
+                    .ConfigureAwait(false);
+                if (oldSession is not null
+                    && (string.IsNullOrWhiteSpace(payload.OldSerialNo)
+                        || string.Equals(oldSession.SerialNo, payload.OldSerialNo, StringComparison.Ordinal)))
+                {
+                    if (PalletSessionStateMachine.MarkAbnormal(
+                            oldSession,
+                            DateTime.Now,
+                            PalletSessionCloseReasons.SupersededByNextPallet))
+                    {
+                        await oldDb.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "替换索引意图 {IntentId} 标记旧会话异常失败，保留待重试", intent.Id);
+            return IntentOutcome.Deferred;
+        }
+
+        if (!_runtimeFactory.Exists(intent.MonthKey))
+        {
+            return IntentOutcome.Voided;
+        }
+
+        await using var newDb = _runtimeFactory.Open(intent.MonthKey);
+        var newSession = await FindSessionAsync(newDb, intent, payload.ActiveSession, cancellationToken)
+            .ConfigureAwait(false);
+        if (newSession is null || newSession.Status == SessionStatus.Closed || newSession.EndTime is not null)
+        {
+            return IntentOutcome.Voided;
+        }
+
+        if (current?.SerialNo == intent.SerialNo)
+        {
+            return IntentOutcome.Applied;
+        }
+
+        payload.ActiveSession.SessionId = newSession.Id;
+        await _activeSessions.UpsertAsync(payload.ActiveSession, cancellationToken).ConfigureAwait(false);
         return IntentOutcome.Applied;
     }
 

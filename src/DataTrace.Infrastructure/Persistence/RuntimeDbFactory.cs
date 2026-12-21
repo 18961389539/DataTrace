@@ -93,6 +93,38 @@ public sealed class RuntimeDbFactory
         Directory.CreateDirectory(_root);
     }
 
+    /// <summary>
+    /// 只读读取配置库中的固定业务时区 ID，供直接构造的运行时存储/清单复用；
+    /// 配置库不存在、尚未迁移或读取失败时返回 null（调用方回落旧安装环境宿主时区）。
+    /// </summary>
+    public string? ReadConfiguredBusinessTimeZoneId()
+    {
+        try
+        {
+            var configPath = Path.Combine(Path.GetDirectoryName(_root) ?? _root, "config.db");
+            if (!File.Exists(configPath))
+            {
+                return null;
+            }
+
+            var connectionString = new SqliteConnectionStringBuilder
+            {
+                DataSource = configPath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false
+            }.ToString();
+            using var connection = new SqliteConnection(connectionString);
+            connection.Open();
+            using var command = connection.CreateCommand();
+            command.CommandText = """SELECT "BusinessTimeZoneId" FROM "SystemSettings" LIMIT 1""";
+            return Convert.ToString(command.ExecuteScalar());
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
     /// <summary>损坏月库的隔离根目录；隔离记录以子目录 + manifest.json 表达，不参与正常月库枚举。</summary>
     public string QuarantineRoot => _quarantineRoot;
 

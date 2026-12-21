@@ -14,15 +14,25 @@ public static class RecipeLimitResolver
     /// 没有型号、型号已停用、或该点位没有覆盖行时，都回落到点位默认限值。
     /// </summary>
     public static TagLimits Resolve(TagDefinition tag, Recipe? recipe)
+        => ResolveWithSource(tag, recipe).Limits;
+
+    /// <summary>解析生效限值并给出限值来源，供历史明细解释。</summary>
+    public static (TagLimits Limits, string Source) ResolveWithSource(TagDefinition tag, Recipe? recipe)
     {
         var fallback = TagLimits.From(tag);
         if (recipe is null || !recipe.Enabled)
         {
-            return fallback;
+            return (fallback, fallback.HasAny ? LimitSources.TagDefault : LimitSources.None);
         }
 
         var overrides = FindOverride(recipe, tag.Id);
-        return overrides is null ? fallback : fallback.Override(TagLimits.From(overrides));
+        if (overrides is null)
+        {
+            return (fallback, fallback.HasAny ? LimitSources.TagDefault : LimitSources.None);
+        }
+
+        var resolved = fallback.Override(TagLimits.From(overrides));
+        return (resolved, resolved.HasAny ? LimitSources.RecipeOverride : LimitSources.None);
     }
 
     /// <summary>取某型号下某个点位的覆盖行；没有返回 null。</summary>

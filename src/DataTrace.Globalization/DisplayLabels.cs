@@ -303,6 +303,7 @@ public static class DisplayLabels
         StationRuntimeState.Busy => "采集中",
         StationRuntimeState.Fault => "故障",
         StationRuntimeState.Disabled => "停用",
+        StationRuntimeState.Backlog => "积压",
         _ => state.ToString()
     };
 

@@ -1,5 +1,6 @@
 using DataTrace.Application.Realtime;
 using DataTrace.Domain.Constants;
+using DataTrace.Plc;
 using System.Diagnostics.Metrics;
 using System.Diagnostics;
 using Microsoft.Extensions.Configuration;
@@ -44,6 +45,12 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
     private long _collectFailed;
     private int _backfillBacklog;
     private RuntimeMetricSnapshot _metrics = RuntimeMetricSnapshot.Empty;
+    private readonly Dictionary<(string Stage, string Station, int? Plc), Queue<double>> _stageSamples = new();
+    private readonly Dictionary<(string Stage, string Station, int? Plc), DateTime> _stageLastAt = new();
+    private IReadOnlyList<CollectStageTimingView> _stageSnapshot = [];
+    private IReadOnlyList<PlcScanLatencyView> _plcScanSnapshot = [];
+    private CollectionScheduleShadowView? _scheduleShadow;
+    private IReadOnlyList<StationIsolationView> _isolationSnapshot = [];
 
     public CollectorDiagnostics(IConfiguration? configuration = null)
     {
@@ -51,22 +58,69 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
         _meterListener = new MeterListener();
         _meterListener.InstrumentPublished = (instrument, listener) =>
         {
-            if (instrument.Meter.Name == CollectMetrics.MeterName && instrument.Name == "dt.collect.e2e_duration")
+            if (instrument.Meter.Name == CollectMetrics.MeterName
+                && (instrument.Name == "dt.collect.e2e_duration" || instrument.Name == "dt.collect.stage_duration"))
+            {
                 listener.EnableMeasurementEvents(instrument);
+            }
+            else if (instrument.Meter.Name == PlcMetrics.MeterName
+                     && (instrument.Name == "dt.plc.queue_wait" || instrument.Name == "dt.plc.io_duration"))
+            {
+                listener.EnableMeasurementEvents(instrument);
+            }
         };
         _meterListener.SetMeasurementEventCallback<double>((instrument, value, tags, _) =>
         {
+            if (!double.IsFinite(value) || value < 0)
+            {
+                return;
+            }
+
             string? station = null;
+            string? stage = null;
+            string? plcText = null;
             foreach (var tag in tags)
             {
-                if (tag.Key == "station")
+                switch (tag.Key)
                 {
-                    station = tag.Value?.ToString();
-                    break;
+                    case "station":
+                        station = tag.Value?.ToString();
+                        break;
+                    case "stage":
+                        stage = tag.Value?.ToString();
+                        break;
+                    case "plc":
+                        plcText = tag.Value?.ToString();
+                        break;
                 }
             }
-            if (!string.IsNullOrWhiteSpace(station) && double.IsFinite(value) && value >= 0)
-                RecordLatency(station, value, DateTime.Now);
+
+            if (instrument.Name == "dt.collect.e2e_duration")
+            {
+                if (!string.IsNullOrWhiteSpace(station))
+                {
+                    RecordLatency(station, value, DateTime.Now);
+                }
+
+                return;
+            }
+
+            int? plc = int.TryParse(plcText, out var parsedPlc) ? parsedPlc : null;
+            if (instrument.Name == "dt.collect.stage_duration")
+            {
+                if (!string.IsNullOrWhiteSpace(stage))
+                {
+                    RecordStageTiming(stage!, station ?? "-", plc, value, DateTime.Now);
+                }
+            }
+            else if (instrument.Name == "dt.plc.queue_wait")
+            {
+                RecordStageTiming(CollectMetrics.StageQueueWait, "-", plc, value, DateTime.Now);
+            }
+            else if (instrument.Name == "dt.plc.io_duration")
+            {
+                RecordStageTiming(CollectMetrics.StageDriver, "-", plc, value, DateTime.Now);
+            }
         });
         _meterListener.Start();
     }
@@ -300,6 +354,129 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
         }
     }
 
+    public IReadOnlyList<CollectStageTimingView> StageTimings
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _stageSnapshot;
+            }
+        }
+    }
+
+    public IReadOnlyList<PlcScanLatencyView> PlcScanLatencies
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _plcScanSnapshot;
+            }
+        }
+    }
+
+    public CollectionScheduleShadowView? ScheduleShadow
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _scheduleShadow;
+            }
+        }
+    }
+
+    public IReadOnlyList<StationIsolationView> StationIsolations
+    {
+        get
+        {
+            lock (_gate)
+            {
+                return _isolationSnapshot;
+            }
+        }
+    }
+
+    public void PublishPlcScanLatencies(IReadOnlyList<PlcScanLatencyView> metrics)
+    {
+        lock (_gate)
+        {
+            _plcScanSnapshot = metrics.OrderBy(item => item.PlcConnectionId).ToList();
+            PublishMetricsLocked();
+        }
+    }
+
+    public void PublishScheduleShadow(CollectionScheduleShadowView? shadow)
+    {
+        lock (_gate)
+        {
+            _scheduleShadow = shadow;
+            PublishMetricsLocked();
+        }
+    }
+
+    public void PublishStationIsolations(IReadOnlyList<StationIsolationView> isolations)
+    {
+        lock (_gate)
+        {
+            _isolationSnapshot = isolations.OrderBy(item => item.StationId).ToList();
+            PublishMetricsLocked();
+        }
+    }
+
+    private void RecordStageTiming(string stage, string station, int? plc, double milliseconds, DateTime at)
+    {
+        lock (_gate)
+        {
+            var key = (stage, station, plc);
+            if (!_stageSamples.TryGetValue(key, out var samples))
+            {
+                if (_stageSamples.Count >= 512)
+                {
+                    var oldestKey = _stageLastAt.MinBy(pair => pair.Value).Key;
+                    _stageSamples.Remove(oldestKey);
+                    _stageLastAt.Remove(oldestKey);
+                }
+
+                samples = new Queue<double>();
+                _stageSamples[key] = samples;
+            }
+
+            samples.Enqueue(milliseconds);
+            while (samples.Count > MetricSampleCapacity)
+            {
+                samples.Dequeue();
+            }
+
+            _stageLastAt[key] = at;
+            PublishStageSnapshotLocked();
+            PublishMetricsLocked();
+        }
+    }
+
+    private void PublishStageSnapshotLocked()
+    {
+        _stageSnapshot = _stageSamples.Select(pair =>
+        {
+            var ordered = pair.Value.Order().ToArray();
+            return new CollectStageTimingView(
+                pair.Key.Stage,
+                pair.Key.Station,
+                pair.Key.Plc,
+                ordered.Length,
+                ordered.Length == 0 ? 0 : ordered.Average(),
+                Percentile(ordered, .50),
+                Percentile(ordered, .95),
+                Percentile(ordered, .99),
+                ordered.Length == 0 ? 0 : ordered[^1],
+                _stageLastAt.GetValueOrDefault(pair.Key));
+        }).OrderBy(item => item.Stage, StringComparer.Ordinal)
+            .ThenBy(item => item.PlcConnectionId)
+            .ThenBy(item => item.StationCode, StringComparer.Ordinal)
+            .ToList();
+    }
+
     private void RecordMetric(Queue<double> buffer, double milliseconds, Action publish)
     {
         if (!double.IsFinite(milliseconds) || milliseconds < 0)
@@ -349,7 +526,11 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
             _backfillBacklog,
             Math.Round(failureRate, 4),
             recovery,
-            mes.P95);
+            mes.P95,
+            _stageSnapshot,
+            _plcScanSnapshot,
+            _scheduleShadow,
+            _isolationSnapshot);
     }
 
     private static (double? P50, double? P95, double? P99) Percentiles(Queue<double> buffer)

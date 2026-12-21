@@ -65,12 +65,22 @@
                 }
 
                 <MudDivider Class="my-2" />
-                <MudText Typo="Typo.subtitle2" Class="mb-1">影响范围</MudText>
-                <div class="dt-config-summary-impact mb-2">
-                    <div>受影响工站：@JoinOrNone(preview.Impact.AffectedStations)</div>
-                    <div>受影响型号：@JoinOrNone(preview.Impact.AffectedRecipes)</div>
-                    <div>受影响判定规则：@JoinOrNone(preview.Impact.AffectedJudgmentRules)</div>
-                </div>
+                <MudText Typo="Typo.subtitle2" Class="mb-1">影响范围与生效时机</MudText>
+                @if (Assessment is { } assessment)
+                {
+                    <div class="dt-config-summary-impact mb-2">
+                        <div>变更级别：@assessment.LevelText</div>
+                        <div>生效时机：@assessment.EffectiveTiming</div>
+                        <div>受影响工站：@JoinOrNone(assessment.AffectedStations)</div>
+                        <div>在制件数：@assessment.InProgressCount</div>
+                        <div>受影响型号：@JoinOrNone(preview.Impact.AffectedRecipes)</div>
+                        <div>受影响判定规则：@JoinOrNone(preview.Impact.AffectedJudgmentRules)</div>
+                        @if (assessment.Reasons.Count > 0)
+                        {
+                            <div>高影响原因：@string.Join("、", assessment.Reasons)</div>
+                        }
+                    </div>
+                }
 
                 @if (preview.Impact.RequiresCollectionStop)
                 {
@@ -158,6 +168,9 @@
     [Parameter] public string? Note { get; set; }
 
     [Parameter] public ConfigurationPreview? Preview { get; set; }
+
+    private ConfigurationChangeAssessment? Assessment
+        => Preview is null ? null : ConfigurationChangeClassifier.Classify(Preview);
 
     [Parameter] public IReadOnlyList<SummaryLine>? Lines { get; set; }
 

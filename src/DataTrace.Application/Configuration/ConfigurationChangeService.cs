@@ -6,7 +6,7 @@ using DataTrace.Application.Runtime;
 
 namespace DataTrace.Application.Configuration;
 
-public sealed class ConfigurationChangeService : IConfigurationChanges
+public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, IConfigurationChanges
 {
     private readonly IConfigRepository _repository;
     private readonly IAuditLogger _audit;
@@ -14,6 +14,10 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
     private readonly IDataMaintenanceBarrier? _maintenance;
     private readonly IRuntimeStatusHub? _status;
     private readonly ICurveBaselineCache? _baselines;
+    private readonly ConfigurationDualReviewPolicy? _dualReviewPolicy;
+    private readonly IConfigurationRuntimeReloadState _reload;
+    private readonly IConfigurationVersionService? _versions;
+    private readonly IConfigurationDualReviewService? _dualReview;
 
     public ConfigurationChangeService(IConfigRepository repository, IAuditLogger audit)
         : this(repository, audit, null, null, null, null)
@@ -26,7 +30,11 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
         IConfigurationAuthorizer? authorizer,
         IDataMaintenanceBarrier? maintenance,
         IRuntimeStatusHub? status,
-        ICurveBaselineCache? baselines)
+        ICurveBaselineCache? baselines,
+        ConfigurationDualReviewPolicy? dualReviewPolicy = null,
+        IConfigurationRuntimeReloadState? reloadState = null,
+        IConfigurationVersionService? versions = null,
+        IConfigurationDualReviewService? dualReview = null)
     {
         _repository = repository;
         _audit = audit;
@@ -34,61 +42,123 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
         _maintenance = maintenance;
         _status = status;
         _baselines = baselines;
+        _dualReviewPolicy = dualReviewPolicy;
+        _reload = reloadState ?? new ConfigurationRuntimeReloadState();
+        _versions = versions;
+        _dualReview = dualReview;
     }
 
     public Task SaveStationAsync(Station station, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveStationAsync(SaveStationCommand.From(station), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveStationAsync(SaveStationCommand.From(station), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithStation(previous, station));
 
     public Task DeleteStationAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeleteStationAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeleteStationAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutStation(previous, id));
 
     public Task SaveTagAsync(TagDefinition tag, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveTagAsync(SaveTagCommand.From(tag), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveTagAsync(SaveTagCommand.From(tag), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithTag(previous, tag));
 
     public Task DeleteTagAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeleteTagAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeleteTagAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutTag(previous, id));
 
     public Task SaveStationAlarmAsync(StationAlarmDefinition alarm, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveStationAlarmAsync(SaveStationAlarmCommand.From(alarm), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveStationAlarmAsync(SaveStationAlarmCommand.From(alarm), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithAlarm(previous, alarm));
 
     public Task DeleteStationAlarmAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeleteStationAlarmAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeleteStationAlarmAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutAlarm(previous, id));
 
     public Task SaveCurveAsync(CurveDefinition curve, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveCurveAsync(SaveCurveCommand.From(curve), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveCurveAsync(SaveCurveCommand.From(curve), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithCurve(previous, curve));
 
     public Task DeleteCurveAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeleteCurveAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeleteCurveAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutCurve(previous, id));
 
     public Task SaveCurveCriteriaAsync(int curveId, IReadOnlyList<CurveCriterion> criteria, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
             () => _repository.SaveCurveCriteriaAsync(curveId, criteria.Select(SaveCurveCriterionCommand.From).ToList(), cancellationToken),
             audit,
-            cancellationToken);
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithCurveCriteria(previous, curveId, criteria));
 
     public Task SaveRecipeAsync(Recipe recipe, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveRecipeAsync(SaveRecipeCommand.From(recipe), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveRecipeAsync(SaveRecipeCommand.From(recipe), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithRecipe(previous, recipe));
 
     public Task SaveRecipeLimitsAsync(int recipeId, IReadOnlyList<RecipeLimit> limits, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
             () => _repository.SaveRecipeLimitsAsync(recipeId, limits.Select(SaveRecipeLimitCommand.From).ToList(), cancellationToken),
             audit,
-            cancellationToken);
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithRecipeLimits(previous, recipeId, limits));
 
     public Task DeleteRecipeAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeleteRecipeAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeleteRecipeAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutRecipe(previous, id));
 
     public Task SetActiveRecipeAsync(int? recipeId, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SetActiveRecipeAsync(recipeId, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SetActiveRecipeAsync(recipeId, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithActiveRecipe(previous, recipeId));
 
     public Task SavePlcConnectionAsync(PlcConnection connection, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SavePlcConnectionAsync(SavePlcConnectionCommand.From(connection), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SavePlcConnectionAsync(SavePlcConnectionCommand.From(connection), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithPlc(previous, connection));
 
     public Task DeletePlcConnectionAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.DeletePlcConnectionAsync(id, cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.DeletePlcConnectionAsync(id, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithoutPlc(previous, id));
 
     public Task SaveSettingsAsync(SystemSettings settings, ConfigAudit audit, CancellationToken cancellationToken = default)
-        => Change(() => _repository.SaveSettingsAsync(SaveSettingsCommand.From(settings), cancellationToken), audit, cancellationToken);
+        => Change(
+            () => _repository.SaveSettingsAsync(SaveSettingsCommand.From(settings), cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ConfigurationCandidateFactory.WithSettings(previous, settings));
 
     public Task SaveWorkOrderAsync(WorkOrder workOrder, ConfigAudit audit, CancellationToken cancellationToken = default)
         => ChangeBusinessData(() => _repository.SaveWorkOrderAsync(workOrder, cancellationToken), audit, cancellationToken);
@@ -98,6 +168,95 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
 
     public Task SetCurrentWorkOrderAsync(int? id, ConfigAudit audit, CancellationToken cancellationToken = default)
         => ChangeBusinessData(() => _repository.SetCurrentWorkOrderAsync(id, cancellationToken), audit, cancellationToken);
+
+    public async Task SetCurrentWorkOrderAndRecipeAsync(
+        int? id,
+        int? switchRecipeId,
+        ConfigAudit workOrderAudit,
+        ConfigAudit? recipeAudit = null,
+        CancellationToken cancellationToken = default)
+    {
+        IAsyncDisposable? maintenanceLease = null;
+        AppConfigurationSnapshot? previous = null;
+        AppConfigurationSnapshot? current = null;
+        var committed = false;
+        try
+        {
+            if (_authorizer is not null)
+            {
+                await _authorizer.AuthorizePermissionAsync(workOrderAudit.UserName, AppPermission.ConfigModify, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            if (switchRecipeId is not null)
+            {
+                if (_maintenance is not null)
+                {
+                    maintenanceLease = await _maintenance.EnterReadAsync(cancellationToken).ConfigureAwait(false);
+                }
+
+                previous = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                _reload.EnsureBaseline(previous.Version, previous.ConfigurationRevisionId);
+            }
+
+            await _repository.InTransactionAsync(async token =>
+            {
+                await _repository.SetCurrentWorkOrderWithRecipeAsync(id, switchRecipeId, token).ConfigureAwait(false);
+                await _audit.WriteAsync(
+                        workOrderAudit.UserName,
+                        workOrderAudit.Action,
+                        workOrderAudit.EntityType,
+                        workOrderAudit.EntityKey,
+                        workOrderAudit.OldValue,
+                        workOrderAudit.NewValue,
+                        token)
+                    .ConfigureAwait(false);
+                if (recipeAudit is not null)
+                {
+                    await _audit.WriteAsync(
+                            recipeAudit.UserName,
+                            recipeAudit.Action,
+                            recipeAudit.EntityType,
+                            recipeAudit.EntityKey,
+                            recipeAudit.OldValue,
+                            recipeAudit.NewValue,
+                            token)
+                        .ConfigureAwait(false);
+                }
+
+                return true;
+            }, cancellationToken).ConfigureAwait(false);
+            committed = true;
+
+            if (switchRecipeId is not null)
+            {
+                current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                _reload.MarkCommitted(current.Version, current.ConfigurationRevisionId);
+                PublishCommittedState(previous!, current);
+                _reload.MarkLoaded(current.Version, current.ConfigurationRevisionId);
+            }
+        }
+        catch (Exception ex)
+        {
+            if (committed)
+            {
+                var committedVersion = current?.Version ?? 0;
+                _reload.MarkReloadFailed(ex.Message);
+                throw new ConfigurationChangeFailedException(
+                    $"配置已入库为 v{committedVersion}，但采集器尚未加载新版本（运行状态刷新失败：{ex.Message}）。" +
+                    "请重新加载运行状态，无需重复提交配置。", ex);
+            }
+
+            throw new ConfigurationChangeFailedException($"改动已回滚或未写入：{ex.Message}", ex);
+        }
+        finally
+        {
+            if (maintenanceLease is not null)
+            {
+                await maintenanceLease.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+    }
 
     public Task RestoreRevisionAsync(long revisionId, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(() => _repository.RestoreRevisionAsync(revisionId, cancellationToken), audit with
@@ -116,10 +275,15 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
     /// 审计失败时抛 <see cref="ConfigurationChangeFailedException"/>（事务已回滚），
     /// 调用方的 catch 会按"失败"报告 —— 不会再出现"保存成功提示 + 审计缺失"并存。
     /// </remarks>
-    private async Task Change(Func<Task> save, ConfigAudit audit, CancellationToken cancellationToken)
+    private async Task Change(
+        Func<Task> save,
+        ConfigAudit audit,
+        CancellationToken cancellationToken,
+        Func<AppConfigurationSnapshot, AppConfigurationSnapshot>? candidateFactory = null)
     {
         IAsyncDisposable? maintenanceLease = null;
         AppConfigurationSnapshot? previous = null;
+        AppConfigurationSnapshot? current = null;
         var committed = false;
         try
         {
@@ -141,8 +305,27 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
                     : await _maintenance.EnterReadAsync(cancellationToken).ConfigureAwait(false);
             }
             previous = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            _reload.EnsureBaseline(previous.Version, previous.ConfigurationRevisionId);
             if (restoringRevision && previous.Settings.CollectEnabled)
                 throw new InvalidOperationException("请先停用采集，再回滚完整配置修订；恢复期间不能继续采集。");
+            if (_dualReviewPolicy?.Enabled == true && candidateFactory is not null && !restoringRevision)
+            {
+                var candidate = candidateFactory(previous);
+                var validationErrors = await _repository.ValidateSnapshotAsync(candidate, cancellationToken).ConfigureAwait(false);
+                var sessions = await _repository.GetActiveSessionSummariesAsync(cancellationToken).ConfigureAwait(false);
+                var preview = ConfigurationDiffEngine.Analyze(previous, candidate, sessions, validationErrors, fullReplacement: false);
+                var assessment = ConfigurationChangeClassifier.Classify(preview, _dualReviewPolicy);
+                if (assessment.RequiresDualReview)
+                {
+                    throw new ConfigurationReviewRequiredException(
+                        assessment,
+                        $"该高影响变更不能直接保存，必须提交双人审核：{string.Join("、", assessment.Reasons)}；" +
+                        $"受影响工站：{(assessment.AffectedStations.Count == 0 ? "无" : string.Join("、", assessment.AffectedStations))}；" +
+                        $"在制件数：{assessment.InProgressCount}；生效时机：{assessment.EffectiveTiming}；" +
+                        $"变更明细：{assessment.DescribeChanges()}");
+                }
+            }
+
             await _repository.InTransactionAsync(async token =>
             {
                 // 并发控制：调用方读取配置时的版本号必须仍是当前版本；否则整笔回滚，绝不覆盖他人修改。
@@ -166,13 +349,25 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
             }, cancellationToken).ConfigureAwait(false);
             committed = true;
 
-            var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            _reload.MarkCommitted(current.Version, current.ConfigurationRevisionId);
             PublishCommittedState(previous!, current);
+            _reload.MarkLoaded(current.Version, current.ConfigurationRevisionId);
+        }
+        catch (ConfigurationReviewRequiredException)
+        {
+            throw;
         }
         catch (Exception ex)
         {
             if (committed)
-                throw new ConfigurationChangeFailedException($"配置已提交为修订，运行状态刷新失败：{ex.Message}", ex);
+            {
+                var committedVersion = current?.Version ?? 0;
+                _reload.MarkReloadFailed(ex.Message);
+                throw new ConfigurationChangeFailedException(
+                    $"配置已入库为 v{committedVersion}，但采集器尚未加载新版本（运行状态刷新失败：{ex.Message}）。" +
+                    "请重新加载运行状态，无需重复提交配置。", ex);
+            }
             throw new ConfigurationChangeFailedException($"改动已回滚或未写入，配置未生效：{ex.Message}", ex);
         }
         finally
@@ -181,6 +376,81 @@ public sealed class ConfigurationChangeService : IConfigurationChanges
             {
                 await maintenanceLease.DisposeAsync().ConfigureAwait(false);
             }
+        }
+    }
+
+    public async Task<ConfigurationReviewRecord> SubmitForReviewAsync(
+        AppConfigurationSnapshot candidate,
+        ConfigAudit audit,
+        CancellationToken cancellationToken = default)
+    {
+        if (_versions is null || _dualReview is null)
+        {
+            throw new InvalidOperationException("当前配置写入服务未启用双人审核提交。");
+        }
+
+        if (_authorizer is not null)
+        {
+            await _authorizer.AuthorizePermissionAsync(audit.UserName, AppPermission.ConfigModify, cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        if (audit.ExpectedVersion is { } expected)
+        {
+            await _repository.EnsureCurrentVersionAsync(expected, cancellationToken).ConfigureAwait(false);
+        }
+
+        var reason = string.IsNullOrWhiteSpace(audit.Reason)
+            ? $"高影响配置变更：{audit.Action} {audit.EntityType} {audit.EntityKey}".Trim()
+            : audit.Reason;
+        var draft = await _versions.CreateDraftAsync(
+            candidate,
+            new ConfigurationDraftRequest(
+                audit.UserName,
+                reason,
+                string.IsNullOrWhiteSpace(audit.Action) ? "UpdateConfiguration" : audit.Action,
+                string.IsNullOrWhiteSpace(audit.EntityType) ? "Configuration" : audit.EntityType,
+                audit.EntityKey,
+                current.Version),
+            cancellationToken).ConfigureAwait(false);
+        var validated = await _versions.ValidateDraftAsync(draft.RevisionId, audit.UserName, reason, cancellationToken)
+            .ConfigureAwait(false);
+        return await _dualReview.SubmitAsync(validated, audit.UserName, cancellationToken).ConfigureAwait(false);
+    }
+
+    public Task<ConfigurationReloadStatus> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(_reload.Status);
+
+    public async Task<ConfigurationReloadStatus> ReloadRuntimeAsync(CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            if (current.Version <= 0)
+            {
+                return _reload.Status;
+            }
+
+            if (_reload.Status.CommittedVersion == 0)
+            {
+                _reload.EnsureBaseline(current.Version, current.ConfigurationRevisionId);
+            }
+
+            if (_status is not null)
+            {
+                _status.SetActiveRecipe(current.ActiveRecipe?.Code, current.ActiveRecipe?.Name);
+                _status.NotifyChanged();
+            }
+
+            _reload.MarkLoaded(current.Version, current.ConfigurationRevisionId);
+            return _reload.Status;
+        }
+        catch (Exception ex)
+        {
+            _reload.MarkReloadFailed(ex.Message);
+            throw new ConfigurationChangeFailedException(
+                $"重新加载运行配置失败（已入库版本保持不变）：{ex.Message}", ex);
         }
     }
 

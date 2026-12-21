@@ -104,6 +104,27 @@ internal static class ConfigMigrationTestSupport
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"IsDisabled\"");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"DisabledAt\"");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"RequirePasswordChange\"");
+        // 任务 14：MES 回执模式与投递跟踪列。
+        foreach (var column in new[]
+                 {
+                     "TargetConfigVersion", "MessageSchemaVersion", "InterfaceVersion", "TargetEndpoint",
+                     "CustomerReceiptNo", "BusinessCode", "AcceptedAt", "FinalizedAt"
+                 })
+        {
+            var sql = string.Concat("ALTER TABLE \"MesOutbox\" DROP COLUMN \"", column, "\"");
+            await db.Database.ExecuteSqlRawAsync(sql);
+        }
+
+        foreach (var column in new[]
+                 {
+                     "MesReceiptMode", "MesSuccessField", "MesBusinessCodeField", "MesReceiptNoField",
+                     "MesErrorMessageField", "MesRetryableField", "MesSuccessValues", "MesAcceptedValues",
+                     "MesQueryEndpoint", "MesAcceptedTimeoutMinutes"
+                 })
+        {
+            var sql = string.Concat("ALTER TABLE \"SystemSettings\" DROP COLUMN \"", column, "\"");
+            await db.Database.ExecuteSqlRawAsync(sql);
+        }
     }
 }
 

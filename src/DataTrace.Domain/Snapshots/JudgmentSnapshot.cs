@@ -3,6 +3,7 @@ using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.ValueObjects;
 
@@ -71,6 +72,14 @@ public sealed record JudgmentPointSnapshot
     public double? WarningLowerLimit { get; init; }
     public double? WarningUpperLimit { get; init; }
     public double? TargetValue { get; init; }
+
+    /// <summary>限值来源（点位默认/型号覆盖/冻结快照）；旧版快照缺少该字段时保持 null，界面标记“历史未记录”。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? LimitSource { get; init; }
+
+    /// <summary>判定规则版本；旧版快照缺少该字段时保持 null，界面标记“历史未记录”。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? RuleVersion { get; init; }
 
     public int? SpcRuleMask { get; init; }
     public double? ControlCenterLine { get; init; }
@@ -292,6 +301,26 @@ public sealed record JudgmentSnapshot
     }
 
     public string ToCanonicalJson() => JsonSerializer.Serialize(this, HashJsonOptions);
+
+    /// <summary>旧版快照缺少的新字段清单；缺字段不阻止加载，但明细必须显示“历史未记录”。</summary>
+    public IReadOnlyList<string> GetUnrecordedFields()
+    {
+        var fields = new List<string>();
+        if (Points is not null && Points.Any(point => point.LimitSource is null))
+        {
+            fields.Add("限值来源");
+        }
+
+        if (Points is not null && Points.Any(point => point.RuleVersion is null))
+        {
+            fields.Add("规则版本");
+        }
+
+        return fields;
+    }
+
+    public string DescribeUnrecordedFields()
+        => GetUnrecordedFields() is { Count: > 0 } fields ? string.Join("、", fields) : "";
 
     public static JudgmentSnapshot? FromJson(string? json)
     {

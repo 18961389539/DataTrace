@@ -36,6 +36,11 @@ public sealed class SettingsSaveService : ISettingsSave
             return new SettingsSaveResult { ValidationMessage = urlError };
         }
 
+        if (SettingsEditRules.BusinessTimeZoneError(edit) is { } timeZoneError)
+        {
+            return new SettingsSaveResult { ValidationMessage = timeZoneError };
+        }
+
         if (SettingsEditRules.RequiredError(edit) is { } required)
         {
             return new SettingsSaveResult { ValidationMessage = required };

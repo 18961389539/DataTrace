@@ -2,7 +2,10 @@ using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Validation;
 using DataTrace.Plc;
+using DataTrace.Plc.Security;
+using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 
 namespace DataTrace.Collector;
 
@@ -21,11 +24,16 @@ public static class CollectorServiceCollectionExtensions
         return client;
     }
 
-    public static IServiceCollection AddDataTraceCollector(this IServiceCollection services)
+    public static IServiceCollection AddDataTraceCollector(this IServiceCollection services, IConfiguration? configuration = null)
     {
         services.AddDataTraceMesHttpClient();
+        var replayOptions = (configuration?.GetSection(SpoolReplayOptions.SectionName).Get<SpoolReplayOptions>()
+            ?? new SpoolReplayOptions()).Normalize();
+        services.AddSingleton(replayOptions);
+        services.TryAddSingleton<PlcWriteGuardRegistry>();
         services.AddSingleton<ICollectFailureEvidenceStore, CollectFailureEvidenceStore>();
         services.AddSingleton<StationCollectPipeline>();
+        services.AddSingleton<IMemoryHoldSource>(sp => sp.GetRequiredService<StationCollectPipeline>());
         services.AddScoped<IConfirmationRecoveryService, ConfirmationRecoveryService>();
         services.AddScoped<CurveBaselineFactory>();
         services.AddSingleton<CollectionHostedService>();
@@ -50,11 +58,16 @@ public static class CollectorServiceCollectionExtensions
         // 在制索引意图对账：启动先跑一轮，回收硬退出窗口留下的未决索引更新。
         services.AddHostedService<SessionIndexReconciler>();
         services.AddHostedService<RetentionHostedService>();
-        services.AddHostedService<CurveBaselineRefresher>();
-        // 采集调度与故障注入：调度指标化（计划/实际/跳过/超时/延迟分位）与 11 类故障场景。
-        services.AddSingleton(new CollectionScheduler());
+        services.AddHostedService(sp => new CurveBaselineRefresher(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            sp.GetRequiredService<DataTrace.Application.Evaluation.ICurveBaselineCache>(),
+            sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CurveBaselineRefresher>>(),
+            requireApproval: true));
+        // 采集调度与故障注入：容器与采集服务注入同一实例，诊断页/策略配置看到的隔离状态必须与采集器一致。
+        services.TryAddSingleton<CollectionScheduler>();
+        services.TryAddSingleton<StationIsolationGovernor>();
         services.AddSingleton(new CollectorFaultInjector());
-        services.AddSingleton(new StationIsolationGovernor());
+        services.AddSingleton<INonProductionWorkGate>(sp => sp.GetRequiredService<CollectionHostedService>());
         return services;
     }
 

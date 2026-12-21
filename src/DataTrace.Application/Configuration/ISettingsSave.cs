@@ -35,6 +35,17 @@ public sealed class SystemSettingsSnapshot
     public required int SimulatorPalletPool { get; init; }
     public string? MesEndpoint { get; init; }
     public string? AlarmWebhookUrl { get; init; }
+    public string BusinessTimeZoneId { get; init; } = "";
+    public Domain.Enums.MesReceiptMode MesReceiptMode { get; init; }
+    public string MesSuccessField { get; init; } = "success";
+    public string MesBusinessCodeField { get; init; } = "code";
+    public string MesReceiptNoField { get; init; } = "receiptNo";
+    public string MesErrorMessageField { get; init; } = "message";
+    public string MesRetryableField { get; init; } = "retryable";
+    public string MesSuccessValues { get; init; } = "true,0,OK,SUCCESS";
+    public string MesAcceptedValues { get; init; } = "202,ACCEPTED,PENDING,PROCESSING";
+    public string? MesQueryEndpoint { get; init; }
+    public int MesAcceptedTimeoutMinutes { get; init; } = 30;
 
     public static SystemSettingsSnapshot From(Domain.Entities.SystemSettings settings) => new()
     {
@@ -53,7 +64,18 @@ public sealed class SystemSettingsSnapshot
         SimulatorNgPercent = settings.SimulatorNgPercent,
         SimulatorPalletPool = settings.SimulatorPalletPool,
         MesEndpoint = settings.MesEndpoint,
-        AlarmWebhookUrl = settings.AlarmWebhookUrl
+        AlarmWebhookUrl = settings.AlarmWebhookUrl,
+        BusinessTimeZoneId = settings.BusinessTimeZoneId,
+        MesReceiptMode = settings.MesReceiptMode,
+        MesSuccessField = settings.MesSuccessField,
+        MesBusinessCodeField = settings.MesBusinessCodeField,
+        MesReceiptNoField = settings.MesReceiptNoField,
+        MesErrorMessageField = settings.MesErrorMessageField,
+        MesRetryableField = settings.MesRetryableField,
+        MesSuccessValues = settings.MesSuccessValues,
+        MesAcceptedValues = settings.MesAcceptedValues,
+        MesQueryEndpoint = settings.MesQueryEndpoint,
+        MesAcceptedTimeoutMinutes = settings.MesAcceptedTimeoutMinutes
     };
 }
 

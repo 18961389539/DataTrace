@@ -6,8 +6,20 @@
 <div class="dt-config-lifecycle" role="status" aria-live="polite" aria-label="配置草稿与发布状态">
     <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined"
              aria-label="@($"在线配置版本 v{Version} 已发布")">
-        @($"已发布 v{Version}")
+        @($"已发布 v{Version}（已入库）")
     </MudChip>
+    <MudChip T="string" Size="Size.Small" Color="@(ReloadPending ? Color.Warning : Color.Info)" Variant="Variant.Outlined"
+             title="@(_status?.Describe())">
+        @($"采集器已加载 v{(_status?.LoadedVersion is > 0 ? _status.LoadedVersion : Version)}")
+    </MudChip>
+    @if (ReloadPending)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            当前运行版本 v@(_status?.LoadedVersion ?? 0)@(string.IsNullOrWhiteSpace(_status?.LastError) ? "，等待重新加载" : $"（刷新失败：{_status.LastError}）")
+        </MudText>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
+                   OnClick="ReloadAsync" Disabled="@_reloading">重新加载</MudButton>
+    }
     @if (LatestRevision is { } revision)
     {
         <MudChip T="string" Size="Size.Small" Color="@StatusColor(revision.Status)" Variant="Variant.Outlined"
@@ -27,6 +39,8 @@
 </div>
 
 @code {
+    [Inject] private IConfigurationChanges Changes { get; set; } = default!;
+
     [Parameter] public int Version { get; set; }
 
     [Parameter] public ConfigurationRevisionSummary? LatestRevision { get; set; }
@@ -36,6 +50,41 @@
     [Parameter] public string? DraftNote { get; set; }
 
     [Parameter] public RenderFragment? ChildContent { get; set; }
+
+    private ConfigurationReloadStatus? _status;
+    private bool _reloading;
+
+    private bool ReloadPending => _status?.IsReloadPending == true
+        || (_status is not null && _status.CommittedVersion > 0 && _status.LoadedVersion > 0 && _status.CommittedVersion != _status.LoadedVersion);
+
+    protected override async Task OnParametersSetAsync()
+    {
+        try
+        {
+            _status = await Changes.GetRuntimeStatusAsync();
+        }
+        catch
+        {
+            _status = null;
+        }
+    }
+
+    private async Task ReloadAsync()
+    {
+        _reloading = true;
+        try
+        {
+            _status = await Changes.ReloadRuntimeAsync();
+        }
+        catch
+        {
+            _status = await Changes.GetRuntimeStatusAsync();
+        }
+        finally
+        {
+            _reloading = false;
+        }
+    }
 
     private static string StatusText(ConfigurationVersionState status) => status switch
     {

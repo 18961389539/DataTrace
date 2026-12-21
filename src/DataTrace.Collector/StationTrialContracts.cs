@@ -30,7 +30,23 @@ public sealed record StationTrialTag(
     bool ReadFailed,
     bool OutOfLimit,
     bool Warning,
-    string LimitText);
+    string LimitText)
+{
+    /// <summary>工程单位（配置值，便于与解码值并列展示）。</summary>
+    public string Unit { get; init; } = "";
+
+    /// <summary>该点位所在数据块边界（区域、起止偏移、字数）。</summary>
+    public string BlockBoundary { get; init; } = "";
+
+    /// <summary>该点位所在字块的读取耗时（毫秒）。</summary>
+    public long ElapsedMs { get; init; }
+
+    /// <summary>采用的字节序/字序说明。</summary>
+    public string ByteOrder { get; init; } = "";
+
+    /// <summary>同一静态样本逐点读与块读是否一致；文件源为 null。</summary>
+    public bool? PointVsBlockMatch { get; init; }
+}
 
 /// <summary>触发地址的试读。触发地址不在采集读计划里（只由扫描循环读），所以单独读一次来对照。</summary>
 public sealed record StationTrialTrigger(
@@ -38,7 +54,13 @@ public sealed record StationTrialTrigger(
     short Expected,
     ushort? Value,
     bool Matched,
-    string? Error);
+    string? Error)
+{
+    public string RawText { get; init; } = "";
+    public string BlockBoundary { get; init; } = "";
+    public long ElapsedMs { get; init; }
+    public string ByteOrder { get; init; } = "";
+}
 
 /// <summary>一条曲线的试读：字块读齐了没有。只报读没读齐，不画波形。</summary>
 public sealed record StationTrialCurve(
@@ -47,7 +69,13 @@ public sealed record StationTrialCurve(
     int PointCount,
     int SeriesCount,
     bool ReadOk,
-    string Detail);
+    string Detail)
+{
+    public string BlockBoundary { get; init; } = "";
+    public long ElapsedMs { get; init; }
+    public string ByteOrder { get; init; } = "";
+    public bool? PointVsBlockMatch { get; init; }
+}
 
 /// <summary>
 /// 一次工站试读的结果。
@@ -75,6 +103,18 @@ public sealed record StationTrialResult(
 
     /// <summary>越过规格的点位数。</summary>
     public int OutOfLimitCount => Tags.Count(t => t.OutOfLimit);
+
+    /// <summary>本次试读采用的字节序/字序说明。</summary>
+    public string ByteOrder { get; init; } = "";
+
+    /// <summary>本次试读采用的连接能力摘要（型号/站号/最大读字数/校验状态）。</summary>
+    public string CapabilitySummary { get; init; } = "";
+
+    /// <summary>同一静态样本逐点读与块读的对比结果。</summary>
+    public IReadOnlyList<StationBlockComparison> BlockComparisons { get; init; } = [];
+
+    /// <summary>逐点读与块读不一致的项数。</summary>
+    public int PointVsBlockMismatchCount => BlockComparisons.Count(c => !c.Match);
 }
 
 /// <summary>

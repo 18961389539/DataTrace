@@ -1,5 +1,6 @@
 using DataTrace.Plc.Abstractions;
 using DataTrace.Plc.Factory;
+using DataTrace.Plc.Security;
 using DataTrace.Plc.Simulator;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -11,6 +12,7 @@ public static class PlcServiceCollectionExtensions
     {
         services.AddSingleton<SimulatorCatalog>();
         services.AddSingleton<IPlcDriverFactory, PlcDriverFactory>();
+        services.AddSingleton<PlcWriteGuardRegistry>();
         return services;
     }
 }

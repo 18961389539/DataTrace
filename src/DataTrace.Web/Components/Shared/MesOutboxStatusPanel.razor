@@ -26,6 +26,22 @@
                                 <div class="dt-metric-value">@Status.RetryWaitingCount</div>
                             </div>
                             <div class="dt-metric">
+                                <div class="dt-metric-label">已受理</div>
+                                <div class="dt-metric-value @(Status.AcceptedOverdueCount > 0 ? "dt-text-error" : null)">@Status.AcceptedCount</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">已入账</div>
+                                <div class="dt-metric-value">@(Status.BookedCount + Status.SentCount)</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">业务拒收</div>
+                                <div class="dt-metric-value @(Status.BusinessRejectedCount > 0 ? "dt-text-error" : null)">@Status.BusinessRejectedCount</div>
+                            </div>
+                            <div class="dt-metric">
+                                <div class="dt-metric-label">待人工核对</div>
+                                <div class="dt-metric-value @(Status.ManualReviewCount > 0 ? "dt-text-error" : null)">@Status.ManualReviewCount</div>
+                            </div>
+                            <div class="dt-metric">
                                 <div class="dt-metric-label">死信<InfoHint Topic="HelpTexts.MesDeadLetter" /></div>
                                 <div class="dt-metric-value @(Status.DeadLetterCount > 0 ? "dt-text-error" : null)">@Status.DeadLetterCount</div>
                             </div>
@@ -119,9 +135,24 @@
                 return null;
             }
 
+            if (Status.AcceptedOverdueCount > 0)
+            {
+                return $"有 {Status.AcceptedOverdueCount} 条已受理消息超过回查/回调时限仍未回执，请尽快回查或转人工核对。";
+            }
+
             if (Status.DeadLetterCount > 0)
             {
                 return $"有 {Status.DeadLetterCount} 条消息已进入死信（超过最大重试或最大存活），不会再自动重发，请人工重发或作废。";
+            }
+
+            if (Status.BusinessRejectedCount > 0)
+            {
+                return $"有 {Status.BusinessRejectedCount} 条消息被客户业务拒收，不计入已入账；请在 MES 对账页查看拒收原因并重发或作废。";
+            }
+
+            if (Status.ManualReviewCount > 0)
+            {
+                return $"有 {Status.ManualReviewCount} 条回执待人工核对（未知结构、409 无法证明同一事件或逾期），请人工核对后再处理。";
             }
 
             if (Status.LastAttemptSucceeded == false)

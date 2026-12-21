@@ -1,0 +1,121 @@
+@page "/databases"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Runtime
+@using DataTrace.Globalization
+@inject IDatabaseInventoryService Inventory
+
+<PageHeader Title="@PageTitles.Databases" HelpRoute="databases" Busy="@_busy"
+            Description="@PageDescriptions.Databases">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(_report is not null && _report.PendingUpgradeCount > 0 ? Color.Warning : Color.Success)">
+            待升级 @(_report?.PendingUpgradeCount ?? 0)
+        </MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(_report is not null && _report.UnhealthyCount > 0 ? Color.Error : Color.Success)">
+            异常 @(_report?.UnhealthyCount ?? 0)
+        </MudChip>
+    </ChildContent>
+    <Actions>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" Disabled="_busy">重新检查</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_error</MudAlert>
+}
+
+<MudPaper Class="pa-4">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3 flex-wrap" Spacing="2">
+        <MudText Typo="Typo.subtitle2">数据库清单</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            最近检查：@(_report?.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss") ?? "尚未检查")
+            · 业务时区：@(_report?.BusinessTimeZoneId ?? "继承旧安装环境")
+            · 月库当前结构版本：v@(_report?.ExpectedRuntimeSchemaVersion ?? 0)
+        </MudText>
+    </MudStack>
+    <MudTable T="DatabaseInventoryItem" Items="@(_report?.Items ?? [])" Dense="true" Hover="true"
+              Loading="@_busy" Breakpoint="Breakpoint.Md">
+        <HeaderContent>
+            <MudTh>类型 / 月库</MudTh>
+            <MudTh>文件</MudTh>
+            <MudTh>结构版本</MudTh>
+            <MudTh>文件大小</MudTh>
+            <MudTh>WAL 大小</MudTh>
+            <MudTh>最早触发时间</MudTh>
+            <MudTh>最晚触发时间</MudTh>
+            <MudTh>待升级</MudTh>
+            <MudTh>最近检查结果</MudTh>
+            <MudTh>检查时间</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="类型 / 月库">@(context.Kind == "config" ? "配置库" : $"月库 {context.MonthKey}")</MudTd>
+            <MudTd DataLabel="文件">
+                <div>@Path.GetFileName(context.FilePath)</div>
+                <MudText Typo="Typo.caption" Class="dt-muted">@context.FilePath</MudText>
+            </MudTd>
+            <MudTd DataLabel="结构版本">v@(context.SchemaVersion) / 期望 v@(context.ExpectedSchemaVersion)</MudTd>
+            <MudTd DataLabel="文件大小">@FormatBytes(context.FileSizeBytes)</MudTd>
+            <MudTd DataLabel="WAL 大小">@FormatBytes(context.WalSizeBytes)</MudTd>
+            <MudTd DataLabel="最早触发时间">@FormatTime(context.EarliestTriggerTime, context.EarliestTriggerTimeUtc)</MudTd>
+            <MudTd DataLabel="最晚触发时间">@FormatTime(context.LatestTriggerTime, context.LatestTriggerTimeUtc)</MudTd>
+            <MudTd DataLabel="待升级">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                         Color="@(context.UpgradePending ? Color.Warning : Color.Success)">
+                    @(context.UpgradePending ? "待升级" : "无需升级")
+                </MudChip>
+            </MudTd>
+            <MudTd DataLabel="最近检查结果">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                         Color="@(context.Healthy ? Color.Success : context.Readable ? Color.Warning : Color.Error)">
+                    @context.LastCheckResult
+                </MudChip>
+            </MudTd>
+            <MudTd DataLabel="检查时间">@context.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText Typo="Typo.body2" Class="dt-muted">暂无数据库文件</MudText>
+        </NoRecordsContent>
+    </MudTable>
+</MudPaper>
+
+@code {
+    private DatabaseInventoryReport? _report;
+    private bool _busy;
+    private string? _error;
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            _report = await Inventory.InspectAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"数据库清单检查失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string FormatBytes(long bytes)
+    {
+        if (bytes >= 1024 * 1024) return $"{bytes / 1024d / 1024d:0.##} MB";
+        if (bytes >= 1024) return $"{bytes / 1024d:0.##} KB";
+        return $"{bytes} B";
+    }
+
+    private static string FormatTime(DateTime? local, DateTime? utc)
+    {
+        if (local is { } l) return l.ToString("yyyy-MM-dd HH:mm:ss");
+        if (utc is { } u) return u.ToString("yyyy-MM-dd HH:mm:ss") + " UTC";
+        return "—";
+    }
+}

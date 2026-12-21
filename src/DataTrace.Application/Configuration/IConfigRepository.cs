@@ -57,6 +57,18 @@ public sealed class MesSessionOutbox
 
     /// <summary>最近一次 HTTP 响应状态码。</summary>
     public int? LastResponseStatusCode { get; init; }
+
+    /// <summary>客户业务回执号（结构化回执成功/受理）。</summary>
+    public string? CustomerReceiptNo { get; init; }
+
+    /// <summary>客户业务码（结构化回执）。</summary>
+    public string? BusinessCode { get; init; }
+
+    /// <summary>客户受理时刻（202 等异步受理）。</summary>
+    public DateTime? AcceptedAt { get; init; }
+
+    /// <summary>进入最终业务状态（已入账/业务拒收）的时刻。</summary>
+    public DateTime? FinalizedAt { get; init; }
 }
 
 /// <summary>监控面板按工站 / 消息类型分组的计数。</summary>
@@ -66,7 +78,12 @@ public sealed record MesOutboxCountBy(
     int Sending,
     int RetryWaiting,
     int DeadLetter,
-    int Sent);
+    int Sent,
+    int Booked = 0,
+    int Accepted = 0,
+    int BusinessRejected = 0,
+    int ManualReview = 0,
+    int ManuallyResolved = 0);
 
 /// <summary>
 /// MES 推送积压状态：各状态条数、最近成功/失败、最老消息年龄与分组统计。
@@ -89,6 +106,24 @@ public sealed class MesOutboxSnapshot
 
     /// <summary>人工已处理条数（ManuallyResolved）。</summary>
     public int ManuallyResolvedCount { get; init; }
+
+    /// <summary>客户已受理、等待回查/回调条数（Accepted）。</summary>
+    public int AcceptedCount { get; init; }
+
+    /// <summary>旧接口 2xx 完成条数（Sent）。</summary>
+    public int SentCount { get; init; }
+
+    /// <summary>客户业务已入账条数（Booked）。</summary>
+    public int BookedCount { get; init; }
+
+    /// <summary>客户业务拒收条数（BusinessRejected）。</summary>
+    public int BusinessRejectedCount { get; init; }
+
+    /// <summary>待人工核对条数（ManualReview）。</summary>
+    public int ManualReviewCount { get; init; }
+
+    /// <summary>已受理但超过回查/回调时限的条数（逾期告警口径）。</summary>
+    public int AcceptedOverdueCount { get; init; }
 
     /// <summary>最久未推出去的那条进入队列的时间；没有积压时为 null。</summary>
     public DateTime? OldestPendingAt { get; init; }
@@ -212,6 +247,26 @@ public interface IConfigRepository
     /// <summary>设置当前工单（null = 取消）；最多一张，设为当前会同时把状态改为生产中。</summary>
     Task SetCurrentWorkOrderAsync(int? id, CancellationToken cancellationToken = default);
 
+    /// <summary>
+    /// 单一事务写入：设置当前工单并可选同时切换当前型号。第二步失败时两项都保持原值。
+    /// 默认实现仅用于兼容旧替身，真实仓储必须原子实现。
+    /// </summary>
+    async Task SetCurrentWorkOrderWithRecipeAsync(int? id, int? recipeId, CancellationToken cancellationToken = default)
+    {
+        await SetCurrentWorkOrderAsync(id, cancellationToken).ConfigureAwait(false);
+        if (recipeId is int recipe)
+        {
+            await SetActiveRecipeAsync(recipe, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>工单进度（计划件、完工件、一次合格、返工、最终合格、报废、在制）。</summary>
+    Task<DataTrace.Application.Runtime.WorkOrderProgress> GetWorkOrderProgressAsync(
+        WorkOrder order,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new DataTrace.Application.Runtime.WorkOrderProgress(
+            order.PlannedQuantity, 0, 0, 0, 0, 0, 0));
+
     Task BumpVersionAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -246,6 +301,37 @@ public interface IConfigRepository
 
     /// <summary>按配置版本号读取不可变版本快照。</summary>
     Task<ConfigurationVersionSnapshot?> GetVersionSnapshotByConfigVersionAsync(int configVersion, CancellationToken cancellationToken = default);
+
+    /// <summary>读取持久化的配置双人审核记录。</summary>
+    Task<ConfigurationReviewRecord?> GetConfigurationReviewAsync(long reviewId, CancellationToken cancellationToken = default)
+        => Task.FromResult<ConfigurationReviewRecord?>(null);
+
+    /// <summary>读取审核记录关联的待审内容快照 JSON。</summary>
+    Task<string?> GetConfigurationReviewDraftJsonAsync(long reviewId, CancellationToken cancellationToken = default)
+        => Task.FromResult<string?>(null);
+
+    /// <summary>按草稿 Id 查询审核记录，供发布前校验是否已通过审核。</summary>
+    Task<IReadOnlyList<ConfigurationReviewRecord>> GetConfigurationReviewsByDraftAsync(long draftId, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ConfigurationReviewRecord>>([]);
+
+    /// <summary>持久化新增或更新配置双人审核记录。</summary>
+    Task<ConfigurationReviewRecord> SaveConfigurationReviewAsync(
+        ConfigurationReviewRecord record,
+        string? draftSnapshotJson = null,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前配置仓储未实现双人审核持久化。");
+
+    /// <summary>保存独立的配方历史样本重算结果，不修改历史采集记录或 MES 原文。</summary>
+    Task<RecipeRecalculationRun> SaveRecipeRecalculationAsync(
+        RecipeRecalculationRun run,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前配置仓储未实现重算结果持久化。");
+
+    /// <summary>读取指定草稿最近一次重算结果。</summary>
+    Task<RecipeRecalculationRun?> GetLatestRecipeRecalculationAsync(
+        long draftId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<RecipeRecalculationRun?>(null);
 
     /// <summary>写入配置草稿（Draft）：不修改在线配置、不增加配置版本号。</summary>
     Task<ConfigurationVersionSnapshot> CreateDraftRevisionAsync(CreateConfigurationDraftCommand command, CancellationToken cancellationToken = default);

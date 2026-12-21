@@ -81,7 +81,8 @@ public sealed record CollectorDiagnosticsView(
     IReadOnlyList<StationLatencyView> RecentStationLatencies,
     IReadOnlyList<ActiveCollectionView> ActiveCollections,
     IReadOnlyList<ActiveCollectionView> OverdueCollections,
-    int CollectionMaxAgeSeconds);
+    int CollectionMaxAgeSeconds,
+    IReadOnlyList<StationIsolationView>? StationIsolations = null);
 
 /// <summary>管理员诊断：积压、人工确认与隔离月库。</summary>
 public sealed record BacklogDiagnostics(
@@ -211,7 +212,8 @@ public static class DiagnosticsEndpoint
                 collectorDiagnostics.RecentStationLatencies,
                 collectorDiagnostics.ActiveCollections,
                 collectorDiagnostics.OverdueCollections,
-                collectorDiagnostics.CollectionMaxAgeSeconds);
+                collectorDiagnostics.CollectionMaxAgeSeconds,
+                collectorDiagnostics.StationIsolations);
         }
 
         var spoolBacklog = new SpoolBacklog(0, null);

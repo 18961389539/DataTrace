@@ -182,6 +182,166 @@ public class PlcQueueCapabilitiesTests
         }
     }
 
+    [Fact]
+    public async Task Capacity_one_cancel_waiter_then_release_leaves_no_pending_for_both_modes()
+    {
+        foreach (var rejectWhenFull in new[] { false, true })
+        {
+            var driver = new GateDriver();
+            var queue = new PlcRequestQueue(driver, new PlcQueueOptions
+            {
+                ConnectionId = 7,
+                MaxQueueLength = 1,
+                RejectWhenFull = rejectWhenFull
+            });
+            try
+            {
+                var first = queue.ReadWordsAsync(Word(1), 1);
+                await driver.WaitForEntryAsync();
+
+                var second = queue.ReadWordsAsync(Word(2), 1);
+                await WaitUntilAsync(() => queue.PendingCount == 1);
+
+                using var cts = new CancellationTokenSource();
+                var third = queue.ReadWordsAsync(Word(3), 1, PlcQueuePriority.Normal, cancellationToken: cts.Token);
+                if (rejectWhenFull)
+                {
+                    await Assert.ThrowsAsync<PlcQueueFullException>(() => third);
+                    Assert.Equal(1, queue.PendingCount);
+                }
+                else
+                {
+                    await WaitUntilAsync(() => queue.PendingCount == 2);
+                    await cts.CancelAsync();
+                    await Assert.ThrowsAnyAsync<OperationCanceledException>(() => third);
+                    // 等待入队被取消后只回退第三条，第二条仍在队列里。
+                    Assert.Equal(1, queue.PendingCount);
+                }
+
+                driver.Open();
+                await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(3));
+                await WaitUntilAsync(() => queue.PendingCount == 0);
+                Assert.Equal(0, queue.PendingCount);
+
+                await queue.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+                Assert.Equal(0, queue.PendingCount);
+            }
+            finally
+            {
+                await queue.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Concurrent_writers_under_capacity_one_settle_and_zero_pending_for_both_modes()
+    {
+        foreach (var rejectWhenFull in new[] { false, true })
+        {
+            var driver = new GateDriver();
+            var queue = new PlcRequestQueue(driver, new PlcQueueOptions
+            {
+                ConnectionId = 9,
+                MaxQueueLength = 1,
+                RejectWhenFull = rejectWhenFull
+            });
+            try
+            {
+                var first = queue.ReadWordsAsync(Word(1), 1);
+                await driver.WaitForEntryAsync();
+
+                var tasks = new List<Task>();
+                var cts = new CancellationTokenSource();
+                for (var i = 0; i < 40; i++)
+                {
+                    var index = i + 2;
+                    if (i % 5 == 0)
+                    {
+                        tasks.Add(queue.ReadWordsAsync(Word(index), 1, PlcQueuePriority.Normal, cancellationToken: cts.Token));
+                    }
+                    else
+                    {
+                        tasks.Add(queue.ReadWordsAsync(Word(index), 1));
+                    }
+                }
+
+                await Task.Delay(80);
+                await cts.CancelAsync();
+                driver.Open();
+
+                var outcomes = await Task.WhenAll(tasks.Select(async task =>
+                {
+                    try
+                    {
+                        await task.WaitAsync(TimeSpan.FromSeconds(5));
+                        return "ok";
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        return "canceled";
+                    }
+                    catch (PlcQueueFullException)
+                    {
+                        return "rejected";
+                    }
+                }));
+                await first.WaitAsync(TimeSpan.FromSeconds(5));
+                Assert.All(outcomes, outcome => Assert.Contains(outcome, new[] { "ok", "canceled", "rejected" }));
+                await WaitUntilAsync(() => queue.PendingCount == 0);
+                Assert.Equal(0, queue.PendingCount);
+                Assert.Equal(0, queue.Capacity.CurrentDepth);
+
+                await queue.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+            finally
+            {
+                await queue.DisposeAsync().AsTask().WaitAsync(TimeSpan.FromSeconds(3));
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Capacity_wait_and_io_share_the_same_timeout_budget()
+    {
+        var driver = new GateDriver();
+        await using var queue = new PlcRequestQueue(driver, new PlcQueueOptions
+        {
+            MaxQueueLength = 1,
+            DefaultTimeout = TimeSpan.FromMilliseconds(200)
+        });
+
+        var first = queue.ReadWordsAsync(
+            Word(1), 1, PlcQueuePriority.Normal, timeout: Timeout.InfiniteTimeSpan);
+        await driver.WaitForEntryAsync();
+        var second = queue.ReadWordsAsync(
+            Word(2), 1, PlcQueuePriority.Normal, timeout: Timeout.InfiniteTimeSpan);
+        await WaitUntilAsync(() => queue.PendingCount == 1);
+
+        var third = queue.ReadWordsAsync(Word(3), 1, PlcQueuePriority.Normal, traceId: "TRACE-CAPACITY");
+        var ex = await Assert.ThrowsAsync<PlcQueueTimeoutException>(() => third);
+        Assert.Equal("TRACE-CAPACITY", ex.TraceId);
+        Assert.Equal(1, queue.PendingCount);
+
+        driver.Open();
+        await Task.WhenAll(first, second).WaitAsync(TimeSpan.FromSeconds(3));
+        await WaitUntilAsync(() => queue.PendingCount == 0);
+        Assert.Equal(0, queue.PendingCount);
+    }
+
+    private static async Task WaitUntilAsync(Func<bool> condition)
+    {
+        var deadline = DateTime.UtcNow.AddSeconds(3);
+        while (!condition())
+        {
+            if (DateTime.UtcNow > deadline)
+            {
+                throw new TimeoutException("等待条件超时");
+            }
+
+            await Task.Delay(10);
+        }
+    }
+
     /// <summary>异步门控驱动：每次读都等门，且响应取消，不占用线程池线程。</summary>
     private sealed class GateDriver : IPlcDriver
     {

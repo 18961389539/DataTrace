@@ -12,6 +12,21 @@ public readonly record struct BusinessDstInfo(
 /// 统一业务时间戳：同一时刻同时固化 UTC、业务本地墙钟、班次编号、时区标识与夏令时调整信息。
 /// 数据库保存本值；页面展示时再由业务时区换算为现场时间。
 /// </summary>
+/// <summary>
+/// 一条记录/会话的三个独立业务时间口径：会话归档月、触发时刻、完工班次；
+/// 每项均保留原始 UTC 偏移信息，查询边界必须按同一业务时区换算。
+/// </summary>
+public sealed record BusinessRecordTimeParts(
+    string ArchiveMonthKey,
+    DateTime TriggerTimeUtc,
+    DateTime TriggerLocalTime,
+    int TriggerOffsetMinutes,
+    string TriggerShiftCode,
+    DateTime CompleteTimeUtc,
+    DateTime CompleteLocalTime,
+    int CompleteOffsetMinutes,
+    string CompletionShiftCode);
+
 public sealed record BusinessTimeStamp(
     DateTimeOffset Utc,
     DateTime Local,

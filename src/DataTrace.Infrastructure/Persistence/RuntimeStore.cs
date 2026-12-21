@@ -7,6 +7,7 @@ using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Runtime;
 using DataTrace.Domain.StateMachines;
+using DataTrace.Domain.Time;
 using DataTrace.Domain.ValueObjects;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -27,19 +28,39 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
 
     private readonly RuntimeQueryService _queries;
     private readonly IStorageConsistencyTracker? _consistencyTracker;
+    private readonly IBusinessTimeZoneProvider? _businessTimeZoneProvider;
 
     public RuntimeStore(
         RuntimeDbFactory factory,
         ICurveFileStore curves,
         IActiveSessionStore activeSessions,
         RuntimeQueryService? queryService = null,
-        IStorageConsistencyTracker? consistencyTracker = null)
+        IStorageConsistencyTracker? consistencyTracker = null,
+        IBusinessTimeZoneProvider? businessTimeZoneProvider = null)
     {
         _factory = factory;
         _curves = curves;
         _activeSessions = activeSessions;
         _queries = queryService ?? new RuntimeQueryService(factory);
         _consistencyTracker = consistencyTracker;
+        _businessTimeZoneProvider = businessTimeZoneProvider;
+    }
+
+    /// <summary>本次查询采用的业务时区：请求显式指定优先，其次系统固定时区，最后继承宿主时区。</summary>
+    private BusinessTimeZone ResolveBusinessTimeZone(string? requestTimeZoneId)
+    {
+        if (!string.IsNullOrWhiteSpace(requestTimeZoneId))
+        {
+            return BusinessTimeZone.Resolve(requestTimeZoneId);
+        }
+
+        if (_businessTimeZoneProvider is not null)
+        {
+            return _businessTimeZoneProvider.Current;
+        }
+
+        var configured = _factory.ReadConfiguredBusinessTimeZoneId();
+        return BusinessTimeZone.Resolve(configured);
     }
 
     public async Task<CollectCommitReceipt> CommitRecordAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
@@ -88,7 +109,8 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                 await DeleteWrittenCurvesAsync(writtenFiles).ConfigureAwait(false);
                 RestoreRequestIdentity(request, generatedIdentitySnapshot);
                 request.Record.Id = duplicateRecordId.Value;
-                return new CollectCommitReceipt(Duplicate: true, ExistingRecordId: duplicateRecordId);
+                return await BuildDuplicateReceiptAsync(db, request.MonthKey, duplicateRecordId.Value, cancellationToken)
+                    .ConfigureAwait(false);
             }
 
             request.Record.PalletSession = null;
@@ -138,6 +160,11 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
 
                         existing.Judgement = request.UpsertSession.Judgement;
                         existing.RecipeSnapshot ??= request.UpsertSession.RecipeSnapshot;
+                        existing.WorkOrderId ??= request.UpsertSession.WorkOrderId;
+                        existing.WorkOrderCodeSnapshot ??= request.UpsertSession.WorkOrderCodeSnapshot;
+                        existing.WorkOrderModelSnapshot ??= request.UpsertSession.WorkOrderModelSnapshot;
+                        existing.WorkOrderRecipeCodeSnapshot ??= request.UpsertSession.WorkOrderRecipeCodeSnapshot;
+                        existing.WorkOrderBoundAt ??= request.UpsertSession.WorkOrderBoundAt;
                     }
 
                     request.Record.PalletSessionId = request.UpsertSession.Id;
@@ -164,6 +191,16 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                 {
                     request.Record.EventIdentity = sessionTrace.EventIdentity;
                 }
+            }
+
+            // 工单快照以首站会话为准：后续站/补传请求即使未重复携带，也从会话补齐同一组值。
+            if (request.Record.WorkOrderId is null && request.UpsertSession is { WorkOrderId: not null } bound)
+            {
+                request.Record.WorkOrderId = bound.WorkOrderId;
+                request.Record.WorkOrderCodeSnapshot = bound.WorkOrderCodeSnapshot;
+                request.Record.WorkOrderModelSnapshot = bound.WorkOrderModelSnapshot;
+                request.Record.WorkOrderRecipeCodeSnapshot = bound.WorkOrderRecipeCodeSnapshot;
+                request.Record.WorkOrderBoundAt = bound.WorkOrderBoundAt;
             }
 
             request.Record.Curves = request.Curves.Select(c => c.Record).ToList();
@@ -198,10 +235,18 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                     PalletCode = request.Record.PalletCode,
                     SerialNo = request.Record.SerialNo,
                     MonthKey = request.MonthKey,
-                    Operation = request.RemoveActiveSession ? 1 : 0,
+                    Operation = request.SessionReplacement is not null ? 2 : request.RemoveActiveSession ? 1 : 0,
                     PayloadJson = request.ActiveSession is null
                         ? ""
-                        : JsonSerializer.Serialize(request.ActiveSession, IndexIntentJsonOptions),
+                        : request.SessionReplacement is { } replacement
+                            ? JsonSerializer.Serialize(
+                                new SessionIndexReplacementPayload(
+                                    replacement.OldMonthKey,
+                                    replacement.OldSessionId,
+                                    replacement.OldSerialNo,
+                                    request.ActiveSession),
+                                IndexIntentJsonOptions)
+                            : JsonSerializer.Serialize(request.ActiveSession, IndexIntentJsonOptions),
                     CreatedAt = DateTime.Now
                 };
                 db.SessionIndexIntents.Add(indexIntent);
@@ -369,6 +414,16 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                 if (existingId is { } id)
                 {
                     request.Record.Id = id;
+                    try
+                    {
+                        await using var duplicateDb = _factory.Open(request.MonthKey);
+                        return await BuildDuplicateReceiptAsync(duplicateDb, request.MonthKey, id, CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    catch
+                    {
+                        return new CollectCommitReceipt(Duplicate: true, ExistingRecordId: id, ExistingMonthKey: request.MonthKey);
+                    }
                 }
 
                 return new CollectCommitReceipt(Duplicate: true, ExistingRecordId: existingId);
@@ -446,8 +501,15 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
 
         if (record.DeviceEventId is { } deviceEventId)
         {
-            var byDeviceEvent = await db.CollectRecords.AsNoTracking()
-                .Where(x => x.StationId == record.StationId && x.DeviceEventId == deviceEventId)
+            var byDeviceEventQuery = db.CollectRecords.AsNoTracking()
+                .Where(x => x.StationId == record.StationId && x.DeviceEventId == deviceEventId);
+            byDeviceEventQuery = record.DeviceBatch is not null
+                ? byDeviceEventQuery.Where(x =>
+                    x.SiteId == record.SiteId
+                    && x.DeviceId == record.DeviceId
+                    && x.DeviceBatch == record.DeviceBatch)
+                : byDeviceEventQuery.Where(x => x.DeviceBatch == null);
+            var byDeviceEvent = await byDeviceEventQuery
                 .OrderBy(x => x.Id)
                 .Select(x => (long?)x.Id)
                 .FirstOrDefaultAsync(cancellationToken)
@@ -459,6 +521,40 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
         }
 
         return null;
+    }
+
+    private static async Task<CollectCommitReceipt> BuildDuplicateReceiptAsync(
+        RuntimeDbContext db,
+        string monthKey,
+        long existingRecordId,
+        CancellationToken cancellationToken)
+    {
+        var existing = await db.CollectRecords.AsNoTracking()
+            .Include(x => x.TagValues)
+            .Include(x => x.Products)
+            .FirstOrDefaultAsync(x => x.Id == existingRecordId, cancellationToken)
+            .ConfigureAwait(false);
+        var pending = await db.PendingWriteBacks.AsNoTracking()
+            .Where(x => x.CollectRecordId == existingRecordId)
+            .OrderByDescending(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var confirmed = pending is null || pending.ConfirmedAt is not null;
+        var status = pending is null
+            ? "已确认/无待确认"
+            : pending.ManualReviewRequired
+                ? "人工核对"
+                : pending.ConfirmedAt is not null ? "已确认" : "待确认";
+        return new CollectCommitReceipt(
+            Duplicate: true,
+            ExistingRecordId: existingRecordId,
+            ExistingMonthKey: monthKey,
+            ExistingSerialNo: existing?.SerialNo,
+            ExistingResultCode: existing?.ResultCode,
+            ExistingJudgement: existing?.Judgement,
+            ExistingConfirmed: confirmed,
+            ExistingConfirmationStatus: status,
+            ExistingRecord: existing);
     }
 
     private async Task<long?> TryFindExistingRecordIdAsync(CollectSaveRequest request, CancellationToken cancellationToken)
@@ -511,6 +607,12 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
 
     public async Task CompleteSessionIndexAsync(CollectSaveRequest request, CollectCommitReceipt receipt, CancellationToken cancellationToken = default)
     {
+        if (receipt.Duplicate)
+        {
+            // 重复事件未写入新记录：绝不能拿本次重算的会话/流水去覆盖原在制索引。
+            return;
+        }
+
         try
         {
             await UpdateActiveSessionAsync(request, replay: false, cancellationToken).ConfigureAwait(false);
@@ -620,8 +722,89 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
         long? ActiveSessionId,
         CurveRecord[] OriginalRecordCurves);
 
-    public Task RepairPostCommitStateAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
-        => UpdateActiveSessionAsync(request, replay: true, cancellationToken);
+    public async Task RepairPostCommitStateAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
+    {
+        await RepairEventRecordsAsync(request, cancellationToken).ConfigureAwait(false);
+        await UpdateActiveSessionAsync(request, replay: true, cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 补传按事件维度核对原记录、MES 意图与待设备确认留证：月库记录已存在时，
+    /// 缺失的 MES 出站意图与待确认留证按原请求补齐，保证修复结果完整再删缓存。
+    /// </summary>
+    private async Task RepairEventRecordsAsync(CollectSaveRequest request, CancellationToken cancellationToken)
+    {
+        if (request.MesOutbox is null && !request.RequiresWriteBack)
+        {
+            return;
+        }
+
+        await using var db = _factory.Open(request.MonthKey);
+        var changed = false;
+        if (request.MesOutbox is { } mes && !string.IsNullOrWhiteSpace(mes.EventId))
+        {
+            var exists = await db.MesOutboxIntents.AsNoTracking()
+                .AnyAsync(x => x.EventId == mes.EventId, cancellationToken).ConfigureAwait(false);
+            if (!exists)
+            {
+                mes.PalletSessionId = request.Record.PalletSessionId;
+                if (mes.Id > 0)
+                {
+                    // 原意图 Id 只在本月库内自增；若该 Id 已被别的记录占用，按新意图写入。
+                    var idTaken = await db.MesOutboxIntents.AsNoTracking()
+                        .AnyAsync(x => x.Id == mes.Id, cancellationToken).ConfigureAwait(false);
+                    if (idTaken)
+                    {
+                        mes.Id = 0;
+                    }
+                }
+
+                db.MesOutboxIntents.Add(mes);
+                changed = true;
+            }
+        }
+
+        if (request.RequiresWriteBack && request.Record.Id > 0)
+        {
+            var pendingExists = await db.PendingWriteBacks.AsNoTracking()
+                .AnyAsync(x => x.CollectRecordId == request.Record.Id, cancellationToken).ConfigureAwait(false);
+            if (!pendingExists)
+            {
+                var manual = request.RequiresManualReviewOnPersistence;
+                db.PendingWriteBacks.Add(new PendingWriteBack
+                {
+                    CollectRecordId = request.Record.Id,
+                    PalletCode = request.Record.PalletCode,
+                    SerialNo = request.Record.SerialNo,
+                    StationId = request.Record.StationId,
+                    StationCode = request.Record.StationCode,
+                    MonthKey = request.MonthKey,
+                    PalletSessionId = request.Record.PalletSessionId,
+                    ResultCode = request.Record.ResultCode,
+                    PlcConnectionId = request.ConfirmationPlcConnectionId,
+                    TriggerAddress = request.ConfirmationTriggerAddress,
+                    TriggerValue = request.ConfirmationTriggerValue,
+                    ConnectionFingerprint = request.ConfirmationConnectionFingerprint,
+                    DeviceEventId = request.ConfirmationDeviceEventId,
+                    EventIdAddress = request.ConfirmationEventIdAddress,
+                    ConfirmationRequestAddress = request.ConfirmationRequestAddress,
+                    ConfirmationAckAddress = request.ConfirmationAckAddress,
+                    CreatedAt = DateTime.Now,
+                    Attempts = 0,
+                    NextAttemptAt = DateTime.Now,
+                    ManualReviewRequired = manual,
+                    ManualReviewRequiredAt = manual ? DateTime.Now : null,
+                    ManualReviewReason = manual ? "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对" : null
+                });
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+    }
 
     /// <summary>索引更新成功后删除已完成的意图；重放对账见 <c>SessionIndexRelay</c>。</summary>
     private async Task DeleteIndexIntentAsync(string monthKey, long intentId, CancellationToken cancellationToken)
@@ -647,6 +830,12 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
     {
         if (!request.RemoveActiveSession && request.ActiveSession is null)
         {
+            return;
+        }
+
+        if (request.SessionReplacement is { } replacement)
+        {
+            await ApplySessionReplacementAsync(request, replacement, replay, cancellationToken).ConfigureAwait(false);
             return;
         }
 
@@ -685,6 +874,64 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
             request.ActiveSession!.SessionId = request.Record.PalletSessionId;
             await _activeSessions.UpsertAsync(request.ActiveSession, cancellationToken).ConfigureAwait(false);
         }
+    }
+
+    /// <summary>
+    /// 首站替换旧会话：先在新记录已提交后把旧月库的旧会话标异常（幂等），再切新在制索引。
+    /// 旧索引在新记录提交前始终保留，崩溃后由同事务的替换意图重放继续收敛。
+    /// </summary>
+    private async Task ApplySessionReplacementAsync(
+        CollectSaveRequest request,
+        SessionReplacement replacement,
+        bool replay,
+        CancellationToken cancellationToken)
+    {
+        if (request.ActiveSession is null)
+        {
+            return;
+        }
+
+        if (replay)
+        {
+            var current = await _activeSessions.FindByPalletAsync(request.Record.PalletCode, cancellationToken).ConfigureAwait(false);
+            if (current is not null
+                && current.SerialNo != request.Record.SerialNo
+                && current.SerialNo != replacement.OldSerialNo)
+            {
+                return;
+            }
+        }
+
+        if (_factory.Exists(replacement.OldMonthKey))
+        {
+            await using var oldDb = _factory.Open(replacement.OldMonthKey);
+            var oldSession = await oldDb.PalletSessions.FindAsync([replacement.OldSessionId], cancellationToken)
+                .ConfigureAwait(false);
+            if (oldSession is not null
+                && (string.IsNullOrWhiteSpace(replacement.OldSerialNo)
+                    || string.Equals(oldSession.SerialNo, replacement.OldSerialNo, StringComparison.Ordinal)))
+            {
+                if (PalletSessionStateMachine.MarkAbnormal(
+                        oldSession,
+                        DateTime.Now,
+                        PalletSessionCloseReasons.SupersededByNextPallet))
+                {
+                    await oldDb.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
+            }
+        }
+
+        await using var db = _factory.Open(request.MonthKey);
+        var newSession = await db.PalletSessions.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == request.Record.PalletSessionId, cancellationToken)
+            .ConfigureAwait(false);
+        if (newSession is null || newSession.Status == SessionStatus.Closed || newSession.EndTime is not null)
+        {
+            return;
+        }
+
+        request.ActiveSession.SessionId = request.Record.PalletSessionId;
+        await _activeSessions.UpsertAsync(request.ActiveSession, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task MarkSessionAbnormalAsync(string monthKey, long sessionId, DateTime endTime, CancellationToken cancellationToken = default)

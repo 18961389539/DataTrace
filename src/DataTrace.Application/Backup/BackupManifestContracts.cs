@@ -33,6 +33,8 @@ public sealed class BackupManifestDocument
     public string FinishedAt { get; set; } = "";
     public string DataRoot { get; set; } = "";
     public List<string> Roots { get; set; } = [];
+    /// <summary>独立故障缓存的实际路径（配置在数据根之外时写入，备份内仍按 spool/ 归档）。</summary>
+    public string? ExternalSpoolDirectory { get; set; }
     public List<string> DatabaseMonths { get; set; } = [];
     public List<string> CustomerConfigFiles { get; set; } = [];
     public Dictionary<string, int> RuntimeSchemaVersions { get; set; } = new(StringComparer.Ordinal);

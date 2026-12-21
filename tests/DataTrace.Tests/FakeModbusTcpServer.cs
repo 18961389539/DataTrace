@@ -27,7 +27,7 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
 
     public int Port { get; }
 
-    public ushort[] Holding { get; } = new ushort[256];
+    public ushort[] Holding { get; } = new ushort[1024];
 
     public byte[] Coils { get; } = new byte[256];
 

@@ -29,6 +29,8 @@ public static class SettingsLimits
 
     public const int MinMesTimeoutSeconds = 1;
     public const int MaxMesTimeoutSeconds = 300;
+    public const int MinMesAcceptedTimeoutMinutes = 1;
+    public const int MaxMesAcceptedTimeoutMinutes = 1440;
 
     /// <summary>仿真托盘间隔：小于 0.5 秒会把运行库写入量放大到产线节拍的数倍。</summary>
     public const int MinSimulatorIntervalMs = 500;
@@ -59,6 +61,9 @@ public static class SettingsLimits
     public static string? MesTimeoutError(int value)
         => Range(value, MinMesTimeoutSeconds, MaxMesTimeoutSeconds, "MES 超时(秒)");
 
+    public static string? MesAcceptedTimeoutError(int value)
+        => Range(value, MinMesAcceptedTimeoutMinutes, MaxMesAcceptedTimeoutMinutes, "MES 已受理超时(分钟)");
+
     public static string? SimulatorIntervalError(int value)
         => Range(value, MinSimulatorIntervalMs, MaxSimulatorIntervalMs, "仿真托盘间隔(ms)");
 
@@ -74,6 +79,12 @@ public static class SettingsLimits
     public static string? ShiftLengthHoursError(int value)
         => value is 8 or 12 or 24 ? null : "班次时长只能是 8、12 或 24 小时";
 
+    /// <summary>固定业务时区：留空表示继承旧安装环境；填写时必须是系统可识别的时区 ID。</summary>
+    public static string? BusinessTimeZoneError(string? value)
+        => string.IsNullOrWhiteSpace(value) || DataTrace.Domain.Time.BusinessTimeZone.IsValidId(value)
+            ? null
+            : $"无法识别业务时区「{value.Trim()}」；请填写如 Asia/Shanghai 或留空继承旧安装环境";
+
     /// <summary>整份设置的第一个越界项；返回 null 表示都可用。</summary>
     public static string? Error(SystemSettings settings)
         => ScanIntervalError(settings.ScanIntervalMs)
@@ -82,11 +93,13 @@ public static class SettingsLimits
            ?? RetentionYearsError(settings.RetentionYears)
            ?? AuditRetentionYearsError(settings.AuditRetentionYears)
            ?? MesTimeoutError(settings.MesTimeoutSeconds)
+           ?? MesAcceptedTimeoutError(settings.MesAcceptedTimeoutMinutes)
            ?? SimulatorIntervalError(settings.SimulatorIntervalMs)
            ?? SimulatorNgPercentError(settings.SimulatorNgPercent)
            ?? SimulatorPalletPoolError(settings.SimulatorPalletPool)
            ?? ShiftStartHourError(settings.ShiftStartHour)
-           ?? ShiftLengthHoursError(settings.ShiftLengthHours);
+           ?? ShiftLengthHoursError(settings.ShiftLengthHours)
+           ?? BusinessTimeZoneError(settings.BusinessTimeZoneId);
 
     /// <summary>
     /// 保留年限下"最新会被清理掉"的月份（用于保存前预告清理范围）。

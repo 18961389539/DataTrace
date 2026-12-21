@@ -14,6 +14,8 @@ public sealed partial class ConfigRepository : IConfigRepository
 
     private readonly IDbContextFactory<ConfigDbContext> _factory;
 
+    private readonly DataTrace.Application.Runtime.IRuntimeAnalytics? _analytics;
+
     /// <summary>上一个版本号的整图。只在本仓储（一个电路/一次作用域）内复用，见 <see cref="GetSnapshotAsync"/>。</summary>
     private readonly object _snapshotGate = new();
 
@@ -21,10 +23,12 @@ public sealed partial class ConfigRepository : IConfigRepository
 
     public ConfigRepository(
         ConfigDbContext db,
-        IDbContextFactory<ConfigDbContext> factory)
+        IDbContextFactory<ConfigDbContext> factory,
+        DataTrace.Application.Runtime.IRuntimeAnalytics? analytics = null)
     {
         _db = db;
         _factory = factory;
+        _analytics = analytics;
     }
 
     /// <summary>

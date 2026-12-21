@@ -83,6 +83,8 @@ public static class AlarmLabels
         "CollectionOverdue" => "采集逾期",
         "CustomDevice" => "设备报警",
         "QueueBacklog" => "队列容量",
+        "DuplicateEventConflict" => "重复事件冲突",
+        "MemoryHold" => "内存保护",
         _ => string.IsNullOrWhiteSpace(kind) ? "-" : kind
     };
 }

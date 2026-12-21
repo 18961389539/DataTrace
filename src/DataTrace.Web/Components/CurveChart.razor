@@ -51,6 +51,18 @@ else
     /// </summary>
     [Parameter] public bool AllowSingleSeriesExport { get; set; }
 
+    /// <summary>叠加波形（当前件/合格基线/指定对照件）；每条叠加保留自身原始索引。</summary>
+    [Parameter] public IReadOnlyList<CurveOverlay> Overlays { get; set; } = [];
+
+    /// <summary>合格基线波形；提供时以“合格基线”图例叠加。</summary>
+    [Parameter] public CurvePayload? BaselinePayload { get; set; }
+
+    /// <summary>指定对照件波形；提供时以“对照件”图例叠加。</summary>
+    [Parameter] public CurvePayload? ReferencePayload { get; set; }
+
+    /// <summary>对照件名称（如托盘码/流水号）。</summary>
+    [Parameter] public string? ReferenceLabel { get; set; }
+
     private IReadOnlyList<LineSeries> _series = [];
     private string _axisName = "序号";
     private string _xStartText = "";
@@ -109,6 +121,7 @@ else
             ];
             _xStartText = $"{x.Name} {ChartUtil.Label(x.Values.Min())}";
             _xEndText = $"{x.Name} {ChartUtil.Label(x.Values.Max())}";
+            AppendOverlays();
             return;
         }
 
@@ -122,6 +135,76 @@ else
         }).ToList();
         _xStartText = "起始";
         _xEndText = "结束";
+        AppendOverlays();
+    }
+
+    private void AppendOverlays()
+    {
+        var overlays = new List<CurveOverlay>(Overlays);
+        if (BaselinePayload is not null)
+        {
+            overlays.AddRange(ToOverlays(BaselinePayload, "合格基线", CurveOverlayKind.QualifiedBaseline, ChartColors.Secondary));
+        }
+
+        if (ReferencePayload is not null)
+        {
+            overlays.AddRange(ToOverlays(ReferencePayload,
+                string.IsNullOrWhiteSpace(ReferenceLabel) ? "对照件" : $"对照件·{ReferenceLabel}",
+                CurveOverlayKind.Reference,
+                ChartColors.Alert));
+        }
+
+        foreach (var overlay in overlays)
+        {
+            if (overlay.Values.Length == 0)
+            {
+                continue;
+            }
+
+            _series = _series.Append(new LineSeries
+            {
+                Name = overlay.Name,
+                Values = overlay.Values,
+                XValues = overlay.XValues,
+                Color = overlay.Color,
+                Unit = overlay.Unit ?? Unit,
+                ProtectedIndices = overlay.OutOfLimitIndices,
+                OutOfLimitIndices = overlay.OutOfLimitIndices
+            }).ToList();
+        }
+    }
+
+    private static IEnumerable<CurveOverlay> ToOverlays(
+        CurvePayload payload,
+        string name,
+        CurveOverlayKind kind,
+        string color)
+    {
+        var x = payload.Series.FirstOrDefault(series => series.Role == SeriesRole.X);
+        var y = payload.Series.FirstOrDefault(series => series.Role == SeriesRole.Y);
+        if (x is not null && y is not null && x.Values.Length > 1 && x.Values.Length == y.Values.Length)
+        {
+            yield return new CurveOverlay
+            {
+                Name = $"{name}·{y.Name}",
+                Values = y.Values,
+                XValues = x.Values,
+                Color = color,
+                Kind = kind
+            };
+            yield break;
+        }
+
+        foreach (var series in payload.Series)
+        {
+            yield return new CurveOverlay
+            {
+                Name = $"{name}·{series.Name}",
+                Values = series.Values,
+                Color = color,
+                Kind = kind
+            };
+        }
     }
 
     private string Summary()
@@ -190,7 +273,7 @@ else
             }
 
             headers = [_xName ?? "X", _yName ?? "Y"];
-            orderText = "X 升序";
+            orderText = "按原始采样顺序（保留索引，不按 X 重排）";
             seriesText = $"{_xName ?? "X"}/{_yName ?? "Y"}";
         }
         else if (AllowSingleSeriesExport && Payload is { Series.Count: > 0 })

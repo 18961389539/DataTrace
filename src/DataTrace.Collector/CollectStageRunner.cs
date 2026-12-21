@@ -51,12 +51,18 @@ public sealed record CollectStageTrace
 }
 
 /// <summary>一次采集（或触发检测）的阶段链路轨迹，按执行顺序追加。</summary>
-public sealed class CollectExecutionTrace(string stationCode)
+public sealed class CollectExecutionTrace(string stationCode, int? plcConnectionId = null, string? correlationId = null)
 {
     private readonly List<CollectStageTrace> _entries = [];
     private readonly object _gate = new();
 
     public string StationCode { get; } = stationCode;
+
+    /// <summary>PLC 连接 Id（有界监控维度，用于按 PLC/工站/阶段聚合）。</summary>
+    public int? PlcConnectionId { get; } = plcConnectionId;
+
+    /// <summary>单件采集的关联 ID：串日志与阶段轨迹，不把流水号作为监控指标维度。</summary>
+    public string CorrelationId { get; } = correlationId ?? Guid.NewGuid().ToString("N");
 
     public DateTime StartedAt { get; } = DateTime.Now;
 
@@ -397,11 +403,20 @@ public sealed class CollectStageRunner
             Error = error,
             StartedAtUtc = endedAt.AddMilliseconds(-Math.Max(0, durationMs)),
             EndedAtUtc = endedAt,
-            InputSummary = $"{policy.Key}|station={station ?? "-"}|attempts={attempts}",
+            InputSummary = $"{policy.Key}|station={station ?? "-"}|attempts={attempts}|correlation={trace?.CorrelationId ?? "-"}",
             OutputSummary = outputSummary,
             Retryable = policy.ReRunnable,
             Compensatable = policy.Compensatable
         });
+
+        if (outcome != CollectStageOutcome.Skipped)
+        {
+            CollectMetrics.RecordStage(
+                policy.Key,
+                durationMs,
+                station ?? trace?.StationCode ?? "-",
+                trace?.PlcConnectionId?.ToString());
+        }
     }
 
     /// <summary>从阶段返回值提取有界输出摘要：不把整条曲线或长期载荷写进轨迹。</summary>

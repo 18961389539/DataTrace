@@ -1,0 +1,229 @@
+@page "/mes-reconciliation"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Mes
+@using DataTrace.Domain.Enums
+@inject IMesReconciliationService Reconciliation
+@inject IMesOutboxQueue OutboxQueue
+@inject AuthenticationStateProvider Auth
+@inject DtToast Toast
+
+<PageHeader Title="MES 对账"
+            Description="按工单与班次核对本地产出、应上传、已入账、待确认、拒收与死信；差异直接关联产品明细，重发保留操作者和理由。"
+            Busy="@_loading">
+    <ChildContent>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="LoadAsync" Disabled="_loading">刷新</MudButton>
+    </ChildContent>
+</PageHeader>
+
+<MudPaper Class="pa-3 mb-3" Elevation="0">
+    <div class="d-flex align-center flex-wrap gap-2">
+        <MudDatePicker @bind-Date="_from" Label="开始日期" Margin="Margin.Dense" Variant="Variant.Outlined" />
+        <MudDatePicker @bind-Date="_to" Label="结束日期" Margin="Margin.Dense" Variant="Variant.Outlined" />
+        <MudTextField @bind-Value="_workOrder" Label="工单号" Margin="Margin.Dense" Variant="Variant.Outlined" Clearable="true" />
+        <MudTextField @bind-Value="_shift" Label="班次" Margin="Margin.Dense" Variant="Variant.Outlined" Clearable="true" />
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="LoadAsync" Disabled="_loading">查询</MudButton>
+    </div>
+</MudPaper>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-3">@_error</MudAlert>
+}
+
+@if (_report is { } report)
+{
+    <MudText Typo="Typo.subtitle1" Class="mb-2">按工单 / 班次汇总（@report.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss")）</MudText>
+    @if (report.Summary.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">当前筛选范围内没有已完工托盘。</MudAlert>
+    }
+    else
+    {
+        <MudTable T="MesReconciliationSummaryRow" Items="report.Summary" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table mb-4">
+            <HeaderContent>
+                <MudTh>工单</MudTh>
+                <MudTh>班次</MudTh>
+                <MudTh Class="dt-num">本地产出</MudTh>
+                <MudTh Class="dt-num">应上传</MudTh>
+                <MudTh Class="dt-num">已入账</MudTh>
+                <MudTh Class="dt-num">待确认</MudTh>
+                <MudTh Class="dt-num">拒收</MudTh>
+                <MudTh Class="dt-num">死信</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="工单">@context.WorkOrderCode</MudTd>
+                <MudTd DataLabel="班次">@context.ShiftCode</MudTd>
+                <MudTd DataLabel="本地产出" Class="dt-num">@context.LocalOutput</MudTd>
+                <MudTd DataLabel="应上传" Class="dt-num">@context.ShouldUpload</MudTd>
+                <MudTd DataLabel="已入账" Class="dt-num">@context.Booked</MudTd>
+                <MudTd DataLabel="待确认" Class="dt-num">@context.PendingConfirm</MudTd>
+                <MudTd DataLabel="拒收" Class="@(context.Rejected > 0 ? "dt-num dt-text-error" : "dt-num")">@context.Rejected</MudTd>
+                <MudTd DataLabel="死信" Class="@(context.DeadLetter > 0 ? "dt-num dt-text-error" : "dt-num")">@context.DeadLetter</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+
+    <MudText Typo="Typo.subtitle1" Class="mb-2">差异明细（@report.Differences.Count 条）</MudText>
+    @if (report.Differences.Count == 0)
+    {
+        <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true">本地产出与 MES 入账一致，没有差异。</MudAlert>
+    }
+    else
+    {
+        <MudTable T="MesReconciliationDifference" Items="report.Differences" Dense="true" Hover="true" Breakpoint="Breakpoint.Md" Class="dt-list-table">
+            <HeaderContent>
+                <MudTh>类型</MudTh>
+                <MudTh>工单 / 班次</MudTh>
+                <MudTh>流水 / 托盘</MudTh>
+                <MudTh>产品明细</MudTh>
+                <MudTh>出站状态</MudTh>
+                <MudTh>原因 / 最近错误</MudTh>
+                <MudTh>回执号 / 业务码</MudTh>
+                <MudTh>最近重发</MudTh>
+                <MudTh>操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="类型">@DifferenceKindText(context.Kind)</MudTd>
+                <MudTd DataLabel="工单 / 班次">@context.WorkOrderCode / @context.ShiftCode</MudTd>
+                <MudTd DataLabel="流水 / 托盘">@context.SerialNo / @context.PalletCode</MudTd>
+                <MudTd DataLabel="产品明细">
+                    @if (context.RecordId is { } recordId)
+                    {
+                        <MudLink Href="@($"/query/{context.MonthKey}/{recordId}")">@($"{context.MonthKey}/{recordId}")</MudLink>
+                    }
+                    else
+                    {
+                        <span>—</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="出站状态">@OutboxStatusText(context.OutboxStatus)</MudTd>
+                <MudTd DataLabel="原因">@(context.LastError ?? context.Reason ?? "—")</MudTd>
+                <MudTd DataLabel="回执号">@(string.IsNullOrWhiteSpace(context.CustomerReceiptNo) ? "—" : context.CustomerReceiptNo)@(string.IsNullOrWhiteSpace(context.BusinessCode) ? "" : $" / {context.BusinessCode}")</MudTd>
+                <MudTd DataLabel="最近重发">
+                    @if (!string.IsNullOrWhiteSpace(context.ResendActor))
+                    {
+                        <span>@context.ResendActor：@context.ResendReason</span>
+                    }
+                    else
+                    {
+                        <span>—</span>
+                    }
+                </MudTd>
+                <MudTd DataLabel="操作">
+                    @if (context.CanResend)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
+                                   OnClick="() => BeginResend(context)">重发</MudButton>
+                    }
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+}
+
+@if (_resending is { } resending)
+{
+    <MudPaper Class="pa-3 mt-3" Elevation="1">
+        <MudText Typo="Typo.subtitle2" Class="mb-2">重发 @resending.SerialNo（@OutboxStatusText(resending.OutboxStatus)）</MudText>
+        <MudText Typo="Typo.body2" Class="mb-2 dt-muted">重发沿用原幂等键；操作者与理由会随状态迁移留痕。</MudText>
+        <MudTextField @bind-Value="_resendReason" Label="重发理由（必填）" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" />
+        <div class="d-flex gap-2 mt-2">
+            <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="ConfirmResendAsync" Disabled="@(string.IsNullOrWhiteSpace(_resendReason) || _loading)">确认重发</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="() => _resending = null">取消</MudButton>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    private DateTime? _from = DateTime.Today.AddDays(-7);
+    private DateTime? _to = DateTime.Today.AddDays(1);
+    private string? _workOrder;
+    private string? _shift;
+    private MesReconciliationReport? _report;
+    private bool _loading;
+    private string? _error;
+    private MesReconciliationDifference? _resending;
+    private string? _resendReason;
+
+    protected override async Task OnInitializedAsync() => await LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _report = await Reconciliation.BuildAsync(new MesReconciliationFilter(
+                _from,
+                _to is { } to ? to.Date.AddDays(1).AddTicks(-1) : null,
+                string.IsNullOrWhiteSpace(_workOrder) ? null : _workOrder.Trim(),
+                string.IsNullOrWhiteSpace(_shift) ? null : _shift.Trim()));
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void BeginResend(MesReconciliationDifference difference)
+    {
+        _resending = difference;
+        _resendReason = null;
+    }
+
+    private async Task ConfirmResendAsync()
+    {
+        if (_resending?.OutboxId is not { } outboxId || string.IsNullOrWhiteSpace(_resendReason))
+        {
+            return;
+        }
+
+        try
+        {
+            var state = await Auth.GetAuthenticationStateAsync();
+            var actor = state.User.Identity?.Name ?? "unknown";
+            await OutboxQueue.ResendAsync(outboxId, actor, _resendReason.Trim());
+            Toast.Add($"已重发 {_resending.SerialNo}", Severity.Success);
+            _resending = null;
+            _resendReason = null;
+            await LoadAsync();
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"重发失败：{ex.Message}", Severity.Error);
+        }
+    }
+
+    private static string DifferenceKindText(MesReconciliationDifferenceKind kind) => kind switch
+    {
+        MesReconciliationDifferenceKind.LocalWithoutOutbox => "无出站记录",
+        MesReconciliationDifferenceKind.PendingUpload => "待上传",
+        MesReconciliationDifferenceKind.RetryWaiting => "可重试/退避中",
+        MesReconciliationDifferenceKind.AcceptedPending => "已受理待回执",
+        MesReconciliationDifferenceKind.BusinessRejected => "业务拒收",
+        MesReconciliationDifferenceKind.DeadLetter => "死信",
+        MesReconciliationDifferenceKind.ManualReview => "待人工核对",
+        MesReconciliationDifferenceKind.ManuallyResolved => "人工已处理",
+        _ => kind.ToString()
+    };
+
+    private static string OutboxStatusText(MesOutboxStatus? status) => status switch
+    {
+        null => "—",
+        MesOutboxStatus.Pending => "待发送",
+        MesOutboxStatus.Sending => "发送中",
+        MesOutboxStatus.RetryWaiting => "可重试",
+        MesOutboxStatus.Sent => "已发送(旧接口完成)",
+        MesOutboxStatus.Booked => "已入账",
+        MesOutboxStatus.Accepted => "已受理",
+        MesOutboxStatus.BusinessRejected => "业务拒收",
+        MesOutboxStatus.ManualReview => "待人工核对",
+        MesOutboxStatus.DeadLetter => "死信",
+        MesOutboxStatus.ManuallyResolved => "人工已处理",
+        _ => status.ToString()!
+    };
+}

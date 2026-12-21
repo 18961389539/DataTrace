@@ -8,17 +8,35 @@ namespace DataTrace.Application.Configuration;
 /// <summary>并发的配置写入被拒绝：调用方读取的版本已经不是当前版本。</summary>
 public sealed class ConfigurationConcurrencyException : InvalidOperationException
 {
-    public ConfigurationConcurrencyException(int expectedVersion, int currentVersion)
-        : base($"配置版本已变化（读取的是 v{expectedVersion}，当前已是 v{currentVersion}）。" +
-               "其他用户已修改配置，请刷新后重新编辑，本次修改未覆盖任何内容。")
+    public ConfigurationConcurrencyException(
+        int expectedVersion,
+        int currentVersion,
+        IEnumerable<string>? conflictDetails = null)
+        : base(BuildMessage(expectedVersion, currentVersion, conflictDetails))
     {
         ExpectedVersion = expectedVersion;
         CurrentVersion = currentVersion;
+        ConflictDetails = conflictDetails?.Where(x => !string.IsNullOrWhiteSpace(x)).ToList() ?? [];
     }
 
     public int ExpectedVersion { get; }
 
     public int CurrentVersion { get; }
+
+    public IReadOnlyList<string> ConflictDetails { get; }
+
+    private static string BuildMessage(int expectedVersion, int currentVersion, IEnumerable<string>? details)
+    {
+        var message = $"配置版本已变化（读取的是 v{expectedVersion}，当前已是 v{currentVersion}）。" +
+                      "其他用户已修改配置，请刷新后重新编辑，本次修改未覆盖任何内容。";
+        var list = details?.Where(x => !string.IsNullOrWhiteSpace(x)).Take(8).ToList();
+        if (list is { Count: > 0 })
+        {
+            message += " 冲突明细：" + string.Join("；", list) + "。";
+        }
+
+        return message;
+    }
 }
 
 /// <summary>一次配置变更的影响范围；持久化在配置修订与预览结果中。</summary>

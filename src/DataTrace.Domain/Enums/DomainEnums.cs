@@ -132,7 +132,29 @@ public enum MesOutboxStatus
     RetryWaiting = 4,
 
     /// <summary>人工处理完毕：重发后已回到队列，或已作废关闭。</summary>
-    ManuallyResolved = 5
+    ManuallyResolved = 5,
+
+    /// <summary>客户已受理（如 HTTP 202），等待回查或回调补齐最终业务状态。</summary>
+    Accepted = 6,
+
+    /// <summary>客户业务已入账（结构化回执明确业务成功），保存客户回执号。</summary>
+    Booked = 7,
+
+    /// <summary>客户业务拒收（明确业务失败，不可重试），保留拒收原因。</summary>
+    BusinessRejected = 8,
+
+    /// <summary>待人工核对：未知回执结构、409 无法证明同一事件或已受理逾期。</summary>
+    ManualReview = 9
+}
+
+/// <summary>客户 MES 回执模式：保留旧接口“2xx 即完成”，结构化接口显式映射业务字段。</summary>
+public enum MesReceiptMode
+{
+    /// <summary>旧接口：HTTP 2xx 即视为完成（Sent）。</summary>
+    LegacyHttp2xx = 0,
+
+    /// <summary>结构化回执：按配置字段解析成功、业务码、回执号、错误原因与可重试。</summary>
+    Structured = 1
 }
 
 /// <summary>MES 出站失败原因分类，死信与告警按它归并。</summary>
@@ -160,7 +182,9 @@ public enum StationRuntimeState
     Idle = 0,
     Busy = 1,
     Fault = 2,
-    Disabled = 3
+    Disabled = 3,
+    /// <summary>触发已到达但当前周期无法读取（忙碌/积压/隔离），触发保留等待下一周期，不丢弃。</summary>
+    Backlog = 4
 }
 
 /// <summary>

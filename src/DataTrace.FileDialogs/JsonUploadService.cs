@@ -1,4 +1,5 @@
 using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace DataTrace.FileDialogs;
@@ -166,7 +167,8 @@ public sealed record JsonUploadOptions(
     string? SchemaJson = null,
     string UploadSubDirectory = "uploads/json")
 {
-    public IReadOnlyCollection<string> EffectiveExtensions => AllowedExtensions is { Count: > 0 } ? AllowedExtensions : [".json"];
+    public IReadOnlyCollection<string> EffectiveExtensions
+        => AllowedExtensions is { Count: > 0 } ? AllowedExtensions : [".json", ".csv"];
 }
 
 public sealed record JsonUploadAuditRecord(
@@ -179,7 +181,11 @@ public sealed record JsonUploadAuditRecord(
     bool Success,
     bool SchemaValidated,
     string? Error,
-    DateTimeOffset UploadedAtUtc);
+    DateTimeOffset UploadedAtUtc,
+    string? SourceFormat = null,
+    string? Encoding = null,
+    IReadOnlyList<string>? Headers = null,
+    IReadOnlyList<string>? PreviewRow = null);
 
 public interface IJsonUploadAuditSink
 {
@@ -221,7 +227,12 @@ public sealed record JsonUploadResult(
     string? Sha256,
     bool SchemaValidated,
     IReadOnlyList<string> SchemaErrors,
-    JsonUploadAuditRecord Audit);
+    JsonUploadAuditRecord Audit,
+    string? SourceFormat = null,
+    string? Encoding = null,
+    IReadOnlyList<string>? Headers = null,
+    IReadOnlyList<string>? PreviewRow = null,
+    bool ReadyForProduction = false);
 
 /// <summary>服务端安全目录工具：阻止路径穿越、绝对路径与符号链接跳出根目录。</summary>
 public static class SafeUploadPath
@@ -306,29 +317,64 @@ public sealed class JsonUploadService
                 .ConfigureAwait(false);
         }
 
-        string text;
-        try
-        {
-            text = System.Text.Encoding.UTF8.GetString(content);
-            using var _ = JsonDocument.Parse(text);
-        }
-        catch (JsonException ex)
-        {
-            return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
-                $"JSON 格式非法：{ex.Message}", false, [], cancellationToken).ConfigureAwait(false);
-        }
-
         var schemaValidated = false;
         IReadOnlyList<string> schemaErrors = [];
-        if (!string.IsNullOrWhiteSpace(_options.SchemaJson))
+        IReadOnlyList<string> headers = [];
+        IReadOnlyList<string> previewRow = [];
+        string detectedFormat;
+        string encoding;
+        if (extension == ".csv")
         {
-            schemaValidated = true;
-            var validation = JsonSchemaValidator.Validate(text, _options.SchemaJson!);
-            schemaErrors = validation.Errors;
-            if (!validation.IsValid)
+            detectedFormat = "csv";
+            if (!TryDecodeStrictUtf8(content, out _, out encoding))
             {
                 return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
-                    "JSON Schema 校验失败", schemaValidated, schemaErrors, cancellationToken).ConfigureAwait(false);
+                    "CSV 编码错误：不是 UTF-8 文本（请把 CSV 另存为 UTF-8）", false, [], cancellationToken,
+                    detectedFormat, "unknown").ConfigureAwait(false);
+            }
+
+            if (!CsvSampleParser.TryParse(content, out var preview, out var csvError))
+            {
+                return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
+                    $"CSV 格式非法：{csvError}", false, [], cancellationToken, detectedFormat, encoding)
+                    .ConfigureAwait(false);
+            }
+
+            headers = preview!.Headers;
+            previewRow = preview.Row;
+        }
+        else
+        {
+            detectedFormat = "json";
+            if (!TryDecodeStrictUtf8(content, out var text, out encoding))
+            {
+                return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
+                    "JSON 编码错误：不是 UTF-8 文本", false, [], cancellationToken, detectedFormat, "unknown")
+                    .ConfigureAwait(false);
+            }
+
+            try
+            {
+                using var _ = JsonDocument.Parse(text);
+            }
+            catch (JsonException ex)
+            {
+                return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
+                    $"JSON 格式非法：{ex.Message}", false, [], cancellationToken, detectedFormat, encoding)
+                    .ConfigureAwait(false);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_options.SchemaJson))
+            {
+                schemaValidated = true;
+                var validation = JsonSchemaValidator.Validate(text, _options.SchemaJson!);
+                schemaErrors = validation.Errors;
+                if (!validation.IsValid)
+                {
+                    return await FailAsync(uploadId, request.UserName, originalName, content.LongLength,
+                        "JSON Schema 校验失败", schemaValidated, schemaErrors, cancellationToken,
+                        detectedFormat, encoding).ConfigureAwait(false);
+                }
             }
         }
 
@@ -341,10 +387,35 @@ public sealed class JsonUploadService
         var sha = Convert.ToHexString(SHA256.HashData(content)).ToLowerInvariant();
         var audit = new JsonUploadAuditRecord(
             uploadId, request.UserName, originalName, storedRelative, content.LongLength, sha,
-            true, schemaValidated, null, _clock.GetUtcNow());
+            true, schemaValidated, null, _clock.GetUtcNow(), detectedFormat, encoding,
+            headers.Count > 0 ? headers : null,
+            previewRow.Count > 0 ? previewRow : null);
         await _audit.RecordAsync(audit, cancellationToken).ConfigureAwait(false);
         return new JsonUploadResult(true, uploadId, null, storedRelative, content.LongLength, sha,
-            schemaValidated, schemaErrors, audit);
+            schemaValidated, schemaErrors, audit, detectedFormat, encoding,
+            headers.Count > 0 ? headers : null,
+            previewRow.Count > 0 ? previewRow : null,
+            ReadyForProduction: false);
+    }
+
+    private static bool TryDecodeStrictUtf8(byte[] content, out string text, out string encoding)
+    {
+        var hasBom = content.Length >= 3 && content[0] == 0xEF && content[1] == 0xBB && content[2] == 0xBF;
+        try
+        {
+            var start = hasBom ? 3 : 0;
+            text = new UTF8Encoding(encoderShouldEmitUTF8Identifier: false, throwOnInvalidBytes: true)
+                .GetString(content, start, content.Length - start);
+            if (text.Length > 0 && text[0] == '\uFEFF') text = text[1..];
+            encoding = hasBom ? "utf-8-bom" : "utf-8";
+            return true;
+        }
+        catch (DecoderFallbackException)
+        {
+            text = "";
+            encoding = "unknown";
+            return false;
+        }
     }
 
     private string? ValidateName(string originalName)
@@ -373,11 +444,15 @@ public sealed class JsonUploadService
         string error,
         bool schemaValidated,
         IReadOnlyList<string> schemaErrors,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? sourceFormat = null,
+        string? encoding = null)
     {
         var audit = new JsonUploadAuditRecord(
-            uploadId, userName, originalName, null, sizeBytes, null, false, schemaValidated, error, _clock.GetUtcNow());
+            uploadId, userName, originalName, null, sizeBytes, null, false, schemaValidated, error,
+            _clock.GetUtcNow(), sourceFormat, encoding);
         await _audit.RecordAsync(audit, cancellationToken).ConfigureAwait(false);
-        return new JsonUploadResult(false, uploadId, error, null, sizeBytes, null, schemaValidated, schemaErrors, audit);
+        return new JsonUploadResult(false, uploadId, error, null, sizeBytes, null, schemaValidated, schemaErrors, audit,
+            sourceFormat, encoding, ReadyForProduction: false);
     }
 }

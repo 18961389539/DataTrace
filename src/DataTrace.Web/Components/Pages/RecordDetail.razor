@@ -302,6 +302,51 @@ else
     }
 
 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mt-4 mb-1">
+        <h2 class="dt-section-title">按产品位明细</h2>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            原值、倍率、偏置、换算值、单位、上下限、限值来源与命中规则；旧记录缺少的字段标记“历史未记录”
+        </MudText>
+    </MudStack>
+    <MudTable Items="PositionDetailRows" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+        <HeaderContent>
+            <MudTh>产品位</MudTh>
+            <MudTh>点位</MudTh>
+            <MudTh>原值</MudTh>
+            <MudTh>倍率</MudTh>
+            <MudTh>偏置</MudTh>
+            <MudTh>换算值</MudTh>
+            <MudTh>单位</MudTh>
+            <MudTh>规格限</MudTh>
+            <MudTh>限值来源</MudTh>
+            <MudTh>命中规则</MudTh>
+            <MudTh>规则版本</MudTh>
+            <MudTh>状态</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="产品位" Class="dt-nowrap">@context.PositionIndex</MudTd>
+            <MudTd DataLabel="点位">@context.TagName</MudTd>
+            <MudTd DataLabel="原值" Class="dt-num dt-nowrap">@context.RawValue</MudTd>
+            <MudTd DataLabel="倍率" Class="dt-num dt-nowrap">@context.Scale</MudTd>
+            <MudTd DataLabel="偏置" Class="dt-num dt-nowrap">@context.Offset</MudTd>
+            <MudTd DataLabel="换算值" Class="dt-num dt-nowrap">@context.ConvertedValue</MudTd>
+            <MudTd DataLabel="单位">@context.Unit</MudTd>
+            <MudTd DataLabel="规格限" Class="dt-num dt-nowrap">@context.Limits</MudTd>
+            <MudTd DataLabel="限值来源">@context.LimitSource</MudTd>
+            <MudTd DataLabel="命中规则">@context.MatchedRule</MudTd>
+            <MudTd DataLabel="规则版本">@context.RuleVersion</MudTd>
+            <MudTd DataLabel="状态">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                         Color="@PositionStatusColor(context.Status)">
+                    @context.Status
+                </MudChip>
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText Typo="Typo.body2" Class="dt-muted py-3">该记录没有点位明细。</MudText>
+        </NoRecordsContent>
+    </MudTable>
+
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mt-4 mb-1">
         <h2 class="dt-section-title">点位</h2>
         @if (_outOfLimitCount > 0)
         {
@@ -479,6 +524,125 @@ else
     private readonly Dictionary<long, string> _curveErrors = [];
     private List<TagValue> _tagRows = [];
     private List<ProductRecord> _productRows = [];
+
+    private sealed record PositionDetailRow(
+        int PositionIndex,
+        string TagName,
+        string RawValue,
+        string Scale,
+        string Offset,
+        string ConvertedValue,
+        string Unit,
+        string Limits,
+        string LimitSource,
+        string MatchedRule,
+        string RuleVersion,
+        string Status);
+
+    private IReadOnlyList<PositionDetailRow> PositionDetailRows
+    {
+        get
+        {
+            if (_record is null)
+            {
+                return [];
+            }
+
+            var rows = new List<PositionDetailRow>();
+            var positions = _productRows.Select(p => p.PositionIndex)
+                .Concat(_tagRows.Select(t => t.PositionIndex))
+                .Distinct()
+                .OrderBy(p => p)
+                .ToList();
+            foreach (var position in positions)
+            {
+                var product = _productRows.FirstOrDefault(p => p.PositionIndex == position);
+                var tags = _tagRows.Where(t => t.PositionIndex == position).ToList();
+                if (product is { Occupied: false } && tags.Count == 0)
+                {
+                    rows.Add(new PositionDetailRow(position, "—", "—", "—", "—", "—", "—", "—", "—", "—", "—", "空位"));
+                    continue;
+                }
+
+                if (tags.Count == 0)
+                {
+                    rows.Add(new PositionDetailRow(position, "—", "—", "—", "—", "—", "—", "—", "—", "—", "—",
+                        product?.Occupied == true ? "缺测" : "空位"));
+                    continue;
+                }
+
+                foreach (var tag in tags)
+                {
+                    rows.Add(new PositionDetailRow(
+                        position,
+                        tag.TagName,
+                        FormatHistorical(tag.RawValue),
+                        FormatHistorical(tag.Scale),
+                        FormatHistorical(tag.Offset),
+                        tag.NumericValue is { } converted ? FormatNumber(converted) : "—",
+                        string.IsNullOrWhiteSpace(tag.UnitSnapshot) ? "历史未记录" : tag.UnitSnapshot,
+                        FormatLimits(tag),
+                        LimitSources.Display(tag.LimitSource),
+                        string.IsNullOrWhiteSpace(tag.MatchedRule) ? "历史未记录" : tag.MatchedRule,
+                        string.IsNullOrWhiteSpace(tag.RuleVersion) ? "历史未记录" : tag.RuleVersion,
+                        PositionStatus(tag)));
+                }
+            }
+
+            return rows;
+        }
+    }
+
+    private static string FormatHistorical(double? value)
+        => value is { } number ? FormatNumber(number) : "历史未记录";
+
+    private static string FormatNumber(double value)
+        => value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+
+    private static string FormatLimits(TagValue tag)
+    {
+        if (tag.LowerLimit is null && tag.UpperLimit is null)
+        {
+            return tag.LimitSource is null ? "历史未记录" : "未配置";
+        }
+
+        static string Format(double? value) => value is { } number ? FormatNumber(number) : "—";
+        return $"[{Format(tag.LowerLimit)}, {Format(tag.UpperLimit)}]";
+    }
+
+    private static string PositionStatus(TagValue tag)
+    {
+        if (tag.IsOutOfLimit)
+        {
+            if (tag.NumericValue is null)
+            {
+                return "缺测";
+            }
+
+            if (!double.IsFinite(tag.NumericValue.Value))
+            {
+                return "无效数据";
+            }
+
+            return "NG";
+        }
+
+        if (tag.IsWarning)
+        {
+            return "预警";
+        }
+
+        return tag.NumericValue is null ? "缺测" : "OK";
+    }
+
+    private static Color PositionStatusColor(string status)
+        => status switch
+        {
+            "NG" or "无效数据" => Color.Error,
+            "预警" or "缺测" => Color.Warning,
+            "空位" => Color.Default,
+            _ => Color.Success
+        };
     private int _outOfLimitCount;
     private int _warningCount;
     private AppConfigurationSnapshot? _pathSnapshot;
@@ -486,6 +650,7 @@ else
     private PalletSession? _pathSession;
     private string? _sessionError;
     private WorkOrder? _pathWorkOrder;
+    private bool _pathWorkOrderBound;
     private IReadOnlyList<LineAlarm> _recordAlarms = [];
     private MesSessionOutbox? _mesOutbox;
     private bool _mesLoaded;
@@ -590,6 +755,7 @@ else
         _pathSession = null;
         _sessionError = null;
         _pathWorkOrder = null;
+        _pathWorkOrderBound = false;
         _recordAlarms = [];
         _mesOutbox = null;
         _mesLoaded = false;
@@ -656,6 +822,21 @@ else
 
     private WorkOrder? MatchWorkOrder(CollectRecord record, IReadOnlyList<WorkOrder> orders)
     {
+        if (record.HasWorkOrderBinding)
+        {
+            // 精确绑定优先：工单改名或删除后仍按记录里的首站快照展示，不重新猜测。
+            _pathWorkOrderBound = true;
+            return orders.FirstOrDefault(order => order.Id == record.WorkOrderId)
+                ?? new WorkOrder
+                {
+                    Id = record.WorkOrderId ?? 0,
+                    Code = record.WorkOrderCodeSnapshot ?? "",
+                    Model = record.WorkOrderModelSnapshot,
+                    Status = WorkOrderStatus.Completed
+                };
+        }
+
+        _pathWorkOrderBound = false;
         var recipeCode = record.RecipeCode?.Trim();
         var recipe = !string.IsNullOrWhiteSpace(recipeCode)
             ? _pathSnapshot?.Recipes.FirstOrDefault(item =>
@@ -704,11 +885,16 @@ else
                 && string.Equals(order.Model.Trim(), recipeCode, StringComparison.OrdinalIgnoreCase));
     }
 
-    private string WorkOrderPathValue => _pathWorkOrder?.Code ?? "未匹配到工单";
+    private string WorkOrderPathValue => _pathWorkOrderBound
+        ? (_record?.WorkOrderCodeSnapshot ?? _pathWorkOrder?.Code ?? "已绑定")
+        : _pathWorkOrder?.Code ?? "未匹配到工单";
 
-    private string WorkOrderPathDetail => _pathWorkOrder is { } order
-        ? $"{order.Model ?? order.Recipe?.Name ?? "未指定型号"} · {DisplayLabels.WorkOrderStatusText(order.Status)} · 按型号与时间窗匹配（估算，非精确绑定）"
-        : "采集记录未绑定工单号；当前工单档案中未匹配到对应型号与时间窗";
+    private string WorkOrderPathDetail => _pathWorkOrderBound
+        ? $"{_record?.WorkOrderModelSnapshot ?? _pathWorkOrder?.Model ?? "未指定型号"} · 首站精确绑定快照" +
+          (_record?.WorkOrderBoundAt is { } boundAt ? $" · {boundAt:yyyy-MM-dd HH:mm:ss}" : "")
+        : _pathWorkOrder is { } order
+            ? $"{order.Model ?? order.Recipe?.Name ?? "未指定型号"} · {DisplayLabels.WorkOrderStatusText(order.Status)} · 按型号与时间窗匹配（估算，非精确绑定）"
+            : "采集记录未绑定工单号；当前工单档案中未匹配到对应型号与时间窗";
 
     private string PalletPathValue => string.IsNullOrWhiteSpace(_record?.PalletCode) ? "—" : _record.PalletCode;
 
@@ -827,6 +1013,10 @@ else
             return outbox.Status switch
             {
                 MesOutboxStatus.Sent => "已推送",
+                MesOutboxStatus.Booked => "已入账",
+                MesOutboxStatus.Accepted => "已受理",
+                MesOutboxStatus.BusinessRejected => "业务拒收",
+                MesOutboxStatus.ManualReview => "待人工核对",
                 MesOutboxStatus.DeadLetter => "死信待处理",
                 MesOutboxStatus.ManuallyResolved => "人工已处理",
                 MesOutboxStatus.Sending => "发送中",
@@ -850,6 +1040,10 @@ else
             return outbox.Status switch
             {
                 MesOutboxStatus.Sent => $"已推送{attempts}{lastAttempt}",
+                MesOutboxStatus.Booked => $"已入账{(string.IsNullOrWhiteSpace(outbox.CustomerReceiptNo) ? "" : $"（回执 {outbox.CustomerReceiptNo}）")}{attempts}{lastAttempt}",
+                MesOutboxStatus.Accepted => $"已受理，等待回查或回调{attempts}{lastAttempt}",
+                MesOutboxStatus.BusinessRejected => $"业务拒收{attempts}{lastAttempt}{error}",
+                MesOutboxStatus.ManualReview => $"待人工核对{attempts}{lastAttempt}{error}",
                 MesOutboxStatus.DeadLetter => $"死信待处理{attempts}{lastAttempt}{error}",
                 MesOutboxStatus.ManuallyResolved => $"人工已处理{attempts}{lastAttempt}",
                 MesOutboxStatus.Sending => $"发送中{attempts}{lastAttempt}",

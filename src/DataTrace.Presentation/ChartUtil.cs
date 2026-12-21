@@ -117,7 +117,11 @@ public static class ChartUtil
     /// 给"X 就是点序号"的调用方用：先拿下标，再只给留下的点建 X 列，
     /// 不必为一列最终用不上的序号铺满整条原始长度。
     /// </summary>
-    public static int[] SampleIndices(float[] values, int maxPoints)
+    public static int[] SampleIndices(
+        float[] values,
+        int maxPoints,
+        IReadOnlyCollection<int>? mustKeep = null,
+        IReadOnlyCollection<int>? outOfLimitIndices = null)
     {
         var count = values.Length;
         if (count == 0)
@@ -136,8 +140,47 @@ public static class ChartUtil
             return all;
         }
 
+        var protectedIndices = new HashSet<int> { 0, count - 1 };
+        var minIndex = -1;
+        var maxIndex = -1;
+        for (var i = 0; i < count; i++)
+        {
+            if (!float.IsFinite(values[i]))
+            {
+                continue;
+            }
+
+            if (minIndex < 0 || values[i] < values[minIndex])
+            {
+                minIndex = i;
+            }
+
+            if (maxIndex < 0 || values[i] > values[maxIndex])
+            {
+                maxIndex = i;
+            }
+        }
+
+        if (minIndex >= 0) protectedIndices.Add(minIndex);
+        if (maxIndex >= 0) protectedIndices.Add(maxIndex);
+        if (mustKeep is not null)
+        {
+            foreach (var index in mustKeep)
+            {
+                if (index >= 0 && index < count) protectedIndices.Add(index);
+            }
+        }
+
+        if (outOfLimitIndices is not null)
+        {
+            foreach (var index in outOfLimitIndices)
+            {
+                if (index >= 0 && index < count) protectedIndices.Add(index);
+            }
+        }
+
         var buckets = Math.Max(1, maxPoints / 2);
-        var picks = new List<int>(buckets * 2 + 2);
+        var picks = new HashSet<int>(protectedIndices);
         var size = (double)count / buckets;
 
         for (var b = 0; b < buckets; b++)
@@ -169,21 +212,12 @@ public static class ChartUtil
                 }
             }
 
-            var first = Math.Min(low, high);
-            var second = Math.Max(low, high);
-            picks.Add(first);
-            if (second != first)
-            {
-                picks.Add(second);
-            }
+            picks.Add(low);
+            picks.Add(high);
         }
 
-        if (picks.Count == 0 || picks[^1] != count - 1)
-        {
-            picks.Add(count - 1);
-        }
-
-        return picks.ToArray();
+        var ordered = picks.OrderBy(index => index).ToArray();
+        return ordered;
     }
 
     /// <summary>
@@ -195,7 +229,11 @@ public static class ChartUtil
     /// Y 轴还会按抽稀后的量程画，把尖峰裁到画框外面。
     /// </remarks>
     public static (float[] X, float[] Y, double Min, double Max) SampleEnvelope(
-        float[] values, float[] xs, int maxPoints)
+        float[] values,
+        float[] xs,
+        int maxPoints,
+        IReadOnlyCollection<int>? mustKeep = null,
+        IReadOnlyCollection<int>? outOfLimitIndices = null)
     {
         var count = values.Length;
         var (min, max) = Range(values);
@@ -205,7 +243,7 @@ public static class ChartUtil
             return (xs, values, min, max);
         }
 
-        var indices = SampleIndices(values, maxPoints);
+        var indices = SampleIndices(values, maxPoints, mustKeep, outOfLimitIndices);
         var outX = new float[indices.Length];
         var outY = new float[indices.Length];
         for (var i = 0; i < indices.Length; i++)

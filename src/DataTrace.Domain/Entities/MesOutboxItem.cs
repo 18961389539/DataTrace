@@ -52,4 +52,28 @@ public class MesOutboxItem
     public string? ResolvedBy { get; set; }
     public DateTime? ResolvedAt { get; set; }
     public string? ResolveReason { get; set; }
+
+    /// <summary>入队时锁定的目标配置版本；后续切换目标不改变存量消息的发送对象。</summary>
+    public int? TargetConfigVersion { get; set; }
+
+    /// <summary>入队时锁定的消息结构版本（MesContractVersions.DataSchemaVersion）。</summary>
+    public string? MessageSchemaVersion { get; set; }
+
+    /// <summary>入队时锁定的接口版本（MesContractVersions.InterfaceVersion）。</summary>
+    public string? InterfaceVersion { get; set; }
+
+    /// <summary>入队时锁定的目标地址；为空时兼容旧数据，使用当前配置地址。</summary>
+    public string? TargetEndpoint { get; set; }
+
+    /// <summary>客户业务回执号（结构化回执成功或受理时保存）。</summary>
+    public string? CustomerReceiptNo { get; set; }
+
+    /// <summary>客户业务码（结构化回执中显式映射的业务码字段）。</summary>
+    public string? BusinessCode { get; set; }
+
+    /// <summary>客户受理时刻（202 等异步受理），用于回查与逾期告警。</summary>
+    public DateTime? AcceptedAt { get; set; }
+
+    /// <summary>进入最终业务状态（已入账/业务拒收）的时刻。</summary>
+    public DateTime? FinalizedAt { get; set; }
 }

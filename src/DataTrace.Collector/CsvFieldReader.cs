@@ -16,8 +16,17 @@ namespace DataTrace.Collector;
 public static class CsvFieldReader
 {
     public static bool TryParse(byte[] bytes, out Dictionary<string, string> row, out string? error)
+        => TryParse(bytes, out row, out _, out error);
+
+    /// <summary>解析 CSV 并同时返回表头列名，供"缺列/必填列"校验与上传预览使用。</summary>
+    public static bool TryParse(
+        byte[] bytes,
+        out Dictionary<string, string> row,
+        out IReadOnlyList<string> headers,
+        out string? error)
     {
         row = new Dictionary<string, string>(StringComparer.Ordinal);
+        headers = [];
         string text;
         try
         {
@@ -69,6 +78,8 @@ public static class CsvFieldReader
             error = "表头列名重复";
             return false;
         }
+
+        headers = header;
 
         if (rows.Count == 1)
         {

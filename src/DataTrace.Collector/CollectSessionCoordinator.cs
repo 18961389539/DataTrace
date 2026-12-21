@@ -23,7 +23,26 @@ public sealed record PersistedCollect(
     CollectRecord Record,
     IReadOnlyList<CurvePayloadWrite> Curves,
     string MonthKey,
-    short? ConfirmationResultCode = null);
+    short? ConfirmationResultCode = null,
+    CollectDuplicateMatch? Duplicate = null);
+
+/// <summary>
+/// 重复设备事件命中已提交记录后的结果：返回原月库键、记录 ID、流水、结果码与确认状态；
+/// 托盘/配方/关键载荷与本次不一致时标记冲突并阻止自动确认。
+/// </summary>
+public sealed record CollectDuplicateMatch(
+    string OriginalMonthKey,
+    long RecordId,
+    string SerialNo,
+    short ResultCode,
+    Judgement Judgement,
+    string PalletCode,
+    string RecipeCode,
+    bool Confirmed,
+    string ConfirmationStatus,
+    bool Conflict,
+    string? ConflictReason,
+    string? DifferenceSummary);
 
 public sealed class CollectPersistenceUnavailableException : IOException
 {
@@ -61,6 +80,12 @@ public sealed class CollectRecordPlan
     public SessionEventTrace? SessionTrace { get; init; }
     public string? EventIdentity { get; init; }
 
+    /// <summary>首站替换旧会话的恢复意图（提交后由索引阶段/对账器执行，提交前不改旧索引）。</summary>
+    public SessionReplacement? SessionReplacement { get; init; }
+
+    /// <summary>早查到已提交的重复设备事件时非空：不再分配流水、不改会话、不写库/不生成新 MES 意图。</summary>
+    public CollectDuplicateMatch? Duplicate { get; init; }
+
     /// <summary>落库前的采集结果码（spool 降级会把记录结果码改成 DatabaseWriteFailed，确认码保持原值）。</summary>
     public required short ConfirmationResultCode { get; init; }
 
@@ -73,7 +98,10 @@ public enum CollectCommitKind
     Committed = 0,
 
     /// <summary>月库未提交，原始请求已转存本地 spool 待补传。</summary>
-    Spooled = 1
+    Spooled = 1,
+
+    /// <summary>重复设备事件：未写新记录，返回已提交的原记录。</summary>
+    Duplicate = 2
 }
 
 /// <summary>阶段 10「写入运行库」的产物，携带是否已提交、索引阶段回执与待补偿的索引失败。</summary>
@@ -84,6 +112,7 @@ public sealed class CollectCommitOutcome
     public required CollectSaveRequest Request { get; init; }
     public CollectCommitReceipt? Receipt { get; init; }
     public PostCommitStateUpdateException? IndexFailure { get; init; }
+    public CollectDuplicateMatch? Duplicate { get; init; }
 
     public bool CommittedToDatabase => Kind == CollectCommitKind.Committed;
 
@@ -107,6 +136,20 @@ public sealed class CollectCommitOutcome
             Kind = CollectCommitKind.Spooled,
             Result = result,
             Request = request
+        };
+
+    public static CollectCommitOutcome DuplicateOutcome(
+        PersistedCollect result,
+        CollectSaveRequest request,
+        CollectDuplicateMatch duplicate,
+        CollectCommitReceipt? receipt = null)
+        => new()
+        {
+            Kind = CollectCommitKind.Duplicate,
+            Result = result,
+            Request = request,
+            Receipt = receipt,
+            Duplicate = duplicate
         };
 }
 
@@ -156,6 +199,16 @@ public sealed class CollectSessionCoordinator
             station, config, palletCode, triggerTime, sw, source, assessment, baseline, cancellationToken,
             confirmationStation, confirmationConnection, sessionDefinition, deviceEventId).ConfigureAwait(false);
 
+        if (plan.Duplicate is { } duplicate)
+        {
+            return new PersistedCollect(
+                plan.Record,
+                [],
+                plan.MonthKey,
+                duplicate.ResultCode,
+                duplicate);
+        }
+
         MesOutboxIntent? mesOutbox = null;
         if (plan.NeedsMesIntent)
         {
@@ -198,7 +251,6 @@ public sealed class CollectSessionCoordinator
         await using var scope = _scopeFactory.CreateAsyncScope();
         var sessions = scope.ServiceProvider.GetRequiredService<IActiveSessionStore>();
         var serials = scope.ServiceProvider.GetRequiredService<ISerialNumberGenerator>();
-        var writer = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
         var query = scope.ServiceProvider.GetRequiredService<ICollectQuery>();
 
         string serialNo;
@@ -211,40 +263,119 @@ public sealed class CollectSessionCoordinator
         var processAbnormal = false;
         string? processError = null;
         string? frozenRecipe = null;
+        int? workOrderId = null;
+        string? workOrderCode = null;
+        string? workOrderModel = null;
+        string? workOrderRecipeCode = null;
+        DateTime? workOrderBoundAt = null;
 
         var completeTime = DateTime.Now;
         var configurationRevisionId = (sessionDefinition ?? config).ConfigurationRevisionId;
         ShiftWindow.Normalize(config.Settings.ShiftStartHour, config.Settings.ShiftLengthHours, out var shiftStartHour, out var shiftLengthHours);
-        var businessZone = BusinessTimeZone.Local;
-        var triggerStamp = businessZone.StampFromLocal(triggerTime, shiftStartHour, shiftLengthHours);
-        var completeStamp = businessZone.StampFromLocal(completeTime, shiftStartHour, shiftLengthHours);
+        // 固定产线业务时区：已确认则始终按配置换算，不再随宿主时区漂移；未确认时继承旧安装环境时区。
+        var legacyZone = scope.ServiceProvider.GetService<IBusinessTimeZoneProvider>()?.Current;
+        var businessZone = BusinessTimeZone.Resolve(config.Settings.BusinessTimeZoneId, legacyZone);
+        var triggerStamp = businessZone.StampFromClock(triggerTime, shiftStartHour, shiftLengthHours);
+        var completeStamp = businessZone.StampFromClock(completeTime, shiftStartHour, shiftLengthHours);
+        // 业务墙钟用于持久化展示与月库/曲线路径；绝对时刻保存为 UTC，原偏移随记录保留。
+        var businessTriggerTime = triggerStamp.Local;
+        var businessCompleteTime = completeStamp.Local;
         var siteId = SiteIdentity.Current;
         var collectionAttemptId = Guid.NewGuid().ToString("N");
+
+        var confirming = confirmationStation ?? station;
+        var targetConfig = sessionDefinition ?? config;
+        var targetConnection = confirmationConnection
+            ?? targetConfig.PlcConnections.FirstOrDefault(x => x.Id == confirming.PlcConnectionId)
+            ?? config.PlcConnections.FirstOrDefault(x => x.Id == confirming.PlcConnectionId);
+        var confirmationFingerprint = targetConnection is { } exactPlc
+            ? ConfirmationTargetFingerprint.Of(exactPlc)
+            : null;
+        var deviceTargetFingerprint = DeviceTargetFingerprint.Of(targetConnection, confirming);
+
+        SessionReplacement? sessionReplacement = null;
+        string? deviceBatch = null;
+        if (deviceEventId is { } stableEventId)
+        {
+            // 有稳定设备事件号：在分配流水、改会话之前先按 站点+设备+设备批次+工站+事件号 跨月查重。
+            var resolution = await ResolveDeviceEventAsync(
+                query, siteId, confirming.PlcConnectionId, station.Id, deviceTargetFingerprint,
+                stableEventId, cancellationToken).ConfigureAwait(false);
+            deviceBatch = resolution.DeviceBatch;
+            if (resolution.Duplicate is { } located)
+            {
+                var duplicate = await CreateDuplicateMatchAsync(
+                    scope.ServiceProvider, query, located, palletCode, station, config, targetConfig,
+                    assessment, stableEventId, deviceBatch, cancellationToken).ConfigureAwait(false);
+                return new CollectRecordPlan
+                {
+                    Station = station,
+                    Config = config,
+                    MonthKey = located.MonthKey,
+                    Record = located.Record,
+                    Curves = [],
+                    Duplicate = duplicate,
+                    ConfigurationRevisionId = configurationRevisionId,
+                    ConfirmationPlcConnectionId = confirming.PlcConnectionId,
+                    ConfirmationTriggerAddress = confirming.TriggerAddress,
+                    ConfirmationTriggerValue = confirming.TriggerValue,
+                    ConfirmationConnectionFingerprint = confirmationFingerprint,
+                    ConfirmationDeviceEventId = stableEventId,
+                    ConfirmationEventIdAddress = confirming.EventIdAddress,
+                    ConfirmationRequestAddress = confirming.ConfirmationRequestAddress,
+                    ConfirmationAckAddress = confirming.ConfirmationAckAddress,
+                    EventIdentity = located.Record.EventIdentity,
+                    ConfirmationResultCode = located.Record.ResultCode
+                };
+            }
+        }
 
         if (station.IsFirstStation)
         {
             var existing = await sessions.FindByPalletAsync(palletCode, cancellationToken).ConfigureAwait(false);
             if (existing is not null)
             {
-                await writer.MarkSessionAbnormalAsync(existing.MonthKey, existing.SessionId, completeTime, cancellationToken)
-                    .ConfigureAwait(false);
-                await sessions.RemoveByPalletAsync(palletCode, cancellationToken).ConfigureAwait(false);
-                await NoteSupersededAsync(scope.ServiceProvider, palletCode, existing, cancellationToken).ConfigureAwait(false);
+                // 旧会话与新索引保持原状直到新记录提交；提交后由替换意图标异常并切换索引。
+                sessionReplacement = new SessionReplacement(
+                    existing.MonthKey,
+                    existing.SessionId,
+                    existing.SerialNo,
+                    palletCode);
             }
 
-            serialNo = await serials.NextAsync(triggerTime, cancellationToken).ConfigureAwait(false);
-            monthKey = PersistenceMonth(triggerTime);
+            serialNo = await serials.NextAsync(businessTriggerTime, cancellationToken).ConfigureAwait(false);
+            monthKey = businessZone.MonthKey(triggerStamp.Utc);
+            // 精确绑定：首站锁定当前工单稳定标识与快照；台账模式或未选工单保持为空。
+            var workOrderReader = scope.ServiceProvider.GetService<ICurrentWorkOrderReader>();
+            if (workOrderReader is not null)
+            {
+                var binding = await workOrderReader.GetCurrentExactAsync(cancellationToken).ConfigureAwait(false);
+                if (binding is not null)
+                {
+                    workOrderId = binding.WorkOrderId;
+                    workOrderCode = binding.WorkOrderCode;
+                    workOrderModel = binding.Model;
+                    workOrderRecipeCode = binding.RecipeCode;
+                    workOrderBoundAt = businessTriggerTime;
+                }
+            }
+
             upsertSession = new PalletSession
             {
                 SerialNo = serialNo,
                 PalletCode = palletCode,
-                StartTime = triggerTime,
+                StartTime = businessTriggerTime,
                 StartTimeUtc = triggerStamp.UtcDateTime,
                 BusinessTimeZoneId = triggerStamp.TimeZoneId,
                 ShiftCode = triggerStamp.ShiftCode,
                 UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
                 DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
                 Status = SessionStatus.Open,
+                WorkOrderId = workOrderId,
+                WorkOrderCodeSnapshot = workOrderCode,
+                WorkOrderModelSnapshot = workOrderModel,
+                WorkOrderRecipeCodeSnapshot = workOrderRecipeCode,
+                WorkOrderBoundAt = workOrderBoundAt,
                 RecipeSnapshot = SessionRecipe.Snapshot(
                     config,
                     baseline,
@@ -255,7 +386,7 @@ public sealed class CollectSessionCoordinator
                 PalletCode = palletCode,
                 SerialNo = serialNo,
                 MonthKey = monthKey,
-                StartTime = triggerTime,
+                StartTime = businessTriggerTime,
                 RecipeCode = config.ActiveRecipe?.Code ?? "",
                 // 首站固化当时的判定依据：全线启用点位的生效限值（默认 + 型号覆盖解析结果）
                 // 加型号身份。没选型号也是一套明确的冻结状态，中途选型/改限值都不影响已开件。
@@ -273,13 +404,13 @@ public sealed class CollectSessionCoordinator
                 // 若只有秒级时间戳，第二条会撞库失败且重试永远撞同一个号，
                 // 还可能阻塞随后正常件的会话落库。毫秒 + 工站 + 随机段三重区分，
                 // ORPHAN 前缀保留给查询/展示的异常标识语义。
-                serialNo = $"ORPHAN-{triggerTime:yyyyMMddHHmmssfff}-{station.Id}-{Guid.NewGuid().ToString("N")[..6]}";
-                monthKey = PersistenceMonth(triggerTime);
+                serialNo = $"ORPHAN-{businessTriggerTime:yyyyMMddHHmmssfff}-{station.Id}-{Guid.NewGuid().ToString("N")[..6]}";
+                monthKey = businessZone.MonthKey(triggerStamp.Utc);
                 upsertSession = new PalletSession
                 {
                     SerialNo = serialNo,
                     PalletCode = palletCode,
-                    StartTime = triggerTime,
+                    StartTime = businessTriggerTime,
                     StartTimeUtc = triggerStamp.UtcDateTime,
                     BusinessTimeZoneId = triggerStamp.TimeZoneId,
                     ShiftCode = triggerStamp.ShiftCode,
@@ -292,7 +423,7 @@ public sealed class CollectSessionCoordinator
                     PalletCode = palletCode,
                     SerialNo = serialNo,
                     MonthKey = monthKey,
-                    StartTime = triggerTime
+                    StartTime = businessTriggerTime
                 };
             }
             else
@@ -301,6 +432,17 @@ public sealed class CollectSessionCoordinator
                 monthKey = existing.MonthKey;
                 existingSessionId = existing.SessionId;
                 frozenRecipe = existing.RecipeCode;
+                // 后续站沿用首站锁定的工单快照，绝不按当前工单重新绑定。
+                var boundSession = await query.GetSessionAsync(existing.MonthKey, existing.SessionId, cancellationToken)
+                    .ConfigureAwait(false);
+                if (boundSession is not null)
+                {
+                    workOrderId = boundSession.WorkOrderId;
+                    workOrderCode = boundSession.WorkOrderCodeSnapshot;
+                    workOrderModel = boundSession.WorkOrderModelSnapshot;
+                    workOrderRecipeCode = boundSession.WorkOrderRecipeCodeSnapshot;
+                    workOrderBoundAt = boundSession.WorkOrderBoundAt;
+                }
                 active = new ActiveSessionIndex
                 {
                     PalletCode = existing.PalletCode,
@@ -359,9 +501,9 @@ public sealed class CollectSessionCoordinator
             PalletCode = palletCode,
             StationId = station.Id,
             StationCode = station.Code,
-            TriggerTime = triggerTime,
+            TriggerTime = businessTriggerTime,
             TriggerTimeUtc = triggerStamp.UtcDateTime,
-            CompleteTime = completeTime,
+            CompleteTime = businessCompleteTime,
             CompleteTimeUtc = completeStamp.UtcDateTime,
             BusinessTimeZoneId = triggerStamp.TimeZoneId,
             ShiftCode = triggerStamp.ShiftCode,
@@ -369,6 +511,8 @@ public sealed class CollectSessionCoordinator
             DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
             SiteId = siteId,
             DeviceEventId = deviceEventId,
+            DeviceId = deviceEventId is null ? null : confirming.PlcConnectionId,
+            DeviceBatch = deviceBatch,
             CollectionAttemptId = collectionAttemptId,
             // Stopwatch 基于单调时钟（Stopwatch.GetTimestamp），不受系统时钟回拨/NTP 调整影响。
             DurationMs = (int)Math.Min(int.MaxValue, Math.Max(0, sw.ElapsedMilliseconds)),
@@ -381,6 +525,11 @@ public sealed class CollectSessionCoordinator
             ArchivePath = source?.ArchivePath ?? "",
             ArchiveFileSize = source?.ArchiveSize ?? 0,
             ArchiveCrc32 = source?.ArchiveCrc ?? 0,
+            WorkOrderId = workOrderId,
+            WorkOrderCodeSnapshot = workOrderCode,
+            WorkOrderModelSnapshot = workOrderModel,
+            WorkOrderRecipeCodeSnapshot = workOrderRecipeCode,
+            WorkOrderBoundAt = workOrderBoundAt,
             ExplanationJson = assessment.Explanations.Count == 0
                 ? null
                 : RuleExplanation.SerializeList(assessment.Explanations),
@@ -395,27 +544,18 @@ public sealed class CollectSessionCoordinator
             active.LastActivityAt = record.CompleteTime;
         }
 
-        var confirming = confirmationStation ?? station;
-        var targetConfig = sessionDefinition ?? config;
-        var targetConnection = confirmationConnection
-            ?? targetConfig.PlcConnections.FirstOrDefault(x => x.Id == confirming.PlcConnectionId)
-            ?? config.PlcConnections.FirstOrDefault(x => x.Id == confirming.PlcConnectionId);
-        var confirmationFingerprint = targetConnection is { } exactPlc
-            ? ConfirmationTargetFingerprint.Of(exactPlc)
-            : null;
-
         // 稳定事件身份：站点编号 + 设备编号 + 事件号 + 采集批次（优先设备侧事件号，缺失时用本地触发批次）。
         var palletIdentity = CollectEventIdentity.NormalizePallet(palletCode);
-        var deviceTargetFingerprint = DeviceTargetFingerprint.Of(targetConnection, confirming);
         var eventIdentity = deviceEventId is { } stableDeviceEventId
             ? CollectEventIdentity.ForDeviceEvent(
                 palletCode, station.Id, confirming.PlcConnectionId, stableDeviceEventId, serialNo,
                 siteId: siteId,
                 triggerTimeUtc: triggerStamp.Utc,
                 configurationRevisionId: configurationRevisionId,
-                collectionAttemptId: collectionAttemptId)
+                collectionAttemptId: collectionAttemptId,
+                deviceBatch: deviceBatch)
             : CollectEventIdentity.ForLocalBatch(
-                palletCode, station.Id, confirming.PlcConnectionId, triggerTime, serialNo,
+                palletCode, station.Id, confirming.PlcConnectionId, businessTriggerTime, serialNo,
                 siteId: siteId,
                 configurationRevisionId: configurationRevisionId,
                 collectionAttemptId: collectionAttemptId);
@@ -446,7 +586,7 @@ public sealed class CollectSessionCoordinator
             confirming.TriggerValue,
             result,
             deviceTargetFingerprint,
-            triggerTime);
+            businessTriggerTime);
 
         return new CollectRecordPlan
         {
@@ -470,6 +610,7 @@ public sealed class CollectSessionCoordinator
             ConfirmationAckAddress = confirming.ConfirmationAckAddress,
             SessionTrace = sessionTrace,
             EventIdentity = eventIdentityText,
+            SessionReplacement = sessionReplacement,
             ConfirmationResultCode = result,
             NeedsMesIntent = station.IsLastStation
                 && config.Settings.MesEnabled
@@ -501,7 +642,11 @@ public sealed class CollectSessionCoordinator
                 record.RecipeCode,
                 record.Judgement.ToString(),
                 record.CompleteTime,
-                rejects)
+                rejects,
+                record.WorkOrderId,
+                record.WorkOrderCodeSnapshot,
+                record.WorkOrderModelSnapshot,
+                record.WorkOrderBoundAt)
         };
     }
 
@@ -614,7 +759,8 @@ public sealed class CollectSessionCoordinator
             ConfirmationEventIdAddress = plan.ConfirmationEventIdAddress,
             ConfirmationRequestAddress = plan.ConfirmationRequestAddress,
             ConfirmationAckAddress = plan.ConfirmationAckAddress,
-            SessionTrace = plan.SessionTrace
+            SessionTrace = plan.SessionTrace,
+            SessionReplacement = plan.SessionReplacement
         };
 
     /// <summary>
@@ -631,15 +777,66 @@ public sealed class CollectSessionCoordinator
         var writer = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
         using var pieceScope = BeginPieceScope(save.Record.SerialNo);
         var publisher = scope.ServiceProvider.GetService<IDomainEventPublisher>();
-        var result = new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode);
+        var result = new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode, plan.Duplicate);
+        if (plan.Duplicate is { } plannedDuplicate)
+        {
+            return CollectCommitOutcome.DuplicateOutcome(
+                new PersistedCollect(plan.Record, [], plan.MonthKey, plannedDuplicate.ResultCode, plannedDuplicate),
+                save,
+                plannedDuplicate);
+        }
+
         try
         {
             if (writer is ICollectStagedWriter staged)
             {
                 var receipt = await staged.CommitRecordAsync(save, cancellationToken).ConfigureAwait(false);
-                if (!receipt.Duplicate)
+                if (receipt.Duplicate)
                 {
-                    PublishCommittedEvents(publisher, plan, save.Record);
+                    // 并发竞争被数据库唯一约束拦住：返回原记录与原确认状态，绝不用本次重算结果去确认。
+                    var existing = receipt.ExistingRecord;
+                    var located = existing is null
+                        ? null
+                        : new LocatedCollectRecord(receipt.ExistingMonthKey ?? save.MonthKey, existing);
+                    if (located is not null)
+                    {
+                        var query = scope.ServiceProvider.GetRequiredService<ICollectQuery>();
+                        var duplicate = await CreateDuplicateMatchFromRecordAsync(
+                            scope.ServiceProvider, query, located, save.Record, plan.Station, plan.Config,
+                            plan.ConfirmationDeviceEventId ?? 0, save.Record.DeviceBatch, cancellationToken)
+                            .ConfigureAwait(false);
+                        var original = new PersistedCollect(
+                            existing!,
+                            [],
+                            located.MonthKey,
+                            existing!.ResultCode,
+                            duplicate);
+                        return CollectCommitOutcome.DuplicateOutcome(original, save, duplicate, receipt);
+                    }
+
+                    var fallback = new CollectDuplicateMatch(
+                        receipt.ExistingMonthKey ?? save.MonthKey,
+                        receipt.ExistingRecordId ?? 0,
+                        receipt.ExistingSerialNo ?? save.Record.SerialNo,
+                        receipt.ExistingResultCode ?? save.Record.ResultCode,
+                        receipt.ExistingJudgement ?? save.Record.Judgement,
+                        save.Record.PalletCode,
+                        save.Record.RecipeCode,
+                        receipt.ExistingConfirmed,
+                        receipt.ExistingConfirmationStatus ?? "待确认",
+                        Conflict: true,
+                        ConflictReason: "并发重复事件未能读取原记录内容，已阻止自动确认",
+                        DifferenceSummary: null);
+                    var fallbackResult = new PersistedCollect(
+                        save.Record, [], fallback.OriginalMonthKey, fallback.ResultCode, fallback);
+                    return CollectCommitOutcome.DuplicateOutcome(fallbackResult, save, fallback, receipt);
+                }
+
+                PublishCommittedEvents(publisher, plan, save.Record);
+                if (plan.SessionReplacement is { } replacement)
+                {
+                    await NoteSupersededAsync(scope.ServiceProvider, save.Record.PalletCode, replacement, cancellationToken)
+                        .ConfigureAwait(false);
                 }
 
                 return CollectCommitOutcome.Committed(result, save, receipt);
@@ -647,6 +844,12 @@ public sealed class CollectSessionCoordinator
 
             await writer.SaveAsync(save, cancellationToken).ConfigureAwait(false);
             PublishCommittedEvents(publisher, plan, save.Record);
+            if (plan.SessionReplacement is { } fallbackReplacement)
+            {
+                await NoteSupersededAsync(scope.ServiceProvider, save.Record.PalletCode, fallbackReplacement, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
             return CollectCommitOutcome.Committed(result, save, receipt: null);
         }
         catch (PostCommitStateUpdateException ex)
@@ -707,6 +910,11 @@ public sealed class CollectSessionCoordinator
     /// </summary>
     public async Task CompleteSessionIndexStageAsync(CollectCommitOutcome outcome, CancellationToken cancellationToken)
     {
+        if (outcome.Kind == CollectCommitKind.Duplicate)
+        {
+            return;
+        }
+
         if (outcome.IndexFailure is { } failure)
         {
             throw failure;
@@ -739,6 +947,7 @@ public sealed class CollectSessionCoordinator
         await using var scope = _scopeFactory.CreateAsyncScope();
         var spool = scope.ServiceProvider.GetRequiredService<ISpoolStore>();
         using var pieceScope = BeginPieceScope(outcome.Result.Record.SerialNo);
+        outcome.Request.PostCommitRepairPending = true;
         try
         {
             var spoolFile = await spool.SaveAsync(outcome.Request, cancellationToken).ConfigureAwait(false);
@@ -800,6 +1009,7 @@ public sealed class CollectSessionCoordinator
                     request.Record.Id = existingId
                         ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保持保护并等待重试");
                 }
+                request.PostCommitRepairPending = true;
                 await writer.RepairPostCommitStateAsync(request, cancellationToken).ConfigureAwait(false);
             }
             else
@@ -861,6 +1071,23 @@ public sealed class CollectSessionCoordinator
         return MesPayload.FromRecords([record]);
     }
 
+    private Task NoteSupersededAsync(
+        IServiceProvider services,
+        string palletCode,
+        SessionReplacement replacement,
+        CancellationToken cancellationToken)
+        => NoteSupersededAsync(
+            services,
+            palletCode,
+            new ActiveSessionIndex
+            {
+                PalletCode = replacement.PalletCode,
+                SerialNo = replacement.OldSerialNo,
+                MonthKey = replacement.OldMonthKey,
+                SessionId = replacement.OldSessionId
+            },
+            cancellationToken);
+
     private async Task NoteSupersededAsync(
         IServiceProvider services,
         string palletCode,
@@ -884,6 +1111,275 @@ public sealed class CollectSessionCoordinator
         {
             _logger.LogWarning(ex, "托盘 {Pallet} 被下一件盖掉，报警没能记下", palletCode);
         }
+    }
+
+    private async Task<CollectDuplicateMatch> CreateDuplicateMatchFromRecordAsync(
+        IServiceProvider services,
+        ICollectQuery query,
+        LocatedCollectRecord located,
+        CollectRecord newRecord,
+        Station station,
+        AppConfigurationSnapshot config,
+        long deviceEventId,
+        string? deviceBatch,
+        CancellationToken cancellationToken)
+    {
+        var assessment = new CollectAssessment
+        {
+            TagValues = newRecord.TagValues.ToList(),
+            Products = newRecord.Products.ToList(),
+            Curves = [],
+            ValidationError = newRecord.ResultCode == ResultCodes.DataValidationFailed,
+            QualityRejected = newRecord.ResultCode == ResultCodes.QualityRejected
+        };
+        return await CreateDuplicateMatchAsync(
+            services, query, located, newRecord.PalletCode, station, config, config,
+            assessment, deviceEventId, deviceBatch, cancellationToken).ConfigureAwait(false);
+    }
+
+    private sealed record DeviceEventResolution(string DeviceBatch, LocatedCollectRecord? Duplicate);
+
+    private static async Task<DeviceEventResolution> ResolveDeviceEventAsync(
+        ICollectQuery query,
+        string siteId,
+        int deviceId,
+        int stationId,
+        string deviceTargetFingerprint,
+        long deviceEventId,
+        CancellationToken cancellationToken)
+    {
+        var prefix = deviceTargetFingerprint.Length >= 12
+            ? deviceTargetFingerprint[..12].ToLowerInvariant()
+            : deviceTargetFingerprint.ToLowerInvariant();
+        var baseBatch = $"d{deviceId}-{prefix}";
+        var latest = await query.FindLatestDeviceEventAsync(siteId, deviceId, stationId, cancellationToken)
+            .ConfigureAwait(false);
+        var currentBatch = latest?.DeviceBatch is { Length: > 0 } latestBatch
+                           && latestBatch.StartsWith(baseBatch + "-", StringComparison.Ordinal)
+            ? latestBatch
+            : null;
+
+        if (currentBatch is not null)
+        {
+            var duplicate = await query.FindDeviceEventRecordAsync(
+                siteId, deviceId, currentBatch, stationId, deviceEventId, cancellationToken).ConfigureAwait(false);
+            if (duplicate is not null)
+            {
+                return new DeviceEventResolution(currentBatch, duplicate);
+            }
+
+            // 事件号比同批次最近已提交事件还小：设备计数归零/回绕，换可追溯的新批次。
+            if (latest!.DeviceEventId is { } lastEventId && deviceEventId < lastEventId)
+            {
+                return new DeviceEventResolution(NextDeviceBatch(currentBatch), null);
+            }
+
+            return new DeviceEventResolution(currentBatch, null);
+        }
+
+        var firstBatch = baseBatch + "-b1";
+        var existing = await query.FindDeviceEventRecordAsync(
+            siteId, deviceId, firstBatch, stationId, deviceEventId, cancellationToken).ConfigureAwait(false);
+        return new DeviceEventResolution(firstBatch, existing);
+    }
+
+    private static string NextDeviceBatch(string batch)
+    {
+        var marker = batch.LastIndexOf("-b", StringComparison.Ordinal);
+        if (marker >= 0
+            && int.TryParse(batch[(marker + 2)..], out var sequence)
+            && sequence > 0)
+        {
+            return $"{batch[..(marker + 2)]}{sequence + 1}";
+        }
+
+        return batch + "-b2";
+    }
+
+    private async Task<CollectDuplicateMatch> CreateDuplicateMatchAsync(
+        IServiceProvider services,
+        ICollectQuery query,
+        LocatedCollectRecord located,
+        string palletCode,
+        Station station,
+        AppConfigurationSnapshot config,
+        AppConfigurationSnapshot targetConfig,
+        CollectAssessment assessment,
+        long deviceEventId,
+        string? deviceBatch,
+        CancellationToken cancellationToken)
+    {
+        var existing = located.Record;
+        var conflicts = new List<string>();
+        var diffs = new List<string>();
+
+        var originalPallet = (existing.PalletCode ?? "").Trim();
+        var currentPallet = (palletCode ?? "").Trim();
+        if (!string.Equals(originalPallet, currentPallet, StringComparison.Ordinal))
+        {
+            conflicts.Add($"托盘码不一致（原 {originalPallet} / 本次 {currentPallet}）");
+            diffs.Add($"托盘={originalPallet}->{currentPallet}");
+        }
+
+        var currentRecipe = station.IsFirstStation
+            ? SessionRecipe.RecordCode(true, null, config.ActiveRecipe)
+            : existing.RecipeCode;
+        if (!string.Equals(existing.RecipeCode ?? "", currentRecipe ?? "", StringComparison.Ordinal))
+        {
+            conflicts.Add($"配方不一致（原 {existing.RecipeCode} / 本次 {currentRecipe}）");
+            diffs.Add($"配方={existing.RecipeCode}->{currentRecipe}");
+        }
+
+        var newJudgement = LimitEvaluator.Combine(assessment.Products.Where(p => p.Occupied).Select(p => p.Judgement));
+        short newResult = ResultCodes.Success;
+        if (assessment.ValidationError)
+        {
+            newResult = ResultCodes.DataValidationFailed;
+            newJudgement = Judgement.Ng;
+        }
+        else if (assessment.QualityRejected || newJudgement == Judgement.Ng)
+        {
+            newResult = ResultCodes.QualityRejected;
+        }
+
+        if (newResult != existing.ResultCode || newJudgement != existing.Judgement)
+        {
+            conflicts.Add($"判定不一致（原 {existing.ResultCode}/{existing.Judgement} / 本次 {newResult}/{newJudgement}）");
+            diffs.Add($"判定={existing.ResultCode}/{existing.Judgement}->{newResult}/{newJudgement}");
+        }
+
+        var existingTags = existing.TagValues.ToDictionary(x => x.TagName, StringComparer.Ordinal);
+        var newTags = assessment.TagValues.ToDictionary(x => x.TagName, StringComparer.Ordinal);
+        var tagDiffs = new List<string>();
+        foreach (var name in existingTags.Keys.Union(newTags.Keys, StringComparer.Ordinal))
+        {
+            existingTags.TryGetValue(name, out var oldValue);
+            newTags.TryGetValue(name, out var newValue);
+            if (oldValue is null)
+            {
+                tagDiffs.Add($"{name}=新增({FormatTagValue(newValue)})");
+                continue;
+            }
+
+            if (newValue is null)
+            {
+                tagDiffs.Add($"{name}=缺失(原 {FormatTagValue(oldValue)})");
+                continue;
+            }
+
+            var same = oldValue.NumericValue is { } oldNum && newValue.NumericValue is { } newNum
+                ? Math.Abs(oldNum - newNum) <= 1e-9
+                : string.Equals(oldValue.TextValue ?? "", newValue.TextValue ?? "", StringComparison.Ordinal);
+            if (!same)
+            {
+                tagDiffs.Add($"{name}={FormatTagValue(oldValue)}->{FormatTagValue(newValue)}");
+            }
+        }
+
+        if (tagDiffs.Count > 0)
+        {
+            var detail = string.Join("、", tagDiffs.Take(8));
+            if (tagDiffs.Count > 8) detail += $" 等 {tagDiffs.Count} 项";
+            conflicts.Add($"关键测量值不一致：{detail}");
+            diffs.AddRange(tagDiffs.Take(8));
+        }
+
+        var conflict = conflicts.Count > 0;
+        var conflictReason = conflict ? string.Join("；", conflicts) : null;
+        var differenceSummary = diffs.Count == 0 ? null : string.Join("；", diffs);
+
+        var pendingStore = services.GetService<IPendingWriteBackStore>();
+        var pending = pendingStore is null
+            ? null
+            : await pendingStore.FindByRecordIdAsync(located.MonthKey, existing.Id, cancellationToken).ConfigureAwait(false);
+        bool confirmed;
+        string confirmationStatus;
+        if (pending is not null)
+        {
+            confirmed = pending.ConfirmedAt is not null;
+            confirmationStatus = pending.ManualReviewRequired
+                ? "人工核对"
+                : confirmed ? "已确认" : "待确认";
+        }
+        else
+        {
+            var session = existing.PalletSessionId > 0
+                ? await query.GetSessionAsync(located.MonthKey, existing.PalletSessionId, cancellationToken).ConfigureAwait(false)
+                : null;
+            confirmed = session?.LastConfirmedAt is not null;
+            confirmationStatus = confirmed ? "已确认" : "已确认/无待确认";
+        }
+
+        if (conflict)
+        {
+            var trace = $"重复设备事件冲突：{conflictReason}；保留原记录 {existing.Id}（流水 {existing.SerialNo}，结果码 {existing.ResultCode}，确认状态 {confirmationStatus}），本次设备批次 {deviceBatch} 事件号 {deviceEventId}";
+            _logger.LogWarning("工站 {Station} {Trace}", station.Code, trace);
+            if (pendingStore is not null)
+            {
+                try
+                {
+                    await pendingStore.RequireManualReviewByRecordIdAsync(
+                        located.MonthKey, existing.Id, trace, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogWarning(ex, "重复事件冲突留证失败：记录 {RecordId}", existing.Id);
+                }
+            }
+
+            try
+            {
+                var incidents = services.GetService<IAlarmIncidents>();
+                if (incidents is not null)
+                {
+                    await incidents.RaiseAsync(
+                        new LineAlarm(
+                            LineAlarmKeys.DuplicateEventConflict(located.MonthKey, existing.Id),
+                            LineAlarmKind.DuplicateEventConflict,
+                            trace,
+                            StationId: station.Id,
+                            RecipeCode: existing.RecipeCode,
+                            DeviceId: deviceBatch,
+                            RawValue: differenceSummary,
+                            CollectRecordMonthKey: located.MonthKey,
+                            CollectRecordId: existing.Id),
+                        DateTime.Now,
+                        cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                _logger.LogWarning(ex, "重复事件冲突报警记录失败：记录 {RecordId}", existing.Id);
+            }
+        }
+        else
+        {
+            _logger.LogInformation(
+                "工站 {Station} 重复设备事件命中已提交记录 {RecordId}（月库 {MonthKey}，流水 {Serial}，结果码 {ResultCode}，确认状态 {Status}），返回原结果",
+                station.Code, existing.Id, located.MonthKey, existing.SerialNo, existing.ResultCode, confirmationStatus);
+        }
+
+        return new CollectDuplicateMatch(
+            located.MonthKey,
+            existing.Id,
+            existing.SerialNo,
+            existing.ResultCode,
+            existing.Judgement,
+            existing.PalletCode ?? "",
+            existing.RecipeCode ?? "",
+            confirmed,
+            confirmationStatus,
+            conflict,
+            conflictReason,
+            differenceSummary);
+    }
+
+    private static string FormatTagValue(TagValue? value)
+    {
+        if (value is null) return "∅";
+        return value.NumericValue is { } number
+            ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : value.TextValue ?? "";
     }
 
     private static string PersistenceMonth(DateTime time) => time.ToString("yyyyMM");

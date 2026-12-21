@@ -34,6 +34,21 @@ public class PalletSession
     /// <summary>Immutable rule snapshot created at the first station; retained after active index removal.</summary>
     public string? RecipeSnapshot { get; set; }
 
+    /// <summary>首站精确绑定的工单稳定标识；台账模式下为空。</summary>
+    public int? WorkOrderId { get; set; }
+
+    /// <summary>首站锁定的工单号快照；工单改名或删除后仍按此追溯。</summary>
+    public string? WorkOrderCodeSnapshot { get; set; }
+
+    /// <summary>首站锁定的工单型号快照。</summary>
+    public string? WorkOrderModelSnapshot { get; set; }
+
+    /// <summary>首站锁定的工单型号编码快照。</summary>
+    public string? WorkOrderRecipeCodeSnapshot { get; set; }
+
+    /// <summary>首站锁定工单的时刻。</summary>
+    public DateTime? WorkOrderBoundAt { get; set; }
+
     /// <summary>
     /// 会话判定为 NG 时，第一条触发 NG 的工站编码（按触发时刻，同一时刻再按记录 Id）。
     /// 判定本身只说"任一站 NG 即 NG"，事后区分不了"首站就废"和"末站才废" ——

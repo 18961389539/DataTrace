@@ -1,7 +1,48 @@
+using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
 using DataTrace.Plc.Addresses;
+using DataTrace.Plc.Planning;
 
 namespace DataTrace.Plc.Security;
+
+/// <summary>四类 PLC 写入用途：所有写入入口都通过同一份请求与策略校验。</summary>
+public enum PlcWritePurpose
+{
+    /// <summary>旧设备触发字结果确认（单字响应码 + 读回）。</summary>
+    ResultConfirmation = 0,
+    /// <summary>条件事件确认（5 字请求块 + 持久回执核对）。</summary>
+    ConditionalConfirmation = 1,
+    /// <summary>周期心跳（单字维护流量）。</summary>
+    Heartbeat = 2,
+    /// <summary>人工核对后的人工恢复写入。</summary>
+    ManualRecovery = 3
+}
+
+public static class PlcWritePurposeText
+{
+    public static string Describe(PlcWritePurpose purpose) => purpose switch
+    {
+        PlcWritePurpose.ResultConfirmation => "结果确认",
+        PlcWritePurpose.ConditionalConfirmation => "条件确认",
+        PlcWritePurpose.Heartbeat => "心跳",
+        PlcWritePurpose.ManualRecovery => "人工恢复",
+        _ => $"未知用途 {(int)purpose}"
+    };
+}
+
+/// <summary>拦截策略：真实连接默认先记录不拦截，模拟器与显式配置才启用拦截。</summary>
+public enum PlcWriteEnforcementMode
+{
+    Enforce = 0,
+    RecordOnly = 1
+}
+
+/// <summary>按写入用途约束长度、允许值、事件号与地址。</summary>
+public sealed record PlcWritePurposeConstraint(
+    IReadOnlySet<int>? AllowedWordCounts = null,
+    IReadOnlySet<short>? AllowedResultCodes = null,
+    bool RequireEventId = false,
+    bool VerifyEventIdWords = false);
 
 /// <summary>单个地址允许写入的字值范围。</summary>
 public sealed record PlcWriteRange(int MinValue = 0, int MaxValue = ushort.MaxValue)
@@ -25,7 +66,17 @@ public sealed record PlcWriteSafetyPolicy(
     bool RequireSecondConfirmationForHighRisk = true,
     IReadOnlySet<string>? HighRiskAddresses = null,
     IReadOnlyDictionary<string, PlcWriteRange>? RangesByAddress = null,
-    PlcWriteRange? DefaultRange = null)
+    PlcWriteRange? DefaultRange = null,
+    string? ExpectedConnectionFingerprint = null,
+    bool RequireConnectionFingerprint = false,
+    int? ExpectedStationId = null,
+    string? ExpectedStationCode = null,
+    bool RequireStationIdentity = false,
+    PlcBrand? Brand = null,
+    PlcWriteEnforcementMode Enforcement = PlcWriteEnforcementMode.Enforce,
+    IReadOnlyDictionary<PlcWritePurpose, PlcWritePurposeConstraint>? PurposeConstraints = null,
+    string? ExpectedTargetFingerprint = null,
+    bool RequireTargetFingerprint = false)
 {
     public static PlcWriteSafetyPolicy ReadOnly { get; } = new();
 
@@ -104,13 +155,21 @@ public sealed record PlcWriteRequest(
     bool SecondConfirmed = false,
     bool IsHighRiskWrite = false,
     string? Reason = null,
-    string? RecordKey = null);
+    string? RecordKey = null,
+    PlcWritePurpose Purpose = PlcWritePurpose.ResultConfirmation,
+    string? ConnectionFingerprint = null,
+    int? StationId = null,
+    string? StationCode = null,
+    PlcBrand? Brand = null,
+    string? TargetFingerprint = null);
 
 public sealed record PlcWriteValidationResult(
     bool Allowed,
     IReadOnlyList<string> Violations,
     bool RequiresSecondConfirmation,
-    bool IsHighRisk)
+    bool IsHighRisk,
+    PlcWriteEnforcementMode Enforcement = PlcWriteEnforcementMode.Enforce,
+    bool WouldReject = false)
 {
     public string? FirstViolation => Violations.Count == 0 ? null : Violations[0];
 }
@@ -128,7 +187,16 @@ public sealed record PlcWriteAuditEntry(
     bool SecondConfirmed,
     bool ReadBackOk,
     string? FailureReason,
-    string? Reason);
+    string? Reason,
+    PlcWritePurpose Purpose = PlcWritePurpose.ResultConfirmation,
+    string? ConnectionFingerprint = null,
+    int? StationId = null,
+    string? StationCode = null,
+    PlcWriteEnforcementMode Enforcement = PlcWriteEnforcementMode.Enforce,
+    IReadOnlyList<string>? Violations = null)
+{
+    public string? FirstViolation => Violations is { Count: > 0 } ? Violations[0] : FailureReason;
+}
 
 /// <summary>写入审计日志（有界内存）：每次允许/拒绝的写入都留下可追溯记录。</summary>
 public sealed class PlcWriteAuditLog
@@ -170,7 +238,9 @@ public sealed record PlcWriteExecutionResult(
     bool ReadBackVerified,
     PlcWriteValidationResult Validation,
     string? Error,
-    PlcWriteAuditEntry AuditEntry);
+    PlcWriteAuditEntry AuditEntry,
+    IReadOnlyList<ushort>? ReadBackWords = null,
+    bool WriteAttempted = false);
 
 /// <summary>PLC 写入守卫：统一集中所有写入前校验和跨事件重写防护。</summary>
 public sealed class PlcWriteGuard
@@ -196,6 +266,12 @@ public sealed class PlcWriteGuard
         ArgumentNullException.ThrowIfNull(request);
         var violations = new List<string>();
         var normalized = PlcWriteSafetyPolicy.Normalize(request.Address);
+        var purposeText = PlcWritePurposeText.Describe(request.Purpose);
+        if (!Enum.IsDefined(request.Purpose))
+        {
+            violations.Add($"未知写入用途 {(int)request.Purpose}");
+        }
+
         if (string.IsNullOrWhiteSpace(request.Actor))
         {
             violations.Add("写入操作人不能为空");
@@ -203,21 +279,84 @@ public sealed class PlcWriteGuard
 
         if (!_policy.WritesAuthorized)
         {
-            violations.Add("当前配置未授权 PLC 写入，仅开放读测试");
+            violations.Add("当前配置未授权 PLC 写入（只读连接），仅开放读测试");
+        }
+
+        if (_policy.RequireConnectionFingerprint || !string.IsNullOrWhiteSpace(_policy.ExpectedConnectionFingerprint))
+        {
+            if (string.IsNullOrWhiteSpace(request.ConnectionFingerprint))
+            {
+                violations.Add("写入请求缺少连接指纹");
+            }
+            else if (!string.IsNullOrWhiteSpace(_policy.ExpectedConnectionFingerprint)
+                     && !string.Equals(_policy.ExpectedConnectionFingerprint, request.ConnectionFingerprint, StringComparison.Ordinal))
+            {
+                violations.Add($"连接指纹不一致（PLC 指向可能已变化）：期望 {ShortFingerprint(_policy.ExpectedConnectionFingerprint)}，实际 {ShortFingerprint(request.ConnectionFingerprint)}");
+            }
+        }
+
+        if (_policy.RequireTargetFingerprint || !string.IsNullOrWhiteSpace(_policy.ExpectedTargetFingerprint))
+        {
+            if (string.IsNullOrWhiteSpace(request.TargetFingerprint))
+            {
+                violations.Add("写入请求缺少工站目标指纹");
+            }
+            else if (!string.IsNullOrWhiteSpace(_policy.ExpectedTargetFingerprint)
+                     && !string.Equals(_policy.ExpectedTargetFingerprint, request.TargetFingerprint, StringComparison.Ordinal))
+            {
+                violations.Add($"工站目标指纹不一致（PLC 指向/站点配置可能已变化）：期望 {ShortFingerprint(_policy.ExpectedTargetFingerprint)}，实际 {ShortFingerprint(request.TargetFingerprint)}");
+            }
+        }
+
+        if (_policy.RequireStationIdentity || _policy.ExpectedStationId is not null || !string.IsNullOrWhiteSpace(_policy.ExpectedStationCode))
+        {
+            if (request.StationId is null or <= 0)
+            {
+                violations.Add("写入请求缺少站点 ID");
+            }
+            else if (_policy.ExpectedStationId is { } expectedStationId && request.StationId != expectedStationId)
+            {
+                violations.Add($"站点 ID 不一致：期望 {expectedStationId}，实际 {request.StationId}");
+            }
+
+            if (string.IsNullOrWhiteSpace(request.StationCode))
+            {
+                violations.Add("写入请求缺少站点编码");
+            }
+            else if (!string.IsNullOrWhiteSpace(_policy.ExpectedStationCode)
+                     && !string.Equals(_policy.ExpectedStationCode, request.StationCode, StringComparison.OrdinalIgnoreCase))
+            {
+                violations.Add($"站点编码不一致：期望 {_policy.ExpectedStationCode}，实际 {request.StationCode}");
+            }
         }
 
         if (string.IsNullOrWhiteSpace(normalized))
         {
             violations.Add("写入地址不能为空");
         }
-        else if (!_policy.IsWhitelisted(normalized))
+        else
         {
-            violations.Add($"写入地址 {normalized} 不在白名单内");
-        }
+            if (!_policy.IsWhitelisted(normalized))
+            {
+                violations.Add($"写入地址 {normalized} 不在白名单内");
+            }
 
-        if (!string.IsNullOrWhiteSpace(normalized) && _policy.IsReadOnlyArea(ExtractArea(normalized)))
-        {
-            violations.Add($"地址 {normalized} 属于只读区域，禁止写入");
+            if (_policy.IsReadOnlyArea(ExtractArea(normalized)))
+            {
+                violations.Add($"地址 {normalized} 属于只读区域，禁止写入");
+            }
+
+            if ((request.Brand ?? _policy.Brand) is { } brand
+                && !PlcAddressValidator.TryValidate(brand, request.Address, out var parsed, out var addressError))
+            {
+                violations.Add($"写入地址无效（{brand}）：{addressError}");
+            }
+            else if ((request.Brand ?? _policy.Brand) is { } checkedBrand
+                     && PlcAddressValidator.TryValidate(checkedBrand, request.Address, out var checkedAddress, out _)
+                     && checkedAddress.IsBit)
+            {
+                violations.Add($"写入地址 {normalized} 是位地址，四类写入用途只允许字地址");
+            }
         }
 
         if (request.Words.Count == 0)
@@ -241,6 +380,12 @@ public sealed class PlcWriteGuard
                     break;
                 }
             }
+        }
+
+        if (_policy.PurposeConstraints is not null
+            && _policy.PurposeConstraints.TryGetValue(request.Purpose, out var constraint))
+        {
+            ValidatePurposeConstraint(request, constraint, purposeText, violations);
         }
 
         if (_policy.RequireEventIdMatch)
@@ -276,7 +421,107 @@ public sealed class PlcWriteGuard
             violations.Add("高风险写入必须完成二次确认");
         }
 
-        return new PlcWriteValidationResult(violations.Count == 0, violations, needsConfirm, highRisk);
+        var wouldReject = violations.Count > 0;
+        // 记录模式只对已授权策略放行并留下“本应拒绝”的审计；只读连接始终拦截。
+        var allowed = !wouldReject || (_policy.Enforcement == PlcWriteEnforcementMode.RecordOnly && _policy.WritesAuthorized);
+        return new PlcWriteValidationResult(allowed, violations, needsConfirm, highRisk, _policy.Enforcement, wouldReject);
+    }
+
+    private static void ValidatePurposeConstraint(
+        PlcWriteRequest request,
+        PlcWritePurposeConstraint constraint,
+        string purposeText,
+        List<string> violations)
+    {
+        if (constraint.AllowedWordCounts is { Count: > 0 }
+            && !constraint.AllowedWordCounts.Contains(request.Words.Count))
+        {
+            violations.Add($"写入用途 {purposeText} 要求长度 {string.Join("/", constraint.AllowedWordCounts.OrderBy(x => x))} 字，实际 {request.Words.Count} 字");
+        }
+
+        if (constraint.AllowedResultCodes is { Count: > 0 } && request.Words.Count > 0)
+        {
+            var last = unchecked((short)request.Words[^1]);
+            if (!constraint.AllowedResultCodes.Contains(last))
+            {
+                violations.Add($"写入用途 {purposeText} 的结果码 {last} 不在允许值内（允许 {string.Join(",", constraint.AllowedResultCodes.OrderBy(x => x))}）");
+            }
+        }
+
+        var verifyWords = constraint.VerifyEventIdWords && request.Words.Count >= 4;
+        if (constraint.RequireEventId || verifyWords)
+        {
+            if (request.EventId is null or <= 0)
+            {
+                violations.Add($"写入用途 {purposeText} 必须携带有效事件号");
+            }
+            else if (verifyWords)
+            {
+                try
+                {
+                    var encoded = DeviceEventProtocol.DecodeIdentity(request.Words);
+                    if (encoded != request.EventId)
+                    {
+                        violations.Add($"写入用途 {purposeText} 的请求块事件号 {encoded} 与写入事件号 {request.EventId} 不一致");
+                    }
+                }
+                catch (PlcDriverException ex)
+                {
+                    violations.Add($"写入用途 {purposeText} 的请求块事件号无效：{ex.Message}");
+                }
+            }
+        }
+    }
+
+    private static string ShortFingerprint(string value)
+        => value.Length <= 12 ? value : value[..12];
+
+    private static PlcWriteAuditEntry Entry(
+        PlcWriteRequest request,
+        PlcWriteValidationResult validation,
+        bool executed,
+        bool succeeded,
+        bool readBackOk,
+        string? error)
+        => new(
+            DateTime.UtcNow,
+            request.Actor,
+            request.ConnectionName,
+            PlcWriteSafetyPolicy.Normalize(request.Address),
+            request.Words.Count,
+            request.EventId,
+            request.RecordKey,
+            succeeded,
+            validation.IsHighRisk,
+            request.SecondConfirmed,
+            readBackOk,
+            error,
+            request.Reason,
+            request.Purpose,
+            request.ConnectionFingerprint,
+            request.StationId,
+            request.StationCode,
+            validation.Enforcement,
+            validation.Violations);
+
+    /// <summary>统一记录一次写入结果（含被拒绝、超时与回执不一致），供所有写入口复用。</summary>
+    public PlcWriteAuditEntry RecordOutcome(
+        PlcWriteRequest request,
+        PlcWriteValidationResult validation,
+        bool executed,
+        bool succeeded,
+        bool readBackOk,
+        string? error,
+        bool recordWritten = false)
+    {
+        if (recordWritten)
+        {
+            RecordAllow(request);
+        }
+
+        var entry = Entry(request, validation, executed, succeeded, readBackOk, error);
+        _audit.Add(entry);
+        return entry;
     }
 
     /// <summary>写入成功后登记事件号与地址，后续同事件同地址重复写入按跨事件/重复保护拦截。</summary>
@@ -350,14 +595,16 @@ public sealed class PlcWriteExecutor(PlcWriteGuard guard)
         var validation = guard.Validate(request);
         if (!validation.Allowed)
         {
-            var rejected = Entry(request, validation, succeeded: false, readBackOk: false, validation.FirstViolation);
-            guard.Audit.Add(rejected);
-            return new PlcWriteExecutionResult(false, false, false, validation, validation.FirstViolation, rejected);
+            var rejectedError = validation.FirstViolation ?? "写入被策略拒绝";
+            var rejected = guard.RecordOutcome(request, validation, executed: false, succeeded: false, readBackOk: false, error: rejectedError);
+            return new PlcWriteExecutionResult(false, false, false, validation, rejectedError, rejected);
         }
 
         string? error = null;
         var executed = false;
+        var writeAttempted = false;
         var readBackOk = !guard.Policy.RequireReadBack;
+        IReadOnlyList<ushort>? readBackWords = null;
         try
         {
             if (stateCheck is not null)
@@ -366,12 +613,12 @@ public sealed class PlcWriteExecutor(PlcWriteGuard guard)
                 if (!stateOk)
                 {
                     error = "写入前状态检查未通过";
-                    var blocked = Entry(request, validation, false, false, error);
-                    guard.Audit.Add(blocked);
+                    var blocked = guard.RecordOutcome(request, validation, executed: false, succeeded: false, readBackOk: false, error: error);
                     return new PlcWriteExecutionResult(false, false, false, validation, error, blocked);
                 }
             }
 
+            writeAttempted = true;
             await write(cancellationToken).ConfigureAwait(false);
             executed = true;
 
@@ -385,11 +632,12 @@ public sealed class PlcWriteExecutor(PlcWriteGuard guard)
                 else
                 {
                     var actual = await readBack(cancellationToken).ConfigureAwait(false);
+                    readBackWords = actual;
                     readBackOk = actual.Length >= request.Words.Count
                                  && request.Words.Select((w, i) => actual[i] == w).All(equal => equal);
                     if (!readBackOk)
                     {
-                        error = "写入后读回值与写入值不一致";
+                        error = $"写入后读回值与写入值不一致：请求={DeviceEventProtocol.DescribeWords(request.Words)}，读回={DeviceEventProtocol.DescribeWords(actual)}";
                     }
                 }
             }
@@ -401,36 +649,9 @@ public sealed class PlcWriteExecutor(PlcWriteGuard guard)
         }
 
         var succeeded = executed && error is null;
-        if (succeeded)
-        {
-            guard.RecordAllow(request);
-        }
-
-        var entry = Entry(request, validation, succeeded, readBackOk, error);
-        guard.Audit.Add(entry);
-        return new PlcWriteExecutionResult(executed, succeeded, readBackOk, validation, error, entry);
+        var entry = guard.RecordOutcome(request, validation, executed, succeeded, readBackOk, error, recordWritten: succeeded);
+        return new PlcWriteExecutionResult(executed, succeeded, readBackOk, validation, error, entry, readBackWords, writeAttempted);
     }
-
-    private static PlcWriteAuditEntry Entry(
-        PlcWriteRequest request,
-        PlcWriteValidationResult validation,
-        bool succeeded,
-        bool readBackOk,
-        string? error)
-        => new(
-            DateTime.UtcNow,
-            request.Actor,
-            request.ConnectionName,
-            PlcWriteSafetyPolicy.Normalize(request.Address),
-            request.Words.Count,
-            request.EventId,
-            request.RecordKey,
-            succeeded,
-            validation.IsHighRisk,
-            request.SecondConfirmed,
-            readBackOk,
-            error,
-            request.Reason);
 }
 
 /// <summary>写入结果分类：用于上层区分被策略拒绝、设备写入失败与读回不一致。</summary>

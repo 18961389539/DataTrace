@@ -1,3 +1,4 @@
+using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
@@ -17,16 +18,22 @@ public sealed class SpoolReplayRunner
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ISpoolStore _spool;
     private readonly ILogger<SpoolReplayRunner> _logger;
+    private readonly SpoolReplayOptions _options;
+    private readonly ICollectorDiagnostics? _diagnostics;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public SpoolReplayRunner(
         IServiceScopeFactory scopeFactory,
         ISpoolStore spool,
-        ILogger<SpoolReplayRunner> logger)
+        ILogger<SpoolReplayRunner> logger,
+        SpoolReplayOptions? options = null,
+        ICollectorDiagnostics? diagnostics = null)
     {
         _scopeFactory = scopeFactory;
         _spool = spool;
         _logger = logger;
+        _options = (options ?? new SpoolReplayOptions()).Normalize();
+        _diagnostics = diagnostics;
     }
 
     /// <summary>
@@ -43,7 +50,7 @@ public sealed class SpoolReplayRunner
     /// 让"卡了几次"这个数字失去意义。
     /// </remarks>
     /// <summary>一个批次的文件数：一次目录枚举喂一批，批内逐条补传并删除。</summary>
-    private const int ReplayBatchSize = 16;
+    private int ReplayBatchSize => _options.BatchSize;
 
     public async Task<int> ReplayAllAsync(CancellationToken cancellationToken = default, Action<int>? onProgress = null)
     {
@@ -53,6 +60,19 @@ public sealed class SpoolReplayRunner
             var done = 0;
             while (true)
             {
+                if (cancellationToken.IsCancellationRequested) break;
+                if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) break;
+                // 实时采集优先：有采集在途时让路，避免补传吞吐抢占 PLC 写库/磁盘。
+                if (_options.YieldToRealtime && IsRealtimeCollectionActive())
+                {
+                    await Task.Delay(Math.Max(1, _options.DelayBetweenEntriesMs * 4), cancellationToken).ConfigureAwait(false);
+                    if (IsRealtimeCollectionActive())
+                    {
+                        _logger.LogInformation("检测到实时采集在途，补传让路并结束本轮（已完成 {Done} 条）", done);
+                        break;
+                    }
+                }
+
                 // 分批取（性能审查 P2）：以前每补一条都重新枚举+排序整个目录，
                 // 积压 N 条就是 O(N²) 次目录扫描。现在一次枚举喂一批，批内用已读的
                 // 文件名+请求逐条做；批与批之间重新对账 —— 删除让剩余文件名天然前移。
@@ -64,6 +84,12 @@ public sealed class SpoolReplayRunner
                     // 取消只在两条之间生效：单条必须整件做完 —— 记录写进去了却没删掉缓存，
                     // 下一轮补传会把它再写一遍，正是这把锁要防的那种重复。
                     if (cancellationToken.IsCancellationRequested) return done;
+                    if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) return done;
+                    if (done > 0 && _options.DelayBetweenEntriesMs > 0)
+                    {
+                        await Task.Delay(_options.DelayBetweenEntriesMs, cancellationToken).ConfigureAwait(false);
+                    }
+
                     var result = await TryReplayAsync(file, request).ConfigureAwait(false);
                     if (!result.Ok) return done;
 
@@ -79,6 +105,9 @@ public sealed class SpoolReplayRunner
             _gate.Release();
         }
     }
+
+    private bool IsRealtimeCollectionActive()
+        => _diagnostics is not null && _diagnostics.ActiveCollections.Count > 0;
 
     /// <summary>手动补传指定的一条。成败与原因直接回给页面。</summary>
     public async Task<SpoolReplayResult> ReplayOneAsync(string fileName, CancellationToken cancellationToken = default)
@@ -156,6 +185,17 @@ public sealed class SpoolReplayRunner
             }
 
             await runtime.SaveAsync(request).ConfigureAwait(false);
+            if (request.RequiresWriteBack || request.MesOutbox is not null)
+            {
+                // 事件维度核对：补齐/确认原记录、在制索引、MES 意图与待设备确认留证。
+                await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);
+            }
+            if (request.RequiresManualReviewOnPersistence && request.Record.Id > 0)
+            {
+                var pending = scope.ServiceProvider.GetRequiredService<IPendingWriteBackStore>();
+                await pending.RequireManualReviewByRecordIdAsync(request.MonthKey, request.Record.Id,
+                    "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对").ConfigureAwait(false);
+            }
             await _spool.DeleteAsync(file).ConfigureAwait(false);
             _logger.LogInformation("补传成功 {SpoolFile} {Serial}", file, serial);
             return SpoolReplayResult.Success;

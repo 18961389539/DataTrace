@@ -83,6 +83,8 @@ public sealed partial class DatabaseSeeder
                 "ALTER TABLE SystemSettings ADD COLUMN ShiftStartHour INTEGER NOT NULL DEFAULT 8", cancellationToken).ConfigureAwait(false);
             await SqliteSchema.AddColumnIfMissingAsync(_db, "SystemSettings", "ShiftLengthHours",
                 "ALTER TABLE SystemSettings ADD COLUMN ShiftLengthHours INTEGER NOT NULL DEFAULT 12", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "SystemSettings", "BusinessTimeZoneId",
+                "ALTER TABLE SystemSettings ADD COLUMN BusinessTimeZoneId TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
 
             // 点位三级限值：老配置库缺这些列，采集侧读限值会直接报 no such column。
             await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "WarningLowerLimit",
@@ -119,6 +121,12 @@ public sealed partial class DatabaseSeeder
                 "ALTER TABLE Stations ADD COLUMN DataFilePath TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
             await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileFormat",
                 "ALTER TABLE Stations ADD COLUMN DataFileFormat INTEGER NOT NULL DEFAULT 0", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileEventField",
+                "ALTER TABLE Stations ADD COLUMN DataFileEventField TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileStabilityWindowMs",
+                "ALTER TABLE Stations ADD COLUMN DataFileStabilityWindowMs INTEGER NOT NULL DEFAULT 200", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileMaxAgeMs",
+                "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
             SqliteSchema.DropColumnIfPresent(_db, "Stations", "ScriptPath");
 
             // 判异规则开关（NULL = 全套规则）与按点位冻结的控制限。
@@ -150,6 +158,13 @@ public sealed partial class DatabaseSeeder
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
+        // 新建库走迁移链时同样补齐文件源归属校验列，避免模型字段比迁移快时查询报 no such column。
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileEventField",
+            "ALTER TABLE Stations ADD COLUMN DataFileEventField TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileStabilityWindowMs",
+            "ALTER TABLE Stations ADD COLUMN DataFileStabilityWindowMs INTEGER NOT NULL DEFAULT 200", cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileMaxAgeMs",
+            "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
         PersistenceSchemaGuard.EnsureCurrent(_db, "配置库");
         await _db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken).ConfigureAwait(false);
         var clearedForcedChangeFlags = await _db.Database.ExecuteSqlRawAsync(
@@ -210,7 +225,7 @@ public sealed partial class DatabaseSeeder
             await EnsureDemoStationsAsync(cancellationToken).ConfigureAwait(false);
         }
 
-        await CollapseToSingleProductAsync(cancellationToken).ConfigureAwait(false);
+        await PauseLegacyMultiPositionStationsAsync(cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         // 演示型号必须在点位落库拿到主键之后才能建（限值覆盖行要引用 TagId）。

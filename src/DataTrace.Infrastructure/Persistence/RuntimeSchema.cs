@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 15;
+    public const int CurrentVersion = 18;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -189,6 +189,67 @@ public static class RuntimeSchema
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_EventIdentity" ON "CollectRecords" ("EventIdentity")""");
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_ShiftCode" ON "CollectRecords" ("ShiftCode")""");
             WriteVersion(ctx, 15);
+        }
+
+        if (version < 16)
+        {
+            // 设备批次：站点 + 设备 + 设备批次 + 工站 + 设备事件号定位重复事件。
+            SqliteSchema.AddColumnIfMissing(ctx, "CollectRecords", "DeviceId",
+                "ALTER TABLE \"CollectRecords\" ADD COLUMN \"DeviceId\" INTEGER NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "CollectRecords", "DeviceBatch",
+                "ALTER TABLE \"CollectRecords\" ADD COLUMN \"DeviceBatch\" TEXT NULL");
+            ctx.Database.ExecuteSqlRaw("""DROP INDEX IF EXISTS "IX_CollectRecords_StationId_DeviceEventId" """);
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL""");
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectRecords" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_SiteId_DeviceId_StationId_DeviceBatch" ON "CollectRecords" ("SiteId", "DeviceId", "StationId", "DeviceBatch")""");
+            WriteVersion(ctx, 16);
+        }
+
+        if (version < 17)
+        {
+            // 点位判定明细：原值、倍率、偏置、换算值、限值来源、命中规则与规则版本。
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "RawValue",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"RawValue\" REAL NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "Scale",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"Scale\" REAL NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "Offset",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"Offset\" REAL NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "ConvertedValue",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"ConvertedValue\" REAL NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "LimitSource",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"LimitSource\" TEXT NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "MatchedRule",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"MatchedRule\" TEXT NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "RuleVersion",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"RuleVersion\" TEXT NULL");
+            WriteVersion(ctx, 17);
+        }
+
+        if (version < 18)
+        {
+            // 工单精确绑定：首站锁定工单标识、工单号/型号/型号编码快照与绑定时间。
+            foreach (var table in new[] { "PalletSessions", "CollectRecords" })
+            {
+                foreach (var (column, type) in new[]
+                         {
+                             ("WorkOrderId", "INTEGER NULL"),
+                             ("WorkOrderCodeSnapshot", "TEXT NULL"),
+                             ("WorkOrderModelSnapshot", "TEXT NULL"),
+                             ("WorkOrderRecipeCodeSnapshot", "TEXT NULL"),
+                             ("WorkOrderBoundAt", "TEXT NULL")
+                         })
+                {
+                    SqliteSchema.AddColumnIfMissing(
+                        ctx,
+                        table,
+                        column,
+                        $"ALTER TABLE \"{table}\" ADD COLUMN \"{column}\" {type}");
+                }
+            }
+
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_WorkOrderId_TriggerTime" ON "CollectRecords" ("WorkOrderId", "TriggerTime")""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_PalletSessions_WorkOrderId" ON "PalletSessions" ("WorkOrderId")""");
+            WriteVersion(ctx, 18);
         }
     }
 

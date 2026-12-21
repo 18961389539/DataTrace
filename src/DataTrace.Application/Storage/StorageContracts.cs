@@ -12,6 +12,15 @@ public sealed class StorageCapacityOptions
     public long MaxSpoolFileBytes { get; set; } = 256L * 1024 * 1024;
     public long MaxSpoolTotalBytes { get; set; } = 2L * 1024 * 1024 * 1024;
 
+    /// <summary>真实磁盘剩余空间保护：发布/预留后磁盘至少还要保留这么多字节。</summary>
+    public long MinFreeDiskBytes { get; set; } = 64L * 1024 * 1024;
+
+    /// <summary>
+    /// 独立故障缓存（spool）根目录：为空时使用数据根下 spool；相对路径按数据根解析，
+    /// 绝对路径可放到另一块物理盘，避免与月库同盘满/故障时一起失效。纳入备份与容量检测。
+    /// </summary>
+    public string? SpoolPath { get; set; }
+
     public StorageCapacityOptions Normalize()
     {
         var defaults = new StorageCapacityOptions();
@@ -22,7 +31,9 @@ public sealed class StorageCapacityOptions
             MaxArchiveFileBytes = MaxArchiveFileBytes > 0 ? MaxArchiveFileBytes : defaults.MaxArchiveFileBytes,
             MaxArchiveTotalBytes = MaxArchiveTotalBytes > 0 ? MaxArchiveTotalBytes : defaults.MaxArchiveTotalBytes,
             MaxSpoolFileBytes = MaxSpoolFileBytes > 0 ? MaxSpoolFileBytes : defaults.MaxSpoolFileBytes,
-            MaxSpoolTotalBytes = MaxSpoolTotalBytes > 0 ? MaxSpoolTotalBytes : defaults.MaxSpoolTotalBytes
+            MaxSpoolTotalBytes = MaxSpoolTotalBytes > 0 ? MaxSpoolTotalBytes : defaults.MaxSpoolTotalBytes,
+            MinFreeDiskBytes = MinFreeDiskBytes >= 0 ? MinFreeDiskBytes : defaults.MinFreeDiskBytes,
+            SpoolPath = string.IsNullOrWhiteSpace(SpoolPath) ? null : SpoolPath.Trim()
         };
     }
 }
@@ -60,7 +71,11 @@ public sealed record StorageFileManifestEntry(
     uint Crc32,
     string Sha256,
     StorageConsistencyState State,
-    DateTime UpdatedAt);
+    DateTime UpdatedAt,
+    string? SourceFormat = null,
+    string? SourceEncoding = null,
+    string? OriginalFileName = null,
+    string? EventIdentity = null);
 
 public sealed record StorageFileIssue(
     StorageFileKind Kind,
@@ -77,6 +92,31 @@ public sealed record StorageRootUsage(
     int FileCount,
     long TotalBytes,
     long LimitBytes);
+
+/// <summary>存储根目录容量账本快照：已提交、已预留、真实磁盘剩余与可信状态。</summary>
+public sealed record StorageUsageSnapshot(
+    StorageFileKind Kind,
+    long CommittedBytes,
+    long ReservedBytes,
+    long TotalLimitBytes,
+    long? DiskFreeBytes,
+    bool Trusted,
+    bool Dirty,
+    bool Rebuilt,
+    bool Reconciled,
+    long DriftBytes,
+    int FileCount,
+    DateTime? LastReconciledAt)
+{
+    public long UsedBytes => CommittedBytes + ReservedBytes;
+}
+
+/// <summary>容量账本查询与核对服务：启动加载可信清单，缺损/异常退出时从磁盘重建，定期核对人工增删。</summary>
+public interface IStorageUsageMonitor
+{
+    Task<StorageUsageSnapshot> GetUsageAsync(StorageFileKind kind, CancellationToken cancellationToken = default);
+    Task<StorageUsageSnapshot> ReconcileAsync(StorageFileKind kind, CancellationToken cancellationToken = default);
+}
 
 public sealed class StorageScanReport
 {
@@ -127,12 +167,21 @@ public sealed class StorageRepairResult
     public IReadOnlyList<StorageRepairItem> Items { get; init; } = [];
     public int Succeeded => Items.Count(item => item.Success);
     public int Failed => Items.Count(item => !item.Success);
+    /// <summary>自动删除前生成的待删清单文件路径（非干跑且有候选时）。</summary>
+    public string? CleanupManifestPath { get; init; }
+    /// <summary>因补传队列或质量事件证据仍引用而被保护、未删除的文件。</summary>
+    public IReadOnlyList<string> ProtectedPaths { get; init; } = [];
 }
 
 public interface IStorageMaintenanceService
 {
     Task<StorageScanReport> ScanAsync(CancellationToken cancellationToken = default);
     Task<StorageRepairResult> RepairAsync(StorageRepairRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>只读一致性检查：不创建目录、不修改清单，只报告缺失/孤儿/校验失败/未完成临时文件。</summary>
+    Task<StorageScanReport> ScanReadOnlyAsync(CancellationToken cancellationToken = default) => ScanAsync(cancellationToken);
+
+    Task<StorageScanReport> InspectAsync(CancellationToken cancellationToken = default) => ScanReadOnlyAsync(cancellationToken);
 }
 
 /// <summary>跟踪文件与数据库记录的一致性状态（文件写入口记 Pending，数据库提交后记 Committed）。</summary>

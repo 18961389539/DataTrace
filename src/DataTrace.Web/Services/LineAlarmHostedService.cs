@@ -33,6 +33,7 @@ public sealed class LineAlarmHostedService : BackgroundService
     private readonly ILogger<LineAlarmHostedService> _logger;
     private readonly ICollectorDiagnostics? _collectorDiagnostics;
     private readonly QueueCapacityRegistry? _capacityRegistry;
+    private readonly IMemoryHoldSource? _memoryHoldSource;
     private readonly Dictionary<string, DateTime> _lastSent = new(StringComparer.Ordinal);
     private string? _rejectedUrl;
 
@@ -44,7 +45,8 @@ public sealed class LineAlarmHostedService : BackgroundService
         DataRootPaths paths,
         ILogger<LineAlarmHostedService> logger,
         ICollectorDiagnostics? collectorDiagnostics = null,
-        QueueCapacityRegistry? capacityRegistry = null)
+        QueueCapacityRegistry? capacityRegistry = null,
+        IMemoryHoldSource? memoryHoldSource = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -54,6 +56,7 @@ public sealed class LineAlarmHostedService : BackgroundService
         _logger = logger;
         _collectorDiagnostics = collectorDiagnostics;
         _capacityRegistry = capacityRegistry;
+        _memoryHoldSource = memoryHoldSource;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -146,7 +149,16 @@ public sealed class LineAlarmHostedService : BackgroundService
             DiskSpace.FreeMegabytesOf(_paths.Root),
             _collectorDiagnostics?.ActiveCollections,
             _collectorDiagnostics?.CollectionMaxAgeSeconds ?? 0,
-            _capacityRegistry?.Snapshot());
+            _capacityRegistry?.Snapshot(),
+            _memoryHoldSource?.SnapshotHeldPersistence()
+                .Select(held => new StationMemoryHoldNotice(
+                    held.StationId,
+                    held.StationCode,
+                    held.SerialNo,
+                    held.HeldSince,
+                    held.Attempts,
+                    held.FailureStage))
+                .ToList());
         var custom = StationCustomAlarmRules.Evaluate(snapshot.Stations, _status.Stations);
         if (custom.Count > 0)
         {

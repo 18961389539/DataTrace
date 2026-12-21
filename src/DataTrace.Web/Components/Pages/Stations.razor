@@ -6,6 +6,7 @@
 @using DataTrace.Domain.Validation
 @using DataTrace.Plc.Addresses
 @using DataTrace.Plc.Codec
+@using DataTrace.Plc.Compatibility
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Collector
 @using DataTrace.Web.Services
@@ -334,8 +335,8 @@
                                     </button>
                                     @if (!OperatingSystem.IsWindows())
                                     {
-                                        <InputFile OnChange="UploadDataFile" accept=".json" class="dt-path-upload"
-                                                   aria-label="上传 JSON 数据文件" />
+                                        <InputFile OnChange="UploadDataFile" accept=".json,.csv" class="dt-path-upload"
+                                                   aria-label="上传样本数据文件（JSON/CSV）" />
                                     }
                                 </div>
                                 @if (_dataPathWarning is not null)
@@ -351,7 +352,38 @@
                                 </MudSelect>
                                 <InfoHint Topic="HelpTexts.TagDataSource" />
                             </MudItem>
+                            <MudItem xs="12">
+                                <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                                    <MudTextField T="string" @bind-Value="_current.DataFileEventField" @bind-Value:after="ValidateStation"
+                                                  Label="事件标识字段（可选）" HelperText="JSON 字段路径或 CSV 列名；核对事件号/条码/仪器序号，留空按旧设备稳定窗口+已消费标识"
+                                                  aria-label="文件事件标识字段" Disabled="_busy" />
+                                    <MudNumericField T="int" @bind-Value="_current.DataFileStabilityWindowMs" @bind-Value:after="ValidateStation"
+                                                     Label="稳定窗口(ms)" Min="0" Max="10000" aria-label="文件稳定窗口" Disabled="_busy" />
+                                    <MudNumericField T="int" @bind-Value="_current.DataFileMaxAgeMs" @bind-Value:after="ValidateStation"
+                                                     Label="最大文件年龄(ms)" Min="0" Max="86400000" aria-label="文件最大年龄" Disabled="_busy" />
+                                </MudStack>
+                            </MudItem>
                         </MudGrid>
+                        @if (!string.IsNullOrEmpty(_sampleFileName))
+                        {
+                            <MudAlert Severity="@(_sampleValidationErrors.Count > 0 ? Severity.Warning : Severity.Success)"
+                                      Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                                <div>样本试读：@_sampleFileName（仅用于样本校验/试读，不代表设备持续更新来源已就绪）</div>
+                                @if (_sampleHeaders is { Count: > 0 })
+                                {
+                                    <div>表头：@string.Join(" | ", _sampleHeaders)</div>
+                                    <div>数据行：@string.Join(" | ", _sampleRow ?? [])</div>
+                                }
+                                @if (_sampleValidationErrors.Count > 0)
+                                {
+                                    <div>样本校验问题：@string.Join("；", _sampleValidationErrors)</div>
+                                }
+                                else if (_sampleValidationDone)
+                                {
+                                    <div>样本字段类型、必填列与范围校验通过</div>
+                                }
+                            </MudAlert>
+                        }
                         <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3">
                             <MudText Typo="Typo.caption" Class="dt-muted">
                                 @FileSourceSummary
@@ -608,6 +640,12 @@
     private int _tab;
     private string _occupiedAddress = "";
     private string _loadedOccupiedAddress = "";
+    private string? _sampleFileName;
+    private string? _sampleStoredPath;
+    private IReadOnlyList<string>? _sampleHeaders;
+    private IReadOnlyList<string>? _sampleRow;
+    private IReadOnlyList<string> _sampleValidationErrors = [];
+    private bool _sampleValidationDone;
 
     /// <summary>
     /// 表单字段是 @bind-Value 到活实体的，没有别的钩子能知道改了什么，
@@ -850,7 +888,10 @@
         ValidateStation();
     }
 
-    /// <summary>非 Windows 浏览器上传 JSON：写入服务端安全目录，校验后填回路径。</summary>
+    /// <summary>
+    /// 非 Windows 浏览器上传样本：写入服务端安全目录并做结构/字段预览。
+    /// 上传样本只用于试读校验，不覆盖"设备持续更新路径"；上传成功也不代表生产来源已就绪。
+    /// </summary>
     private async Task UploadDataFile(InputFileChangeEventArgs e)
     {
         if (_current is null || _busy)
@@ -873,12 +914,20 @@
                 Toast.Add(result.Error ?? "上传校验失败", Severity.Error);
                 return;
             }
-            if (!string.IsNullOrWhiteSpace(result.StoredRelativePath))
-            {
-                _current.DataFilePath = SafeUploadPath.Resolve(JsonUploads.SafeRoot, result.StoredRelativePath);
-            }
-            ValidateStation();
-            Toast.Add(result.SchemaValidated ? "已上传并通过 JSON Schema 校验" : "已上传并校验 JSON 格式", Severity.Success);
+
+            _sampleFileName = file.Name;
+            _sampleHeaders = result.Headers;
+            _sampleRow = result.PreviewRow;
+            _sampleStoredPath = string.IsNullOrWhiteSpace(result.StoredRelativePath)
+                ? null
+                : SafeUploadPath.Resolve(JsonUploads.SafeRoot, result.StoredRelativePath);
+            _sampleValidationErrors = ValidateSample(_sampleStoredPath, _current);
+            _sampleValidationDone = true;
+            Toast.Add(result.SourceFormat == "csv"
+                ? "样本已上传并校验 CSV 表头与单行结构（仅用于样本试读）"
+                : result.SchemaValidated
+                    ? "样本已上传并通过 JSON Schema 校验（仅用于样本试读）"
+                    : "样本已上传并校验 JSON 格式（仅用于样本试读）", Severity.Success);
         }
         catch (Exception ex)
         {
@@ -888,6 +937,81 @@
         {
             _busy = false;
         }
+    }
+
+    private IReadOnlyList<string> ValidateSample(string? storedPath, Station station)
+    {
+        var errors = new List<string>();
+        var fileTags = station.Tags.Where(t => t.Enabled && t.Source == TagDataSource.JsonFile).ToList();
+        if (fileTags.Count == 0)
+        {
+            return errors;
+        }
+
+        if (storedPath is null || !File.Exists(storedPath))
+        {
+            errors.Add("样本文件不存在");
+            return errors;
+        }
+
+        var bytes = File.ReadAllBytes(storedPath);
+        var parsed = FileSourceContentParser.Parse(station, bytes);
+        if (parsed.Status != FileSourceReadStatus.Ok)
+        {
+            errors.Add(parsed.Error ?? "样本解析失败");
+            return errors;
+        }
+
+        foreach (var tag in fileTags)
+        {
+            if (!parsed.Values.TryGetValue(tag.Id, out var value))
+            {
+                if (tag.IsRequired) errors.Add($"缺少必填列/字段「{tag.Address}」");
+                continue;
+            }
+
+            if (tag.DataType == PlcDataType.String)
+            {
+                if (tag.IsRequired && string.IsNullOrWhiteSpace(value.Text))
+                {
+                    errors.Add($"必填列/字段「{tag.Address}」为空");
+                }
+
+                continue;
+            }
+
+            if (value.Numeric is not double numeric)
+            {
+                errors.Add($"列/字段「{tag.Address}」不是数字");
+                continue;
+            }
+
+            if (tag.LowerLimit is { } lower && numeric < lower)
+            {
+                errors.Add($"{tag.Name} 值 {numeric} 低于下限 {lower}");
+            }
+
+            if (tag.UpperLimit is { } upper && numeric > upper)
+            {
+                errors.Add($"{tag.Name} 值 {numeric} 高于上限 {upper}");
+            }
+
+            if (!string.IsNullOrWhiteSpace(tag.Unit) && parsed.Headers.Count > 0)
+            {
+                var header = parsed.Headers.FirstOrDefault(h =>
+                    h.StartsWith(tag.Address + "(", StringComparison.Ordinal) && h.EndsWith(')'));
+                if (header is not null)
+                {
+                    var unit = header[(tag.Address.Length + 1)..^1].Trim();
+                    if (!string.Equals(unit, tag.Unit.Trim(), StringComparison.OrdinalIgnoreCase))
+                    {
+                        errors.Add($"{tag.Name} 列单位「{unit}」与配置单位「{tag.Unit}」不一致");
+                    }
+                }
+            }
+        }
+
+        return errors;
     }
 
     /// <summary>字段级校验：错误直接标在输入框上，不等提交时才弹提示。</summary>
@@ -903,12 +1027,13 @@
             : null;
         _nameError = string.IsNullOrWhiteSpace(_current.Name) ? "工站名称不能为空" : null;
         _plcError = _plcs.Any(p => p.Id == _current.PlcConnectionId) ? null : "请选择所属 PLC";
-        _triggerError = AddressError(_current.TriggerAddress, "触发 / 回写地址不能为空");
+        _triggerError = AddressError(_current.TriggerAddress, "触发 / 回写地址不能为空", PlcDataType.Int16, 0);
         _triggerError ??= DataTrace.Plc.Planning.DeviceEventProtocol.ConfigurationError(_current, CurrentPlc?.Brand ?? PlcBrand.Simulator);
-        _palletError = AddressError(_current.PalletCodeAddress, "托盘码地址不能为空");
+        _palletError = AddressError(
+            _current.PalletCodeAddress, "托盘码地址不能为空", _current.PalletCodeDataType, _current.PalletCodeLength);
         _occupiedError = string.IsNullOrWhiteSpace(_occupiedAddress)
             ? null
-            : AddressError(_occupiedAddress, "有料地址不能为空");
+            : AddressError(_occupiedAddress, "有料地址不能为空", PlcDataType.Int16, 0);
         _triggerValueError = StationConfigLimits.TriggerValueError(_current.TriggerValue);
         _palletLengthError = StationConfigLimits.PalletCodeLengthError(_current.PalletCodeLength);
         _dataPathError = null;
@@ -1007,7 +1132,7 @@
     /// 位地址（三菱 M100、西门子 DB1.DBX0.0、Modbus 线圈…）解析得出来但进不了读计划，
     /// 采集时会静默读回 0 —— 必须在保存前拦住，否则现场只会看到"值恒为 0"。
     /// </remarks>
-    private string? AddressError(string? text, string emptyMessage)
+    private string? AddressError(string? text, string emptyMessage, PlcDataType? dataType = null, int length = 0)
     {
         var plc = CurrentPlc;
         if (plc is null)
@@ -1021,7 +1146,13 @@
             return emptyMessage;
         }
 
-        return PlcAddressValidator.TryValidate(plc.Brand, text, out _, out var error) ? null : error;
+        // 与保存工站、试读共用同一张连接能力表：区域、类型、单次长度与位地址限制都在这里一次判清。
+        var capability = PlcConnectionCapabilityTable.For(plc);
+        string? error;
+        var valid = dataType is { } type
+            ? capability.TryValidateAddress(text, type, length, out _, out error)
+            : capability.TryValidateAddress(text, out _, out error);
+        return valid ? null : error;
     }
 
     /// <summary>地址写法提示：跟着所属 PLC 的品牌走，免得照着别的品牌写。</summary>
@@ -1697,11 +1828,22 @@
         var before = _stations.FirstOrDefault(s => s.Id == _current.Id);
         var oldSnap = before is null ? null
             : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; enabled={before.Enabled}";
-        await Changes.SaveStationAsync(_current, await AuditOf(
+        var audit = await AuditOf(
             "Save", "Station", _current.Code, oldSnap,
             $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; " +
             $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; " +
-            $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}"));
+            $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}");
+        try
+        {
+            await Changes.SaveStationAsync(_current, audit);
+        }
+        catch (ConfigurationReviewRequiredException)
+        {
+            var review = await Changes.SubmitForReviewAsync(candidate, audit);
+            Toast.Add($"高影响变更已提交双人审核 #{review.Id}，等待另一账号审核发布", Severity.Info);
+            return;
+        }
+
         var id = _current.Id;
         await Drafts.RemoveAsync(DraftKey(id));
         _localDraft = null;

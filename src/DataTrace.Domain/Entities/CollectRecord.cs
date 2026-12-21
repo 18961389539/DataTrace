@@ -30,6 +30,26 @@ public class CollectRecord
     /// <summary>Immutable configuration revision captured by the pallet session for this record.</summary>
     public long? ConfigurationRevisionId { get; set; }
 
+    /// <summary>会话首站锁定的工单稳定标识；未绑定时为空。</summary>
+    public int? WorkOrderId { get; set; }
+
+    /// <summary>会话首站锁定的工单号快照，后续工站、补传、质量单、导出和 MES 沿用。</summary>
+    public string? WorkOrderCodeSnapshot { get; set; }
+
+    /// <summary>会话首站锁定的工单型号快照。</summary>
+    public string? WorkOrderModelSnapshot { get; set; }
+
+    /// <summary>会话首站锁定的工单型号编码快照。</summary>
+    public string? WorkOrderRecipeCodeSnapshot { get; set; }
+
+    /// <summary>会话首站锁定工单的时刻。</summary>
+    public DateTime? WorkOrderBoundAt { get; set; }
+
+    /// <summary>是否已精确绑定工单（不落库，供查询展示）。</summary>
+    [NotMapped]
+    public bool HasWorkOrderBinding
+        => WorkOrderId is not null || !string.IsNullOrWhiteSpace(WorkOrderCodeSnapshot);
+
     /// <summary>本次采集的稳定事件身份（站点 + 设备 + 事件号 + 采集批次），用于重放/补传去重。</summary>
     public string? EventIdentity { get; set; }
 
@@ -73,6 +93,15 @@ public class CollectRecord
 
     /// <summary>归档文件原始字节的 CRC32，读取时校验损坏（与曲线文件同一套做法）。</summary>
     public uint ArchiveCrc32 { get; set; }
+
+    /// <summary>设备侧身份（PLC 连接 ID）；与站点、设备批次、设备事件号共同定位重复事件。</summary>
+    public int? DeviceId { get; set; }
+
+    /// <summary>
+    /// 可追溯的设备批次：由设备目标指纹 + 事件号归零/设备更换后的序号组成。
+    /// 设备更换或事件号重新计数时换新批次，避免把旧设备/旧批次的事件号误判成重复。
+    /// </summary>
+    public string? DeviceBatch { get; set; }
 
     /// <summary>由结果码与判定推导的领域状态（不落库；状态流转规则见 CollectRecordTransitions）。</summary>
     [NotMapped]

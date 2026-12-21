@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 
 namespace DataTrace.Infrastructure.Storage;
 
@@ -37,7 +38,17 @@ public sealed record SpoolQuarantineRecord(
     string Reason,
     int FailureCount,
     long SizeBytes,
-    DateTimeOffset QuarantinedAtUtc);
+    DateTimeOffset QuarantinedAtUtc,
+    string? SerialNo = null,
+    string? PalletCode = null,
+    int? StationId = null,
+    string? StationCode = null,
+    string? EventIdentity = null,
+    long? RecordId = null,
+    string? MonthKey = null,
+    long? DeviceEventId = null,
+    string? FailureStage = null,
+    string? IndexEntryId = null);
 
 public sealed record SpoolQueueAlert(
     string Kind,
@@ -299,7 +310,34 @@ public sealed class SpoolQueueMaintenanceService
             return [];
         }
 
-        var records = new List<SpoolQuarantineRecord>();
+        var byFile = new Dictionary<string, SpoolQuarantineRecord>(StringComparer.Ordinal);
+        var indexPath = Path.Combine(QuarantineDirectory, "quarantine.index.jsonl");
+        if (File.Exists(indexPath))
+        {
+            try
+            {
+                foreach (var line in File.ReadLines(indexPath))
+                {
+                    if (string.IsNullOrWhiteSpace(line)) continue;
+                    try
+                    {
+                        var indexed = JsonSerializer.Deserialize<SpoolQuarantineRecord>(line, JsonOptions);
+                        if (indexed is not null)
+                        {
+                            byFile[indexed.QuarantinedFileName] = indexed;
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        // 单行索引损坏不阻断其他隔离记录展示。
+                    }
+                }
+            }
+            catch (IOException)
+            {
+            }
+        }
+
         foreach (var meta in Directory.EnumerateFiles(QuarantineDirectory, "*.quarantine.json").OrderBy(x => x, StringComparer.Ordinal))
         {
             try
@@ -307,7 +345,7 @@ public sealed class SpoolQueueMaintenanceService
                 var record = JsonSerializer.Deserialize<SpoolQuarantineRecord>(File.ReadAllText(meta), JsonOptions);
                 if (record is not null)
                 {
-                    records.Add(record);
+                    byFile[record.QuarantinedFileName] = record;
                 }
             }
             catch
@@ -316,13 +354,14 @@ public sealed class SpoolQueueMaintenanceService
             }
         }
 
-        return records;
+        return byFile.Values.OrderBy(x => x.QuarantinedAtUtc).ToList();
     }
 
     private SpoolQuarantineRecord Quarantine(string fileName, SpoolQuarantineKind kind, string reason, int failureCount)
     {
         Directory.CreateDirectory(QuarantineDirectory);
         var payloadPath = ResolvePayload(fileName);
+        var metadata = ExtractAssociation(payloadPath, fileName);
         var stamp = DateTime.UtcNow.ToString("yyyyMMddHHmmssfff");
         var quarantinedName = $"{stamp}_{fileName}";
         long size = 0;
@@ -338,11 +377,147 @@ public sealed class SpoolQueueMaintenanceService
             }
         }
 
-        var record = new SpoolQuarantineRecord(fileName, quarantinedName, kind, reason, failureCount, size, DateTimeOffset.UtcNow);
+        var record = new SpoolQuarantineRecord(
+            fileName,
+            quarantinedName,
+            kind,
+            reason,
+            failureCount,
+            size,
+            DateTimeOffset.UtcNow,
+            metadata.SerialNo,
+            metadata.PalletCode,
+            metadata.StationId,
+            metadata.StationCode,
+            metadata.EventIdentity,
+            metadata.RecordId,
+            metadata.MonthKey,
+            metadata.DeviceEventId,
+            kind == SpoolQuarantineKind.PoisonPill ? "replay" : "spool_quarantine",
+            Guid.NewGuid().ToString("N"));
         File.WriteAllText(
             Path.Combine(QuarantineDirectory, quarantinedName + ".quarantine.json"),
             JsonSerializer.Serialize(record, JsonOptions));
+
+        // 追加式隔离索引：保留文件、原因和关联号（流水/托盘/工站/事件号/月库记录 ID），便于事后核对。
+        try
+        {
+            var indexPath = Path.Combine(QuarantineDirectory, "quarantine.index.jsonl");
+            var line = JsonSerializer.Serialize(record, IndexJsonOptions) + Environment.NewLine;
+            File.AppendAllText(indexPath, line, new UTF8Encoding(encoderShouldEmitUTF8Identifier: false));
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+        }
+
+        // 从缓存索引/清单中移除并扣减容量账本，避免已隔离文件继续计入积压。
+        try
+        {
+            _store.DeleteAsync(fileName).GetAwaiter().GetResult();
+            var ledger = new StorageUsageLedger(_root, StorageFileKind.Spool, _policy.MaxBacklogBytes, 0);
+            ledger.EnsureReadyAsync().GetAwaiter().GetResult();
+            ledger.AdjustDeleteAsync(size, size > 0 ? 1 : 0).GetAwaiter().GetResult();
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidDataException)
+        {
+        }
+
         return record;
+    }
+
+    private static (string? SerialNo, string? PalletCode, int? StationId, string? StationCode, string? EventIdentity,
+        long? RecordId, string? MonthKey, long? DeviceEventId) ExtractAssociation(string payloadPath, string fileName)
+    {
+        string? serial = null, pallet = null, stationCode = null, eventIdentity = null, monthKey = null;
+        int? stationId = null;
+        long? recordId = null, deviceEventId = null;
+        if (File.Exists(payloadPath))
+        {
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllBytes(payloadPath));
+                var root = doc.RootElement;
+                if (root.ValueKind == JsonValueKind.Object)
+                {
+                    if (TryString(root, "monthKey", out var month)) monthKey = month;
+                    if (TryLong(root, "confirmationDeviceEventId", out var eventId)) deviceEventId = eventId;
+                    if (TryProperty(root, "record", out var record) && record.ValueKind == JsonValueKind.Object)
+                    {
+                        if (TryString(record, "serialNo", out var s)) serial = s;
+                        if (TryString(record, "palletCode", out var p)) pallet = p;
+                        if (TryInt(record, "stationId", out var sid)) stationId = sid;
+                        if (TryString(record, "stationCode", out var sc)) stationCode = sc;
+                        if (TryString(record, "eventIdentity", out var ev)) eventIdentity = ev;
+                        if (TryLong(record, "id", out var rid) && rid > 0) recordId = rid;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        if (serial is null || stationId is null)
+        {
+            // 损坏文件仍可从命名规则关联：yyyyMMddHHmmssfff_{serial}_{stationId}_{guid}.spool.json
+            var baseName = fileName.EndsWith(".spool.json", StringComparison.OrdinalIgnoreCase)
+                ? fileName[..^".spool.json".Length]
+                : fileName;
+            var parts = baseName.Split('_', StringSplitOptions.RemoveEmptyEntries);
+            if (serial is null && parts.Length >= 2)
+            {
+                serial = parts[1];
+            }
+
+            if (stationId is null && parts.Length >= 3 && int.TryParse(parts[2], out var parsedStation))
+            {
+                stationId = parsedStation;
+            }
+        }
+
+        return (serial, pallet, stationId, stationCode, eventIdentity, recordId, monthKey, deviceEventId);
+    }
+
+    private static bool TryProperty(JsonElement element, string name, out JsonElement property)
+    {
+        if (element.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var candidate in element.EnumerateObject())
+            {
+                if (string.Equals(candidate.Name, name, StringComparison.OrdinalIgnoreCase))
+                {
+                    property = candidate.Value;
+                    return true;
+                }
+            }
+        }
+
+        property = default;
+        return false;
+    }
+
+    private static bool TryString(JsonElement element, string name, out string? value)
+    {
+        value = null;
+        if (!TryProperty(element, name, out var property) || property.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        value = property.GetString();
+        return !string.IsNullOrWhiteSpace(value);
+    }
+
+    private static bool TryInt(JsonElement element, string name, out int value)
+    {
+        value = 0;
+        return TryProperty(element, name, out var property) && property.ValueKind == JsonValueKind.Number && property.TryGetInt32(out value);
+    }
+
+    private static bool TryLong(JsonElement element, string name, out long value)
+    {
+        value = 0;
+        return TryProperty(element, name, out var property) && property.ValueKind == JsonValueKind.Number && property.TryGetInt64(out value);
     }
 
     private void DeleteFailureSidecar(string fileName)
@@ -438,5 +613,11 @@ public sealed class SpoolQueueMaintenanceService
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true
+    };
+
+    private static readonly JsonSerializerOptions IndexJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        WriteIndented = false
     };
 }

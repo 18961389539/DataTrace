@@ -26,6 +26,8 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<AuditLog> AuditLogs => Set<AuditLog>();
     public DbSet<ConfigVersion> ConfigVersions => Set<ConfigVersion>();
     public DbSet<ConfigurationRevision> ConfigurationRevisions => Set<ConfigurationRevision>();
+    public DbSet<ConfigurationReviewEntry> ConfigurationReviewEntries => Set<ConfigurationReviewEntry>();
+    public DbSet<RecipeRecalculationRun> RecipeRecalculationRuns => Set<RecipeRecalculationRun>();
     public DbSet<MesOutboxItem> MesOutbox => Set<MesOutboxItem>();
     public DbSet<AlarmIncident> AlarmIncidents => Set<AlarmIncident>();
     public DbSet<AlarmIncidentTransition> AlarmIncidentTransitions => Set<AlarmIncidentTransition>();
@@ -36,6 +38,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<Recipe> Recipes => Set<Recipe>();
     public DbSet<RecipeLimit> RecipeLimits => Set<RecipeLimit>();
     public DbSet<WorkOrder> WorkOrders => Set<WorkOrder>();
+    public DbSet<CurveBaselineVersion> CurveBaselineVersions => Set<CurveBaselineVersion>();
     public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
 
     protected override void OnModelCreating(ModelBuilder builder)
@@ -114,6 +117,19 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
                 .OnDelete(DeleteBehavior.SetNull);
         });
 
+        builder.Entity<CurveBaselineVersion>(e =>
+        {
+            e.Property(x => x.CurveCode).HasMaxLength(64);
+            e.Property(x => x.CurveName).HasMaxLength(128);
+            e.Property(x => x.StationCode).HasMaxLength(64);
+            e.Property(x => x.SeriesName).HasMaxLength(128);
+            e.Property(x => x.RecipeCode).HasMaxLength(64);
+            e.Property(x => x.CreatedBy).HasMaxLength(64);
+            e.Property(x => x.ApprovedBy).HasMaxLength(64);
+            e.HasIndex(x => new { x.CurveDefinitionId, x.SeriesName, x.RecipeCode, x.Version });
+            e.HasIndex(x => new { x.RecipeCode, x.IsActive });
+        });
+
         builder.Entity<QualityIncident>(e =>
         {
             e.HasIndex(x => x.IncidentNumber).IsUnique();
@@ -179,6 +195,23 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             // 否则 EF 会把 Draft(0) 当成“未设置”而省略列，落库变成 DB 默认值 Published。
             e.Property(x => x.Status).HasColumnType("INTEGER");
             e.Property(x => x.ContentHash).IsRequired();
+        });
+        builder.Entity<ConfigurationReviewEntry>(e =>
+        {
+            e.HasIndex(x => x.DraftId);
+            e.HasIndex(x => x.SubmittedAt);
+            e.HasIndex(x => new { x.Decision, x.SubmittedAt });
+            e.Property(x => x.SubmittedBy).HasMaxLength(256).IsRequired();
+            e.Property(x => x.Reviewer).HasMaxLength(256);
+            e.Property(x => x.PublishedBy).HasMaxLength(256);
+            e.Property(x => x.SnapshotHash).HasMaxLength(128);
+        });
+        builder.Entity<RecipeRecalculationRun>(e =>
+        {
+            e.HasIndex(x => x.DraftId);
+            e.HasIndex(x => x.CreatedAt);
+            e.Property(x => x.RecipeCode).HasMaxLength(128).IsRequired();
+            e.Property(x => x.CreatedBy).HasMaxLength(256).IsRequired();
         });
         builder.Entity<AlarmIncident>(e =>
         {

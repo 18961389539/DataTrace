@@ -261,7 +261,7 @@
             var zoomHint = EnableZoom ? "可用滚轮、双指捏合、图下滑块或 + / - 键缩放（0 复位）" : "";
             var discreteHint = _plots.Any(plot => plot.IsDiscrete) ? "；离散状态以阶梯线表示" : "";
             var samplingHint = sampled > 0
-                ? $"；密集数据已抽稀，按区段保留极值（原始 {_plots.Sum(plot => plot.SourceCount)} 点，图表显示 {DisplayedPointCount} 点）"
+                ? $"；密集数据已抽稀，按区段保留极值并强制保留越限点、首尾点和峰谷（原始 {_plots.Sum(plot => plot.SourceCount)} 点，图表显示 {DisplayedPointCount} 点）"
                 : "";
             return $"{axisHint}{(zoomHint.Length > 0 ? "；" + zoomHint : "")}{discreteHint}{samplingHint}。点击图表固定读数，触屏可左右拖动逐点查看；聚焦后可用方向键 / Home / End / PageUp / PageDown 逐点查看、Esc 取消；数值表适合触屏和键盘通读。";
         }
@@ -375,9 +375,26 @@
     {
         var values = series.Values;
         var (validCount, invalidCount) = CountValidity(values);
+        var mustKeep = new HashSet<int>();
+        if (series.ProtectedIndices is { } protectedIndices)
+        {
+            foreach (var index in protectedIndices)
+            {
+                if (index >= 0 && index < values.Length) mustKeep.Add(index);
+            }
+        }
+
+        if (series.OutOfLimitIndices is { } outOfLimit)
+        {
+            foreach (var index in outOfLimit)
+            {
+                if (index >= 0 && index < values.Length) mustKeep.Add(index);
+            }
+        }
+
         if (useTimeAxis && series.TimeValues is { } times)
         {
-            var timeIndices = ChartUtil.SampleIndices(values, MaxPoints);
+            var timeIndices = ChartUtil.SampleIndices(values, MaxPoints, mustKeep);
             var sampledTimes = timeIndices.Select(index => times[index]).ToArray();
             var xs = sampledTimes.Select(ToUnixMilliseconds).ToArray();
             var ys = timeIndices.Select(index => values[index]).ToArray();
@@ -390,7 +407,7 @@
         if (series.XValues is { Length: > 0 } custom && custom.Length >= values.Length)
         {
             var xsForValues = custom.Length == values.Length ? custom : custom[..values.Length];
-            var customIndices = ChartUtil.SampleIndices(values, MaxPoints);
+            var customIndices = ChartUtil.SampleIndices(values, MaxPoints, mustKeep);
             var xs = customIndices.Select(index => (double)xsForValues[index]).ToArray();
             var ys = customIndices.Select(index => values[index]).ToArray();
             var (min, max) = ChartUtil.Range(values);
@@ -399,7 +416,7 @@
         }
 
         var (rangeMin, rangeMax) = ChartUtil.Range(values);
-        var sampleIndices = ChartUtil.SampleIndices(values, MaxPoints);
+        var sampleIndices = ChartUtil.SampleIndices(values, MaxPoints, mustKeep);
         var indexX = sampleIndices.Select(index => (double)index).ToArray();
         var indexY = sampleIndices.Select(index => values[index]).ToArray();
         return new Plot(series.Name, series.Color, series.Unit, indexX, indexY, rangeMin, rangeMax, true,
@@ -429,9 +446,10 @@
             var xText = XText(plot, i);
             var yValue = plot.Y[i];
             var finite = float.IsFinite(yValue);
+            var sourcePoint = plot.SourceIndices[i] + 1;
             var tooltip = finite
-                ? $"{SeriesAxisName} {xText} → {plot.Name} {ChartUtil.Label(yValue)}{unit}"
-                : $"{SeriesAxisName} {xText} → {plot.Name} {ChartTexts.InvalidPoint}";
+                ? $"{SeriesAxisName} {xText} → {plot.Name} {ChartUtil.Label(yValue)}{unit}（原始点 #{sourcePoint}）"
+                : $"{SeriesAxisName} {xText} → {plot.Name} {ChartTexts.InvalidPoint}（原始点 #{sourcePoint}）";
             var xValue = plot.TimeValues is null ? (object)plot.X[i] : ToUnixMilliseconds(plot.TimeValues[i]);
             points[i] = new
             {

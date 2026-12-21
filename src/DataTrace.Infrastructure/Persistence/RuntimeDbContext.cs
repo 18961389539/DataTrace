@@ -28,6 +28,7 @@ public sealed class RuntimeDbContext : DbContext
             // 会话列表默认按开始时间排序；已完工件统计按 (状态, 结束时间) 过滤。
             e.HasIndex(x => new { x.StartTime, x.Id });
             e.HasIndex(x => new { x.Status, x.EndTime });
+            e.HasIndex(x => x.WorkOrderId);
         });
 
         builder.Entity<CollectRecord>(e =>
@@ -43,10 +44,17 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => new { x.RecipeCode, x.TriggerTime });
             e.HasIndex(x => new { x.StationId, x.CompleteTime });
             e.HasIndex(x => x.CompleteTime);
+            e.HasIndex(x => new { x.WorkOrderId, x.TriggerTime });
             // 统一事件唯一性模型：防止 PLC 重复触发、重启重复落库、补传/并发送重复记录。
+            // 旧库/未带设备批次的记录沿用原唯一索引；带可追溯设备批次的新记录走批次索引，
+            // 这样设备更换或事件号归零换批次后，同一事件号不会与旧批次互相撞唯一约束。
             e.HasIndex(x => new { x.StationId, x.DeviceEventId })
                 .IsUnique()
-                .HasFilter("\"DeviceEventId\" IS NOT NULL");
+                .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+            e.HasIndex(x => new { x.SiteId, x.DeviceId, x.DeviceBatch, x.StationId, x.DeviceEventId })
+                .IsUnique()
+                .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NOT NULL");
+            e.HasIndex(x => new { x.SiteId, x.DeviceId, x.StationId, x.DeviceBatch });
             e.HasIndex(x => new { x.StationId, x.PalletCode, x.TriggerTime })
                 .IsUnique()
                 .HasFilter("\"EventIdentity\" IS NOT NULL");

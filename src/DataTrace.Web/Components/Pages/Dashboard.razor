@@ -741,7 +741,7 @@ else
     private bool DataExpired => _dataStale || !_collectEnabled;
 
     private int RunningStationCount
-        => _orderedStations.Count(station => station.State is StationRuntimeState.Idle or StationRuntimeState.Busy);
+        => _orderedStations.Count(station => station.State is StationRuntimeState.Idle or StationRuntimeState.Busy or StationRuntimeState.Backlog);
 
     private int AlarmStationCount
         => _orderedStations.Count(station => OpenAlarmCount(station.StationId) > 0);

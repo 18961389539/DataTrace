@@ -54,6 +54,14 @@
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" sm="6">
+                <MudSelect T="WorkOrderBindingMode" @bind-Value="_bindingMode" @bind-Value:after="OnEdited" Label="工单绑定方式"
+                           HelperText="台账模式按型号+时间窗估算；精确绑定在首站锁定工单快照，旧在制件仍属原单"
+                           aria-label="工单绑定方式">
+                    <MudSelectItem T="WorkOrderBindingMode" Value="WorkOrderBindingMode.Ledger">台账模式（估算）</MudSelectItem>
+                    <MudSelectItem T="WorkOrderBindingMode" Value="WorkOrderBindingMode.Exact">精确绑定（首站锁定）</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
                 <MudDatePicker @bind-Date="_startDate" @bind-Date:after="OnEdited" Label="计划开始日期" Clearable="true"
                                aria-label="计划开始日期" />
             </MudItem>
@@ -92,6 +100,7 @@
     private string? _model;
     private int? _plannedQuantity;
     private WorkOrderStatus _status = WorkOrderStatus.Pending;
+    private WorkOrderBindingMode _bindingMode = WorkOrderBindingMode.Ledger;
     private DateTime? _startDate;
     private DateTime? _endDate;
     private string? _remark;
@@ -113,7 +122,7 @@
     private bool IsDirty => SerializeDraft() != _initialJson;
 
     private string SerializeDraft() => JsonSerializer.Serialize(new WorkOrderDraftPayload(
-        _code, _recipeId, _model, _plannedQuantity, _status, _startDate, _endDate, _remark));
+        _code, _recipeId, _model, _plannedQuantity, _status, _bindingMode, _startDate, _endDate, _remark));
 
     protected override async Task OnInitializedAsync()
     {
@@ -133,6 +142,7 @@
 
         _plannedQuantity = WorkOrder.PlannedQuantity;
         _status = WorkOrder.Status;
+        _bindingMode = WorkOrder.BindingMode;
         _startDate = WorkOrder.StartDate;
         _endDate = WorkOrder.EndDate;
         _remark = WorkOrder.Remark;
@@ -167,6 +177,7 @@
             _model = payload.Model;
             _plannedQuantity = payload.PlannedQuantity;
             _status = payload.Status;
+            _bindingMode = payload.BindingMode;
             _startDate = payload.StartDate;
             _endDate = payload.EndDate;
             _remark = payload.Remark;
@@ -252,6 +263,7 @@
             Model = string.IsNullOrWhiteSpace(_model) ? null : _model.Trim(),
             PlannedQuantity = _plannedQuantity,
             Status = _status,
+            BindingMode = _bindingMode,
             StartDate = _startDate?.Date,
             EndDate = _endDate?.Date,
             Remark = string.IsNullOrWhiteSpace(_remark) ? null : _remark.Trim()
@@ -265,6 +277,7 @@
         public string? Model { get; init; }
         public int? PlannedQuantity { get; init; }
         public WorkOrderStatus Status { get; init; }
+        public WorkOrderBindingMode BindingMode { get; init; } = WorkOrderBindingMode.Ledger;
         public DateTime? StartDate { get; init; }
         public DateTime? EndDate { get; init; }
         public string? Remark { get; init; }
@@ -276,6 +289,7 @@
         string? Model,
         int? PlannedQuantity,
         WorkOrderStatus Status,
+        WorkOrderBindingMode BindingMode,
         DateTime? StartDate,
         DateTime? EndDate,
         string? Remark);

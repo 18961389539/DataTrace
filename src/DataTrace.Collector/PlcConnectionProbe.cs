@@ -5,6 +5,8 @@ using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
 using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Codec;
+using DataTrace.Plc.Compatibility;
+using DataTrace.Plc.Queue;
 using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Collector;
@@ -24,6 +26,27 @@ public sealed record PlcProbeResult(
     string? Error)
 {
     public bool Ok => Error is null;
+
+    /// <summary>原始寄存器字，便于与解码值并列核对。</summary>
+    public ushort[] Words { get; init; } = [];
+
+    /// <summary>工程单位；读取测试不配置单位时为空。</summary>
+    public string Unit { get; init; } = "";
+
+    /// <summary>本次读取覆盖的数据块边界（区域、起止偏移、字数）。</summary>
+    public string BlockBoundary { get; init; } = "";
+
+    /// <summary>采用的字节序/字序说明。</summary>
+    public string ByteOrder { get; init; } = "";
+
+    public long BlockReadMs { get; init; }
+
+    public long PointReadMs { get; init; }
+
+    /// <summary>同一静态样本的逐点读与块读是否一致；单字地址天然一致。</summary>
+    public bool? PointVsBlockMatch { get; init; }
+
+    public string PointVsBlockDetail { get; init; } = "";
 }
 
 /// <summary>PLC 连接测试结果：只验证能否建立连接，不读地址、不写 PLC。</summary>
@@ -71,15 +94,18 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
     private readonly IPlcQueueAccess _queues;
     private readonly IPlcDriverFactory _drivers;
     private readonly ILogger<PlcConnectionProbe> _logger;
+    private readonly INonProductionWorkGate _nonProductionGate;
 
     public PlcConnectionProbe(
         IPlcQueueAccess queues,
         IPlcDriverFactory drivers,
-        ILogger<PlcConnectionProbe> logger)
+        ILogger<PlcConnectionProbe> logger,
+        INonProductionWorkGate? nonProductionGate = null)
     {
         _queues = queues;
         _drivers = drivers;
         _logger = logger;
+        _nonProductionGate = nonProductionGate ?? AlwaysOpenNonProductionWorkGate.Instance;
     }
 
     public async Task<PlcProbeResult> ReadAsync(
@@ -93,13 +119,20 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
         var at = DateTime.Now;
         var sw = Stopwatch.StartNew();
         var addressText = address?.Trim() ?? "";
+        if (_nonProductionGate.IsThrottled(connection.Id, NonProductionWorkKind.TrialRead, out var throttleReason))
+        {
+            return Failed(at, sw, addressText, dataType, null, throttleReason ?? "慢工站/积压期间已暂停非生产读取测试。");
+        }
 
-        if (!PlcAddressValidator.TryValidate(connection.Brand, addressText, out _, out var invalid))
+        var capability = PlcConnectionCapabilityTable.For(connection);
+
+        var chars = dataType == PlcDataType.String ? Math.Clamp(stringLength, 1, MaxStringChars) : 0;
+        if (!capability.TryValidateAddress(
+                addressText, dataType, chars, out var parsed, out var invalid))
         {
             return Failed(at, sw, addressText, dataType, null, invalid ?? "地址无效");
         }
 
-        var chars = dataType == PlcDataType.String ? Math.Clamp(stringLength, 1, MaxStringChars) : 0;
         var wordCount = ValueCodec.WordCountOf(dataType, chars);
         bool? usedQueue = null;
         using var timeout = new CancellationTokenSource(Timeout);
@@ -107,6 +140,9 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
         try
         {
             ushort[] words;
+            ushort[] pointWords;
+            long blockMs;
+            long pointMs;
             if (_queues.TryGetTrialQueue(connection.Id, out var queue, out _))
             {
                 usedQueue = true;
@@ -115,24 +151,34 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
                     return Failed(at, sw, addressText, dataType, true, "这台 PLC 正在断线冷却，请稍后再试。");
                 }
 
-                if (!queue.Driver.TryParseAddress(addressText, out var parsed))
-                {
-                    return Failed(at, sw, addressText, dataType, true, "驱动无法解析该地址。");
-                }
-
-                words = await queue.ReadWordsAsync(parsed, wordCount, linked.Token).ConfigureAwait(false);
+                var blockSw = Stopwatch.StartNew();
+                // 工程师读取测试使用高优先级，避免被正常轮询长时间排在后面。
+                words = await queue.ReadWordsAsync(
+                    parsed, wordCount, PlcQueuePriority.High, linked.Token).ConfigureAwait(false);
+                blockSw.Stop();
+                blockMs = blockSw.ElapsedMilliseconds;
+                (pointWords, pointMs) = await ReadPointByPointAsync(
+                    (addr, count, token) => queue.ReadWordsAsync(addr, count, PlcQueuePriority.High, token),
+                    parsed, wordCount, blockMs, linked.Token).ConfigureAwait(false);
             }
             else
             {
                 usedQueue = false;
-                words = await ReadTemporaryAsync(connection, addressText, wordCount, linked.Token)
-                    .ConfigureAwait(false);
+                (words, pointWords, blockMs, pointMs) = await ReadTemporaryAsync(
+                    connection, parsed, wordCount, linked.Token).ConfigureAwait(false);
             }
 
             if (words.Length < wordCount)
             {
                 return Failed(at, sw, addressText, dataType, usedQueue, $"读回 {words.Length} 个字，需要 {wordCount} 个。");
             }
+
+            var pointMatch = wordCount <= 1 || pointWords.SequenceEqual(words);
+            var pointDetail = wordCount <= 1
+                ? "单字地址：逐点读与块读为同一次请求"
+                : pointMatch
+                    ? $"一致（逐点 {pointMs} ms / 块读 {blockMs} ms）"
+                    : $"不一致（逐点 {pointWords.Length} 字 / 块读 {words.Length} 字）";
 
             return new PlcProbeResult(
                 at,
@@ -142,7 +188,17 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
                 FormatRaw(words),
                 Format(words, dataType, connection, chars),
                 usedQueue,
-                null);
+                null)
+            {
+                Words = words,
+                Unit = "",
+                BlockBoundary = FormatBlockBoundary(parsed, wordCount, connection.Brand),
+                ByteOrder = capability.ByteOrderText,
+                BlockReadMs = blockMs,
+                PointReadMs = pointMs,
+                PointVsBlockMatch = pointMatch,
+                PointVsBlockDetail = pointDetail
+            };
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -241,9 +297,9 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
     /// 模拟器实例按连接 Id 放在目录里，采集器稍后还会拿同一个对象。
     /// 这里断开或释放它，会把目录里的那一份拆掉。
     /// </remarks>
-    private async Task<ushort[]> ReadTemporaryAsync(
+    private async Task<(ushort[] Block, ushort[] Point, long BlockMs, long PointMs)> ReadTemporaryAsync(
         PlcConnection connection,
-        string addressText,
+        PlcAddress parsed,
         int wordCount,
         CancellationToken cancellationToken)
     {
@@ -252,12 +308,14 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
         try
         {
             await driver.ConnectAsync(cancellationToken).ConfigureAwait(false);
-            if (!driver.TryParseAddress(addressText, out var parsed) || parsed.IsBit)
-            {
-                throw new PlcDriverException("驱动无法解析该地址。");
-            }
-
-            return await driver.ReadWordsAsync(parsed, wordCount, cancellationToken).ConfigureAwait(false);
+            var blockSw = Stopwatch.StartNew();
+            var block = await driver.ReadWordsAsync(parsed, wordCount, cancellationToken).ConfigureAwait(false);
+            blockSw.Stop();
+            var blockMs = blockSw.ElapsedMilliseconds;
+            var (point, pointMs) = await ReadPointByPointAsync(
+                (addr, count, token) => driver.ReadWordsAsync(addr, count, token),
+                parsed, wordCount, blockMs, cancellationToken).ConfigureAwait(false);
+            return (block, point, blockMs, pointMs);
         }
         finally
         {
@@ -275,6 +333,66 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
                 await driver.DisposeAsync().ConfigureAwait(false);
             }
         }
+    }
+
+    private static async Task<(ushort[] Words, long ElapsedMs)> ReadPointByPointAsync(
+        Func<PlcAddress, int, CancellationToken, Task<ushort[]>> read,
+        PlcAddress parsed,
+        int wordCount,
+        long blockMs,
+        CancellationToken cancellationToken)
+    {
+        if (wordCount <= 1)
+        {
+            // 单字地址的逐点读与块读就是同一次请求。
+            return (Array.Empty<ushort>(), blockMs);
+        }
+
+        var words = new ushort[wordCount];
+        var sw = Stopwatch.StartNew();
+        for (var i = 0; i < wordCount; i++)
+        {
+            var part = await read(WordAt(parsed, i), 1, cancellationToken).ConfigureAwait(false);
+            if (part.Length < 1)
+            {
+                throw new PlcDriverException($"逐点读 {Describe(WordAt(parsed, i))} 响应不足 1 字");
+            }
+
+            words[i] = part[0];
+        }
+
+        sw.Stop();
+        return (words, sw.ElapsedMilliseconds);
+    }
+
+    private static PlcAddress WordAt(PlcAddress parsed, int index)
+    {
+        var stride = parsed.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var offset = parsed.Offset + index * stride;
+        var text = parsed.OffsetUnit == OffsetUnit.Byte
+                   && parsed.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+            ? $"{parsed.Area}.{offset}"
+            : $"{parsed.Area}{offset}";
+        return new PlcAddress(parsed.Area, offset, -1, AddressKind.Word, text, parsed.OffsetUnit)
+        {
+            RawInput = text
+        };
+    }
+
+    private static string Describe(PlcAddress address)
+        => string.IsNullOrWhiteSpace(address.Original) ? $"{address.Area}{address.Offset}" : address.Original;
+
+    private static string FormatBlockBoundary(PlcAddress parsed, int wordCount, PlcBrand brand)
+    {
+        var stride = parsed.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var start = parsed.Offset;
+        var end = parsed.Offset + Math.Max(0, wordCount - 1) * stride;
+        if (brand == PlcBrand.SiemensS7 && parsed.OffsetUnit == OffsetUnit.Byte)
+        {
+            return $"{parsed.Area} 字节 {start}–{end}（{wordCount} 字 / {wordCount * 2} 字节）";
+        }
+
+        return $"{parsed.Area} {start}–{end}（{wordCount} 字）";
     }
 
     private static string Format(ushort[] words, PlcDataType dataType, PlcConnection connection, int stringLength)

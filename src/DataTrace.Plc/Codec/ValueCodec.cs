@@ -23,8 +23,14 @@ public static class ValueCodec
         FloatWordOrder floatOrder,
         double scale,
         double offset)
-    {
-        double raw = dataType switch
+        => ApplyConversion(DecodeRawNumeric(words, dataType, floatOrder), scale, offset);
+
+    /// <summary>只解码原始值，不应用倍率/偏置；明细页据此同时展示原值和换算值。</summary>
+    public static double DecodeRawNumeric(
+        ReadOnlySpan<ushort> words,
+        PlcDataType dataType,
+        FloatWordOrder floatOrder)
+        => dataType switch
         {
             PlcDataType.Bool => words.Length > 0 && words[0] != 0 ? 1 : 0,
             PlcDataType.Int16 => words.Length > 0 ? (short)words[0] : 0,
@@ -34,8 +40,7 @@ public static class ValueCodec
             _ => 0
         };
 
-        return raw * scale + offset;
-    }
+    public static double ApplyConversion(double raw, double scale, double offset) => raw * scale + offset;
 
     public static string DecodeAscii(ReadOnlySpan<ushort> words, int length, bool highByteFirst)
     {

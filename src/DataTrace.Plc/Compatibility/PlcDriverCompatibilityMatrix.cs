@@ -3,6 +3,14 @@ using DataTrace.Plc.Abstractions;
 
 namespace DataTrace.Plc.Compatibility;
 
+/// <summary>驱动验证来源：模拟器结果与真实设备结果必须分开记录。</summary>
+public enum PlcVerificationSource
+{
+    None = 0,
+    Simulator = 1,
+    Hardware = 2
+}
+
 /// <summary>驱动兼容矩阵条目：记录品牌、型号、协议/IoTClient 版本、数据类型、读写能力、已验证固件与已知限制。</summary>
 public sealed record PlcDriverCompatibilityEntry(
     PlcBrand Brand,
@@ -19,6 +27,27 @@ public sealed record PlcDriverCompatibilityEntry(
     public bool SupportsDataType(PlcDataType dataType) => SupportedDataTypes.Contains(dataType);
 
     public bool Supports(PlcCapability capability) => (ReadWriteCapabilities & capability) == capability;
+
+    public bool IsSimulatorOnly => Brand == PlcBrand.Simulator;
+
+    /// <summary>没有实机验证记录：兼容表必须明确标记为待验证，不能拿模拟器结果冒充。</summary>
+    public bool PendingHardwareVerification => !IsSimulatorOnly && !VerifiedOnHardware;
+
+    public PlcVerificationSource VerificationSource => IsSimulatorOnly
+        ? PlcVerificationSource.Simulator
+        : VerifiedOnHardware ? PlcVerificationSource.Hardware : PlcVerificationSource.None;
+
+    public string VerificationStatusText => IsSimulatorOnly
+        ? "模拟器验证（非实机）"
+        : VerifiedOnHardware ? "实机已验证" : "待验证";
+
+    /// <summary>只有真实设备验证过才把这些固件版本称为已验证。</summary>
+    public IReadOnlyList<string> HardwareVerifiedFirmwareVersions
+        => VerifiedOnHardware ? VerifiedFirmwareVersions : [];
+
+    /// <summary>待实机验证的型号/固件清单。</summary>
+    public IReadOnlyList<string> PendingFirmwareVersions
+        => PendingHardwareVerification ? VerifiedFirmwareVersions : [];
 }
 
 /// <summary>驱动兼容矩阵：新增品牌或升级驱动时同步登记，供发布检查与页面展示。</summary>
@@ -42,7 +71,7 @@ public static class PlcDriverCompatibilityMatrix
             ["simulator-1.0"],
             ["仅用于测试与演示，不支持真实网络时序"],
             "D100 / MW0 / 40001",
-            VerifiedOnHardware: true),
+            VerifiedOnHardware: false),
         new(
             PlcBrand.MitsubishiMc3E,
             "FX5U / Q / L 系列 (MC 3E Binary)",
@@ -62,7 +91,7 @@ public static class PlcDriverCompatibilityMatrix
             NumericAndString,
             PlcCapabilities.Standard,
             ["S7-1200 FW4.5", "S7-1500 FW2.9"],
-            ["字节偏移单位，不做跨请求合簇", "DB 地址需使用 DBx.DBWn 形式", "多字读取会反转字序以抵消 IoTClient 行为"],
+            ["字节偏移单位，不做跨请求合簇", "DB 地址需使用 DBx.DBWn 形式", "IoTClient 返回多字顺序颠倒，驱动会还原为 PLC 地址顺序"],
             "DB1.DBW0 / DB1.DBX0.0 / M10.0 / I0.0 / Q0.0",
             VerifiedOnHardware: false),
         new(
@@ -123,6 +152,15 @@ public static class PlcDriverCompatibilityMatrix
             if (entry.VerifiedFirmwareVersions.Count == 0) problems.Add($"{entry.Brand} 未记录已验证固件版本");
             if (string.IsNullOrWhiteSpace(entry.ProtocolVersion)) problems.Add($"{entry.Brand} 未记录协议版本");
             if (entry.KnownLimitations.Count == 0) problems.Add($"{entry.Brand} 未记录已知限制");
+            if (entry.IsSimulatorOnly && entry.VerifiedOnHardware)
+            {
+                problems.Add($"{entry.Brand} 是模拟器，不能标记为实机已验证");
+            }
+
+            if (entry.PendingHardwareVerification && entry.VerificationStatusText != "待验证")
+            {
+                problems.Add($"{entry.Brand} 缺少实机数据时必须标记为待验证");
+            }
         }
 
         var duplicates = All.GroupBy(x => x.Brand).Where(g => g.Count() > 1).Select(g => g.Key);
@@ -137,6 +175,6 @@ public static class PlcDriverCompatibilityMatrix
     public static string Describe(PlcBrand brand)
     {
         var entry = For(brand);
-        return $"{entry.Brand} {entry.Model} | 协议 {entry.ProtocolVersion} | IoTClient {entry.IoTClientVersion} | 固件 {string.Join("/", entry.VerifiedFirmwareVersions)}";
+        return $"{entry.Brand} {entry.Model} | 协议 {entry.ProtocolVersion} | IoTClient {entry.IoTClientVersion} | 固件 {string.Join("/", entry.VerifiedFirmwareVersions)} | {entry.VerificationStatusText}";
     }
 }

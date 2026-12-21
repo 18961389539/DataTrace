@@ -6,6 +6,7 @@ using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Domain.Validation;
 using DataTrace.Plc.Planning;
+using DataTrace.Plc.Compatibility;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -96,8 +97,9 @@ partial class ConfigRepository
             throw new InvalidOperationException($"工站 {station.Code} 的{triggerError}");
         }
 
-        var plcBrand = await _db.PlcConnections.Where(x => x.Id == station.PlcConnectionId)
-            .Select(x => x.Brand).FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        var plcConnection = await _db.PlcConnections.AsNoTracking()
+            .FirstOrDefaultAsync(x => x.Id == station.PlcConnectionId, cancellationToken).ConfigureAwait(false);
+        var plcBrand = plcConnection?.Brand ?? default;
         if (DeviceEventProtocol.ConfigurationError(station, plcBrand) is { } protocolError)
             throw new InvalidOperationException(protocolError);
 
@@ -123,11 +125,34 @@ partial class ConfigRepository
             }
         }
 
+        if (station.DataFileEventField is { Length: > 256 })
+        {
+            throw new InvalidOperationException($"工站 {station.Code} 的文件事件标识字段过长（最多 256 字符）");
+        }
+
+        if (station.DataFileStabilityWindowMs is < 0 or > 10_000)
+        {
+            throw new InvalidOperationException($"工站 {station.Code} 的文件稳定窗口须在 0–10000 毫秒内");
+        }
+
+        if (station.DataFileMaxAgeMs is < 0 or > 86_400_000)
+        {
+            throw new InvalidOperationException($"工站 {station.Code} 的文件最大年龄须在 0–86400000 毫秒内");
+        }
+
         if (await _db.Stations.AnyAsync(
                 x => x.Id != station.Id && x.Code.ToLower() == station.Code.ToLower(),
                 cancellationToken).ConfigureAwait(false))
         {
             throw new InvalidOperationException($"工站编码「{station.Code}」已存在");
+        }
+
+        // 与试读/采集共用同一份连接能力表校验：保存时放行、采集时才报类型/长度/字序错误的配置
+        // 会让现场在停线窗口才发现问题。
+        if (plcConnection is not null
+            && StationAcquisitionContract.ValidateForSave(station, plcConnection, validateTrigger: false) is { Count: > 0 } contractErrors)
+        {
+            throw new InvalidOperationException(string.Join("；", contractErrors));
         }
 
         // 顺序与首末站只按"启用的工站"判定：停用的工站不参与采集，
@@ -224,22 +249,32 @@ partial class ConfigRepository
         // 文件源点位没有可读的路径：这类配置在采集侧表现为"每次触发都失败（结果码 9）"，
         // 与其让现场对着结果码排查，不如在保存点位这一步就说清楚。
         // 只校验非空，不校验存在性：文件由设备写，配置时它完全可以还没出现。
+        var stationContext = await _db.Stations.AsNoTracking()
+            .Where(x => x.Id == tag.StationId)
+            .Select(x => new { x.Code, x.DataFilePath, x.PlcConnection })
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
         if (tag.Source == TagDataSource.JsonFile)
         {
-            var station = await _db.Stations.AsNoTracking()
-                .Where(x => x.Id == tag.StationId)
-                .Select(x => new { x.Code, x.DataFilePath })
-                .FirstOrDefaultAsync(cancellationToken)
-                .ConfigureAwait(false);
-            if (station is null)
+            if (stationContext is null)
             {
                 throw new InvalidOperationException($"点位 {tag.Name} 所属的工站不存在，无法保存");
             }
 
-            if (string.IsNullOrWhiteSpace(station.DataFilePath))
+            if (string.IsNullOrWhiteSpace(stationContext.DataFilePath))
             {
                 throw new InvalidOperationException(
-                    $"点位 {tag.Name} 取自数据文件，但工站 {station.Code} 还没配「数据文件路径」，请先到「点位」页签顶部填写或选择");
+                    $"点位 {tag.Name} 取自数据文件，但工站 {stationContext.Code} 还没配「数据文件路径」，请先到「点位」页签顶部填写或选择");
+            }
+        }
+        else if (stationContext?.PlcConnection is { } plcConnection)
+        {
+            var capability = PlcConnectionCapabilityTable.For(plcConnection);
+            if (!capability.TryValidateAddress(
+                    tag.Address, tag.DataType, tag.Length, tag.Scale, tag.Offset,
+                    out _, out var addressError))
+            {
+                throw new InvalidOperationException($"点位 {tag.Name} 地址非法：{addressError}");
             }
         }
 

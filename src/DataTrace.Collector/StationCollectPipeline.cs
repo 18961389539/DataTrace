@@ -1,4 +1,5 @@
 using DataTrace.Application.Configuration;
+using DataTrace.Application.Alarms;
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
@@ -14,6 +15,7 @@ using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Codec;
 using DataTrace.Plc.Planning;
 using DataTrace.Plc.Queue;
+using DataTrace.Plc.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using System.Diagnostics;
@@ -22,7 +24,7 @@ using System.Collections.Concurrent;
 
 namespace DataTrace.Collector;
 
-public sealed class StationCollectPipeline
+public sealed class StationCollectPipeline : IMemoryHoldSource
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IRuntimeStatusHub _status;
@@ -36,6 +38,7 @@ public sealed class StationCollectPipeline
     private readonly ConcurrentDictionary<int, HeldPersistence> _heldPersistence = new();
     private readonly ConcurrentDictionary<int, CollectExecutionTrace> _lastTraces = new();
     private readonly CollectStageRunner _stages;
+    private readonly PlcWriteGuardRegistry _writeGuards;
     private readonly object _planGate = new();
     private readonly Dictionary<(int Version, long? RevisionId, int StationId, int ConnectionId), StationAcquisitionPlan> _plans = new();
 
@@ -47,7 +50,8 @@ public sealed class StationCollectPipeline
         ICollectArchiveStore archives,
         IPendingWriteBackStore pending,
         ICollectFailureEvidenceStore evidence,
-        ILogger<StationCollectPipeline> logger)
+        ILogger<StationCollectPipeline> logger,
+        PlcWriteGuardRegistry? writeGuards = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -56,10 +60,14 @@ public sealed class StationCollectPipeline
         _pending = pending;
         _evidence = evidence;
         _logger = logger;
+        _writeGuards = writeGuards ?? new PlcWriteGuardRegistry();
         _files = new FileSourceReader(archives, logger);
         _sessions = new CollectSessionCoordinator(scopeFactory, logger);
         _stages = new CollectStageRunner(logger);
     }
+
+    /// <summary>统一 PLC 写入审计（测试与诊断用）。</summary>
+    public PlcWriteAuditLog WriteAudit => _writeGuards.Audit;
 
     /// <summary>最近一次采集的阶段轨迹（诊断与测试用），未执行过时返回 false。</summary>
     public bool TryGetLastTrace(int stationId, out CollectExecutionTrace trace)
@@ -72,7 +80,7 @@ public sealed class StationCollectPipeline
         PlcRequestQueue queue,
         CancellationToken cancellationToken)
     {
-        var trace = new CollectExecutionTrace(station.Code);
+        var trace = new CollectExecutionTrace(station.Code, connection.Id);
         await using var diagnosticsScope = _scopeFactory.CreateAsyncScope();
         var diagnostics = diagnosticsScope.ServiceProvider.GetService<ICollectorDiagnostics>();
         diagnostics?.BeginCollection(station.Code, DateTime.Now);
@@ -100,6 +108,9 @@ public sealed class StationCollectPipeline
         await using var maintenanceLease = await barrier.EnterReadAsync(cancellationToken).ConfigureAwait(false);
         var triggerTime = DateTime.Now;
         var sw = Stopwatch.StartNew();
+        // 采集开始时冻结 PLC 指向与工站目标；写回前发现配置被改动则拒绝旧确认落到新目标。
+        var expectedConnectionFingerprint = ConfirmationTargetFingerprint.Of(connection);
+        var expectedTargetFingerprint = DeviceTargetFingerprint.Of(connection, station);
 
         // 一次采集一个日志作用域：读取、判定、落库、故障、回写这几段散在四个类里，
         // 以前各自的日志只带工站码，同一工站连续两件就分不清哪行属于哪一件。
@@ -107,7 +118,8 @@ public sealed class StationCollectPipeline
         using var scope = _logger.BeginScope(new Dictionary<string, object>
         {
             [CollectionLogScope.Station] = station.Code,
-            [CollectionLogScope.Trigger] = triggerTime.ToString("HH:mm:ss.fff")
+            [CollectionLogScope.Trigger] = triggerTime.ToString("HH:mm:ss.fff"),
+            [CollectionLogScope.Correlation] = trace.CorrelationId
         });
 
         short resultCode = ResultCodes.InternalError;
@@ -116,6 +128,7 @@ public sealed class StationCollectPipeline
         CollectRecord? saved = null;
         var storageHeld = false;
         var suppressWriteBack = false;
+        string? suppressReason = null;
         CollectSaveRequest? unpersistedRequest = null;
         long? deviceEventId = null;
         var evidenceCapture = new EvidenceCapture();
@@ -135,14 +148,14 @@ public sealed class StationCollectPipeline
             return;
         }
 
-        void ApplyPersistenceUnavailable(CollectPersistenceUnavailableException ex)
+        async Task ApplyPersistenceUnavailableAsync(CollectPersistenceUnavailableException ex)
         {
             resultCode = ResultCodes.DatabaseWriteFailed;
             error = "月库与本地 spool 均无法保存本次采集；触发位保持不变，原始采集请求已留在有界内存保护队列，恢复后只重试保存，不重读设备、不分配新流水、不回写响应码。";
             ex.Request.RequiresWriteBack = true;
             ex.Request.RequiresManualReviewOnPersistence = true;
             unpersistedRequest = ex.Request;
-            var retained = _heldPersistence.TryAdd(station.Id, new HeldPersistence(ex.Request));
+            var retained = _heldPersistence.TryAdd(station.Id, new HeldPersistence(ex.Request, triggerTime));
             storageHeld = true;
             suppressWriteBack = true;
             evidenceCapture.EnteredMemoryHold = true;
@@ -150,6 +163,51 @@ public sealed class StationCollectPipeline
                 error = "月库与本地 spool 均无法保存本次采集，且工站已有内存保护请求；本件未确认，需立即检查。";
             _logger.LogCritical(ex, "工站 {Station} 双持久化失败，触发位保持，流水 {Serial} 原始请求受保护={Protected}",
                 station.Code, ex.Request.Record.SerialNo, retained);
+            await RecordUnprovenDeviceEventAsync(station, ex.Request, deviceEventId ?? ex.Request.ConfirmationDeviceEventId).ConfigureAwait(false);
+        }
+
+        async Task RecordUnprovenDeviceEventAsync(Station station, CollectSaveRequest request, long? observedEventId)
+        {
+            var plcRetains = DeviceEventProtocol.Enabled(station);
+            var evt = new UnprovenDeviceEvent(
+                Guid.NewGuid().ToString("N"),
+                station.Id,
+                station.Code,
+                request.Record.SerialNo,
+                request.Record.PalletCode,
+                request.MonthKey,
+                observedEventId ?? request.ConfirmationDeviceEventId,
+                plcRetains,
+                "月库与本地故障缓存同时失败，原始采集请求仅留在内存保护队列；掉电后无法恢复未落盘原值。",
+                request.Record.TriggerTime,
+                DateTime.Now);
+            try
+            {
+                await using var evidenceScope = _scopeFactory.CreateAsyncScope();
+                var store = evidenceScope.ServiceProvider.GetService<IUnprovenDeviceEventStore>();
+                if (store is not null)
+                {
+                    await store.RecordAsync(evt, CancellationToken.None).ConfigureAwait(false);
+                }
+
+                var incidents = evidenceScope.ServiceProvider.GetService<IAlarmIncidents>();
+                if (incidents is not null)
+                {
+                    await incidents.RaiseAsync(new LineAlarm(
+                        $"memory-hold:{station.Id}",
+                        LineAlarmKind.MemoryHold,
+                        $"工站 {station.Code} 内存保护：流水 {request.Record.SerialNo} 原始请求尚未持久化；{(plcRetains ? evt.ReviewRequirement : evt.ReviewRequirement)}",
+                        station.Id,
+                        CollectRecordMonthKey: request.MonthKey,
+                        CollectRecordId: request.Record.Id > 0 ? request.Record.Id : null),
+                        DateTime.Now,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+            }
+            catch (Exception evidenceError) when (evidenceError is not OperationCanceledException)
+            {
+                _logger.LogCritical(evidenceError, "工站 {Station} 无法证明设备事件留痕写入失败；内存保护与人工核对要求仍生效", station.Code);
+            }
         }
 
         try
@@ -173,17 +231,35 @@ public sealed class StationCollectPipeline
             saved = outcome.Record;
             resultCode = saved.ResultCode;
             error = saved.ErrorMessage;
+            if (outcome.Duplicate is { } duplicate)
+            {
+                if (duplicate.Conflict)
+                {
+                    // 重复事件与已提交记录冲突：保留原流水/判定/确认状态，但禁止自动确认，转人工核对。
+                    suppressWriteBack = true;
+                    suppressReason = $"重复设备事件冲突，已阻止自动确认：{duplicate.ConflictReason}";
+                    error = suppressReason;
+                }
+                else
+                {
+                    error = null;
+                    _logger.LogInformation(
+                        "工站 {Station} 重复设备事件返回原记录 {RecordId}（月库 {MonthKey}，流水 {Serial}，结果码 {ResultCode}，确认状态 {Status}）",
+                        station.Code, duplicate.RecordId, duplicate.OriginalMonthKey, duplicate.SerialNo,
+                        duplicate.ResultCode, duplicate.ConfirmationStatus);
+                }
+            }
         }
         catch (CollectPersistenceUnavailableException ex)
         {
-            ApplyPersistenceUnavailable(ex);
+            await ApplyPersistenceUnavailableAsync(ex).ConfigureAwait(false);
         }
         catch (CollectStageFailedException stageFailure)
         {
             switch (stageFailure.Cause)
             {
                 case CollectPersistenceUnavailableException persistenceEx:
-                    ApplyPersistenceUnavailable(persistenceEx);
+                    await ApplyPersistenceUnavailableAsync(persistenceEx).ConfigureAwait(false);
                     break;
                 case PlcDriverException plcEx:
                     resultCode = ResultCodes.PlcReadFailed;
@@ -239,17 +315,30 @@ public sealed class StationCollectPipeline
         WriteBackOutcome writeBack;
         if (suppressWriteBack)
         {
-            writeBack = new WriteBackOutcome(0, false, storageHeld ? "双持久化失败，按安全策略不写 PLC" : "采集取消，按安全策略不写 PLC");
+            writeBack = new WriteBackOutcome(0, false,
+                suppressReason ?? (storageHeld ? "双持久化失败，按安全策略不写 PLC" : "采集取消，按安全策略不写 PLC"));
             _stages.Skip(CollectStage.PlcWriteBack, trace, station.Code, writeBack.Error);
         }
         else
         {
             var confirmationCode = DeviceEventProtocol.Enabled(station) ? outcome?.ConfirmationResultCode ?? resultCode : resultCode;
+            if (outcome?.Spooled == true)
+            {
+                var proposed = confirmationCode;
+                confirmationCode = PlcHandshakeContractTable.ResolveSpoolResultCode(connection.Brand, station, proposed);
+                if (confirmationCode != proposed)
+                {
+                    _logger.LogWarning(
+                        "工站 {Station} 数据落入补传缓存，按设备对接表把回写码 {Proposed} 调整为 {Resolved}",
+                        station.Code, proposed, confirmationCode);
+                }
+            }
             try
             {
                 writeBack = await _stages.RunAsync(CollectStage.PlcWriteBack, async ct =>
                 {
-                    var attempt = await WriteResultAsync(station, queue, confirmationCode, deviceEventId, ct).ConfigureAwait(false);
+                    var attempt = await WriteResultAsync(station, connection, queue, confirmationCode, deviceEventId, ct,
+                        saved?.Id.ToString(), expectedConnectionFingerprint, expectedTargetFingerprint).ConfigureAwait(false);
                     if (!attempt.Ok)
                         throw new CollectStageRejectedException(CollectErrorCategory.PlcCommunication, attempt.Error ?? "响应码回写失败", attempt);
                     return attempt;
@@ -277,10 +366,12 @@ public sealed class StationCollectPipeline
             {
                 // 尝试 0 次说明连地址都没解析出来（位地址/解析失败），说"尝试 0 次"只会让人以为没重试够。
                 var detail = suppressWriteBack
-                    ? (storageHeld ? "双持久化失败，触发位保持且禁止响应码写回" : "采集取消，触发位保持且禁止响应码写回")
+                    ? (suppressReason is not null
+                        ? $"{suppressReason}；触发位保持且禁止响应码写回"
+                        : storageHeld ? "双持久化失败，触发位保持且禁止响应码写回" : "采集取消，触发位保持且禁止响应码写回")
                     : (writeBack.Attempts == 0
-                        ? "响应码写回失败"
-                        : $"响应码写回/核对失败（单次写入，尝试 {writeBack.Attempts} 次）");
+                        ? $"响应码写回失败：{writeBack.Error}"
+                        : $"响应码写回/核对失败（单次写入，尝试 {writeBack.Attempts} 次）：{writeBack.Error}");
                 statusError = string.IsNullOrWhiteSpace(error) ? detail : $"{error}；{detail}";
             }
 
@@ -299,7 +390,7 @@ public sealed class StationCollectPipeline
                 saved?.Id ?? (unpersistedRequest?.Record.Id > 0 ? unpersistedRequest.Record.Id : null),
                 writeBack.Attempts,
                 writeBack.Ok);
-            if (saved is not null)
+            if (saved is not null && outcome?.Duplicate is null)
             {
                 // 阶段 13：发布实时事件。广播失败只记告警，不影响留证销账/人工核对，也不阻塞后续采集。
                 try
@@ -346,14 +437,22 @@ public sealed class StationCollectPipeline
                 }
                 else
                 {
-                    if (saved.Id > 0 && !string.IsNullOrWhiteSpace(outcome?.MonthKey) && deviceEventId is null)
+                    var needsManualReview = saved.Id > 0 && outcome is not null && !string.IsNullOrWhiteSpace(outcome.MonthKey)
+                        && (deviceEventId is null
+                            || outcome.Duplicate?.Conflict == true
+                            || writeBack.DeviceResultUnknown
+                            || writeBack.Rejected
+                            || writeBack.ConfirmationKind is DeviceConfirmationOutcomeKind.EventChanged
+                            || writeBack.DeviceStateConflict);
+                    if (needsManualReview)
                     {
                         try
                         {
+                            var reason = BuildManualReviewReason(writeBack, deviceEventId);
                             await _pending.RequireManualReviewByRecordIdAsync(
-                                outcome.MonthKey,
+                                outcome!.MonthKey,
                                 saved.Id,
-                                "响应码单次写入或读回核对失败；设备事件身份未知，禁止自动重写并等待现场人工核对",
+                                reason,
                                 CancellationToken.None).ConfigureAwait(false);
                         }
                         catch (Exception ex)
@@ -423,6 +522,23 @@ public sealed class StationCollectPipeline
 
     public bool HasHeldPersistence(int stationId) => _heldPersistence.ContainsKey(stationId);
 
+    /// <summary>内存保护队列快照：诊断五类积压、独立报警与启动对账共用。</summary>
+    public IReadOnlyList<MemoryHoldSnapshot> SnapshotHeldPersistence()
+        => _heldPersistence
+            .Select(pair => new MemoryHoldSnapshot(
+                pair.Key,
+                pair.Value.Request.Record.StationCode,
+                pair.Value.Request.Record.SerialNo,
+                pair.Value.Request.Record.PalletCode,
+                pair.Value.Request.MonthKey,
+                pair.Value.Request.Record.TriggerTime,
+                pair.Value.HeldSince,
+                pair.Value.FailureStage,
+                pair.Value.Attempts,
+                pair.Value.Request.RequiresManualReviewOnPersistence))
+            .OrderBy(item => item.HeldSince)
+            .ToList();
+
     /// <summary>
     /// A trigger read from the poll round is supplied as current device-state evidence. The original
     /// request is retried without any PLC acquisition or acknowledgement, regardless of trigger value.
@@ -470,11 +586,13 @@ public sealed class StationCollectPipeline
         }
     }
 
-    private sealed class HeldPersistence(CollectSaveRequest request)
+    private sealed class HeldPersistence(CollectSaveRequest request, DateTime heldSince)
     {
         public CollectSaveRequest Request { get; } = request;
         public int Attempts { get; set; }
         public DateTime NextAttemptAtUtc { get; set; } = DateTime.UtcNow.AddSeconds(2);
+        public DateTime HeldSince { get; } = heldSince;
+        public string FailureStage => "dual_storage_unavailable";
     }
 
     /// <summary>
@@ -551,17 +669,32 @@ public sealed class StationCollectPipeline
             return false;
         }
 
-        if (!pending.ManualReviewRequired && pending.DeviceEventId is { } eventId
-            && pending.PlcConnectionId == connection.Id
-            && pending.ConnectionFingerprint == ConfirmationTargetFingerprint.Of(connection)
-            && pending.TriggerAddress == station.TriggerAddress && pending.TriggerValue == station.TriggerValue
-            && pending.EventIdAddress == station.EventIdAddress
-            && pending.ConfirmationRequestAddress == station.ConfirmationRequestAddress
-            && pending.ConfirmationAckAddress == station.ConfirmationAckAddress
-            && DeviceEventProtocol.ConfigurationError(station, connection.Brand) is null
-            && DeviceEventProtocol.Enabled(station))
+        if (!pending.ManualReviewRequired && pending.DeviceEventId is not null)
         {
-            var result = await WriteResultAsync(station, queue, pending.ResultCode, eventId, CancellationToken.None).ConfigureAwait(false);
+            var targetChanged = pending.PlcConnectionId != connection.Id
+                || pending.ConnectionFingerprint != ConfirmationTargetFingerprint.Of(connection)
+                || pending.TriggerAddress != station.TriggerAddress || pending.TriggerValue != station.TriggerValue
+                || pending.EventIdAddress != station.EventIdAddress
+                || pending.ConfirmationRequestAddress != station.ConfirmationRequestAddress
+                || pending.ConfirmationAckAddress != station.ConfirmationAckAddress
+                || DeviceEventProtocol.ConfigurationError(station, connection.Brand) is not null
+                || !DeviceEventProtocol.Enabled(station);
+            if (targetChanged)
+            {
+                const string reason = "原 PLC 目标（连接指纹/站点/事件或确认地址）已变化，禁止把旧事件结果写到新目标，保持人工核对";
+                await _pending.RequireManualReviewAsync(pending.MonthKey, pending.Id, reason, CancellationToken.None)
+                    .ConfigureAwait(false);
+                pending.ManualReviewRequired = true;
+                pending.ManualReviewReason = reason;
+                _logger.LogWarning("工站 {Station} 留证 {Serial} 阻塞：{Reason}", station.Code, pending.SerialNo, reason);
+                SetStatus(station, StationRuntimeState.Fault, pending.PalletCode, pending.SerialNo, pending.ResultCode,
+                    Judgement.None, reason, null, monthKey: pending.MonthKey,
+                    recordId: pending.CollectRecordId, writeBackOk: false);
+                return false;
+            }
+
+            var eventId = pending.DeviceEventId.Value;
+            var result = await WriteResultAsync(station, connection, queue, pending.ResultCode, eventId, CancellationToken.None, pending.Id.ToString()).ConfigureAwait(false);
             if (result.Ok)
             {
                 await _pending.DeleteAsync(pending.MonthKey, pending.Id, cancellationToken).ConfigureAwait(false);
@@ -573,8 +706,19 @@ public sealed class StationCollectPipeline
             var attempts = pending.Attempts + 1;
             await _pending.RecordFailedAttemptAsync(pending.MonthKey, pending.Id, attempts,
                 DateTime.Now.AddSeconds(Math.Min(60, 2 << Math.Min(attempts, 5))), cancellationToken).ConfigureAwait(false);
+            var statusError = "条件确认回执尚未核对，保留原事件留证；" + result.Error;
+            if (result.DeviceResultUnknown || result.Rejected || result.DeviceStateConflict
+                || result.ConfirmationKind is DeviceConfirmationOutcomeKind.EventChanged)
+            {
+                var reason = BuildManualReviewReason(result, eventId);
+                await _pending.RequireManualReviewAsync(pending.MonthKey, pending.Id, reason, CancellationToken.None)
+                    .ConfigureAwait(false);
+                pending.ManualReviewRequired = true;
+                pending.ManualReviewReason = reason;
+                statusError = reason;
+            }
             SetStatus(station, StationRuntimeState.Fault, pending.PalletCode, pending.SerialNo,
-                pending.ResultCode, Judgement.None, "条件确认回执尚未核对，保留原事件留证；" + result.Error,
+                pending.ResultCode, Judgement.None, statusError,
                 null, monthKey: pending.MonthKey, recordId: pending.CollectRecordId, writeBackOk: false);
             return false;
         }
@@ -627,7 +771,6 @@ public sealed class StationCollectPipeline
             var stageSw = Stopwatch.StartNew();
             var buffers = await StationBlockReader.ReadAsync(plan, queue, ct).ConfigureAwait(false);
             evidenceCapture.PlcBuffers = buffers;
-            CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, connection.Id.ToString());
             var palletCode = StationSampleDecoder.PalletCode(station, connection, plan.Plan, buffers);
             if (!PalletCodeValidator.IsValid(palletCode, out var palletError))
             {
@@ -638,7 +781,7 @@ public sealed class StationCollectPipeline
             var frozen = station.IsFirstStation
                 ? FrozenSelection.ForFirstStation(config, _baselines.Current)
                 : await LookupFrozenSelectionAsync(config, palletCode, ct).ConfigureAwait(false);
-            CollectMetrics.RecordStage(CollectMetrics.StageFrozenLookup, stageSw, station.Code);
+            CollectMetrics.RecordStage(CollectMetrics.StageFrozenLookup, stageSw, station.Code, connection.Id.ToString());
 
             // 快照损坏不能静默换规则：宁可本站故障留证，由人核查后恢复。
             if (frozen.Kind == SessionRecipe.SelectionKind.Corrupted)
@@ -664,7 +807,6 @@ public sealed class StationCollectPipeline
                 stageSw.Restart();
                 evaluatedBuffers = await StationBlockReader.ReadAsync(historical, queue, ct).ConfigureAwait(false);
                 evidenceCapture.PlcBuffers = evaluatedBuffers;
-                CollectMetrics.RecordStage(CollectMetrics.StagePlcRead, stageSw, station.Code, evaluatedConnection.Id.ToString());
                 var historicalPallet = StationSampleDecoder.PalletCode(evaluatedStation, evaluatedConnection, historical.Plan, evaluatedBuffers);
                 if (!string.Equals(historicalPallet, palletCode, StringComparison.Ordinal))
                     throw new InvalidDataException("当前 PLC 配置与在制快照解码出的托盘码不一致，判定已阻塞");
@@ -696,7 +838,7 @@ public sealed class StationCollectPipeline
             {
                 var stageSw = Stopwatch.StartNew();
                 var read = await _files.ReadAsync(evaluatedStation, triggerTime, palletCode, ct).ConfigureAwait(false);
-                CollectMetrics.RecordStage(CollectMetrics.StageFileSource, stageSw, station.Code);
+                CollectMetrics.RecordStage(CollectMetrics.StageFileSource, stageSw, station.Code, connection.Id.ToString());
                 if (read.Error is null)
                 {
                     evidenceCapture.FileArchivePath = read.ArchivePath;
@@ -729,7 +871,7 @@ public sealed class StationCollectPipeline
         var assessment = _stages.Run(CollectStage.CurveProcessing,
             () => CurveProcessor.Process(evaluatedStation, evaluatedConnection, decoded, frozen.Recipe, baseline, evaluationState),
             cancellationToken, trace, station.Code);
-        CollectMetrics.RecordStage(CollectMetrics.StageEvaluate, evaluationSw, station.Code);
+
 
         if (deviceEventId is { } initialEvent
             && await DeviceEventProtocol.ReadIdentityAsync(queue, station.EventIdAddress, cancellationToken).ConfigureAwait(false) != initialEvent)
@@ -743,6 +885,16 @@ public sealed class StationCollectPipeline
                 evaluatedStation, config, palletCode, triggerTime, sw, source, assessment, frozen.FrozenBaseline,
                 ct, station, connection, frozen.FrozenConfiguration, deviceEventId),
             cancellationToken, trace, station.Code).ConfigureAwait(false);
+
+        if (plan.Duplicate is { } plannedDuplicate)
+        {
+            // 早查到已提交的重复设备事件：不改会话/不分配新流水/不写新记录/不生成新 MES 意图。
+            _stages.Skip(CollectStage.MesIntentBuild, trace, station.Code, "重复设备事件返回原记录，不生成新 MES 意图");
+            _stages.Skip(CollectStage.RuntimeDbWrite, trace, station.Code,
+                $"重复设备事件命中原记录 {plannedDuplicate.RecordId}（{plannedDuplicate.OriginalMonthKey}）");
+            _stages.Skip(CollectStage.SessionIndexWrite, trace, station.Code, "重复设备事件不改在制索引");
+            return Live(station, plan.Record, [], plan.MonthKey, plannedDuplicate.ResultCode, duplicate: plannedDuplicate);
+        }
 
         // 阶段 9：生成 MES 意图（仅末站/启用 MES/结果满足条件；意图对象随阶段 10 原子提交）。
         MesOutboxIntent? mesOutbox = null;
@@ -792,8 +944,15 @@ public sealed class StationCollectPipeline
             _stages.Skip(CollectStage.SessionIndexWrite, trace, station.Code, "月库未提交（已转存 spool），无在制索引需要更新");
         }
 
-        CollectMetrics.RecordStage(CollectMetrics.StagePersist, persistSw, station.Code);
-        return Live(station, commit.Result.Record, commit.Result.Curves, commit.Result.MonthKey, commit.Result.ConfirmationResultCode);
+
+        if (commit.Kind == CollectCommitKind.Duplicate)
+        {
+            return Live(station, commit.Result.Record, [], commit.Result.MonthKey,
+                commit.Result.ConfirmationResultCode, duplicate: commit.Result.Duplicate ?? commit.Duplicate);
+        }
+
+        return Live(station, commit.Result.Record, commit.Result.Curves, commit.Result.MonthKey,
+            commit.Result.ConfirmationResultCode, spooled: commit.Kind == CollectCommitKind.Spooled);
     }
 
     private StationAcquisitionPlan AcquisitionPlan(
@@ -870,34 +1029,101 @@ public sealed class StationCollectPipeline
     }
 
     /// <summary>响应码只做一次写入及读回核对；失败后保留留证，等待人工处理。</summary>
-    private readonly record struct WriteBackOutcome(int Attempts, bool Ok, string? Error);
+    private readonly record struct WriteBackOutcome(
+        int Attempts,
+        bool Ok,
+        string? Error,
+        bool DeviceResultUnknown = false,
+        DeviceConfirmationOutcomeKind? ConfirmationKind = null,
+        string? RequestEvidence = null,
+        string? ReadbackEvidence = null,
+        bool Rejected = false,
+        bool DeviceStateConflict = false);
 
     private async Task<WriteBackOutcome> WriteResultAsync(
         Station station,
+        PlcConnection connection,
         PlcRequestQueue queue,
         short resultCode,
         long? deviceEventId,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        string? recordKey = null,
+        string? expectedConnectionFingerprint = null,
+        string? expectedTargetFingerprint = null)
     {
         var stageSw = Stopwatch.StartNew();
+        var deviceConfirmSw = Stopwatch.StartNew();
         try
         {
+            var fingerprint = ConfirmationTargetFingerprint.Of(connection);
+            var targetFingerprint = DeviceTargetFingerprint.Of(connection, station);
+            var guardFingerprint = expectedConnectionFingerprint ?? fingerprint;
+            var guardTargetFingerprint = expectedTargetFingerprint ?? targetFingerprint;
             if (DeviceEventProtocol.Enabled(station))
             {
                 if (deviceEventId is null) return new WriteBackOutcome(0, false, "未取得设备事件号，禁止写条件确认请求");
+                var guard = _writeGuards.GetOrCreate(
+                    connection, station, PlcWritePurpose.ConditionalConfirmation, guardFingerprint,
+                    expectedTargetFingerprint: guardTargetFingerprint);
+                var requestWords = DeviceEventProtocol.Request(deviceEventId.Value, resultCode);
+                using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+                timeout.CancelAfter(TimeSpan.FromSeconds(5));
                 try
                 {
-                    using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-                    timeout.CancelAfter(TimeSpan.FromSeconds(5));
-                    var confirmed = await DeviceEventProtocol.ConfirmAsync(queue, station, deviceEventId.Value, resultCode, timeout.Token).ConfigureAwait(false);
-                    return new WriteBackOutcome(1, confirmed, confirmed ? null : "PLC未返回对应原事件及结果的持久确认回执");
+                    var result = await DeviceEventProtocol.ConfirmDetailedAsync(
+                        queue,
+                        station,
+                        deviceEventId.Value,
+                        resultCode,
+                        timeout.Token,
+                        PlcQueuePriority.High,
+                        guard,
+                        actor: $"collector:{station.Code}",
+                        connectionFingerprint: fingerprint,
+                        stationId: station.Id,
+                        stationCode: station.Code,
+                        brand: connection.Brand,
+                        recordKey: recordKey,
+                        purpose: PlcWritePurpose.ConditionalConfirmation,
+                        targetFingerprint: targetFingerprint).ConfigureAwait(false);
+                    if (cancellationToken.IsCancellationRequested)
+                        throw new OperationCanceledException(cancellationToken);
+                    if (result.Ok)
+                        return new WriteBackOutcome(result.Kind == DeviceConfirmationOutcomeKind.Rejected ? 0 : 1, true, null, ConfirmationKind: result.Kind);
+                    var attempts = result.Kind == DeviceConfirmationOutcomeKind.Rejected ? 0 : 1;
+                    var error = result.Error ?? "PLC未返回对应原事件及结果的持久确认回执";
+                    var conflict = result.Kind is DeviceConfirmationOutcomeKind.EventChanged or DeviceConfirmationOutcomeKind.Rejected
+                                   || (result.Kind == DeviceConfirmationOutcomeKind.AckMismatch && result.AckPresent);
+                    return new WriteBackOutcome(
+                        attempts,
+                        false,
+                        error,
+                        DeviceResultUnknown: result.Kind == DeviceConfirmationOutcomeKind.ResultUnknown,
+                        ConfirmationKind: result.Kind,
+                        RequestEvidence: DeviceEventProtocol.DescribeWords(result.RequestWords),
+                        ReadbackEvidence: result.AckWords is null ? null : DeviceEventProtocol.DescribeWords(result.AckWords),
+                        Rejected: result.Kind == DeviceConfirmationOutcomeKind.Rejected,
+                        DeviceStateConflict: conflict);
                 }
                 catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
                 {
                     throw;
                 }
-                catch (Exception ex) { return new WriteBackOutcome(1, false, ex.Message); }
+                catch (OperationCanceledException)
+                {
+                    return UnknownResult(requestWords, null);
+                }
+                catch (Exception ex)
+                {
+                    var timeoutHit = timeout.IsCancellationRequested && !cancellationToken.IsCancellationRequested;
+                    if (timeoutHit)
+                        return UnknownResult(requestWords, null, ex.Message);
+                    return new WriteBackOutcome(1, false, ex.Message,
+                        ConfirmationKind: DeviceConfirmationOutcomeKind.DeviceWriteFailed,
+                        RequestEvidence: DeviceEventProtocol.DescribeWords(requestWords));
+                }
             }
+
             if (!queue.Driver.TryParseAddress(station.TriggerAddress, out var address))
             {
                 _logger.LogError("工站 {Station} 触发地址无法解析: {Address}", station.Code, station.TriggerAddress);
@@ -910,34 +1136,180 @@ public sealed class StationCollectPipeline
                 return new WriteBackOutcome(0, false, "触发地址是位地址");
             }
 
+            var words = ValueCodec.EncodeInt16(resultCode);
+            var legacyGuard = _writeGuards.GetOrCreate(
+                connection, station, PlcWritePurpose.ResultConfirmation, guardFingerprint,
+                expectedTargetFingerprint: guardTargetFingerprint);
+            var writeRequest = new PlcWriteRequest(
+                Actor: $"collector:{station.Code}",
+                ConnectionName: connection.Name,
+                Address: station.TriggerAddress,
+                Words: words,
+                EventId: null,
+                Reason: "采集结果确认",
+                RecordKey: recordKey,
+                Purpose: PlcWritePurpose.ResultConfirmation,
+                ConnectionFingerprint: fingerprint,
+                StationId: station.Id,
+                StationCode: station.Code,
+                Brand: connection.Brand,
+                TargetFingerprint: targetFingerprint);
+            var executor = new PlcWriteExecutor(legacyGuard);
+            ushort[]? readBackWords = null;
+            using var legacyTimeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            legacyTimeout.CancelAfter(TimeSpan.FromSeconds(5));
             try
             {
                 // A lost acknowledgement can mean the write took effect on the old part. Never resend
                 // a result code: a later trigger may belong to a different event even on the same pallet.
-                await queue.WriteWordsAsync(address, ValueCodec.EncodeInt16(resultCode), cancellationToken)
-                    .ConfigureAwait(false);
-                var readBack = await queue.ReadWordsAsync(address, 1, cancellationToken).ConfigureAwait(false);
-                if (readBack.Length > 0 && (short)readBack[0] == resultCode)
+                // 生产结果确认直接影响追溯与下料放行，使用高优先级，避免被普通轮询或心跳压住。
+                var execution = await executor.ExecuteAsync(
+                    writeRequest,
+                    ct => queue.WriteWordsAsync(address, words, PlcQueuePriority.High, ct),
+                    readBack: async ct =>
+                    {
+                        readBackWords = await queue.ReadWordsAsync(address, 1, PlcQueuePriority.High, ct).ConfigureAwait(false);
+                        return readBackWords;
+                    },
+                    stateCheck: async ct =>
+                    {
+                        try
+                        {
+                            var current = await queue.ReadWordsAsync(address, 1, PlcQueuePriority.High, ct).ConfigureAwait(false);
+                            return current.Length > 0 && unchecked((short)current[0]) == station.TriggerValue;
+                        }
+                        catch (OperationCanceledException)
+                        {
+                            throw;
+                        }
+                        catch (Exception)
+                        {
+                            // 读取阶段已失败时保留既有“仍尝试一次回写”的路径；若写入也不确定，
+                            // 后续读回失败会进入人工核对，不会自动重写。
+                            return true;
+                        }
+                    },
+                    cancellationToken: legacyTimeout.Token).ConfigureAwait(false);
+                if (cancellationToken.IsCancellationRequested)
+                    throw new OperationCanceledException(cancellationToken);
+                if (execution.Success)
                     return new WriteBackOutcome(1, true, null);
 
-                var mismatch = new PlcDriverException("单次写入后读回不一致；为避免覆盖新事件，不自动重写");
-                _logger.LogError(mismatch, "工站 {Station} 响应码单次写入后核对失败", station.Code);
-                return new WriteBackOutcome(1, false, mismatch.Message);
+                if (!execution.Validation.Allowed)
+                {
+                    var rejectedError = $"写入被拒绝（结果确认）：{execution.Error}；原请求=[{DeviceEventProtocol.DescribeWords(words)}]";
+                    _logger.LogError("工站 {Station} {Error}", station.Code, rejectedError);
+                    return new WriteBackOutcome(
+                        0,
+                        false,
+                        rejectedError,
+                        RequestEvidence: DeviceEventProtocol.DescribeWords(words),
+                        ReadbackEvidence: readBackWords is null ? null : DeviceEventProtocol.DescribeWords(readBackWords),
+                        Rejected: true,
+                        DeviceStateConflict: true);
+                }
+
+                if (!execution.Executed && !execution.WriteAttempted)
+                {
+                    var blocked = $"{execution.Error ?? "写入前状态检查未通过"}（触发位已变化，旧设备无法证明仍是原件）；保持人工核对";
+                    _logger.LogError("工站 {Station} {Error}", station.Code, blocked);
+                    return new WriteBackOutcome(
+                        0,
+                        false,
+                        blocked,
+                        RequestEvidence: DeviceEventProtocol.DescribeWords(words),
+                        ReadbackEvidence: readBackWords is null ? null : DeviceEventProtocol.DescribeWords(readBackWords),
+                        DeviceStateConflict: true);
+                }
+
+                var readBackText = readBackWords is null ? "未取得" : DeviceEventProtocol.DescribeWords(readBackWords);
+                var error = execution.Error ?? "单次写入后读回不一致；为避免覆盖新事件，不自动重写";
+                if (!error.Contains("设备结果未知", StringComparison.Ordinal))
+                    error = $"设备结果未知：{error}";
+                if (!error.Contains("原请求", StringComparison.Ordinal))
+                    error = $"{error}；原请求=[{DeviceEventProtocol.DescribeWords(words)}]；读回=[{readBackText}]";
+                if (!error.Contains("不自动重写", StringComparison.Ordinal))
+                    error = $"{error}；为避免覆盖新事件，不自动重写";
+                _logger.LogError("工站 {Station} 响应码单次写入/核对失败；不自动重写：{Error}", station.Code, error);
+                return new WriteBackOutcome(
+                    1,
+                    false,
+                    error,
+                    DeviceResultUnknown: true,
+                    ConfirmationKind: DeviceConfirmationOutcomeKind.ResultUnknown,
+                    RequestEvidence: DeviceEventProtocol.DescribeWords(words),
+                    ReadbackEvidence: readBackWords is null ? null : DeviceEventProtocol.DescribeWords(readBackWords),
+                    DeviceStateConflict: true);
             }
             catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
             {
                 throw;
             }
+            catch (OperationCanceledException)
+            {
+                return UnknownResult(words, readBackWords);
+            }
             catch (Exception ex)
             {
                 _logger.LogError(ex, "工站 {Station} 响应码单次写入/核对失败；不自动重写", station.Code);
-                return new WriteBackOutcome(1, false, ex.Message);
+                return new WriteBackOutcome(
+                    1,
+                    false,
+                    $"{ex.Message}；不自动重写",
+                    RequestEvidence: DeviceEventProtocol.DescribeWords(words),
+                    ReadbackEvidence: readBackWords is null ? null : DeviceEventProtocol.DescribeWords(readBackWords));
             }
         }
         finally
         {
-            CollectMetrics.RecordStage(CollectMetrics.StageWriteBack, stageSw, station.Code);
+            CollectMetrics.RecordStage(
+                CollectMetrics.StageDeviceConfirm,
+                deviceConfirmSw,
+                station.Code,
+                connection.Id.ToString());
         }
+    }
+
+    private static WriteBackOutcome UnknownResult(IReadOnlyList<ushort> requestWords, IReadOnlyList<ushort>? readBackWords, string? detail = null)
+    {
+        var requestText = DeviceEventProtocol.DescribeWords(requestWords);
+        var readBackText = readBackWords is null ? "未取得" : DeviceEventProtocol.DescribeWords(readBackWords);
+        var error = $"设备结果未知：确认超时或响应丢失{(string.IsNullOrWhiteSpace(detail) ? "" : $"（{detail}）")}；原请求=[{requestText}]；读回=[{readBackText}]";
+        return new WriteBackOutcome(
+            1,
+            false,
+            error,
+            DeviceResultUnknown: true,
+            ConfirmationKind: DeviceConfirmationOutcomeKind.ResultUnknown,
+            RequestEvidence: requestText,
+            ReadbackEvidence: readBackText,
+            DeviceStateConflict: true);
+    }
+
+    private static string BuildManualReviewReason(WriteBackOutcome writeBack, long? deviceEventId)
+    {
+        var parts = new List<string>();
+        if (writeBack.ConfirmationKind == DeviceConfirmationOutcomeKind.EventChanged)
+            parts.Add("设备事件号已变化，停止旧请求");
+        else if (writeBack.Rejected)
+            parts.Add("写入被策略拒绝");
+        else if (writeBack.ConfirmationKind == DeviceConfirmationOutcomeKind.AckMismatch)
+            parts.Add("设备回执码不一致");
+        else if (deviceEventId is null)
+            parts.Add("设备事件身份未知，禁止自动重写");
+        else if (writeBack.DeviceResultUnknown)
+            parts.Add("设备结果未知");
+        else
+            parts.Add("设备事件身份未知，禁止自动重写");
+        if (writeBack.DeviceResultUnknown && deviceEventId is null)
+            parts.Add("设备结果未知");
+        if (!string.IsNullOrWhiteSpace(writeBack.RequestEvidence))
+            parts.Add($"原请求=[{writeBack.RequestEvidence}]");
+        if (!string.IsNullOrWhiteSpace(writeBack.ReadbackEvidence))
+            parts.Add($"读回=[{writeBack.ReadbackEvidence}]");
+        if (!string.IsNullOrWhiteSpace(writeBack.Error))
+            parts.Add(writeBack.Error!);
+        return string.Join("；", parts);
     }
 
     private void SetStatus(
@@ -1001,14 +1373,18 @@ public sealed class StationCollectPipeline
         CollectRecord record,
         IReadOnlyList<CurvePayloadWrite>? curves = null,
         string? monthKey = null,
-        short? confirmationResultCode = null)
+        short? confirmationResultCode = null,
+        bool spooled = false,
+        CollectDuplicateMatch? duplicate = null)
         => new()
         {
             Record = record,
             Tags = MapTags(station, record.TagValues),
             Curves = MapCurves(curves),
             MonthKey = monthKey ?? PersistenceMonth(record.TriggerTime),
-            ConfirmationResultCode = confirmationResultCode
+            ConfirmationResultCode = confirmationResultCode,
+            Spooled = spooled,
+            Duplicate = duplicate
         };
 
     private static IReadOnlyList<StationLiveTag> MapTags(Station station, IEnumerable<TagValue>? values)
@@ -1112,6 +1488,8 @@ public sealed class StationCollectPipeline
         public IReadOnlyList<StationLiveCurve> Curves { get; init; } = [];
         public string MonthKey { get; init; } = "";
         public short? ConfirmationResultCode { get; init; }
+        public bool Spooled { get; init; }
+        public CollectDuplicateMatch? Duplicate { get; init; }
     }
 
     private static string PersistenceMonth(DateTime time) => time.ToString("yyyyMM");

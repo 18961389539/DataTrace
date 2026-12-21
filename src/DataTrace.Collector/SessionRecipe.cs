@@ -247,7 +247,8 @@ public static class SessionRecipe
 
     private static JudgmentPointSnapshot ToJudgmentPoint(Station station, TagDefinition tag, Recipe? active)
     {
-        var limits = RecipeLimitResolver.Resolve(tag, active);
+        var resolved = RecipeLimitResolver.ResolveWithSource(tag, active);
+        var limits = resolved.Limits;
         return new JudgmentPointSnapshot
         {
             TagId = tag.Id,
@@ -275,6 +276,8 @@ public static class SessionRecipe
             WarningLowerLimit = limits.WarningLower,
             WarningUpperLimit = limits.WarningUpper,
             TargetValue = limits.Target,
+            LimitSource = resolved.Source,
+            RuleVersion = RuleExplanation.DefaultRuleVersion,
             SpcRuleMask = tag.SpcRuleMask,
             ControlCenterLine = tag.ControlCenterLine,
             ControlUpperLimit = tag.ControlUpperLimit,

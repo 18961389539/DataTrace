@@ -19,6 +19,13 @@ public sealed class MesOutboxPending
     public DateTime CreatedAt { get; init; }
     public DateTime? FirstAttemptAt { get; init; }
     public DateTime? LastAttemptAt { get; init; }
+    public int? TargetConfigVersion { get; init; }
+    public string? MessageSchemaVersion { get; init; }
+    public string? InterfaceVersion { get; init; }
+    public string? TargetEndpoint { get; init; }
+    public string? CustomerReceiptNo { get; init; }
+    public string? BusinessCode { get; init; }
+    public DateTime? AcceptedAt { get; init; }
 }
 
 public sealed class MesOutboxMessage
@@ -39,6 +46,38 @@ public sealed class MesOutboxMessage
 
     /// <summary>幂等键；为空时使用 <see cref="EventId"/>。</summary>
     public string? IdempotencyKey { get; init; }
+
+    /// <summary>入队时锁定的目标配置版本；切换目标不改变存量消息的发送对象。</summary>
+    public int? TargetConfigVersion { get; init; }
+
+    /// <summary>入队时锁定的消息结构版本。</summary>
+    public string? MessageSchemaVersion { get; init; }
+
+    /// <summary>入队时锁定的接口版本。</summary>
+    public string? InterfaceVersion { get; init; }
+
+    /// <summary>入队时锁定的目标地址。</summary>
+    public string? TargetEndpoint { get; init; }
+}
+
+/// <summary>一次投递尝试/状态核对后的最终去向。</summary>
+public enum MesOutboxAttemptOutcome
+{
+    Unspecified = 0,
+    /// <summary>旧接口 2xx 成功（Sent）。</summary>
+    Delivered = 1,
+    /// <summary>结构化回执业务成功（Booked，已入账）。</summary>
+    Booked = 2,
+    /// <summary>客户已受理，等待回查或回调（Accepted）。</summary>
+    Accepted = 3,
+    /// <summary>业务拒收，不可重试（BusinessRejected）。</summary>
+    BusinessRejected = 4,
+    /// <summary>可重试失败（RetryWaiting）。</summary>
+    Retryable = 5,
+    /// <summary>超过上限进入死信（DeadLetter）。</summary>
+    DeadLetter = 6,
+    /// <summary>待人工核对（ManualReview）。</summary>
+    ManualReview = 7
 }
 
 /// <summary>一次推送尝试的结果，由出站队列写回。</summary>
@@ -62,7 +101,30 @@ public sealed class MesOutboxAttempt
 
     /// <summary>是否已达重试上限/最大存活，应进死信。</summary>
     public bool ShouldDeadLetter { get; init; }
+
+    /// <summary>最终去向；未指定时按旧逻辑由 Succeeded/ShouldDeadLetter 推导。</summary>
+    public MesOutboxAttemptOutcome Outcome { get; init; }
+
+    /// <summary>客户业务回执号（结构化回执）。</summary>
+    public string? CustomerReceiptNo { get; init; }
+
+    /// <summary>客户业务码（结构化回执）。</summary>
+    public string? BusinessCode { get; init; }
+
+    /// <summary>是否为异步状态回查/回调更新（不计入新的发送尝试次数）。</summary>
+    public bool IsStatusCheck { get; init; }
 }
+
+/// <summary>客户异步回调：按幂等键/回执号匹配原事件并补齐最终业务状态。</summary>
+public sealed record MesOutboxReceiptCallback(
+    string? IdempotencyKey,
+    string? ReceiptNo,
+    bool? Success,
+    string? BusinessCode = null,
+    string? ErrorMessage = null,
+    bool Retryable = false,
+    bool Accepted = false,
+    int? StatusCode = null);
 
 /// <summary>MES 出站队列。处理器不打开配置库。</summary>
 public interface IMesOutboxQueue
@@ -79,6 +141,18 @@ public interface IMesOutboxQueue
 
     /// <summary>人工作废：进入 ManuallyResolved，不再自动重发。返回是否命中。</summary>
     Task<bool> VoidAsync(long id, string actor, string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>取已受理（Accepted）待回查/回调的消息。</summary>
+    Task<IReadOnlyList<MesOutboxPending>> TakeAcceptedAsync(int take, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<MesOutboxPending>>([]);
+
+    /// <summary>已受理超过截止时间仍未回执：转待人工核对并返回条数（逾期告警口径）。</summary>
+    Task<int> EscalateOverdueAcceptedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
+
+    /// <summary>客户异步回调：按幂等键/回执号匹配原事件并补齐最终状态。</summary>
+    Task<bool> ApplyReceiptCallbackAsync(MesOutboxReceiptCallback callback, CancellationToken cancellationToken = default)
+        => Task.FromResult(false);
 }
 
 public interface IMesOutboxRelay

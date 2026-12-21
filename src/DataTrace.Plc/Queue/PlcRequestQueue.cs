@@ -31,8 +31,13 @@ public sealed class PlcRequestQueue : IAsyncDisposable
     private readonly TimeSpan _reconnectDelay;
     private readonly bool _ownsDriver;
     private readonly Func<long> _monotonicMs;
+    private readonly SemaphoreSlim _workSignal = new(0);
+    private readonly TaskCompletionSource _enqueuesDrained = new(TaskCreationOptions.RunContinuationsAsynchronously);
+    private readonly TaskCompletionSource _disposeDone = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private int _requestSeq;
     private int _pending;
+    private int _activeEnqueues;
+    private int _disposeStarted;
     private volatile bool _disposed;
 
     /// <param name="monotonicMs">
@@ -64,7 +69,9 @@ public sealed class PlcRequestQueue : IAsyncDisposable
             {
                 SingleReader = true,
                 SingleWriter = false,
-                FullMode = _options.RejectWhenFull ? BoundedChannelFullMode.DropWrite : BoundedChannelFullMode.Wait
+                // 两种模式都不能用 DropWrite：DropWrite 的 TryWrite 仍返回 true，调用方会以为已入队，
+                // 实际请求被静默丢弃并永久悬挂。立即拒绝模式由 TryWrite 的 false 明确判定。
+                FullMode = BoundedChannelFullMode.Wait
             }))
             .ToArray();
         // 容量守卫（改进项 5）：三条优先级通道共用一份预算，深度取待处理总数，
@@ -228,73 +235,188 @@ public sealed class PlcRequestQueue : IAsyncDisposable
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        var requestId = $"Q-{Interlocked.Increment(ref _requestSeq):D6}";
-        var effectiveTrace = string.IsNullOrWhiteSpace(traceId) ? requestId : traceId;
-        var effectiveTimeout = timeout ?? _options.EffectiveTimeout;
-        var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
-        var work = new WorkItem(
-            execute, tcs, cancellationToken, op, _monotonicMs(),
-            priority, effectiveTimeout, requestId, effectiveTrace);
-
-        var channel = _queues[(int)priority];
-        // 先按通道实际深度判断，不依赖 TryWrite 的返回语义：排队满就是满，立刻告知调用方。
-        if (_options.RejectWhenFull && channel.Reader.Count >= _options.MaxQueueLength)
+        Interlocked.Increment(ref _activeEnqueues);
+        try
         {
-            Capacity.ReportRejected(DateTime.Now, $"{op} {priority}");
-            Capacity.SetBacklogReason($"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
-            Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
-            throw new PlcQueueFullException(
-                $"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
-        }
-
-        // 背压闸门（改进项 5）：RejectWhenFull 时饱和即暂停接收新任务；
-        // Wait 模式仍由 WriteAsync 阻塞生产方（原有背压语义），只上报压力不抛。
-        if (_options.RejectWhenFull && !Capacity.TryAdmit())
-        {
-            Capacity.ReportRejected(DateTime.Now, $"{op} {priority}");
-            Capacity.SetBacklogReason("PLC 读取队列饱和，已暂停接收新请求，等待在途请求消费");
-            throw new PlcQueueFullException(
-                $"连接 {_options.ConnectionId} 读取队列饱和，暂停接收新请求（在途 {Interlocked.CompareExchange(ref _pending, 0, 0)}）");
-        }
-
-        // 先记数再入队：调度线程可能立即取走工作项，晚记数会让待处理数变成负数。
-        Interlocked.Increment(ref _pending);
-        Capacity.OnEnqueued(DateTime.Now, $"{op} {requestId}");
-        Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
-        if (_options.RejectWhenFull)
-        {
-            if (!channel.Writer.TryWrite(work))
+            if (_disposed)
             {
-                Interlocked.Decrement(ref _pending);
-                Capacity.ReportRejected(DateTime.Now, $"{op} {priority}");
-                Capacity.SetBacklogReason($"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
-                Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
-                throw new PlcQueueFullException(
-                    $"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
+                throw new ObjectDisposedException(nameof(PlcRequestQueue));
             }
-        }
-        else
-        {
+
+            var requestId = $"Q-{Interlocked.Increment(ref _requestSeq):D6}";
+            var effectiveTrace = string.IsNullOrWhiteSpace(traceId) ? requestId : traceId;
+            var effectiveTimeout = timeout ?? _options.EffectiveTimeout;
+            var tcs = new TaskCompletionSource<object?>(TaskCreationOptions.RunContinuationsAsynchronously);
+            var work = new WorkItem(
+                execute, tcs, cancellationToken, op, _monotonicMs(),
+                priority, effectiveTimeout, requestId, effectiveTrace);
+
+            var channel = _queues[(int)priority];
+            // 背压闸门（改进项 5）：RejectWhenFull 时饱和即暂停接收新任务；
+            // Wait 模式仍由 WriteAsync 阻塞生产方（原有背压语义），只上报压力不抛。
+            if (_options.RejectWhenFull && !Capacity.TryAdmit())
+            {
+                Capacity.ReportRejected(DateTime.Now, $"{op} {priority}");
+                Capacity.SetBacklogReason("PLC 读取队列饱和，已暂停接收新请求，等待在途请求消费");
+                throw new PlcQueueFullException(
+                    $"连接 {_options.ConnectionId} 读取队列饱和，暂停接收新请求（在途 {PendingCount}）");
+            }
+
+            // 先记数再入队：调度线程可能立即取走工作项，晚记数会让待处理数变成负数。
+            IncrementPending();
+            Capacity.OnEnqueued(DateTime.Now, $"{op} {requestId}");
+
+            if (_options.RejectWhenFull)
+            {
+                // 不再预先用 Reader.Count 判满：计数检查与 TryWrite 提交之间存在并发窗口。
+                // 通道使用 Wait 满模式，TryWrite 失败就是真的满，立即给调用方明确异常。
+                if (!channel.Writer.TryWrite(work))
+                {
+                    RollbackPending();
+                    Capacity.ReportRejected(DateTime.Now, $"{op} {priority}");
+                    Capacity.SetBacklogReason($"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
+                    throw new PlcQueueFullException(
+                        $"连接 {_options.ConnectionId} 的 {priority} 队列已满（上限 {_options.MaxQueueLength}）");
+                }
+
+                SignalWork();
+            }
+            else
+            {
+                try
+                {
+                    await WriteWithTimeoutAsync(channel.Writer, work, cancellationToken).ConfigureAwait(false);
+                }
+                catch
+                {
+                    // 等待入队期间取消、超时或通道关闭：统一回退待处理计数与容量统计。
+                    // 成功入队后不再回退，后续只由消费方在取出任务时扣减。
+                    RollbackPending();
+                    throw;
+                }
+
+                SignalWork();
+            }
+
+            object? result;
             try
             {
-                await channel.Writer.WriteAsync(work, cancellationToken).ConfigureAwait(false);
+                result = await WaitForCompletionAsync(tcs, work, cancellationToken).ConfigureAwait(false);
             }
-            catch (ChannelClosedException)
+            finally
             {
-                Interlocked.Decrement(ref _pending);
-                Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
-                // 保留原始类型：既有调用方靠 ChannelClosedException 判断"队列已关闭"。
-                throw;
+                Capacity.ReportDepth(PendingCount);
+                if (PendingCount == 0)
+                {
+                    Capacity.ResetOldestIfIdle();
+                }
+            }
+
+            return (T)result!;
+        }
+        finally
+        {
+            if (Interlocked.Decrement(ref _activeEnqueues) == 0)
+            {
+                _enqueuesDrained.TrySetResult();
             }
         }
+    }
 
-        var result = await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
-        Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
-        if (Interlocked.CompareExchange(ref _pending, 0, 0) == 0)
+    private int IncrementPending()
+    {
+        var pending = Interlocked.Increment(ref _pending);
+        Capacity.ReportDepth(pending);
+        return pending;
+    }
+
+    private void RollbackPending()
+    {
+        var pending = Interlocked.Decrement(ref _pending);
+        if (pending < 0)
+        {
+            Interlocked.Exchange(ref _pending, 0);
+            pending = 0;
+        }
+
+        Capacity.ReportDepth(pending);
+        if (pending == 0)
         {
             Capacity.ResetOldestIfIdle();
         }
-        return (T)result!;
+    }
+
+    private void SignalWork()
+    {
+        try
+        {
+            _workSignal.Release();
+        }
+        catch (ObjectDisposedException)
+        {
+        }
+        catch (SemaphoreFullException)
+        {
+        }
+    }
+
+    private async Task WriteWithTimeoutAsync(
+        ChannelWriter<WorkItem> writer,
+        WorkItem work,
+        CancellationToken cancellationToken)
+    {
+        if (work.Timeout == Timeout.InfiniteTimeSpan)
+        {
+            await writer.WriteAsync(work, cancellationToken).ConfigureAwait(false);
+            return;
+        }
+
+        var elapsed = Math.Max(0, _monotonicMs() - work.EnqueuedAtMs);
+        var remaining = work.Timeout - TimeSpan.FromMilliseconds(elapsed);
+        if (remaining <= TimeSpan.Zero)
+        {
+            throw new PlcQueueTimeoutException(work.TraceId, work.Timeout);
+        }
+
+        using var timeoutCts = new CancellationTokenSource(remaining);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        try
+        {
+            await writer.WriteAsync(work, linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PlcQueueTimeoutException(work.TraceId, work.Timeout);
+        }
+    }
+
+    private async Task<object?> WaitForCompletionAsync(
+        TaskCompletionSource<object?> tcs,
+        WorkItem work,
+        CancellationToken cancellationToken)
+    {
+        if (work.Timeout == Timeout.InfiniteTimeSpan)
+        {
+            return await tcs.Task.WaitAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var elapsed = Math.Max(0, _monotonicMs() - work.EnqueuedAtMs);
+        var remaining = work.Timeout - TimeSpan.FromMilliseconds(elapsed);
+        if (remaining <= TimeSpan.Zero)
+        {
+            throw new PlcQueueTimeoutException(work.TraceId, work.Timeout);
+        }
+
+        using var timeoutCts = new CancellationTokenSource(remaining);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
+        try
+        {
+            return await tcs.Task.WaitAsync(linked.Token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
+        {
+            throw new PlcQueueTimeoutException(work.TraceId, work.Timeout);
+        }
     }
 
     private async Task EnsureConnectedAsync(CancellationToken cancellationToken)
@@ -333,20 +455,45 @@ public sealed class PlcRequestQueue : IAsyncDisposable
 
     private async Task<bool> WaitForWorkAsync()
     {
-        // 排空阶段也要把已入队请求取出来给它们一个结局，否则等待方会永久悬挂。
-        if (Interlocked.CompareExchange(ref _pending, 0, 0) > 0)
+        while (true)
         {
-            return true;
+            // 只认真实可读的通道，不再用"先记数、尚未写入"的 _pending 判定可读：
+            // 否则等待入队的生产方会让消费循环空转，取消后泄漏的计数还会让停机永远等不到退出。
+            if (HasReadableItem())
+            {
+                return true;
+            }
+
+            if (IsDraining)
+            {
+                return false;
+            }
+
+            try
+            {
+                await _workSignal.WaitAsync(_cts.Token).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                if (IsDraining)
+                {
+                    return HasReadableItem();
+                }
+            }
+        }
+    }
+
+    private bool HasReadableItem()
+    {
+        foreach (var queue in _queues)
+        {
+            if (queue.Reader.Count > 0)
+            {
+                return true;
+            }
         }
 
-        if (IsDraining)
-        {
-            return false;
-        }
-
-        var waits = _queues.Select(q => q.Reader.WaitToReadAsync().AsTask()).ToArray();
-        await Task.WhenAny(waits).ConfigureAwait(false);
-        return !IsDraining;
+        return false;
     }
 
     /// <summary>
@@ -362,8 +509,7 @@ public sealed class PlcRequestQueue : IAsyncDisposable
             {
                 if (_queues[p].Reader.TryRead(out var item))
                 {
-                    Interlocked.Decrement(ref _pending);
-                    Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
+                    DecrementPending();
                     return item;
                 }
             }
@@ -371,7 +517,7 @@ public sealed class PlcRequestQueue : IAsyncDisposable
             return null;
         }
 
-        while (true)
+        for (var attempt = 0; attempt < 2; attempt++)
         {
             for (var p = LevelCount - 1; p >= 0; p--)
             {
@@ -381,14 +527,13 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                 }
 
                 _quota[p]--;
-                Interlocked.Decrement(ref _pending);
-                Capacity.ReportDepth(Interlocked.CompareExchange(ref _pending, 0, 0));
+                DecrementPending();
                 return item;
             }
 
-            // 还有待处理项却取不到，说明高优先级配额已耗尽而低优先级队列为空。
-            // 此时必须开新一轮，否则高优先级请求会永远卡在队列里空转。
-            if (Interlocked.CompareExchange(ref _pending, 0, 0) > 0)
+            // 配额用尽但仍有可读项时只重置一轮；没有可读项直接返回 null，交给信号量等待，
+            // 不能根据 _pending 继续循环空转。
+            if (attempt == 0 && HasReadableItem())
             {
                 ResetQuota();
                 continue;
@@ -396,6 +541,20 @@ public sealed class PlcRequestQueue : IAsyncDisposable
 
             return null;
         }
+
+        return null;
+    }
+
+    private void DecrementPending()
+    {
+        var pending = Interlocked.Decrement(ref _pending);
+        if (pending < 0)
+        {
+            Interlocked.Exchange(ref _pending, 0);
+            pending = 0;
+        }
+
+        Capacity.ReportDepth(pending);
     }
 
     private void ResetQuota()
@@ -446,7 +605,8 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                     continue;
                 }
 
-                PlcMetrics.RecordQueueWait(Math.Max(0, _monotonicMs() - item.EnqueuedAtMs), item.Op);
+                var plcTag = _options.ConnectionId > 0 ? _options.ConnectionId.ToString() : null;
+                PlcMetrics.RecordQueueWait(Math.Max(0, _monotonicMs() - item.EnqueuedAtMs), item.Op, plcTag);
                 if (_cts.IsCancellationRequested || item.Cancellation.IsCancellationRequested)
                 {
                     item.Completion.TrySetCanceled(item.Cancellation);
@@ -458,7 +618,7 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                 {
                     var result = await ExecuteWithTimeoutAsync(item).ConfigureAwait(false);
                     ioSw.Stop();
-                    PlcMetrics.RecordIo(ioSw.Elapsed.TotalMilliseconds, item.Op);
+                    PlcMetrics.RecordIo(ioSw.Elapsed.TotalMilliseconds, item.Op, plcTag);
                     if (_driver.IsConnected)
                     {
                         Breaker.RecordSuccess();
@@ -469,6 +629,18 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                         Math.Max(0, _monotonicMs() - item.EnqueuedAtMs - ioSw.ElapsedMilliseconds),
                         ioSw.ElapsedMilliseconds, true, null, DateTime.Now));
                     item.Completion.TrySetResult(result);
+                }
+                catch (PlcOperationCanceledException pce)
+                {
+                    // 区分“调用方已取消但底层仍在等待设备”和“底层同步调用已退出”，
+                    // 避免运维把仍在占用旧连接的请求当成已经安全退出。
+                    var reason = pce.UnderlyingStillRunning
+                        ? "调用方已取消（底层仍在等待设备退出）"
+                        : "调用方已取消（底层同步调用已退出）";
+                    Telemetry.Record(new PlcRequestTelemetry(
+                        item.RequestId, item.TraceId, item.Op, item.Priority,
+                        0, ioSw.ElapsedMilliseconds, false, reason, DateTime.Now));
+                    item.Completion.TrySetException(pce);
                 }
                 catch (OperationCanceledException oce)
                 {
@@ -498,29 +670,59 @@ public sealed class PlcRequestQueue : IAsyncDisposable
         }
     }
 
-    public async ValueTask DisposeAsync()
+    public ValueTask DisposeAsync()
     {
-        _disposed = true;
-        foreach (var queue in _queues)
+        if (Interlocked.Exchange(ref _disposeStarted, 1) != 0)
         {
-            queue.Writer.TryComplete();
+            return new ValueTask(_disposeDone.Task);
         }
 
-        await _cts.CancelAsync().ConfigureAwait(false);
+        return new ValueTask(DisposeCoreAsync());
+    }
+
+    private async Task DisposeCoreAsync()
+    {
         try
         {
-            await _loop.ConfigureAwait(false);
-        }
-        catch (OperationCanceledException)
-        {
-        }
+            _disposed = true;
+            foreach (var queue in _queues)
+            {
+                queue.Writer.TryComplete();
+            }
 
-        if (_ownsDriver)
-        {
-            await _driver.DisposeAsync().ConfigureAwait(false);
-        }
+            await _cts.CancelAsync().ConfigureAwait(false);
+            try
+            {
+                await _loop.ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+            }
 
-        _cts.Dispose();
+            // 等正在等待入队/收尾的调用方完成回退，确保 Dispose 返回时待处理计数已经归零。
+            if (Volatile.Read(ref _activeEnqueues) > 0)
+            {
+                try
+                {
+                    await _enqueuesDrained.Task.WaitAsync(TimeSpan.FromSeconds(3)).ConfigureAwait(false);
+                }
+                catch (TimeoutException)
+                {
+                }
+            }
+
+            if (_ownsDriver)
+            {
+                await _driver.DisposeAsync().ConfigureAwait(false);
+            }
+
+            _workSignal.Dispose();
+            _cts.Dispose();
+        }
+        finally
+        {
+            _disposeDone.TrySetResult();
+        }
     }
 
     private sealed record WorkItem(

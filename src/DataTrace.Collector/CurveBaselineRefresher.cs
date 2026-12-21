@@ -1,4 +1,5 @@
 using DataTrace.Application.Evaluation;
+using DataTrace.Application.Reporting;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -24,15 +25,18 @@ public sealed class CurveBaselineRefresher : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ICurveBaselineCache _cache;
     private readonly ILogger<CurveBaselineRefresher> _logger;
+    private readonly bool _requireApproval;
 
     public CurveBaselineRefresher(
         IServiceScopeFactory scopeFactory,
         ICurveBaselineCache cache,
-        ILogger<CurveBaselineRefresher> logger)
+        ILogger<CurveBaselineRefresher> logger,
+        bool requireApproval = false)
     {
         _scopeFactory = scopeFactory;
         _cache = cache;
         _logger = logger;
+        _requireApproval = requireApproval;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -69,9 +73,21 @@ public sealed class CurveBaselineRefresher : BackgroundService
     private async Task RefreshAsync(CancellationToken cancellationToken)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
-        var factory = scope.ServiceProvider.GetRequiredService<CurveBaselineFactory>();
+        CurveBaselineSnapshot snapshot;
+        var versionService = _requireApproval
+            ? scope.ServiceProvider.GetService<ICurveBaselineVersionService>()
+            : null;
+        if (versionService is not null)
+        {
+            // 生产路径：只把已批准的基线版本写入运行缓存；未批准候选只做历史观察。
+            snapshot = await versionService.BuildActiveSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            var factory = scope.ServiceProvider.GetRequiredService<CurveBaselineFactory>();
+            snapshot = await factory.BuildAsync(DateTime.Now, cancellationToken).ConfigureAwait(false);
+        }
 
-        var snapshot = await factory.BuildAsync(DateTime.Now, cancellationToken).ConfigureAwait(false);
         _cache.Replace(snapshot);
 
         _logger.LogInformation(

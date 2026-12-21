@@ -6,6 +6,7 @@
 @using DataTrace.Collector
 @using DataTrace.Web.Services
 @using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
 @using DataTrace.Domain.Validation
 @using DataTrace.Web.Options
 @using DataTrace.Domain.Constants
@@ -289,6 +290,17 @@ else
                                          aria-label="班次时长(小时)" />
                         <span class="dt-src-badge edit">可在此修改·配置库</span>
                     </div>
+                    <div class="dt-settings-row">
+                        <div>
+                            <div class="dt-settings-row-name">固定业务时区</div>
+                            <div class="dt-settings-row-hint">留空继承旧安装环境的宿主时区；确认后填写如 Asia/Shanghai，换服务器时区也不会改变归档月、触发时刻和班次</div>
+                        </div>
+                        <MudTextField @bind-Value="_edit.BusinessTimeZoneId" @bind-Value:after="() => _timeZoneError = null"
+                                      Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true"
+                                      Error="@(_timeZoneError is not null)" ErrorText="@_timeZoneError"
+                                      aria-label="固定业务时区" />
+                        <span class="dt-src-badge edit">可在此确认·配置库</span>
+                    </div>
 
                     <MudDivider Class="my-3" />
 
@@ -518,6 +530,75 @@ else
                                          aria-label="MES 超时(秒)" />
                         <span class="dt-src-badge edit">可在此修改·配置库</span>
                     </div>
+                    <div class="dt-settings-row">
+                        <div>
+                            <div class="dt-settings-row-name">回执模式</div>
+                            <div class="dt-settings-row-hint">旧接口保持 HTTP 2xx 即完成；结构化接口按下列字段显式映射，未知结构留待人工核对</div>
+                        </div>
+                        <MudSelect T="MesReceiptMode" @bind-Value="_edit.MesReceiptMode" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                   aria-label="MES 回执模式">
+                            <MudSelectItem Value="MesReceiptMode.LegacyHttp2xx">旧接口：2xx 即完成</MudSelectItem>
+                            <MudSelectItem Value="MesReceiptMode.Structured">结构化回执（显式映射字段）</MudSelectItem>
+                        </MudSelect>
+                        <span class="dt-src-badge edit">可在此修改·配置库</span>
+                    </div>
+                    @if (_edit.MesReceiptMode == MesReceiptMode.Structured)
+                    {
+                        <div class="dt-settings-row">
+                            <div>
+                                <div class="dt-settings-row-name">成功字段 / 业务码字段</div>
+                                <div class="dt-settings-row-hint">默认 success / code；业务码为 0/OK/SUCCESS 才视为成功</div>
+                            </div>
+                            <div class="d-flex gap-2">
+                                <MudTextField @bind-Value="_edit.MesSuccessField" Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" aria-label="成功字段" />
+                                <MudTextField @bind-Value="_edit.MesBusinessCodeField" Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" aria-label="业务码字段" />
+                            </div>
+                            <span class="dt-src-badge edit">可在此修改·配置库</span>
+                        </div>
+                        <div class="dt-settings-row">
+                            <div>
+                                <div class="dt-settings-row-name">回执号字段 / 错误原因字段</div>
+                                <div class="dt-settings-row-hint">默认 receiptNo / message；用于保存客户回执号与可靠显示拒收原因</div>
+                            </div>
+                            <div class="d-flex gap-2">
+                                <MudTextField @bind-Value="_edit.MesReceiptNoField" Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" aria-label="回执号字段" />
+                                <MudTextField @bind-Value="_edit.MesErrorMessageField" Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" aria-label="错误原因字段" />
+                            </div>
+                            <span class="dt-src-badge edit">可在此修改·配置库</span>
+                        </div>
+                        <div class="dt-settings-row">
+                            <div>
+                                <div class="dt-settings-row-name">可重试字段</div>
+                                <div class="dt-settings-row-hint">默认 retryable；显式为 true 时按可重试退避，否则按业务拒收</div>
+                            </div>
+                            <MudTextField @bind-Value="_edit.MesRetryableField" Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true" aria-label="可重试字段" />
+                            <span class="dt-src-badge edit">可在此修改·配置库</span>
+                        </div>
+                        <div class="dt-settings-row">
+                            <div>
+                                <div class="dt-settings-row-name">异步回查地址</div>
+                                <div class="dt-settings-row-hint">可选；202 已受理消息按幂等键/回执号 GET 回查，留空仅等待回调</div>
+                            </div>
+                            <MudTextField @bind-Value="_edit.MesQueryEndpoint" @bind-Value:after="ValidateUrlFields"
+                                          Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                          Placeholder="http://mes.local/api/collect/status?idempotencyKey={idempotencyKey}"
+                                          Error="@(_mesQueryEndpointError is not null)" ErrorText="@_mesQueryEndpointError"
+                                          aria-label="MES 回查地址" />
+                            <span class="dt-src-badge edit">可在此修改·配置库</span>
+                        </div>
+                        <div class="dt-settings-row">
+                            <div>
+                                <div class="dt-settings-row-name">已受理超时(分钟)</div>
+                                <div class="dt-settings-row-hint">超过时限仍未回查/回调则告警并转人工核对</div>
+                            </div>
+                            <MudNumericField @bind-Value="_edit.MesAcceptedTimeoutMinutes" @bind-Value:after="ValidateUrlFields"
+                                             Min="@SettingsLimits.MinMesAcceptedTimeoutMinutes" Max="@SettingsLimits.MaxMesAcceptedTimeoutMinutes"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" Immediate="true"
+                                             Error="@(_mesAcceptedTimeoutError is not null)" ErrorText="@_mesAcceptedTimeoutError"
+                                             aria-label="MES 已受理超时(分钟)" />
+                            <span class="dt-src-badge edit">可在此修改·配置库</span>
+                        </div>
+                    }
 
                     <MesOutboxStatusPanel Enabled="_edit.MesEnabled" Status="_mesStatus" />
                 </MudPaper>
@@ -813,8 +894,11 @@ else
     private string? _retentionError;
     private string? _auditRetentionError;
     private string? _mesTimeoutError;
+    private string? _mesAcceptedTimeoutError;
+    private string? _mesQueryEndpointError;
     private string? _shiftStartError;
     private string? _shiftLengthError;
+    private string? _timeZoneError;
     private string _activeSection = "sec-collect";
     private const int _revisionTake = 50;
     private int _revisionPage;
@@ -855,6 +939,8 @@ else
                 changes.Add(NumberChange("班次起点", _loaded.ShiftStartHour, _edit.ShiftStartHour, " 时"));
             if (_edit.ShiftLengthHours != _loaded.ShiftLengthHours)
                 changes.Add(NumberChange("班次时长", _loaded.ShiftLengthHours, _edit.ShiftLengthHours, " 小时"));
+            if (!string.Equals(_edit.BusinessTimeZoneId ?? "", _loaded.BusinessTimeZoneId ?? "", StringComparison.Ordinal))
+                changes.Add($"固定业务时区：{(_loaded.BusinessTimeZoneId ?? "").Trim() switch { "" => "继承旧安装环境", var v => v }} → {(_edit.BusinessTimeZoneId ?? "").Trim() switch { "" => "继承旧安装环境", var v => v }}");
             if (_edit.RetentionYears != _loaded.RetentionYears)
                 changes.Add(RetentionChange("运行数据保留年数", _loaded.RetentionYears, _edit.RetentionYears));
             if (_edit.AuditRetentionYears != _loaded.AuditRetentionYears)
@@ -1235,7 +1321,8 @@ else
             _settings = snap.Settings;
             _edit = SettingsEdit.From(_settings);
             _loaded = _edit.Clone();
-            _scanError = _retryError = _retryDelayError = _retentionError = _mesTimeoutError = _shiftStartError = _shiftLengthError = null;
+            _scanError = _retryError = _retryDelayError = _retentionError = _mesTimeoutError = _shiftStartError = _shiftLengthError = _timeZoneError = null;
+            _mesAcceptedTimeoutError = _mesQueryEndpointError = null;
             _auditRetentionError = null;
             _productionSimWarning = Branding.EnvironmentName.Equals("Production", StringComparison.OrdinalIgnoreCase)
                 && _settings is { SimulatorAutoRun: true };
@@ -1282,7 +1369,9 @@ else
         if (SettingsEditRules.UrlError(_edit) is { } urlError)
         {
             Toast.Add(urlError, Severity.Warning);
-            await ScrollTo(_mesEndpointError is not null ? "sec-mes" : "sec-alarm");
+            await ScrollTo(_mesEndpointError is not null || _mesQueryEndpointError is not null || _mesAcceptedTimeoutError is not null
+                ? "sec-mes"
+                : "sec-alarm");
             return;
         }
 
@@ -1355,6 +1444,7 @@ else
                         shown.MesEnabled = snapshot.MesEnabled;
                         shown.MesEndpoint = snapshot.MesEndpoint;
                         shown.AlarmWebhookUrl = snapshot.AlarmWebhookUrl;
+                        shown.BusinessTimeZoneId = snapshot.BusinessTimeZoneId;
                         shown.SimulatorAutoRun = snapshot.SimulatorAutoRun;
                         shown.SimulatorIntervalMs = snapshot.SimulatorIntervalMs;
                         shown.SimulatorNgPercent = snapshot.SimulatorNgPercent;
@@ -1476,12 +1566,15 @@ else
             : SettingsLimits.AuditRetentionYearsError(auditYears);
         _mesTimeoutError = _edit.MesTimeoutSeconds is not { } timeout ? "MES 超时不能为空"
             : SettingsLimits.MesTimeoutError(timeout);
+        _mesAcceptedTimeoutError = _edit.MesAcceptedTimeoutMinutes is not { } acceptedTimeout ? "MES 已受理超时不能为空"
+            : SettingsLimits.MesAcceptedTimeoutError(acceptedTimeout);
         _shiftStartError = _edit.ShiftStartHour is not { } shiftStart ? "班次起点不能为空"
             : SettingsLimits.ShiftStartHourError(shiftStart);
         _shiftLengthError = _edit.ShiftLengthHours is not { } shiftLength ? "班次时长不能为空"
             : SettingsLimits.ShiftLengthHoursError(shiftLength);
+        _timeZoneError = SettingsLimits.BusinessTimeZoneError(_edit.BusinessTimeZoneId);
 
-        var bad = new[] { _scanError, _retryError, _retryDelayError, _retentionError, _auditRetentionError, _mesTimeoutError, _shiftStartError, _shiftLengthError }
+        var bad = new[] { _scanError, _retryError, _retryDelayError, _retentionError, _auditRetentionError, _mesTimeoutError, _mesAcceptedTimeoutError, _shiftStartError, _shiftLengthError, _timeZoneError }
             .Count(x => x is not null);
         if (bad == 0)
         {
@@ -1495,16 +1588,20 @@ else
     private void ValidateUrlFields()
     {
         _mesEndpointError = SettingsEditRules.MesEndpointError(_edit);
+        _mesQueryEndpointError = SettingsEditRules.MesQueryEndpointError(_edit);
         _alarmWebhookUrlError = SettingsEditRules.AlarmWebhookUrlError(_edit);
     }
 
     private string? FirstInvalidSection
         => _scanError is not null || _retryError is not null || _retryDelayError is not null
-           || _shiftStartError is not null || _shiftLengthError is not null
+           || _shiftStartError is not null || _shiftLengthError is not null || _timeZoneError is not null
             ? "sec-collect"
             : _retentionError is not null || _auditRetentionError is not null
                 ? "sec-data"
-                : _mesTimeoutError is not null ? "sec-mes" : null;
+                : _mesTimeoutError is not null || _mesAcceptedTimeoutError is not null
+                  || _mesQueryEndpointError is not null || _mesEndpointError is not null
+                    ? "sec-mes"
+                    : null;
 
     /// <summary>改小保留年数前的确认：把"会删到哪个月"说清楚，避免事后才发现历史没了。</summary>
     private async Task<bool> ConfirmRetentionChange()

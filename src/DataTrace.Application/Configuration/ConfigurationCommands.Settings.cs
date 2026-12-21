@@ -22,7 +22,20 @@ public sealed record SaveSettingsCommand(
     int SimulatorNgPercent,
     int SimulatorPalletPool,
     int? ActiveRecipeId,
-    string? AlarmWebhookUrl)
+    string? AlarmWebhookUrl,
+    int ShiftStartHour = 8,
+    int ShiftLengthHours = 12,
+    string BusinessTimeZoneId = "",
+    MesReceiptMode MesReceiptMode = MesReceiptMode.LegacyHttp2xx,
+    string MesSuccessField = "success",
+    string MesBusinessCodeField = "code",
+    string MesReceiptNoField = "receiptNo",
+    string MesErrorMessageField = "message",
+    string MesRetryableField = "retryable",
+    string MesSuccessValues = "true,0,OK,SUCCESS",
+    string MesAcceptedValues = "202,ACCEPTED,PENDING,PROCESSING",
+    string? MesQueryEndpoint = null,
+    int MesAcceptedTimeoutMinutes = 30)
 {
     public static SaveSettingsCommand From(SystemSettings settings) => new(
         settings.Id,
@@ -43,7 +56,20 @@ public sealed record SaveSettingsCommand(
         settings.SimulatorNgPercent,
         settings.SimulatorPalletPool,
         settings.ActiveRecipeId,
-        settings.AlarmWebhookUrl);
+        settings.AlarmWebhookUrl,
+        settings.ShiftStartHour,
+        settings.ShiftLengthHours,
+        settings.BusinessTimeZoneId,
+        settings.MesReceiptMode,
+        settings.MesSuccessField,
+        settings.MesBusinessCodeField,
+        settings.MesReceiptNoField,
+        settings.MesErrorMessageField,
+        settings.MesRetryableField,
+        settings.MesSuccessValues,
+        settings.MesAcceptedValues,
+        settings.MesQueryEndpoint,
+        settings.MesAcceptedTimeoutMinutes);
 
     public SystemSettings ToEntity() => new()
     {
@@ -65,7 +91,20 @@ public sealed record SaveSettingsCommand(
         SimulatorNgPercent = SimulatorNgPercent,
         SimulatorPalletPool = SimulatorPalletPool,
         ActiveRecipeId = ActiveRecipeId,
-        AlarmWebhookUrl = AlarmWebhookUrl
+        AlarmWebhookUrl = AlarmWebhookUrl,
+        ShiftStartHour = ShiftStartHour,
+        ShiftLengthHours = ShiftLengthHours,
+        BusinessTimeZoneId = BusinessTimeZoneId,
+        MesReceiptMode = MesReceiptMode,
+        MesSuccessField = MesSuccessField,
+        MesBusinessCodeField = MesBusinessCodeField,
+        MesReceiptNoField = MesReceiptNoField,
+        MesErrorMessageField = MesErrorMessageField,
+        MesRetryableField = MesRetryableField,
+        MesSuccessValues = MesSuccessValues,
+        MesAcceptedValues = MesAcceptedValues,
+        MesQueryEndpoint = MesQueryEndpoint,
+        MesAcceptedTimeoutMinutes = MesAcceptedTimeoutMinutes
     };
 }
 

@@ -98,13 +98,10 @@ public sealed class IoTClientDriverContractTests : PlcDriverContractTestsBase, I
         TimeoutMs = TimeoutMs
     });
 
-    // IoTClient 的 Modbus 读路径会把整段字节反转，驱动再按小端组字：多字读取字序倒置。
-    // 预置数据时先倒过来，驱动读出的才是契约里的逻辑顺序（事件块解码也依赖这一点）。
+    // 驱动会还原 IoTClient 的反转，按 PLC 地址升序返回逻辑字序；预置数据也按同样顺序写入。
     protected override Task SeedAsync(IPlcDriver driver, PlcAddress address, ushort[] words)
     {
-        var reversed = words.ToArray();
-        Array.Reverse(reversed);
-        _server.SetHolding(address.Offset, reversed);
+        _server.SetHolding(address.Offset, words);
         return Task.CompletedTask;
     }
 

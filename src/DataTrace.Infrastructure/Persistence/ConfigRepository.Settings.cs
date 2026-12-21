@@ -51,7 +51,9 @@ partial class ConfigRepository
             .AnyAsync(x => x.MonthKey == monthKey
                 && (x.Status == MesOutboxStatus.Pending
                     || x.Status == MesOutboxStatus.Sending
-                    || x.Status == MesOutboxStatus.RetryWaiting), cancellationToken), cancellationToken);
+                    || x.Status == MesOutboxStatus.RetryWaiting
+                    || x.Status == MesOutboxStatus.Accepted
+                    || x.Status == MesOutboxStatus.ManualReview), cancellationToken), cancellationToken);
 
     public Task<MesSessionOutbox?> FindMesOutboxAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default)
         => ReadAsync(
@@ -67,7 +69,11 @@ partial class ConfigRepository
                     LastAttemptAt = x.LastAttemptAt,
                     LastError = x.LastError,
                     IdempotencyKey = x.IdempotencyKey,
-                    LastResponseStatusCode = x.LastResponseStatusCode
+                    LastResponseStatusCode = x.LastResponseStatusCode,
+                    CustomerReceiptNo = x.CustomerReceiptNo,
+                    BusinessCode = x.BusinessCode,
+                    AcceptedAt = x.AcceptedAt,
+                    FinalizedAt = x.FinalizedAt
                 })
                 .FirstOrDefaultAsync(cancellationToken)
                 .ConfigureAwait(false),
@@ -80,7 +86,9 @@ partial class ConfigRepository
         {
             MesOutboxStatus.Pending,
             MesOutboxStatus.Sending,
-            MesOutboxStatus.RetryWaiting
+            MesOutboxStatus.RetryWaiting,
+            MesOutboxStatus.Accepted,
+            MesOutboxStatus.ManualReview
         };
 
         var open = await db.MesOutbox.AsNoTracking()
@@ -105,17 +113,32 @@ partial class ConfigRepository
             .ConfigureAwait(false);
 
         var lastSuccessAt = await db.MesOutbox.AsNoTracking()
-            .Where(x => x.Status == MesOutboxStatus.Sent && x.LastAttemptAt != null)
+            .Where(x => (x.Status == MesOutboxStatus.Sent || x.Status == MesOutboxStatus.Booked) && x.LastAttemptAt != null)
             .OrderByDescending(x => x.LastAttemptAt)
             .Select(x => x.LastAttemptAt)
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
 
         var lastFailureAt = await db.MesOutbox.AsNoTracking()
-            .Where(x => x.LastAttemptAt != null && x.Status != MesOutboxStatus.Sent)
+            .Where(x => x.LastAttemptAt != null
+                        && x.Status != MesOutboxStatus.Sent
+                        && x.Status != MesOutboxStatus.Booked
+                        && x.Status != MesOutboxStatus.Accepted)
             .OrderByDescending(x => x.LastAttemptAt)
             .Select(x => x.LastAttemptAt)
             .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var timeoutMinutes = await db.SystemSettings.AsNoTracking()
+            .OrderBy(x => x.Id)
+            .Select(x => (int?)x.MesAcceptedTimeoutMinutes)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false) ?? 30;
+        var acceptedCutoff = now.AddMinutes(-Math.Max(1, timeoutMinutes));
+        var acceptedOverdue = await db.MesOutbox.AsNoTracking()
+            .CountAsync(x => x.Status == MesOutboxStatus.Accepted
+                             && x.AcceptedAt != null
+                             && x.AcceptedAt < acceptedCutoff, cancellationToken)
             .ConfigureAwait(false);
 
         var byStation = await LoadBucketAsync(db, x => x.StationCode ?? "(未标记)", cancellationToken).ConfigureAwait(false);
@@ -128,10 +151,18 @@ partial class ConfigRepository
             RetryWaitingCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.RetryWaiting)?.Count ?? 0,
             DeadLetterCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.DeadLetter)?.Count ?? 0,
             ManuallyResolvedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.ManuallyResolved)?.Count ?? 0,
+            AcceptedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.Accepted)?.Count ?? 0,
+            SentCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.Sent)?.Count ?? 0,
+            BookedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.Booked)?.Count ?? 0,
+            BusinessRejectedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.BusinessRejected)?.Count ?? 0,
+            ManualReviewCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.ManualReview)?.Count ?? 0,
+            AcceptedOverdueCount = acceptedOverdue,
             OldestPendingAt = open?.Oldest,
             OldestMessageAge = open?.Oldest is { } oldest ? now - oldest : null,
             LastAttemptAt = lastAttempt?.LastAttemptAt,
-            LastAttemptSucceeded = lastAttempt is null ? null : lastAttempt.Status == MesOutboxStatus.Sent,
+            LastAttemptSucceeded = lastAttempt is null
+                ? null
+                : lastAttempt.Status is MesOutboxStatus.Sent or MesOutboxStatus.Booked,
             LastError = lastAttempt?.LastError,
             LastSuccessAt = lastSuccessAt,
             LastFailureAt = lastFailureAt,
@@ -154,13 +185,20 @@ partial class ConfigRepository
                 Sending = g.Count(x => x.Status == MesOutboxStatus.Sending),
                 RetryWaiting = g.Count(x => x.Status == MesOutboxStatus.RetryWaiting),
                 DeadLetter = g.Count(x => x.Status == MesOutboxStatus.DeadLetter),
-                Sent = g.Count(x => x.Status == MesOutboxStatus.Sent)
+                Sent = g.Count(x => x.Status == MesOutboxStatus.Sent),
+                Booked = g.Count(x => x.Status == MesOutboxStatus.Booked),
+                Accepted = g.Count(x => x.Status == MesOutboxStatus.Accepted),
+                BusinessRejected = g.Count(x => x.Status == MesOutboxStatus.BusinessRejected),
+                ManualReview = g.Count(x => x.Status == MesOutboxStatus.ManualReview),
+                ManuallyResolved = g.Count(x => x.Status == MesOutboxStatus.ManuallyResolved)
             })
             .OrderBy(x => x.Key)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         return grouped
-            .Select(x => new MesOutboxCountBy(x.Key, x.Pending, x.Sending, x.RetryWaiting, x.DeadLetter, x.Sent))
+            .Select(x => new MesOutboxCountBy(
+                x.Key, x.Pending, x.Sending, x.RetryWaiting, x.DeadLetter, x.Sent,
+                x.Booked, x.Accepted, x.BusinessRejected, x.ManualReview, x.ManuallyResolved))
             .ToList();
     }
 

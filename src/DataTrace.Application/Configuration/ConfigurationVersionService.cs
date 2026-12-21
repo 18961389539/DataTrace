@@ -8,23 +8,29 @@ namespace DataTrace.Application.Configuration;
 /// 配置版本应用服务：把预览/差异检查、草稿生命周期与不可变历史快照读取组合在仓储之上。
 /// 所有写入都经 <see cref="IConfigRepository"/> 在单事务内完成，本服务不直接改写数据库。
 /// </summary>
-public sealed class ConfigurationVersionService : IConfigurationVersionService
+public sealed class ConfigurationVersionService : IConfigurationVersionService, IConfigurationReviewPersistence
 {
     private readonly IConfigRepository _repository;
     private readonly ICollectQuery? _collectQuery;
     private readonly IConfigurationAuthorizer? _authorizer;
     private readonly IDomainEventPublisher? _domainEvents;
+    private readonly ConfigurationDualReviewPolicy? _dualReviewPolicy;
+    private readonly IRecipeRecalculationService? _recalculation;
 
     public ConfigurationVersionService(
         IConfigRepository repository,
         ICollectQuery? collectQuery = null,
         IConfigurationAuthorizer? authorizer = null,
-        IDomainEventPublisher? domainEvents = null)
+        IDomainEventPublisher? domainEvents = null,
+        ConfigurationDualReviewPolicy? dualReviewPolicy = null,
+        IRecipeRecalculationService? recalculation = null)
     {
         _repository = repository;
         _collectQuery = collectQuery;
         _authorizer = authorizer;
         _domainEvents = domainEvents;
+        _dualReviewPolicy = dualReviewPolicy;
+        _recalculation = recalculation;
     }
 
     /// <summary>
@@ -118,6 +124,16 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService
     {
         ArgumentNullException.ThrowIfNull(request);
         await AuthorizeAsync(request.Actor, AppPermission.ConfigPublish, cancellationToken).ConfigureAwait(false);
+        await EnsureHighImpactApprovedAsync(request, cancellationToken).ConfigureAwait(false);
+        if (_recalculation is not null)
+        {
+            await _recalculation.RecalculateAsync(
+                new RecipeRecalculationRequest(
+                    DraftId: request.DraftId,
+                    CreatedBy: request.Actor),
+                cancellationToken).ConfigureAwait(false);
+        }
+
         var published = await _repository.PublishDraftRevisionAsync(
             new PublishConfigurationDraftCommand(request.DraftId, request.ExpectedVersion, request.Actor, request.Reason),
             cancellationToken).ConfigureAwait(false);
@@ -158,6 +174,83 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService
         var record = await _collectQuery.GetRecordAsync(monthKey, recordId, cancellationToken).ConfigureAwait(false);
         if (record?.ConfigurationRevisionId is not { } revisionId) return null;
         return await _repository.GetVersionSnapshotAsync(revisionId, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task EnsureHighImpactApprovedAsync(
+        ConfigurationPublishRequest request,
+        CancellationToken cancellationToken)
+    {
+        if (_dualReviewPolicy?.Enabled != true)
+        {
+            return;
+        }
+
+        var revision = await _repository.GetRevisionAsync(request.DraftId, cancellationToken).ConfigureAwait(false);
+        if (revision is null)
+        {
+            return;
+        }
+
+        var snapshot = DeserializeSnapshot(revision.SnapshotJson, revision.Id);
+        var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var sessions = await _repository.GetActiveSessionSummariesAsync(cancellationToken).ConfigureAwait(false);
+        var errors = await _repository.ValidateSnapshotAsync(snapshot, cancellationToken).ConfigureAwait(false);
+        var preview = ConfigurationDiffEngine.Analyze(current, snapshot, sessions, errors, fullReplacement: true);
+        var assessment = ConfigurationChangeClassifier.Classify(preview, _dualReviewPolicy);
+        if (!assessment.RequiresDualReview)
+        {
+            return;
+        }
+
+        var contentHash = ConfigurationSnapshotComponents.Build(snapshot).ContentHash;
+        var reviews = await _repository.GetConfigurationReviewsByDraftAsync(request.DraftId, cancellationToken)
+            .ConfigureAwait(false);
+        var approved = reviews.Any(review =>
+            review.Decision is ConfigurationReviewDecision.Approved or ConfigurationReviewDecision.Published
+            && string.Equals(review.SnapshotHash, contentHash, StringComparison.OrdinalIgnoreCase)
+            && review.BaseVersion == (revision.BaseVersion ?? request.ExpectedVersion));
+        if (!approved)
+        {
+            throw new ConfigurationReviewRequiredException(
+                assessment,
+                $"高影响配置变更必须通过双人审核后才能发布（草稿 #{request.DraftId}）；" +
+                $"变更原因：{string.Join("、", assessment.Reasons)}；变更明细：{assessment.DescribeChanges()}");
+        }
+    }
+
+    public Task<ConfigurationReviewRecord?> GetReviewAsync(long reviewId, CancellationToken cancellationToken = default)
+        => _repository.GetConfigurationReviewAsync(reviewId, cancellationToken);
+
+    public Task<string?> GetReviewDraftJsonAsync(long reviewId, CancellationToken cancellationToken = default)
+        => _repository.GetConfigurationReviewDraftJsonAsync(reviewId, cancellationToken);
+
+    public Task<IReadOnlyList<ConfigurationReviewRecord>> GetReviewsByDraftAsync(long draftId, CancellationToken cancellationToken = default)
+        => _repository.GetConfigurationReviewsByDraftAsync(draftId, cancellationToken);
+
+    public Task<ConfigurationReviewRecord> SaveReviewAsync(
+        ConfigurationReviewRecord record,
+        string? draftSnapshotJson = null,
+        CancellationToken cancellationToken = default)
+        => _repository.SaveConfigurationReviewAsync(record, draftSnapshotJson, cancellationToken);
+
+    public async Task<ConfigurationReviewContent?> GetReviewContentAsync(long draftId, CancellationToken cancellationToken = default)
+    {
+        var revision = await _repository.GetRevisionAsync(draftId, cancellationToken).ConfigureAwait(false);
+        if (revision is null)
+        {
+            return null;
+        }
+
+        var snapshot = DeserializeSnapshot(revision.SnapshotJson, draftId);
+        var contentHash = ConfigurationSnapshotComponents.Build(snapshot).ContentHash;
+        var currentVersion = await _repository.GetVersionAsync(cancellationToken).ConfigureAwait(false);
+        return new ConfigurationReviewContent(
+            draftId,
+            revision.BaseVersion ?? revision.ConfigVersion,
+            currentVersion,
+            contentHash,
+            revision.Status,
+            snapshot);
     }
 
     private async Task<ConfigurationPreview> PreviewAgainstCurrentAsync(

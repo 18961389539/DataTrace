@@ -169,6 +169,21 @@ public sealed class PendingWriteBackStore : IPendingWriteBackStore
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<PendingWriteBack?> FindByRecordIdAsync(string monthKey, long collectRecordId, CancellationToken cancellationToken = default)
+    {
+        if (!_factory.Exists(monthKey))
+        {
+            return null;
+        }
+
+        await using var db = _factory.Open(monthKey);
+        return await db.PendingWriteBacks.AsNoTracking()
+            .Where(x => x.CollectRecordId == collectRecordId)
+            .OrderByDescending(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
     public async Task RequireManualReviewByRecordIdAsync(string monthKey, long collectRecordId, string reason, CancellationToken cancellationToken = default)
     {
         if (!_factory.Exists(monthKey)) return;

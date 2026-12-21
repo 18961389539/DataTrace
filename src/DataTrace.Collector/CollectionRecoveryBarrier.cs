@@ -55,17 +55,27 @@ public sealed class CollectionRecoveryBarrier : ICollectionRecoveryBarrier
             $"未完成会话 {unfinished.Count} 条",
             unfinished.Count));
 
-        // 2. 读取待确认记录
+        // 2. 读取待确认记录 + 无法证明的设备事件（双持久化失效掉电后的强制人工核对）
         IReadOnlyList<PendingWriteBack> pending;
         try
         {
             pending = await ReadPendingAsync(cancellationToken).ConfigureAwait(false);
+            var unproven = await ReadUnprovenDeviceEventsAsync(cancellationToken).ConfigureAwait(false);
+            if (unproven.Count > 0)
+            {
+                var first = unproven[0];
+                var detail = $"发现 {unproven.Count} 条无法证明的设备事件（双持久化失效后掉电），{first.ReviewRequirement}；"
+                             + $"首条流水 {first.SerialNo} 工站 {first.StationCode}，需人工核对后方可放行";
+                steps.Add(RecoveryStepResult.Failure(RecoveryStep.LoadPendingConfirmations, detail, unproven.Count));
+                return Fail(steps, startedAt, RecoveryStep.LoadPendingConfirmations, detail, alreadyAdded: true);
+            }
+
             steps.Add(RecoveryStepResult.Success(
                 RecoveryStep.LoadPendingConfirmations,
-                $"待确认留证 {pending.Count} 条（人工核对 {pending.Count(x => x.ManualReviewRequired)} 条）",
-                pending.Count));
-            _logger.LogInformation("恢复屏障：读取待确认记录 {Count} 条（人工核对 {Manual} 条）",
-                pending.Count, pending.Count(x => x.ManualReviewRequired));
+                $"待确认留证 {pending.Count} 条（人工核对 {pending.Count(x => x.ManualReviewRequired)} 条）· 无法证明设备事件 {unproven.Count} 条",
+                pending.Count + unproven.Count));
+            _logger.LogInformation("恢复屏障：读取待确认记录 {Count} 条（人工核对 {Manual} 条），无法证明设备事件 {Unproven} 条",
+                pending.Count, pending.Count(x => x.ManualReviewRequired), unproven.Count);
         }
         catch (Exception ex) when (IsFailure(ex, cancellationToken))
         {
@@ -195,6 +205,18 @@ public sealed class CollectionRecoveryBarrier : ICollectionRecoveryBarrier
         await using var scope = _scopeFactory.CreateAsyncScope();
         var pending = scope.ServiceProvider.GetRequiredService<IPendingWriteBackStore>();
         return await pending.ListUnconfirmedAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<IReadOnlyList<UnprovenDeviceEvent>> ReadUnprovenDeviceEventsAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetService<IUnprovenDeviceEventStore>();
+        if (store is null)
+        {
+            return [];
+        }
+
+        return await store.ListAsync(includeResolved: false, cancellationToken).ConfigureAwait(false);
     }
 
     private async Task<SpoolBacklog> ReadSpoolBacklogAsync(CancellationToken cancellationToken)

@@ -121,7 +121,10 @@ public sealed record SaveStationCommand(
     IReadOnlyList<SavePositionCommand> Positions,
     string EventIdAddress = "",
     string ConfirmationRequestAddress = "",
-    string ConfirmationAckAddress = "")
+    string ConfirmationAckAddress = "",
+    string DataFileEventField = "",
+    int DataFileStabilityWindowMs = 200,
+    int DataFileMaxAgeMs = 300000)
 {
     public static SaveStationCommand From(Station station) => new(
         station.Id,
@@ -143,7 +146,10 @@ public sealed record SaveStationCommand(
         station.Positions.Select(SavePositionCommand.From).ToList(),
         station.EventIdAddress,
         station.ConfirmationRequestAddress,
-        station.ConfirmationAckAddress);
+        station.ConfirmationAckAddress,
+        station.DataFileEventField,
+        station.DataFileStabilityWindowMs,
+        station.DataFileMaxAgeMs);
 
     public Station ToEntity() => new()
     {
@@ -166,6 +172,9 @@ public sealed record SaveStationCommand(
         Enabled = Enabled,
         DataFilePath = DataFilePath,
         DataFileFormat = DataFileFormat,
+        DataFileEventField = DataFileEventField,
+        DataFileStabilityWindowMs = DataFileStabilityWindowMs,
+        DataFileMaxAgeMs = DataFileMaxAgeMs,
         Positions = Positions.Select(x => x.ToEntity()).ToList()
     };
 }

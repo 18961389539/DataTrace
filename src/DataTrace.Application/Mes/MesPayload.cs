@@ -74,8 +74,35 @@ public static class MesPayload
         string recipe,
         string judgement,
         DateTime time,
-        IReadOnlyList<MesRejectPoint> rejects)
+        IReadOnlyList<MesRejectPoint> rejects,
+        int? workOrderId = null,
+        string? workOrderCode = null,
+        string? workOrderModel = null,
+        DateTime? workOrderBoundAt = null)
     {
+        var rejectRows = rejects.Select(item => new
+        {
+            station = item.Station,
+            name = item.Name,
+            value = item.Value,
+            lower = item.Lower,
+            upper = item.Upper
+        }).ToArray();
+
+        if (string.IsNullOrWhiteSpace(workOrderCode) && workOrderId is null)
+        {
+            return JsonSerializer.Serialize(new
+            {
+                serialNo,
+                palletCode,
+                station,
+                recipe,
+                judgement,
+                time,
+                rejects = rejectRows
+            }, JsonOptions);
+        }
+
         return JsonSerializer.Serialize(new
         {
             serialNo,
@@ -84,14 +111,11 @@ public static class MesPayload
             recipe,
             judgement,
             time,
-            rejects = rejects.Select(item => new
-            {
-                station = item.Station,
-                name = item.Name,
-                value = item.Value,
-                lower = item.Lower,
-                upper = item.Upper
-            })
+            rejects = rejectRows,
+            workOrderId,
+            workOrderCode,
+            workOrderModel,
+            workOrderBoundAt
         }, JsonOptions);
     }
 }

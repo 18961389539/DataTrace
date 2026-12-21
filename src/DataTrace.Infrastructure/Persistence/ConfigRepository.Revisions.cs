@@ -264,8 +264,56 @@ partial class ConfigRepository
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false) ?? 0;
         if (current != expectedVersion)
         {
-            throw new ConfigurationConcurrencyException(expectedVersion, current);
+            var details = await BuildConflictDetailsAsync(current, cancellationToken).ConfigureAwait(false);
+            throw new ConfigurationConcurrencyException(expectedVersion, current, details);
         }
+    }
+
+    private async Task<IReadOnlyList<string>> BuildConflictDetailsAsync(
+        int currentVersion,
+        CancellationToken cancellationToken)
+    {
+        var latest = await _db.ConfigurationRevisions.AsNoTracking()
+            .Where(x => x.ConfigVersion == currentVersion
+                        && x.Status != ConfigurationVersionState.Draft
+                        && x.Status != ConfigurationVersionState.Validated)
+            .OrderByDescending(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        if (latest is null)
+        {
+            return [];
+        }
+
+        var details = new List<string>
+        {
+            $"最新已发布版本 v{latest.ConfigVersion} 由 {latest.UserName} 于 {latest.PublishedAt:yyyy-MM-dd HH:mm:ss} 提交（{latest.Reason}）"
+        };
+        if (!string.IsNullOrWhiteSpace(latest.DiffJson))
+        {
+            try
+            {
+                using var doc = System.Text.Json.JsonDocument.Parse(latest.DiffJson);
+                if (doc.RootElement.ValueKind == System.Text.Json.JsonValueKind.Array)
+                {
+                    foreach (var item in doc.RootElement.EnumerateArray().Take(5))
+                    {
+                        var path = item.TryGetProperty("path", out var p) ? p.GetString() : null;
+                        var before = item.TryGetProperty("before", out var b) ? b.GetString() : null;
+                        var after = item.TryGetProperty("after", out var a) ? a.GetString() : null;
+                        if (!string.IsNullOrWhiteSpace(path))
+                        {
+                            details.Add($"{path}: {before ?? "—"} → {after ?? "—"}");
+                        }
+                    }
+                }
+            }
+            catch (System.Text.Json.JsonException)
+            {
+                // 旧修订可能没有标准差异 JSON，保留版本与提交人信息即可。
+            }
+        }
+
+        return details;
     }
 
     public Task<IReadOnlyList<string>> ValidateSnapshotAsync(AppConfigurationSnapshot snapshot, CancellationToken cancellationToken = default)
@@ -399,8 +447,9 @@ partial class ConfigRepository
                 revision, ConfigurationVersionTransitions.TriggerValidate, actor, now, reason);
             revision.ValidationResult = "Passed: full snapshot, relational, address, quality-rule and settings validation";
             var bundle = ConfigurationSnapshotComponents.Build(snapshot);
-            revision.ContentHash = string.IsNullOrWhiteSpace(revision.ContentHash) ? bundle.ContentHash : revision.ContentHash;
-            revision.ComponentsJson ??= ConfigurationSnapshotJson.Serialize(bundle);
+            // 重新校验时按当前快照重新计算摘要，确保校验后内容若再被修改能通过摘要识别出来。
+            revision.ContentHash = bundle.ContentHash;
+            revision.ComponentsJson = ConfigurationSnapshotJson.Serialize(bundle);
             WriteConfigurationAudit(
                 actor,
                 "ValidateConfigurationDraft",
@@ -432,7 +481,8 @@ partial class ConfigRepository
                 ?? throw new InvalidOperationException($"配置草稿 #{command.DraftId} 不存在");
             if (revision.BaseVersion is { } baseVersion && baseVersion != command.ExpectedVersion)
             {
-                throw new ConfigurationConcurrencyException(baseVersion, command.ExpectedVersion);
+                var details = await BuildConflictDetailsAsync(command.ExpectedVersion, token).ConfigureAwait(false);
+                throw new ConfigurationConcurrencyException(baseVersion, command.ExpectedVersion, details);
             }
 
             if (revision.Status != ConfigurationVersionState.Validated)
@@ -447,6 +497,15 @@ partial class ConfigRepository
             if (errors.Count > 0)
             {
                 throw new InvalidOperationException($"配置草稿 #{revision.Id} 校验失败：{string.Join("；", errors)}");
+            }
+
+            var currentBundle = ConfigurationSnapshotComponents.Build(snapshot);
+            if (!string.IsNullOrWhiteSpace(revision.ContentHash)
+                && !string.Equals(revision.ContentHash, currentBundle.ContentHash, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"配置草稿 #{revision.Id} 内容摘要已变化（校验时 {revision.ContentHash}，当前 {currentBundle.ContentHash}），" +
+                    "审批后内容已被修改，请重新校验并重新审核。");
             }
 
             var settings = await _db.SystemSettings.AsNoTracking()

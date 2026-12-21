@@ -40,7 +40,9 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
     [
         MesOutboxStatus.Pending,
         MesOutboxStatus.Sending,
-        MesOutboxStatus.RetryWaiting
+        MesOutboxStatus.RetryWaiting,
+        MesOutboxStatus.Accepted,
+        MesOutboxStatus.ManualReview
     ];
 
     public async Task EnqueueIfMissingAsync(MesOutboxMessage message, CancellationToken cancellationToken = default)
@@ -70,12 +72,19 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 "EventId", "IdempotencyKey", "MonthKey", "PalletSessionId", "SerialNo", "PalletCode",
                 "StationCode", "MessageType", "CreatedAt", "FirstAttemptAt", "LastAttemptAt", "NextAttemptAt",
                 "AttemptCount", "Status", "FailureKind", "PayloadJson", "LastError",
-                "LastResponseStatusCode", "LastResponseSummary", "DeadLetteredAt", "ResolvedBy", "ResolvedAt", "ResolveReason")
+                "LastResponseStatusCode", "LastResponseSummary", "DeadLetteredAt", "ResolvedBy", "ResolvedAt", "ResolveReason",
+                "TargetConfigVersion", "MessageSchemaVersion", "InterfaceVersion", "TargetEndpoint",
+                "CustomerReceiptNo", "BusinessCode", "AcceptedAt", "FinalizedAt")
             VALUES (
                 {message.EventId}, {idempotencyKey}, {message.MonthKey}, {message.PalletSessionId}, {message.SerialNo},
                 {message.PalletCode}, {message.StationCode}, {message.MessageType}, {message.CreatedAt},
                 NULL, NULL, NULL, 0, {(int)MesOutboxStatus.Pending}, {(int)MesOutboxFailureKind.None},
-                {message.PayloadJson}, NULL, NULL, NULL, NULL, NULL, NULL, NULL)
+                {message.PayloadJson}, NULL, NULL, NULL, NULL, NULL, NULL, NULL,
+                {message.TargetConfigVersion},
+                {message.MessageSchemaVersion ?? MesContractVersions.DataSchemaVersion},
+                {message.InterfaceVersion ?? MesContractVersions.InterfaceVersion},
+                {message.TargetEndpoint},
+                NULL, NULL, NULL, NULL)
             ON CONFLICT DO NOTHING
             """, cancellationToken).ConfigureAwait(false);
 
@@ -134,7 +143,47 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 AttemptCount = x.AttemptCount,
                 CreatedAt = x.CreatedAt,
                 FirstAttemptAt = x.FirstAttemptAt,
-                LastAttemptAt = x.LastAttemptAt
+                LastAttemptAt = x.LastAttemptAt,
+                TargetConfigVersion = x.TargetConfigVersion,
+                MessageSchemaVersion = x.MessageSchemaVersion,
+                InterfaceVersion = x.InterfaceVersion,
+                TargetEndpoint = x.TargetEndpoint,
+                CustomerReceiptNo = x.CustomerReceiptNo,
+                BusinessCode = x.BusinessCode,
+                AcceptedAt = x.AcceptedAt
+            })
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<MesOutboxPending>> TakeAcceptedAsync(int take, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.MesOutbox.AsNoTracking()
+            .Where(x => x.Status == MesOutboxStatus.Accepted)
+            .OrderBy(x => x.AcceptedAt ?? x.CreatedAt)
+            .Take(take)
+            .Select(x => new MesOutboxPending
+            {
+                Id = x.Id,
+                EventId = x.EventId,
+                IdempotencyKey = x.IdempotencyKey,
+                SerialNo = x.SerialNo,
+                MonthKey = x.MonthKey,
+                PalletCode = x.PalletCode,
+                PalletSessionId = x.PalletSessionId,
+                PayloadJson = x.PayloadJson,
+                AttemptCount = x.AttemptCount,
+                CreatedAt = x.CreatedAt,
+                FirstAttemptAt = x.FirstAttemptAt,
+                LastAttemptAt = x.LastAttemptAt,
+                TargetConfigVersion = x.TargetConfigVersion,
+                MessageSchemaVersion = x.MessageSchemaVersion,
+                InterfaceVersion = x.InterfaceVersion,
+                TargetEndpoint = x.TargetEndpoint,
+                CustomerReceiptNo = x.CustomerReceiptNo,
+                BusinessCode = x.BusinessCode,
+                AcceptedAt = x.AcceptedAt
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -190,80 +239,129 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
                 continue;
             }
 
-            row.AttemptCount = attempt.AttemptCount;
-            row.LastAttemptAt = attempt.AttemptedAt;
+            if (!attempt.IsStatusCheck)
+            {
+                row.AttemptCount = attempt.AttemptCount;
+                row.LastAttemptAt = attempt.AttemptedAt;
+                if (row.FirstAttemptAt is null)
+                {
+                    row.FirstAttemptAt = attempt.AttemptedAt;
+                }
+            }
+
             row.NextAttemptAt = attempt.NextAttemptAt;
             row.LastResponseStatusCode = attempt.ResponseStatusCode;
             row.LastResponseSummary = Truncate(attempt.ResponseSummary);
-            if (row.FirstAttemptAt is null)
+            if (!string.IsNullOrWhiteSpace(attempt.CustomerReceiptNo))
             {
-                row.FirstAttemptAt = attempt.AttemptedAt;
+                row.CustomerReceiptNo = attempt.CustomerReceiptNo;
             }
 
-            if (attempt.Succeeded)
+            if (!string.IsNullOrWhiteSpace(attempt.BusinessCode))
             {
-                var transition = TransitionFromCurrent(
-                    row,
-                    MesOutboxTransitions.TriggerDeliver,
-                    "MES 推送成功",
-                    attempt.AttemptedAt,
-                    $"attempt:{attempt.AttemptCount}");
-                row.Status = transition.To;
-                AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                row.LastError = null;
-                row.FailureKind = MesOutboxFailureKind.None;
-                row.DeadLetteredAt = null;
+                row.BusinessCode = attempt.BusinessCode;
             }
-            else if (attempt.ShouldDeadLetter)
+
+            var outcome = attempt.Outcome == MesOutboxAttemptOutcome.Unspecified
+                ? (attempt.Succeeded
+                    ? MesOutboxAttemptOutcome.Delivered
+                    : attempt.ShouldDeadLetter
+                        ? MesOutboxAttemptOutcome.DeadLetter
+                        : MesOutboxAttemptOutcome.Retryable)
+                : attempt.Outcome;
+            var evidence = $"attempt:{attempt.AttemptCount}";
+
+            switch (outcome)
             {
-                var transition = TransitionFromCurrent(
-                    row,
-                    MesOutboxTransitions.TriggerDeadLetter,
-                    attempt.Error ?? "超过最大重试次数或最大存活时间",
-                    attempt.AttemptedAt,
-                    $"attempt:{attempt.AttemptCount}");
-                row.Status = transition.To;
-                AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                row.LastError = attempt.Error;
-                row.FailureKind = attempt.FailureKind;
-                row.DeadLetteredAt = attempt.AttemptedAt;
-                failures.Add(new MesDeliveryFailedEvent
+                case MesOutboxAttemptOutcome.Delivered:
                 {
-                    OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(attempt.AttemptedAt, DateTimeKind.Local)).ToUniversalTime(),
-                    Actor = "mes-outbox",
-                    OutboxId = row.Id,
-                    MesEventId = row.EventId,
-                    SerialNo = row.SerialNo,
-                    AttemptCount = attempt.AttemptCount,
-                    FailureKind = attempt.FailureKind,
-                    DeadLettered = true,
-                    Error = attempt.Error
-                });
-            }
-            else
-            {
-                var transition = TransitionFromCurrent(
-                    row,
-                    MesOutboxTransitions.TriggerFail,
-                    attempt.Error ?? "MES 推送失败",
-                    attempt.AttemptedAt,
-                    $"attempt:{attempt.AttemptCount}");
-                row.Status = transition.To;
-                AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                row.LastError = attempt.Error;
-                row.FailureKind = attempt.FailureKind;
-                failures.Add(new MesDeliveryFailedEvent
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerDeliver, "MES 推送成功", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = null;
+                    row.FailureKind = MesOutboxFailureKind.None;
+                    row.DeadLetteredAt = null;
+                    row.FinalizedAt = attempt.AttemptedAt;
+                    break;
+                }
+                case MesOutboxAttemptOutcome.Booked:
                 {
-                    OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(attempt.AttemptedAt, DateTimeKind.Local)).ToUniversalTime(),
-                    Actor = "mes-outbox",
-                    OutboxId = row.Id,
-                    MesEventId = row.EventId,
-                    SerialNo = row.SerialNo,
-                    AttemptCount = attempt.AttemptCount,
-                    FailureKind = attempt.FailureKind,
-                    DeadLettered = false,
-                    Error = attempt.Error
-                });
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerBook, "MES 业务入账成功", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = null;
+                    row.FailureKind = MesOutboxFailureKind.None;
+                    row.DeadLetteredAt = null;
+                    row.FinalizedAt = attempt.AttemptedAt;
+                    break;
+                }
+                case MesOutboxAttemptOutcome.Accepted:
+                {
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerAccept, "MES 已受理，等待回查或回调", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = null;
+                    row.FailureKind = MesOutboxFailureKind.None;
+                    row.DeadLetteredAt = null;
+                    row.AcceptedAt = attempt.AttemptedAt;
+                    row.NextAttemptAt = null;
+                    break;
+                }
+                case MesOutboxAttemptOutcome.BusinessRejected:
+                {
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerReject, attempt.Error ?? "MES 业务拒收", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = attempt.Error ?? "MES 业务拒收";
+                    row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
+                        ? MesOutboxFailureKind.Rejected
+                        : attempt.FailureKind;
+                    row.DeadLetteredAt = null;
+                    row.FinalizedAt = attempt.AttemptedAt;
+                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                    break;
+                }
+                case MesOutboxAttemptOutcome.ManualReview:
+                {
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerManualReview, attempt.Error ?? "MES 回执待人工核对", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = attempt.Error ?? "MES 回执待人工核对";
+                    row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
+                        ? MesOutboxFailureKind.Unknown
+                        : attempt.FailureKind;
+                    row.DeadLetteredAt = null;
+                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                    break;
+                }
+                case MesOutboxAttemptOutcome.DeadLetter:
+                {
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerDeadLetter, attempt.Error ?? "超过最大重试次数或最大存活时间", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = attempt.Error;
+                    row.FailureKind = attempt.FailureKind;
+                    row.DeadLetteredAt = attempt.AttemptedAt;
+                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: true));
+                    break;
+                }
+                default:
+                {
+                    var transition = TransitionFromCurrent(
+                        row, MesOutboxTransitions.TriggerFail, attempt.Error ?? "MES 推送失败", attempt.AttemptedAt, evidence);
+                    row.Status = transition.To;
+                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                    row.LastError = attempt.Error;
+                    row.FailureKind = attempt.FailureKind;
+                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                    break;
+                }
             }
         }
 
@@ -293,7 +391,11 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
             return false;
         }
 
-        if (row.Status is not (MesOutboxStatus.DeadLetter or MesOutboxStatus.ManuallyResolved))
+        if (row.Status is not (MesOutboxStatus.DeadLetter
+            or MesOutboxStatus.ManuallyResolved
+            or MesOutboxStatus.BusinessRejected
+            or MesOutboxStatus.ManualReview
+            or MesOutboxStatus.RetryWaiting))
         {
             throw new InvalidOperationException($"当前状态 {row.Status} 不允许人工重发。");
         }
@@ -306,6 +408,8 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
         row.Status = transition.To;
         row.NextAttemptAt = null;
         row.DeadLetteredAt = null;
+        row.AcceptedAt = null;
+        row.FinalizedAt = null;
         row.ResolvedBy = actor;
         row.ResolvedAt = DateTime.Now;
         row.ResolveReason = reason;
@@ -333,7 +437,12 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
             return false;
         }
 
-        if (row.Status is not (MesOutboxStatus.DeadLetter or MesOutboxStatus.RetryWaiting or MesOutboxStatus.Pending))
+        if (row.Status is not (MesOutboxStatus.DeadLetter
+            or MesOutboxStatus.RetryWaiting
+            or MesOutboxStatus.Pending
+            or MesOutboxStatus.Accepted
+            or MesOutboxStatus.BusinessRejected
+            or MesOutboxStatus.ManualReview))
         {
             throw new InvalidOperationException($"当前状态 {row.Status} 不允许作废。");
         }
@@ -351,6 +460,222 @@ public sealed class MesOutboxQueue : IMesOutboxQueue
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         return true;
     }
+
+    public async Task<int> EscalateOverdueAcceptedAsync(DateTime cutoff, CancellationToken cancellationToken = default)
+    {
+        await using var lease = _maintenance is null ? null : await _maintenance.EnterReadAsync(cancellationToken).ConfigureAwait(false);
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await db.MesOutbox
+            .Where(x => x.Status == MesOutboxStatus.Accepted && x.AcceptedAt != null && x.AcceptedAt < cutoff)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var now = DateTime.Now;
+        foreach (var row in rows)
+        {
+            var transition = TransitionFromCurrent(
+                row,
+                MesOutboxTransitions.TriggerManualReview,
+                "MES 已受理超过回查/回调时限仍未回执，转人工核对",
+                now,
+                "accepted-overdue");
+            row.Status = transition.To;
+            AppendTransitionAudit(db, transition, row, now);
+            row.LastError = "已受理逾期未回执/未回查";
+            row.FailureKind = MesOutboxFailureKind.Timeout;
+        }
+
+        if (rows.Count > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return rows.Count;
+    }
+
+    public async Task<bool> ApplyReceiptCallbackAsync(MesOutboxReceiptCallback callback, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(callback);
+        if (string.IsNullOrWhiteSpace(callback.IdempotencyKey) && string.IsNullOrWhiteSpace(callback.ReceiptNo))
+        {
+            return false;
+        }
+
+        MesOutboxItem? row;
+        await using (var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false))
+        {
+            var query = db.MesOutbox.AsNoTracking();
+            row = await query
+                .Where(x => (callback.IdempotencyKey != null && (x.IdempotencyKey == callback.IdempotencyKey || x.EventId == callback.IdempotencyKey))
+                            || (callback.ReceiptNo != null && x.CustomerReceiptNo == callback.ReceiptNo))
+                .OrderByDescending(x => x.Id)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+        }
+
+        if (row is null)
+        {
+            return false;
+        }
+
+        var now = DateTime.Now;
+        // 客户回执匹配：原事件已有回执号时，回调回执号必须一致；不一致不能确认完成。
+        if (!string.IsNullOrWhiteSpace(row.CustomerReceiptNo)
+            && !string.IsNullOrWhiteSpace(callback.ReceiptNo)
+            && !string.Equals(row.CustomerReceiptNo, callback.ReceiptNo, StringComparison.OrdinalIgnoreCase))
+        {
+            if (row.Status is MesOutboxStatus.Booked or MesOutboxStatus.Sent)
+            {
+                return false;
+            }
+
+            await SaveAttemptsAsync(
+            [
+                new MesOutboxAttempt
+                {
+                    Id = row.Id,
+                    AttemptCount = row.AttemptCount,
+                    AttemptedAt = now,
+                    Succeeded = false,
+                    Outcome = MesOutboxAttemptOutcome.ManualReview,
+                    Error = $"回调回执号 {callback.ReceiptNo} 与原回执号 {row.CustomerReceiptNo} 不一致，待人工核对",
+                    ResponseStatusCode = callback.StatusCode,
+                    ResponseSummary = $"callback receipt mismatch: {callback.ReceiptNo}",
+                    FailureKind = MesOutboxFailureKind.Unknown,
+                    IsStatusCheck = true
+                }
+            ], cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (callback.Accepted)
+        {
+            if (row.Status == MesOutboxStatus.Accepted)
+            {
+                return true;
+            }
+
+            await SaveAttemptsAsync(
+            [
+                new MesOutboxAttempt
+                {
+                    Id = row.Id,
+                    AttemptCount = row.AttemptCount,
+                    AttemptedAt = now,
+                    Succeeded = false,
+                    Outcome = MesOutboxAttemptOutcome.Accepted,
+                    CustomerReceiptNo = callback.ReceiptNo,
+                    BusinessCode = callback.BusinessCode,
+                    ResponseStatusCode = callback.StatusCode ?? 202,
+                    ResponseSummary = callback.ErrorMessage ?? "callback accepted",
+                    IsStatusCheck = true
+                }
+            ], cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (callback.Success == true)
+        {
+            if (row.Status is MesOutboxStatus.Booked or MesOutboxStatus.Sent)
+            {
+                return true;
+            }
+
+            await SaveAttemptsAsync(
+            [
+                new MesOutboxAttempt
+                {
+                    Id = row.Id,
+                    AttemptCount = row.AttemptCount,
+                    AttemptedAt = now,
+                    Succeeded = true,
+                    Outcome = MesOutboxAttemptOutcome.Booked,
+                    CustomerReceiptNo = callback.ReceiptNo,
+                    BusinessCode = callback.BusinessCode,
+                    ResponseStatusCode = callback.StatusCode ?? 200,
+                    ResponseSummary = callback.ErrorMessage ?? "callback booked",
+                    IsStatusCheck = true
+                }
+            ], cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        if (callback.Success == false)
+        {
+            if (callback.Retryable)
+            {
+                await SaveAttemptsAsync(
+                [
+                    new MesOutboxAttempt
+                    {
+                        Id = row.Id,
+                        AttemptCount = row.AttemptCount,
+                        AttemptedAt = now,
+                        Succeeded = false,
+                        Outcome = MesOutboxAttemptOutcome.Retryable,
+                        Error = callback.ErrorMessage ?? "MES 回调可重试失败",
+                        ResponseStatusCode = callback.StatusCode,
+                        ResponseSummary = callback.ErrorMessage,
+                        NextAttemptAt = now.AddSeconds(2),
+                        FailureKind = MesOutboxFailureKind.Unknown,
+                        IsStatusCheck = true
+                    }
+                ], cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+
+            await SaveAttemptsAsync(
+            [
+                new MesOutboxAttempt
+                {
+                    Id = row.Id,
+                    AttemptCount = row.AttemptCount,
+                    AttemptedAt = now,
+                    Succeeded = false,
+                    Outcome = MesOutboxAttemptOutcome.BusinessRejected,
+                    CustomerReceiptNo = callback.ReceiptNo,
+                    BusinessCode = callback.BusinessCode,
+                    Error = callback.ErrorMessage ?? "MES 业务拒收",
+                    ResponseStatusCode = callback.StatusCode,
+                    ResponseSummary = callback.ErrorMessage,
+                    FailureKind = MesOutboxFailureKind.Rejected,
+                    IsStatusCheck = true
+                }
+            ], cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+
+        await SaveAttemptsAsync(
+        [
+            new MesOutboxAttempt
+            {
+                Id = row.Id,
+                AttemptCount = row.AttemptCount,
+                AttemptedAt = now,
+                Succeeded = false,
+                Outcome = MesOutboxAttemptOutcome.ManualReview,
+                Error = callback.ErrorMessage ?? "MES 回调结构不明确，待人工核对",
+                ResponseStatusCode = callback.StatusCode,
+                ResponseSummary = callback.ErrorMessage,
+                FailureKind = MesOutboxFailureKind.Unknown,
+                IsStatusCheck = true
+            }
+        ], cancellationToken).ConfigureAwait(false);
+        return true;
+    }
+
+    private static MesDeliveryFailedEvent BuildFailureEvent(MesOutboxItem row, MesOutboxAttempt attempt, bool deadLettered)
+        => new()
+        {
+            OccurredAtUtc = new DateTimeOffset(DateTime.SpecifyKind(attempt.AttemptedAt, DateTimeKind.Local)).ToUniversalTime(),
+            Actor = "mes-outbox",
+            OutboxId = row.Id,
+            MesEventId = row.EventId,
+            SerialNo = row.SerialNo,
+            AttemptCount = attempt.AttemptCount,
+            FailureKind = attempt.FailureKind,
+            DeadLettered = deadLettered,
+            Error = attempt.Error
+        };
 
     private static StateTransitionRecord<MesOutboxStatus> TransitionFromCurrent(
         MesOutboxItem row,

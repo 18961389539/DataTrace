@@ -37,7 +37,12 @@ public sealed class DecodedStationSample
 /// <param name="Text">字符串点位或文件文本字段。</param>
 /// <param name="HasWords">PLC 来源点位是否读到了字（必填校验口径与改造前一致）。</param>
 /// <param name="FromFile">是否来自文件源。</param>
-public sealed record DecodedTagSample(double? Numeric, string? Text, bool HasWords, bool FromFile);
+public sealed record DecodedTagSample(
+    double? Numeric,
+    string? Text,
+    bool HasWords,
+    bool FromFile,
+    double? RawNumeric = null);
 
 /// <summary>单条曲线序列的解码结果。</summary>
 /// <param name="Values">点值数组；长度不足时未解出的尾部保持 0（与改造前一致）。</param>
@@ -117,6 +122,7 @@ public static class StationFieldDecoder
             {
                 var fromFile = tag.Source == TagDataSource.JsonFile;
                 double? numeric = null;
+                double? rawNumeric = null;
                 string? text = null;
                 var hasWords = false;
                 if (fromFile)
@@ -124,6 +130,7 @@ public static class StationFieldDecoder
                     var read = source?.Values.GetValueOrDefault(tag.Id);
                     text = read?.Text;
                     numeric = read?.Numeric;
+                    rawNumeric = read?.Numeric;
                 }
                 else
                 {
@@ -135,11 +142,12 @@ public static class StationFieldDecoder
                     }
                     else
                     {
-                        numeric = ValueCodec.DecodeNumeric(words, tag.DataType, connection.FloatWordOrder, tag.Scale, tag.Offset);
+                        rawNumeric = ValueCodec.DecodeRawNumeric(words, tag.DataType, connection.FloatWordOrder);
+                        numeric = ValueCodec.ApplyConversion(rawNumeric.Value, tag.Scale, tag.Offset);
                     }
                 }
 
-                tags[tag.Id] = new DecodedTagSample(numeric, text, hasWords, fromFile);
+                tags[tag.Id] = new DecodedTagSample(numeric, text, hasWords, fromFile, rawNumeric);
             }
 
             foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0 && c.PositionIndex == pos))
@@ -260,18 +268,24 @@ public static class QualityEvaluator
                 }
                 if (outOfLimit)
                 {
-                    // 没读到数是采集失败；读到了、但越过规格，才是质量不合格。
+                    // 没读到数是采集失败/缺测；无效数值不能当成真实产品 NG；读到了有限值且越过规格才是质量不合格。
                     if (sample.Numeric is null)
                     {
                         state.ValidationError = true;
+                        slot.NgReason ??= $"{tag.Name}缺测";
+                    }
+                    else if (!double.IsFinite(sample.Numeric.Value))
+                    {
+                        state.ValidationError = true;
+                        slot.NgReason ??= $"{tag.Name}无效数据";
                     }
                     else
                     {
                         state.QualityRejected = true;
+                        slot.NgReason ??= $"{tag.Name}超限";
                     }
 
                     slot.Judgements.Add(Judgement.Ng);
-                    slot.NgReason ??= $"{tag.Name}超限";
                 }
                 else if (limits.HasAny)
                 {
@@ -288,6 +302,13 @@ public static class QualityEvaluator
                     DataType = tag.DataType,
                     NumericValue = sample.Numeric,
                     TextValue = sample.Text,
+                    RawValue = sample.RawNumeric,
+                    Scale = tag.Scale,
+                    Offset = tag.Offset,
+                    ConvertedValue = sample.Numeric,
+                    LimitSource = ResolveLimitSource(tag, recipe, frozenLimits, canJudgeLimits, limits),
+                    MatchedRule = explanation.Rule,
+                    RuleVersion = explanation.RuleVersion,
                     IsOutOfLimit = outOfLimit,
                     IsWarning = status == LimitStatus.Warning,
                     LowerLimit = limits.Lower,
@@ -300,6 +321,35 @@ public static class QualityEvaluator
         }
 
         return state;
+    }
+
+    private static string ResolveLimitSource(
+        TagDefinition tag,
+        Recipe? recipe,
+        IReadOnlyDictionary<int, TagLimits>? frozenLimits,
+        bool canJudgeLimits,
+        TagLimits limits)
+    {
+        if (!canJudgeLimits)
+        {
+            return LimitSources.NotApplicable;
+        }
+
+        if (frozenLimits is not null && frozenLimits.ContainsKey(tag.Id))
+        {
+            return LimitSources.FrozenSnapshot;
+        }
+
+        if (recipe is { Enabled: true })
+        {
+            var overrides = RecipeLimitResolver.FindOverride(recipe, tag.Id);
+            if (overrides is not null)
+            {
+                return LimitSources.RecipeOverride;
+            }
+        }
+
+        return limits.HasAny ? LimitSources.TagDefault : LimitSources.None;
     }
 }
 
@@ -327,57 +377,114 @@ public static class CurveProcessor
                 var seriesPayloads = new List<CurveSeriesPayload>();
                 var featureRows = new List<CurveFeature>();
                 var primarySeries = CurveCriterionEvaluator.PrimarySeries(curve);
+                var curveKind = CurveDataQualityAnalyzer.Classify(curve);
+                var curveSamples = curve.Series
+                    .Select(series => (Series: series, Sample: decoded.Curves[(curve.Id, series.Id)]))
+                    .ToList();
+                CurveDataQualityReport? xyQuality = null;
+                if (curveKind == CurveKind.XyProcess)
+                {
+                    var xValues = curveSamples.FirstOrDefault(item => item.Series.Role == SeriesRole.X)
+                        .Sample?.Values;
+                    var yValues = curveSamples.FirstOrDefault(item => item.Series.Role == SeriesRole.Y)
+                        .Sample?.Values;
+                    xyQuality = CurveDataQualityAnalyzer.AnalyzeXy(
+                        xValues,
+                        yValues,
+                        expectedPointCount: curve.PointCount);
+                }
+
                 // 每条曲线自己的判定（实时看板按曲线着色）：判据违例=NG、全过=OK、
                 // 未配判据=null（未判定）。整站 NG 不再把所有曲线染红。
                 string? curveNgReason = null;
+                IReadOnlyList<string> skippedCriteria = [];
+                IReadOnlyList<CurveSegment> segments = [];
+                if (curveKind == CurveKind.XyProcess)
+                {
+                    var yValues = curveSamples.FirstOrDefault(item => item.Series.Role == SeriesRole.Y)
+                        .Sample?.Values;
+                    segments = CurveDataQualityAnalyzer.SegmentXy(
+                        curveSamples.FirstOrDefault(item => item.Series.Role == SeriesRole.X).Sample?.Values,
+                        yValues);
+                }
+
                 foreach (var series in curve.Series)
                 {
                     var sample = decoded.Curves[(curve.Id, series.Id)];
                     var values = sample.Values;
-                    if (sample.Truncated)
+                    var quality = xyQuality ?? CurveDataQualityAnalyzer.Analyze(
+                        values,
+                        expectedPointCount: curve.PointCount);
+                    var dataInvalid = sample.Truncated
+                        || !quality.IsUsable
+                        || quality.Category is CurveAnomalyCategory.InvalidData
+                            or CurveAnomalyCategory.DeviceFault
+                            or CurveAnomalyCategory.Undecidable;
+                    if (dataInvalid)
                     {
                         state.ValidationError = true;
-                        curveNgReason ??= $"{series.Name} 波形数据长度不足";
-                    }
-
-                    var features = CurveFeatureExtractor.Extract(values);
-                    if (!features.IsValid)
-                    {
-                        state.ValidationError = true;
-                        state.ValidationMessage ??= $"{curve.Name}波形序列 {series.Name} 包含 NaN 或 Infinity；已保留原始曲线，跳过特征与曲线判据";
-                        curveNgReason ??= $"{series.Name} 序列包含无效值，无法判定";
+                        skippedCriteria = DescribeSkippedCriteria(curve);
+                        if (sample.Truncated)
+                        {
+                            curveNgReason ??= $"{series.Name} 波形数据长度不足；已保留原始曲线，跳过曲线判据";
+                            state.ValidationMessage ??= $"{curve.Name}波形序列 {series.Name} 长度不足；已保留原始波形，跳过曲线判据：{string.Join("、", skippedCriteria)}";
+                        }
+                        else
+                        {
+                            var isMissing = quality.MissingPointCount > 0;
+                            var reasonText = isMissing
+                                ? $"包含 NaN 或 Infinity（{string.Join("；", quality.Anomalies.Select(a => a.Message).Distinct())}）"
+                                : string.Join("；", quality.Anomalies.Select(a => a.Message).Distinct());
+                            state.ValidationMessage ??=
+                                $"{curve.Name}波形序列 {series.Name} {reasonText}；已保留原始波形，跳过曲线判据：{string.Join("、", skippedCriteria)}";
+                            curveNgReason ??= isMissing
+                                ? $"{series.Name} 序列包含无效值，无法判定"
+                                : $"{series.Name} 传感器/设备数据异常（{quality.Category}），无法判定";
+                        }
                     }
                     else
                     {
-                        var featureRow = CurveFeatureExtractor.ToEntity(series.Name, series.Role, features);
-                        ApplyBaselineDeviation(featureRow, curve.Id, recipe, baseline);
-                        featureRows.Add(featureRow);
-
-                        foreach (var criterion in curve.Criteria)
+                        // 判定始终使用完整采样；单点尖峰不会被抽稀或平滑掩盖。
+                        var features = CurveFeatureExtractor.Extract(values);
+                        if (!features.IsValid)
                         {
-                            if (!CurveCriterionEvaluator.AppliesTo(criterion, series, primarySeries))
-                            {
-                                continue;
-                            }
+                            state.ValidationError = true;
+                            skippedCriteria = DescribeSkippedCriteria(curve);
+                            state.ValidationMessage ??= $"{curve.Name}波形序列 {series.Name} 包含 NaN 或 Infinity；已保留原始曲线，跳过特征与曲线判据";
+                            curveNgReason ??= $"{series.Name} 序列包含无效值，无法判定";
+                        }
+                        else
+                        {
+                            var featureRow = CurveFeatureExtractor.ToEntity(series.Name, series.Role, features);
+                            ApplyBaselineDeviation(featureRow, curve.Id, recipe, baseline);
+                            featureRows.Add(featureRow);
 
-                            var reasons = CurveCriterionEvaluator.Evaluate(criterion, features);
-                            if (reasons.Count == 0)
+                            foreach (var criterion in curve.Criteria)
                             {
-                                continue;
-                            }
+                                if (!CurveCriterionEvaluator.AppliesTo(criterion, series, primarySeries))
+                                {
+                                    continue;
+                                }
 
-                            state.QualityRejected = true;
-                            slot.Judgements.Add(Judgement.Ng);
-                            var reason = $"{curve.Name}波形异常：{reasons[0]}";
-                            slot.NgReason ??= reason;
-                            curveNgReason ??= reason;
-                            state.Explanations.Add(new RuleExplanation
-                            {
-                                Rule = $"CurveCriterion:{curve.Code}",
-                                TagName = curve.Name,
-                                Result = "Ng",
-                                Message = reason
-                            });
+                                var reasons = CurveCriterionEvaluator.Evaluate(criterion, features);
+                                if (reasons.Count == 0)
+                                {
+                                    continue;
+                                }
+
+                                state.QualityRejected = true;
+                                slot.Judgements.Add(Judgement.Ng);
+                                var reason = $"{curve.Name}波形异常：{reasons[0]}";
+                                slot.NgReason ??= reason;
+                                curveNgReason ??= reason;
+                                state.Explanations.Add(new RuleExplanation
+                                {
+                                    Rule = $"CurveCriterion:{curve.Code}",
+                                    TagName = curve.Name,
+                                    Result = "Ng",
+                                    Message = reason
+                                });
+                            }
                         }
                     }
 
@@ -408,7 +515,13 @@ public static class CurveProcessor
                     Judgement = curveNgReason is not null
                         ? Judgement.Ng
                         : curve.Criteria.Count > 0 ? Judgement.Ok : null,
-                    JudgementReason = curveNgReason
+                    JudgementReason = curveNgReason,
+                    Kind = curveKind,
+                    DataQuality = xyQuality ?? curveSamples
+                        .Select(item => CurveDataQualityAnalyzer.Analyze(item.Sample.Values, expectedPointCount: curve.PointCount))
+                        .FirstOrDefault(),
+                    SkippedCriteria = skippedCriteria,
+                    Segments = segments
                 });
             }
         }
@@ -445,6 +558,34 @@ public static class CurveProcessor
             QualityRejected = state.QualityRejected,
             ValidationMessage = state.ValidationMessage
         };
+    }
+
+    private static IReadOnlyList<string> DescribeSkippedCriteria(CurveDefinition curve)
+    {
+        if (curve.Criteria.Count == 0)
+        {
+            return ["曲线判据（未配置）"];
+        }
+
+        return curve.Criteria
+            .Select(criterion =>
+            {
+                var fields = new List<string>();
+                if (criterion.PeakMin is not null || criterion.PeakMax is not null) fields.Add("Peak");
+                if (criterion.MeanMin is not null || criterion.MeanMax is not null) fields.Add("Mean");
+                if (criterion.AreaMin is not null || criterion.AreaMax is not null) fields.Add("Area");
+                if (criterion.RiseSlopeMin is not null || criterion.RiseSlopeMax is not null) fields.Add("RiseSlope");
+                if (criterion.HoldSlopeMin is not null || criterion.HoldSlopeMax is not null) fields.Add("HoldSlope");
+                if (criterion.FallRatioMax is not null) fields.Add("FallRatio");
+                if (criterion.MaxStepMax is not null) fields.Add("MaxStep");
+                if (criterion.StdDevMax is not null) fields.Add("StdDev");
+                if (criterion.OscillationMax is not null) fields.Add("Oscillation");
+                var name = fields.Count > 0 ? string.Join("/", fields) : "未配置限值";
+                return string.IsNullOrWhiteSpace(criterion.SeriesName)
+                    ? name
+                    : $"{criterion.SeriesName}:{name}";
+            })
+            .ToList();
     }
 
     private static void ApplyBaselineDeviation(

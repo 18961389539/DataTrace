@@ -24,8 +24,23 @@ public enum LineAlarmKind
     /// 队列容量饱和（改进项 5）：PLC 读取 / 采集任务 / 补传 / MES Outbox / 实时事件 / 日志
     /// 任一队列达到上限并已暂停接收新任务。
     /// </summary>
-    QueueBacklog = 13
+    QueueBacklog = 13,
+
+    /// <summary>重复设备事件与已提交记录冲突（托盘/配方/关键载荷不一致），已阻止自动确认，需人工核对。</summary>
+    DuplicateEventConflict = 14,
+
+    /// <summary>月库与本地 spool 同时失败，原始采集请求仅留在内存保护队列（独立报警，不跨掉电）。</summary>
+    MemoryHold = 15
 }
+
+/// <summary>某工站当前处于内存保护状态（原始请求未持久化）。</summary>
+public sealed record StationMemoryHoldNotice(
+    int StationId,
+    string StationCode,
+    string SerialNo,
+    DateTime HeldSince,
+    int Attempts,
+    string? Detail);
 
 /// <summary>同一工站上分开计的两串连续不合格。</summary>
 public enum StationStreakKind
@@ -83,10 +98,15 @@ public readonly record struct StationFaultNotice(int StationId, string StationCo
 public static class LineAlarmKeys
 {
     public const string SessionSupersededPrefix = "abandon:";
+    public const string DuplicateEventConflictPrefix = "duplicate-conflict:";
 
     public static string SessionSuperseded(long sessionId)
         => SessionSupersededPrefix + sessionId.ToString(System.Globalization.CultureInfo.InvariantCulture);
 
+    public static string DuplicateEventConflict(string monthKey, long recordId)
+        => $"{DuplicateEventConflictPrefix}{monthKey}:{recordId.ToString(System.Globalization.CultureInfo.InvariantCulture)}";
+
     public static bool StaysUntilAcknowledged(string key)
-        => key.StartsWith(SessionSupersededPrefix, StringComparison.Ordinal);
+        => key.StartsWith(SessionSupersededPrefix, StringComparison.Ordinal)
+           || key.StartsWith(DuplicateEventConflictPrefix, StringComparison.Ordinal);
 }

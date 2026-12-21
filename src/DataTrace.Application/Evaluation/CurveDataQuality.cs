@@ -13,7 +13,8 @@ public enum CurveDataAnomalyKind
     BackwardsTimestamp = 5,
     SuddenJump = 6,
     OutOfRange = 7,
-    LengthMismatch = 8
+    LengthMismatch = 8,
+    DuplicateTimestamp = 9
 }
 
 /// <summary>异常归类：数据无效 / 设备故障 / 产品不合格 / 算法无法判定。</summary>
@@ -50,13 +51,27 @@ public sealed record CurveDataQualityReport(
     int PointCount)
 {
     public bool HasAnomalies => Anomalies.Count > 0;
+
+    /// <summary>数据无效时明确列出被跳过的判据，避免现场误以为已按判据判定。</summary>
+    public IReadOnlyList<string> SkippedCriteria { get; init; } = [];
+
+    /// <summary>给界面/错误信息直接使用的一句话摘要。</summary>
+    public string Describe()
+    {
+        var summary = Anomalies.Count == 0
+            ? $"曲线有效（{PointCount} 点）"
+            : string.Join("；", Anomalies.Select(anomaly => anomaly.Message));
+        return SkippedCriteria.Count == 0
+            ? summary
+            : $"{summary}；已保留原始波形，跳过判据：{string.Join("、", SkippedCriteria)}";
+    }
 }
 
 /// <summary>
 /// 曲线异常数据处理：显式识别 NaN/Infinity/空曲线/点数不足/采样间隔不均匀/时间戳倒退/
 /// 突然跳变/超量程/曲线长度不一致，并区分数据无效、设备故障、产品不合格与算法无法判定。
 /// </summary>
-public static class CurveDataQualityAnalyzer
+public static partial class CurveDataQualityAnalyzer
 {
     public static CurveDataQualityReport Analyze(
         IReadOnlyList<float>? values,
@@ -81,6 +96,15 @@ public static class CurveDataQualityAnalyzer
                 CurveAnomalyCategory.InvalidData,
                 null,
                 $"曲线长度不一致：期望 {expected} 点，实际 {list.Count} 点"));
+        }
+
+        if (timestampsMs is { } timestamps && timestamps.Count != list.Count)
+        {
+            anomalies.Add(new CurveDataAnomaly(
+                CurveDataAnomalyKind.LengthMismatch,
+                CurveAnomalyCategory.InvalidData,
+                null,
+                $"时间轴长度不一致：值 {list.Count} 点，时间戳 {timestamps.Count} 点"));
         }
 
         if (list.Count < options.MinPoints)
@@ -125,7 +149,7 @@ public static class CurveDataQualityAnalyzer
             }
         }
 
-        if (timestampsMs is { Count: > 1 })
+        if (timestampsMs is { Count: > 1 } && timestampsMs.Count == list.Count)
         {
             CheckTimestamps(timestampsMs, options, anomalies);
         }
@@ -146,13 +170,23 @@ public static class CurveDataQualityAnalyzer
         for (var i = 1; i < timestampsMs.Count; i++)
         {
             var delta = timestampsMs[i] - timestampsMs[i - 1];
-            if (delta < 0 || (delta == 0 && i > 1))
+            if (delta < 0)
             {
                 anomalies.Add(new CurveDataAnomaly(
                     CurveDataAnomalyKind.BackwardsTimestamp,
                     CurveAnomalyCategory.DeviceFault,
                     i,
                     $"时间戳倒退：第 {i - 1} 点 {timestampsMs[i - 1]}ms → 第 {i} 点 {timestampsMs[i]}ms"));
+                continue;
+            }
+
+            if (delta == 0)
+            {
+                anomalies.Add(new CurveDataAnomaly(
+                    CurveDataAnomalyKind.DuplicateTimestamp,
+                    CurveAnomalyCategory.DeviceFault,
+                    i,
+                    $"时间戳重复：第 {i - 1} 点与第 {i} 点均为 {timestampsMs[i]}ms"));
                 continue;
             }
 

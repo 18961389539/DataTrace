@@ -1,6 +1,7 @@
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
+using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -138,6 +139,9 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
 
                     var client = _httpFactory.CreateClient("mes");
                     client.Timeout = TimeSpan.FromSeconds(Math.Max(3, config.Settings.MesTimeoutSeconds));
+                    var structured = config.Settings.MesReceiptMode == MesReceiptMode.Structured;
+                    var mapping = MesReceiptMapping.From(config.Settings);
+                    var interpreter = new MesResponseInterpreter();
 
                     foreach (var item in pending)
                     {
@@ -146,9 +150,13 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                         var idempotencyKey = string.IsNullOrWhiteSpace(item.IdempotencyKey)
                             ? item.EventId
                             : item.IdempotencyKey;
+                        // 存量消息按入队时锁定的目标发送；切换新目标不改变已排队消息的发送对象。
+                        var endpoint = string.IsNullOrWhiteSpace(item.TargetEndpoint)
+                            ? config.Settings.MesEndpoint
+                            : item.TargetEndpoint;
                         try
                         {
-                            using var request = new HttpRequestMessage(HttpMethod.Post, config.Settings.MesEndpoint)
+                            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
                             {
                                 Content = JsonContent.Create(new
                                 {
@@ -164,42 +172,92 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
                             }
 
+                            if (!string.IsNullOrWhiteSpace(item.TargetConfigVersion?.ToString()))
+                            {
+                                request.Headers.TryAddWithoutValidation("X-Target-Config-Version", item.TargetConfigVersion!.Value.ToString());
+                            }
+
+                            if (!string.IsNullOrWhiteSpace(item.MessageSchemaVersion))
+                            {
+                                request.Headers.TryAddWithoutValidation("X-Message-Schema-Version", item.MessageSchemaVersion);
+                            }
+
                             using var response = await client.SendAsync(request, token)
                                 .ConfigureAwait(false);
                             var statusCode = (int)response.StatusCode;
-                            var summary = await ReadSummaryAsync(response, token).ConfigureAwait(false);
-                            var succeeded = response.IsSuccessStatusCode;
-                            RecordAttempt(new MesOutboxAttempt
+                            var body = await ReadBodyAsync(response, token).ConfigureAwait(false);
+                            var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
+                            if (!structured)
                             {
-                                Id = item.Id,
-                                AttemptCount = attemptCount,
-                                AttemptedAt = attemptedAt,
-                                Succeeded = succeeded,
-                                Error = succeeded ? null : $"HTTP {statusCode}",
-                                ResponseStatusCode = statusCode,
-                                ResponseSummary = summary,
-                                FailureKind = succeeded ? MesOutboxFailureKind.None : ClassifyHttp(statusCode),
-                                NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount),
-                                ShouldDeadLetter = !succeeded && ShouldDeadLetter(item, attemptCount, attemptedAt)
-                            });
+                                // 旧接口约定：HTTP 2xx 即完成，保持原有行为。
+                                var succeeded = response.IsSuccessStatusCode;
+                                RecordAttempt(new MesOutboxAttempt
+                                {
+                                    Id = item.Id,
+                                    AttemptCount = attemptCount,
+                                    AttemptedAt = attemptedAt,
+                                    Succeeded = succeeded,
+                                    Error = succeeded ? null : $"HTTP {statusCode}",
+                                    ResponseStatusCode = statusCode,
+                                    ResponseSummary = summary,
+                                    FailureKind = succeeded ? MesOutboxFailureKind.None : ClassifyHttp(statusCode),
+                                    NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount),
+                                    ShouldDeadLetter = !succeeded && ShouldDeadLetter(item, attemptCount, attemptedAt)
+                                });
+                            }
+                            else
+                            {
+                                var receipt = interpreter.InterpretStructured(
+                                    statusCode,
+                                    body,
+                                    mapping,
+                                    idempotencyKey: idempotencyKey,
+                                    knownReceiptNo: item.CustomerReceiptNo,
+                                    knownBusinessCode: item.BusinessCode);
+                                RecordAttempt(MapStructuredAttempt(
+                                    item, receipt, attemptCount, attemptedAt, summary));
+                            }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                         catch (Exception ex)
                         {
                             var kind = ClassifyException(ex);
+                            var dead = ShouldDeadLetter(item, attemptCount, attemptedAt);
                             RecordAttempt(new MesOutboxAttempt
                             {
                                 Id = item.Id,
                                 AttemptCount = attemptCount,
                                 AttemptedAt = attemptedAt,
                                 Succeeded = false,
+                                Outcome = dead ? MesOutboxAttemptOutcome.DeadLetter : MesOutboxAttemptOutcome.Retryable,
                                 Error = ex.Message,
                                 ResponseSummary = Truncate(ex.Message),
                                 FailureKind = kind,
-                                NextAttemptAt = NextAttemptAt(attemptedAt, attemptCount),
-                                ShouldDeadLetter = ShouldDeadLetter(item, attemptCount, attemptedAt)
+                                NextAttemptAt = dead ? null : NextAttemptAt(attemptedAt, attemptCount),
+                                ShouldDeadLetter = dead
                             });
                             _logger.LogWarning(ex, "MES 推送失败 {Serial}", item.SerialNo);
+                        }
+                    }
+
+                    // 异步受理消息：有回查地址时主动补齐最终业务状态；再对逾期未回执的转人工核对。
+                    if (structured && !string.IsNullOrWhiteSpace(config.Settings.MesQueryEndpoint))
+                    {
+                        var accepted = await queue.TakeAcceptedAsync(100, token).ConfigureAwait(false);
+                        foreach (var item in accepted)
+                        {
+                            await QueryAcceptedAsync(client, queue, config.Settings, mapping, interpreter, item, token)
+                                .ConfigureAwait(false);
+                        }
+                    }
+
+                    if (structured)
+                    {
+                        var cutoff = DateTime.Now.AddMinutes(-Math.Max(1, config.Settings.MesAcceptedTimeoutMinutes));
+                        var overdue = await queue.EscalateOverdueAcceptedAsync(cutoff, token).ConfigureAwait(false);
+                        if (overdue > 0)
+                        {
+                            _logger.LogWarning("MES 已受理逾期未回执/未回查 {Count} 条，已转人工核对", overdue);
                         }
                     }
 
@@ -270,12 +328,11 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         return MesOutboxFailureKind.Unknown;
     }
 
-    private static async Task<string?> ReadSummaryAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    private static async Task<string?> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
     {
         try
         {
-            var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
-            return Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
+            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -283,8 +340,157 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         }
         catch
         {
-            return response.ReasonPhrase;
+            return null;
         }
+    }
+
+    private static MesOutboxAttempt MapStructuredAttempt(
+        MesOutboxPending item,
+        MesReceipt receipt,
+        int attemptCount,
+        DateTime attemptedAt,
+        string? summary)
+    {
+        var dead = ShouldDeadLetter(item, attemptCount, attemptedAt);
+        var outcome = receipt.Category switch
+        {
+            MesAckCategory.BusinessSuccess or MesAckCategory.DuplicateRequest => MesOutboxAttemptOutcome.Booked,
+            MesAckCategory.Accepted => MesOutboxAttemptOutcome.Accepted,
+            MesAckCategory.BusinessFailure or MesAckCategory.ParameterError or MesAckCategory.PermanentFailure
+                => MesOutboxAttemptOutcome.BusinessRejected,
+            MesAckCategory.TemporarilyUnavailable => dead ? MesOutboxAttemptOutcome.DeadLetter : MesOutboxAttemptOutcome.Retryable,
+            _ => MesOutboxAttemptOutcome.ManualReview
+        };
+        var retryable = outcome is MesOutboxAttemptOutcome.Retryable or MesOutboxAttemptOutcome.DeadLetter;
+        var failureKind = outcome switch
+        {
+            MesOutboxAttemptOutcome.Booked or MesOutboxAttemptOutcome.Accepted => MesOutboxFailureKind.None,
+            MesOutboxAttemptOutcome.BusinessRejected => receipt.StatusCode is >= 400 and < 500
+                ? MesOutboxFailureKind.HttpClient
+                : MesOutboxFailureKind.Rejected,
+            MesOutboxAttemptOutcome.Retryable or MesOutboxAttemptOutcome.DeadLetter => receipt.StatusCode is { } code
+                ? ClassifyHttp(code)
+                : MesOutboxFailureKind.Unknown,
+            _ => MesOutboxFailureKind.Unknown
+        };
+        return new MesOutboxAttempt
+        {
+            Id = item.Id,
+            AttemptCount = attemptCount,
+            AttemptedAt = attemptedAt,
+            Succeeded = outcome is MesOutboxAttemptOutcome.Booked,
+            Outcome = outcome,
+            CustomerReceiptNo = receipt.ReceiptNo,
+            BusinessCode = receipt.BusinessCode,
+            Error = outcome is MesOutboxAttemptOutcome.Booked or MesOutboxAttemptOutcome.Accepted
+                ? null
+                : receipt.Message,
+            ResponseStatusCode = receipt.StatusCode,
+            ResponseSummary = summary,
+            FailureKind = failureKind,
+            NextAttemptAt = retryable ? NextAttemptAt(attemptedAt, attemptCount) : null,
+            ShouldDeadLetter = dead && retryable
+        };
+    }
+
+    private async Task QueryAcceptedAsync(
+        HttpClient client,
+        IMesOutboxQueue queue,
+        SystemSettings settings,
+        MesReceiptMapping mapping,
+        MesResponseInterpreter interpreter,
+        MesOutboxPending item,
+        CancellationToken token)
+    {
+        var idempotencyKey = string.IsNullOrWhiteSpace(item.IdempotencyKey)
+            ? item.EventId ?? ""
+            : item.IdempotencyKey;
+        var queryUrl = BuildQueryUrl(settings.MesQueryEndpoint!, idempotencyKey, item.CustomerReceiptNo);
+        if (queryUrl is null)
+        {
+            return;
+        }
+
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get, queryUrl);
+            if (!string.IsNullOrWhiteSpace(idempotencyKey))
+            {
+                request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
+            }
+
+            using var response = await client.SendAsync(request, token).ConfigureAwait(false);
+            var statusCode = (int)response.StatusCode;
+            var body = await ReadBodyAsync(response, token).ConfigureAwait(false);
+            var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
+            var receipt = interpreter.InterpretStructured(
+                statusCode,
+                body,
+                mapping,
+                idempotencyKey: idempotencyKey,
+                knownReceiptNo: item.CustomerReceiptNo,
+                knownBusinessCode: item.BusinessCode);
+            if (receipt.Category == MesAckCategory.Accepted)
+            {
+                return;
+            }
+
+            var attemptedAt = DateTime.Now;
+            var mapped = MapStructuredAttempt(item, receipt, item.AttemptCount, attemptedAt, summary);
+            var attempt = new MesOutboxAttempt
+            {
+                Id = mapped.Id,
+                AttemptCount = mapped.AttemptCount,
+                AttemptedAt = mapped.AttemptedAt,
+                Succeeded = mapped.Succeeded,
+                Outcome = mapped.Outcome,
+                CustomerReceiptNo = mapped.CustomerReceiptNo,
+                BusinessCode = mapped.BusinessCode,
+                Error = mapped.Error,
+                ResponseStatusCode = mapped.ResponseStatusCode,
+                ResponseSummary = mapped.ResponseSummary,
+                FailureKind = mapped.FailureKind,
+                ShouldDeadLetter = mapped.ShouldDeadLetter,
+                IsStatusCheck = true,
+                NextAttemptAt = mapped.Outcome == MesOutboxAttemptOutcome.Retryable
+                    ? attemptedAt.AddSeconds(2)
+                    : null
+            };
+            await queue.SaveAttemptsAsync([attempt], token).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "MES 已受理回查失败 {Serial}", item.SerialNo);
+        }
+    }
+
+    private static string? BuildQueryUrl(string endpoint, string idempotencyKey, string? receiptNo)
+    {
+        if (endpoint.Contains("{idempotencyKey}", StringComparison.OrdinalIgnoreCase)
+            || endpoint.Contains("{receiptNo}", StringComparison.OrdinalIgnoreCase))
+        {
+            return endpoint
+                .Replace("{idempotencyKey}", Uri.EscapeDataString(idempotencyKey), StringComparison.OrdinalIgnoreCase)
+                .Replace("{receiptNo}", Uri.EscapeDataString(receiptNo ?? ""), StringComparison.OrdinalIgnoreCase);
+        }
+
+        if (!Uri.TryCreate(endpoint, UriKind.Absolute, out var uri))
+        {
+            return null;
+        }
+
+        var separator = string.IsNullOrEmpty(uri.Query) ? "?" : "&";
+        var url = endpoint + separator + "idempotencyKey=" + Uri.EscapeDataString(idempotencyKey);
+        if (!string.IsNullOrWhiteSpace(receiptNo))
+        {
+            url += "&receiptNo=" + Uri.EscapeDataString(receiptNo);
+        }
+
+        return url;
     }
 
     private static string? Truncate(string? value)

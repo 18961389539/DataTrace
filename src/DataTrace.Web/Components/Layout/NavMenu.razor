@@ -60,6 +60,7 @@
             </AuthorizeView>
 
             <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupTools</MudText>
+            <MudNavLink Href="/mes-reconciliation" Icon="@Icons.Material.Filled.CompareArrows" OnClick="OnNavClick">MES 对账</MudNavLink>
             <MudNavLink Href="/diagnostics" Icon="@Icons.Material.Filled.MonitorHeart" OnClick="OnNavClick">
                 <span class="dt-nav-item">
                     <span>@PageTitles.Diagnostics</span>
@@ -70,6 +71,7 @@
                     }
                 </span>
             </MudNavLink>
+            <MudNavLink Href="/databases" Icon="@Icons.Material.Filled.Storage" OnClick="OnNavClick">@PageTitles.Databases</MudNavLink>
             <MudNavLink Href="/simulate" Icon="@Icons.Material.Filled.Science" OnClick="OnNavClick">@PageTitles.Simulate</MudNavLink>
             <MudNavLink Href="/logs" Icon="@Icons.Material.Filled.History" OnClick="OnNavClick">@PageTitles.Logs</MudNavLink>
         </Authorized>
@@ -174,7 +176,7 @@
 
     private static bool IsUrgent(LineAlarm alarm) => alarm.Kind is
         LineAlarmKind.HeartbeatStale or LineAlarmKind.StationFault or LineAlarmKind.DiskLow
-        or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue;
+        or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue or LineAlarmKind.MemoryHold;
 
     private async Task RefreshQualityAsync()
     {

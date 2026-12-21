@@ -4,6 +4,7 @@ using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Domain.Validation;
 using DataTrace.Plc.Addresses;
+using DataTrace.Plc.Planning;
 
 namespace DataTrace.Infrastructure.Configuration;
 
@@ -97,8 +98,8 @@ public static class ConfigurationSnapshotValidator
                 errors.Add($"工站 {station.Code}：{triggerError}");
             if (StationConfigLimits.PalletCodeLengthError(station.PalletCodeLength) is { } lengthError)
                 errors.Add($"工站 {station.Code}：{lengthError}");
-            ValidateAddress(plc.Brand, station.TriggerAddress, $"工站 {station.Code} 触发地址", errors);
-            ValidateAddress(plc.Brand, station.PalletCodeAddress, $"工站 {station.Code} 托盘码地址", errors);
+            foreach (var contractError in StationAcquisitionContract.ValidateForSave(station, plc))
+                errors.Add($"工站 {station.Code}：{contractError}");
 
             AddDuplicates((station.Tags ?? []).Select(x => x.Id), $"工站 {station.Code} 点位主键", errors);
             AddDuplicates((station.Alarms ?? []).Select(x => x.Id), $"工站 {station.Code} 报警主键", errors);
@@ -117,8 +118,6 @@ public static class ConfigurationSnapshotValidator
                     errors.Add($"点位 {tag.Name} 的工站外键与所属工站不一致");
                 if (string.IsNullOrWhiteSpace(tag.Name))
                     errors.Add($"工站 {station.Code} 存在未命名点位");
-                if (tag.Source == TagDataSource.Plc)
-                    ValidateAddress(plc.Brand, tag.Address, $"点位 {station.Code}/{tag.Name}", errors);
                 if (TagLimits.From(tag).ConsistencyError() is { } limitError)
                     errors.Add($"点位 {station.Code}/{tag.Name} 的限值互相矛盾：{limitError}");
             }
@@ -149,7 +148,6 @@ public static class ConfigurationSnapshotValidator
                 {
                     if (series.CurveDefinitionId != curve.Id)
                         errors.Add($"曲线 {curve.Code} 的序列 {series.Name} 外键无效");
-                    ValidateAddress(plc.Brand, series.StartAddress, $"曲线 {curve.Code}/{series.Name}", errors);
                 }
 
                 if (curve.Criteria is not null && curve.Criteria.Any(x => x.CurveDefinitionId != curve.Id))

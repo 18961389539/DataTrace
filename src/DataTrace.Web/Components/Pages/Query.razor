@@ -359,15 +359,27 @@ else
 
                     <MudItem xs="12" sm="6" md="4" lg="3">
                         <MudSelect T="int?" Value="_workOrderId" ValueChanged="OnWorkOrderChanged"
-                                   Label="工单（型号+时间窗）" Clearable="true" Dense="true" Disabled="_exporting"
-                                   HelperText="采集未绑定工单号；按工单型号与生产时间窗估算">
+                                   Label="工单（精确绑定/推断匹配）" Clearable="true" Dense="true" Disabled="_exporting"
+                                   HelperText="精确绑定只查首站锁定到该工单的记录；历史未绑定记录不自动猜填">
                             @foreach (var order in _workOrders)
                             {
                                 <MudSelectItem T="int?" Value="@((int?)order.Id)">
                                     @(order.IsCurrent ? "★ " : "")@order.Code
                                     @(string.IsNullOrWhiteSpace(order.Model) ? "" : $" · {order.Model}")
+                                    @(order.BindingMode == WorkOrderBindingMode.Exact ? " · 精确" : " · 台账")
                                 </MudSelectItem>
                             }
+                        </MudSelect>
+                    </MudItem>
+
+                    <MudItem xs="12" sm="6" md="4" lg="3">
+                        <MudSelect T="WorkOrderMatchMode" Value="_workOrderMatchMode" ValueChanged="OnWorkOrderMatchModeChanged"
+                                   Label="工单归属口径" Dense="true" Disabled="_exporting"
+                                   HelperText="已绑定 / 推断匹配（型号+时间窗）/ 未绑定">
+                            <MudSelectItem T="WorkOrderMatchMode" Value="WorkOrderMatchMode.All">全部</MudSelectItem>
+                            <MudSelectItem T="WorkOrderMatchMode" Value="WorkOrderMatchMode.Bound">已绑定（精确）</MudSelectItem>
+                            <MudSelectItem T="WorkOrderMatchMode" Value="WorkOrderMatchMode.Inferred">推断匹配（型号+时间窗）</MudSelectItem>
+                            <MudSelectItem T="WorkOrderMatchMode" Value="WorkOrderMatchMode.Unbound">未绑定</MudSelectItem>
                         </MudSelect>
                     </MudItem>
 
@@ -539,6 +551,7 @@ else
                        OnClick="@(() => OnSortClicked(CollectSortField.RecipeCode))">型号</MudButton>
             <InfoHint Topic="HelpTexts.RecipeScope" />
         </MudTh>
+        <MudTh Class="dt-nowrap">工单</MudTh>
         <MudTh aria-sort="@SortAria(CollectSortField.Judgement)">
             <MudButton Size="Size.Small" Variant="Variant.Text" Class="pa-0" EndIcon="@SortIcon(CollectSortField.Judgement)"
                        OnClick="@(() => OnSortClicked(CollectSortField.Judgement))">判定</MudButton>
@@ -562,6 +575,22 @@ else
         <MudTd DataLabel="托盘码" Class="dt-nowrap">@context.Record.PalletCode</MudTd>
         <MudTd DataLabel="工站">@context.Record.StationCode</MudTd>
         <MudTd DataLabel="型号">@RecipeLabel(context.Record.RecipeCode)</MudTd>
+        <MudTd DataLabel="工单" Class="dt-nowrap">
+            @if (context.Record.HasWorkOrderBinding)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                    @(context.Record.WorkOrderCodeSnapshot ?? context.Record.WorkOrderId?.ToString() ?? "已绑定")
+                </MudChip>
+            }
+            else if (_workOrderId is not null && _workOrderMatchMode == WorkOrderMatchMode.Inferred)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">推断匹配</MudChip>
+            }
+            else
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">未绑定</MudChip>
+            }
+        </MudTd>
         <MudTd DataLabel="判定">
             <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
                      Color="@(context.Record.Judgement == Judgement.Ng ? Color.Error : context.Record.Judgement == Judgement.Ok ? Color.Success : Color.Default)">
@@ -756,6 +785,7 @@ else
     private string? _recipeFilter;
     private IReadOnlyList<string> _recipeAliases = [];
     private int? _workOrderId;
+    private WorkOrderMatchMode _workOrderMatchMode = WorkOrderMatchMode.All;
     private IReadOnlyList<WorkOrder> _workOrders = [];
     private bool _onlyWarning;
     private string? _warningTag;
@@ -1053,10 +1083,39 @@ else
         _shiftSettings = snapshot.Settings;
         try
         {
-            _workOrders = (await Config.GetWorkOrdersAsync())
+            var orders = (await Config.GetWorkOrdersAsync())
                 .OrderByDescending(o => o.IsCurrent)
                 .ThenByDescending(o => o.CreatedAt)
                 .ToList();
+            try
+            {
+                var snapshots = await Store.ListWorkOrderSnapshotsAsync();
+                foreach (var workOrderSnapshot in snapshots)
+                {
+                    if (orders.Any(order => order.Id == workOrderSnapshot.WorkOrderId
+                            && string.Equals(order.Code, workOrderSnapshot.WorkOrderCode, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        continue;
+                    }
+
+                    // 工单改名/删除后，历史快照仍作为可选筛选入口保留，查询按快照值匹配。
+                    orders.Add(new WorkOrder
+                    {
+                        Id = workOrderSnapshot.WorkOrderId,
+                        Code = workOrderSnapshot.WorkOrderCode,
+                        Model = workOrderSnapshot.Model,
+                        BindingMode = WorkOrderBindingMode.Exact,
+                        Status = WorkOrderStatus.Completed,
+                        Remark = "历史绑定快照"
+                    });
+                }
+            }
+            catch
+            {
+                // 历史快照读取失败不影响现有工单筛选。
+            }
+
+            _workOrders = orders;
             if (_workOrderId is { } woId && _workOrders.All(o => o.Id != woId))
             {
                 _workOrderId = null;
@@ -1153,6 +1212,16 @@ else
                 ? new[] { _recipeFilter! }.Concat(_recipeAliases).Distinct(StringComparer.Ordinal).ToArray()
                 : null,
             RecipeCode = _recipeAliases.Count > 0 ? null : ToRecipeQueryArg(),
+            WorkOrderId = _workOrderMatchMode == WorkOrderMatchMode.Bound ? _workOrderId : null,
+            WorkOrderCode = _workOrderMatchMode == WorkOrderMatchMode.Bound
+                ? _workOrders.FirstOrDefault(order => order.Id == _workOrderId)?.Code
+                : null,
+            WorkOrderMatchMode = _workOrderId is null && _workOrderMatchMode == WorkOrderMatchMode.Bound
+                ? WorkOrderMatchMode.Bound
+                : _workOrderMatchMode,
+            InferredWorkOrderRecipeCode = _workOrderMatchMode == WorkOrderMatchMode.Inferred ? _recipeFilter : null,
+            InferredWorkOrderFrom = _workOrderMatchMode == WorkOrderMatchMode.Inferred ? DateRangeFilter.QueryStart(_from) : null,
+            InferredWorkOrderTo = _workOrderMatchMode == WorkOrderMatchMode.Inferred ? DateRangeFilter.QueryEnd(_to) : null,
             Skip = skip,
             Take = take,
             AfterCursor = afterCursor,
@@ -1173,6 +1242,11 @@ else
             ? new[] { _recipeFilter! }.Concat(_recipeAliases).Distinct(StringComparer.Ordinal).ToArray()
             : null,
         RecipeCode = _recipeAliases.Count > 0 ? null : ToRecipeQueryArg(),
+        WorkOrderId = _workOrderMatchMode == WorkOrderMatchMode.Bound ? _workOrderId : null,
+        WorkOrderCode = _workOrderMatchMode == WorkOrderMatchMode.Bound
+            ? _workOrders.FirstOrDefault(order => order.Id == _workOrderId)?.Code
+            : null,
+        WorkOrderMatchMode = _workOrderMatchMode,
         Skip = skip,
         Take = take
     };
@@ -1644,6 +1718,7 @@ else
         _onlyWarning = request.OnlyWarning && string.IsNullOrWhiteSpace(request.WarningTagName);
         _warningTag = request.WarningTagName;
         _workOrderId = int.TryParse(query.GetValueOrDefault("wo"), out var wo) && wo > 0 ? wo : null;
+        _workOrderMatchMode = _workOrderId is not null ? WorkOrderMatchMode.Bound : WorkOrderMatchMode.All;
         _recipeFilter = request.RecipeCodes?.FirstOrDefault() ?? request.RecipeCode;
         _recipeAliases = request.RecipeCodes?.Skip(1).ToArray() ?? [];
         _sortBy = request.SortBy;
@@ -1678,6 +1753,7 @@ else
         _onlyWarning = false;
         _warningTag = null;
         _workOrderId = null;
+        _workOrderMatchMode = WorkOrderMatchMode.All;
         _sessionStatus = null;
         _from = DateTime.Today;
         _to = DateTime.Today;
@@ -2216,24 +2292,42 @@ else
             items.Count,
             total > items.Count);
 
+        var sessionHasWorkOrder = items.Any(item => item.Session.WorkOrderId is not null
+            || !string.IsNullOrWhiteSpace(item.Session.WorkOrderCodeSnapshot));
+        var sessionHeaders = new List<string> { "开始时间", "结束时间", "流水号", "托盘码", "型号", "状态", "判定", "站数", "首因工站", "首因时刻", "首因原因", "月分片" };
+        if (sessionHasWorkOrder)
+        {
+            sessionHeaders.Add("工单");
+            sessionHeaders.Add("工单绑定时间");
+        }
+        sessionHeaders.Add("查询上下文");
         var csv = CsvExporter.BuildWithMetadata(
             metadata,
-            ["开始时间", "结束时间", "流水号", "托盘码", "型号", "状态", "判定", "站数", "首因工站", "首因时刻", "首因原因", "月分片", "查询上下文"],
-            items.Select(item => new[]
+            sessionHeaders,
+            items.Select(item =>
             {
-                item.Session.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                item.Session.EndTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "",
-                item.Session.SerialNo ?? "",
-                item.Session.PalletCode ?? "",
-                RecipeLabel(item.RecipeCode),
-                DisplayLabels.SessionStatusText(item.Session.Status),
-                DisplayLabels.JudgementTextLong(item.Session.Judgement),
-                item.RecordCount.ToString(),
-                item.Session.FirstNgStationCode ?? "",
-                item.Session.FirstNgAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "",
-                item.Session.FirstNgReason ?? "",
-                item.MonthKey,
-                context
+                var row = new List<string?>
+                {
+                    item.Session.StartTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                    item.Session.EndTime?.ToString("yyyy-MM-dd HH:mm:ss") ?? "",
+                    item.Session.SerialNo ?? "",
+                    item.Session.PalletCode ?? "",
+                    RecipeLabel(item.RecipeCode),
+                    DisplayLabels.SessionStatusText(item.Session.Status),
+                    DisplayLabels.JudgementTextLong(item.Session.Judgement),
+                    item.RecordCount.ToString(),
+                    item.Session.FirstNgStationCode ?? "",
+                    item.Session.FirstNgAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "",
+                    item.Session.FirstNgReason ?? "",
+                    item.MonthKey
+                };
+                if (sessionHasWorkOrder)
+                {
+                    row.Add(item.Session.WorkOrderCodeSnapshot ?? "");
+                    row.Add(item.Session.WorkOrderBoundAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "");
+                }
+                row.Add(context);
+                return row;
             }));
 
         await Js.InvokeVoidAsync(
@@ -2515,6 +2609,7 @@ else
             total > items.Count);
 
         string csv;
+        var hasWorkOrderBinding = items.Any(item => item.Record.HasWorkOrderBinding);
         if (wide)
         {
             var tagColumns = items
@@ -2524,6 +2619,11 @@ else
                 .OrderBy(x => x, StringComparer.Ordinal)
                 .ToList();
             var headers = new List<string> { "触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)" };
+            if (hasWorkOrderBinding)
+            {
+                headers.Add("工单");
+                headers.Add("工单绑定时间");
+            }
             headers.AddRange(tagColumns);
             headers.Add("查询上下文");
             csv = CsvExporter.BuildWithMetadata(
@@ -2546,6 +2646,11 @@ else
                         ResultCodes.Describe(item.Record.ResultCode),
                         DurationMsText(item.Record.DurationMs)
                     };
+                    if (hasWorkOrderBinding)
+                    {
+                        row.Add(item.Record.WorkOrderCodeSnapshot ?? "");
+                        row.Add(item.Record.WorkOrderBoundAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "");
+                    }
                     foreach (var col in tagColumns)
                     {
                         row.Add(map.TryGetValue(col, out var value) ? value : "");
@@ -2557,21 +2662,37 @@ else
         }
         else
         {
+            var headers = new List<string> { "触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)" };
+            if (hasWorkOrderBinding)
+            {
+                headers.Add("工单");
+                headers.Add("工单绑定时间");
+            }
+            headers.Add("查询上下文");
             csv = CsvExporter.BuildWithMetadata(
                 metadata,
-                ["触发时间", "流水号", "托盘码", "工站", "型号", "判定", "结果码", "结果说明", "耗时(ms)", "查询上下文"],
-                items.Select(item => new[]
+                headers,
+                items.Select(item =>
                 {
-                    item.Record.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss"),
-                    item.Record.SerialNo ?? "",
-                    item.Record.PalletCode ?? "",
-                    item.Record.StationCode ?? "",
-                    RecipeLabel(item.Record.RecipeCode),
-                    DisplayLabels.JudgementTextLong(item.Record.Judgement),
-                    item.Record.ResultCode.ToString(),
-                    ResultCodes.Describe(item.Record.ResultCode),
-                    DurationMsText(item.Record.DurationMs),
-                    context
+                    var row = new List<string?>
+                    {
+                        item.Record.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss"),
+                        item.Record.SerialNo ?? "",
+                        item.Record.PalletCode ?? "",
+                        item.Record.StationCode ?? "",
+                        RecipeLabel(item.Record.RecipeCode),
+                        DisplayLabels.JudgementTextLong(item.Record.Judgement),
+                        item.Record.ResultCode.ToString(),
+                        ResultCodes.Describe(item.Record.ResultCode),
+                        DurationMsText(item.Record.DurationMs)
+                    };
+                    if (hasWorkOrderBinding)
+                    {
+                        row.Add(item.Record.WorkOrderCodeSnapshot ?? "");
+                        row.Add(item.Record.WorkOrderBoundAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "");
+                    }
+                    row.Add(context);
+                    return row;
                 }));
         }
 
@@ -2638,10 +2759,19 @@ else
         _workOrderId = workOrderId;
         if (workOrderId is not { } id)
         {
+            if (_workOrderMatchMode == WorkOrderMatchMode.Bound || _workOrderMatchMode == WorkOrderMatchMode.Inferred)
+            {
+                _workOrderMatchMode = WorkOrderMatchMode.All;
+            }
+
             await Search();
             return;
         }
 
+        var order = _workOrders.FirstOrDefault(o => o.Id == id);
+        _workOrderMatchMode = order?.BindingMode == WorkOrderBindingMode.Exact
+            ? WorkOrderMatchMode.Bound
+            : WorkOrderMatchMode.Inferred;
         if (!ApplyWorkOrderFilters(id, toast: true))
         {
             await Search();
@@ -2651,13 +2781,57 @@ else
         await Search();
     }
 
+    private async Task OnWorkOrderMatchModeChanged(WorkOrderMatchMode mode)
+    {
+        if (_exporting) return;
+        _workOrderMatchMode = mode;
+        if (_workOrderId is { } id && mode is WorkOrderMatchMode.Bound or WorkOrderMatchMode.Inferred)
+        {
+            ApplyWorkOrderFilters(id, toast: true);
+        }
+
+        await Search();
+    }
+
     /// <summary>
-    /// 采集记录没有工单外键：用型号 + 生产时间窗对齐看板估算口径。
+    /// 精确绑定只返回首站锁定到该工单的记录；台账模式沿用型号+时间窗估算，二者不混用。
     /// </summary>
     private bool ApplyWorkOrderFilters(int workOrderId, bool toast)
     {
         var order = _workOrders.FirstOrDefault(o => o.Id == workOrderId);
         if (order is null) return false;
+
+        if (_workOrderMatchMode == WorkOrderMatchMode.Unbound)
+        {
+            if (toast)
+            {
+                Toast.Add("当前按「未绑定」筛选：不套用工单型号或时间窗", Severity.Info);
+            }
+
+            return true;
+        }
+
+        if (_workOrderMatchMode == WorkOrderMatchMode.Bound)
+        {
+            // 精确查询不按工单结束日期截断：最后一件可能在下一单开单后甚至跨月才过末站。
+            var start = order.StartDate?.Date ?? order.CurrentSince?.Date;
+            if (start is { } s && _from > s)
+            {
+                _from = s;
+            }
+
+            if (_to < DateTime.Today)
+            {
+                _to = DateTime.Today;
+            }
+
+            if (toast)
+            {
+                Toast.Add($"已按工单 {order.Code} 精确绑定查询：只返回首站锁定到该工单的记录（改名/删除后仍按快照追溯）", Severity.Info);
+            }
+
+            return true;
+        }
 
         if (order.Recipe is { Code.Length: > 0 } recipe)
         {
@@ -2678,18 +2852,18 @@ else
             }
         }
 
-        var start = order.CurrentSince ?? order.StartDate?.Date;
+        var startDate = order.CurrentSince ?? order.StartDate?.Date;
         var end = order.EndDate?.Date;
-        if (start is { } s)
+        if (startDate is { } startValue)
         {
-            _from = s.Date;
+            _from = startValue.Date;
         }
 
         if (end is { } e)
         {
             _to = e.Date > DateTime.Today ? DateTime.Today : e.Date;
         }
-        else if (start is not null)
+        else if (startDate is not null)
         {
             _to = DateTime.Today;
         }
@@ -2701,7 +2875,7 @@ else
 
         if (toast)
         {
-            Toast.Add($"已按工单 {order.Code} 套用型号与时间窗（估算，非精确绑定）", Severity.Info);
+            Toast.Add($"已按工单 {order.Code} 套用型号与时间窗（推断匹配，非精确绑定）", Severity.Info);
         }
 
         return true;

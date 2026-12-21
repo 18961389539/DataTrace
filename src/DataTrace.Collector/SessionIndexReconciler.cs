@@ -23,6 +23,7 @@ public sealed class SessionIndexReconciler : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
+        var firstRun = true;
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -33,6 +34,17 @@ public sealed class SessionIndexReconciler : BackgroundService
                 if (applied > 0)
                 {
                     _logger.LogWarning("在制索引对账追回 {Count} 条未决意图", applied);
+                }
+
+                if (firstRun)
+                {
+                    var rebuildTask = relay.RebuildFromRuntimeAsync(stoppingToken);
+                    var rebuilt = rebuildTask is null ? 0 : await rebuildTask.ConfigureAwait(false);
+                    firstRun = false;
+                    if (rebuilt > 0)
+                    {
+                        _logger.LogWarning("启动恢复核对并重建在制索引 {Count} 项（含未完成意图与过期索引清理）", rebuilt);
+                    }
                 }
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

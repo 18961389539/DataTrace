@@ -1,9 +1,12 @@
 using DataTrace.Application.Configuration;
+using DataTrace.Application.Evaluation;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
+using DataTrace.Infrastructure.Persistence;
+using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Reporting;
 
@@ -11,15 +14,23 @@ namespace DataTrace.Infrastructure.Reporting;
 /// 波形基线分析：从运行库取历史波形特征建立模板，再给最近样本打偏离分。
 /// 取数走窄投影查询，统计全部在 <see cref="CurveTemplateBuilder"/> / <see cref="CurveTemplateMatcher"/> 里。
 /// </summary>
-public sealed class CurveTemplateService : ICurveTemplateService
+public sealed partial class CurveTemplateService : ICurveTemplateService, ICurveBaselineVersionService
 {
     private readonly IRuntimeAnalytics _store;
     private readonly IConfigRepository _config;
+    private readonly ICurveBaselineCache? _cache;
+    private readonly IDbContextFactory<ConfigDbContext>? _configFactory;
 
-    public CurveTemplateService(IRuntimeAnalytics store, IConfigRepository config)
+    public CurveTemplateService(
+        IRuntimeAnalytics store,
+        IConfigRepository config,
+        ICurveBaselineCache? cache = null,
+        IDbContextFactory<ConfigDbContext>? configFactory = null)
     {
         _store = store;
         _config = config;
+        _cache = cache;
+        _configFactory = configFactory;
     }
 
     public async Task<CurveBaselineReport?> GetBaselineAsync(

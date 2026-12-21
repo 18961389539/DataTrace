@@ -10,10 +10,34 @@ public sealed record StartupReconciliationInput(
     IReadOnlyList<ReconciliationPendingWriteBack> PendingWriteBacks,
     IReadOnlyList<ReconciliationMesOutbox> MesOutbox,
     IReadOnlyList<ReconciliationCurveFile> CurveFiles,
-    IReadOnlyList<int>? LastStationIds = null)
+    IReadOnlyList<int>? LastStationIds = null,
+    IReadOnlyList<ReconciliationUnprovenEvent>? UnprovenEvents = null,
+    IReadOnlyList<ReconciliationMemoryHold>? MemoryHolds = null,
+    IReadOnlyList<ReconciliationQuarantinedSpool>? QuarantinedSpools = null)
 {
     public static StartupReconciliationInput Empty { get; } = new([], [], [], [], [], []);
 }
+
+public sealed record ReconciliationUnprovenEvent(
+    string Id,
+    int StationId,
+    string StationCode,
+    string SerialNo,
+    bool PlcRetainsUnconfirmedEvent,
+    string Reason);
+
+public sealed record ReconciliationMemoryHold(
+    int StationId,
+    string StationCode,
+    string SerialNo,
+    DateTime HeldSince);
+
+public sealed record ReconciliationQuarantinedSpool(
+    string FileName,
+    string QuarantinedFileName,
+    string Reason,
+    string? SerialNo,
+    int? StationId);
 
 public sealed record ReconciliationActiveSession(
     string PalletCode,
@@ -70,7 +94,16 @@ public enum ReconciliationIssueKind
     MissingCurveFile = 5,
     PendingWriteBack = 6,
     MesOutboxUndelivered = 7,
-    SpoolNotPersisted = 8
+    SpoolNotPersisted = 8,
+
+    /// <summary>双持久化失效后掉电：存在无法证明的设备事件，必须人工核对。</summary>
+    UnprovenDeviceEvent = 9,
+
+    /// <summary>原始请求仅留在内存保护队列（不跨掉电）。</summary>
+    MemoryHold = 10,
+
+    /// <summary>破损缓存已移入有索引的隔离区，需人工核对。</summary>
+    QuarantinedSpool = 11
 }
 
 public sealed record StartupReconciliationIssue(
@@ -264,6 +297,42 @@ public static class StartupReconciler
             }
         }
 
+        // 9. 无法证明的设备事件（双存储失效后掉电）：按 PLC 能否保留未确认事件决定人工核对要求。
+        foreach (var evt in input.UnprovenEvents ?? [])
+        {
+            var requirement = evt.PlcRetainsUnconfirmedEvent
+                ? "PLC 可保留未确认事件：需按设备事件号人工核对现场状态后放行"
+                : "PLC 无法保留未确认事件：无法证明原设备事件，必须现场人工核对，禁止静默放行";
+            issues.Add(new StartupReconciliationIssue(
+                ReconciliationIssueKind.UnprovenDeviceEvent,
+                $"unproven:{evt.Id}",
+                $"无法证明的设备事件：流水 {evt.SerialNo} 工站 {evt.StationCode}；{requirement}（{evt.Reason}）",
+                CanAutoFix: false,
+                BlocksCollection: true));
+        }
+
+        // 10. 仅内存保护队列：不跨掉电，存在即必须人工核对。
+        foreach (var hold in input.MemoryHolds ?? [])
+        {
+            issues.Add(new StartupReconciliationIssue(
+                ReconciliationIssueKind.MemoryHold,
+                $"memory-hold:{hold.StationId}:{hold.SerialNo}",
+                $"工站 {hold.StationCode} 流水 {hold.SerialNo} 原始请求仅留在内存保护队列（{hold.HeldSince:yyyy-MM-dd HH:mm:ss} 起），未落盘且不跨掉电",
+                CanAutoFix: false,
+                BlocksCollection: true));
+        }
+
+        // 11. 已隔离的破损/毒丸缓存：保留文件与关联号，需人工核对。
+        foreach (var quarantine in input.QuarantinedSpools ?? [])
+        {
+            issues.Add(new StartupReconciliationIssue(
+                ReconciliationIssueKind.QuarantinedSpool,
+                $"quarantine:{quarantine.QuarantinedFileName}",
+                $"缓存 {quarantine.FileName} 已移入隔离区（{quarantine.QuarantinedFileName}）：{quarantine.Reason}；关联流水 {quarantine.SerialNo ?? "-"}",
+                CanAutoFix: false,
+                BlocksCollection: false));
+        }
+
         return new StartupReconciliationReport(issues, nowUtc ?? DateTime.UtcNow);
     }
 
@@ -410,6 +479,9 @@ public sealed class RecoveryConsoleService
         ReconciliationIssueKind.PendingWriteBack => "由操作员核对现场设备状态后手工确认",
         ReconciliationIssueKind.MesOutboxUndelivered => "在 MES Outbox 页面重试投递",
         ReconciliationIssueKind.SpoolNotPersisted => "触发补传重放",
+        ReconciliationIssueKind.UnprovenDeviceEvent => "现场核对设备事件与托盘状态后人工销账，禁止静默放行",
+        ReconciliationIssueKind.MemoryHold => "立即核对内存保护中的原始流水并恢复持久化，掉电将丢失",
+        ReconciliationIssueKind.QuarantinedSpool => "从有索引的隔离区核对文件、原因与关联号后处理",
         _ => "人工核对"
     };
 

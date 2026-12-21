@@ -16,18 +16,21 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
     private readonly RuntimeDbFactory _runtime;
     private readonly StorageCapacityOptions _capacity;
     private readonly IDataMaintenanceBarrier? _barrier;
+    private readonly IDbContextFactory<ConfigDbContext>? _configFactory;
     private readonly RootContext[] _roots;
 
     public StorageMaintenanceService(
         DataRootPaths paths,
         RuntimeDbFactory runtime,
         StorageCapacityOptions? capacity = null,
-        IDataMaintenanceBarrier? barrier = null)
+        IDataMaintenanceBarrier? barrier = null,
+        IDbContextFactory<ConfigDbContext>? configFactory = null)
     {
         _paths = paths;
         _runtime = runtime;
         _capacity = (capacity ?? new StorageCapacityOptions()).Normalize();
         _barrier = barrier;
+        _configFactory = configFactory;
         _roots =
         [
             new RootContext(StorageFileKind.Curve, paths.CurvesDirectory, _capacity.MaxCurveTotalBytes),
@@ -36,9 +39,15 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
         ];
     }
 
-    public async Task<StorageScanReport> ScanAsync(CancellationToken cancellationToken = default)
+    public Task<StorageScanReport> ScanAsync(CancellationToken cancellationToken = default)
+        => ScanCoreAsync(persistManifest: true, cancellationToken);
+
+    public Task<StorageScanReport> ScanReadOnlyAsync(CancellationToken cancellationToken = default)
+        => ScanCoreAsync(persistManifest: false, cancellationToken);
+
+    private async Task<StorageScanReport> ScanCoreAsync(bool persistManifest, CancellationToken cancellationToken)
     {
-        var (references, databaseIssues) = await CollectDatabaseReferencesAsync(cancellationToken).ConfigureAwait(false);
+        var (references, databaseIssues) = await CollectDatabaseReferencesAsync(!persistManifest, cancellationToken).ConfigureAwait(false);
         var orphanFiles = new List<StorageFileIssue>();
         var missingFiles = new List<StorageFileIssue>();
         var corruptedFiles = new List<StorageFileIssue>();
@@ -48,7 +57,11 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
         foreach (var root in _roots)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            Directory.CreateDirectory(root.Path);
+            if (persistManifest)
+            {
+                Directory.CreateDirectory(root.Path);
+            }
+
             var manifest = new StorageManifestStore(root.Path, root.Kind);
             var manifestEntries = await manifest.LoadAsync(cancellationToken).ConfigureAwait(false);
             var dbRefs = references[root.Kind];
@@ -247,12 +260,15 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
                     "清单记录的文件不存在"));
             }
 
-            try
+            if (persistManifest)
             {
-                await manifest.SaveAsync(manifestEntries, cancellationToken).ConfigureAwait(false);
-            }
-            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
-            {
+                try
+                {
+                    await manifest.SaveAsync(manifestEntries, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
             }
 
             roots.Add(new StorageRootUsage(root.Kind, diskFiles.Count, totalBytes, root.TotalLimitBytes));
@@ -343,6 +359,24 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
         var source = corrupted ? scan.CorruptedFiles : scan.OrphanFiles;
         var targets = Filter(source, request.RelativePaths).ToList();
         var items = new List<StorageRepairItem>();
+        var protectedPaths = new List<string>();
+        string? cleanupManifestPath = null;
+
+        // 自动删除前先核实补传队列与质量事件证据，并生成待删清单。
+        var protectedSet = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (delete && !request.DryRun && targets.Count > 0)
+        {
+            foreach (var issue in targets)
+            {
+                if (await IsProtectedByReplayOrEvidenceAsync(issue, cancellationToken).ConfigureAwait(false))
+                {
+                    protectedSet.Add(issue.RelativePath);
+                    protectedPaths.Add(issue.RelativePath);
+                }
+            }
+
+            cleanupManifestPath = await WriteCleanupManifestAsync(targets, protectedSet, cancellationToken).ConfigureAwait(false);
+        }
 
         foreach (var issue in targets)
         {
@@ -365,6 +399,18 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
                 continue;
             }
 
+            if (delete && protectedSet.Contains(issue.RelativePath))
+            {
+                items.Add(new StorageRepairItem(
+                    issue.Kind,
+                    issue.RelativePath,
+                    request.Action,
+                    false,
+                    false,
+                    "补传队列或质量事件证据仍引用该文件，已保护未删除"));
+                continue;
+            }
+
             if (request.DryRun)
             {
                 var message = delete ? "将永久删除孤儿文件" : corrupted ? "将把损坏文件移入隔离目录" : "将把孤儿文件移入隔离目录";
@@ -374,6 +420,15 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
 
             try
             {
+                var tracked = issue.Kind is StorageFileKind.Curve or StorageFileKind.Archive or StorageFileKind.Spool;
+                StorageUsageLedger? ledger = null;
+                long fileBytes = new FileInfo(full).Length;
+                if (tracked)
+                {
+                    ledger = new StorageUsageLedger(root.Path, root.Kind, root.TotalLimitBytes, _capacity.MinFreeDiskBytes);
+                    await ledger.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+                }
+
                 if (delete)
                 {
                     File.Delete(full);
@@ -385,6 +440,11 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
                     var destination = StorageIo.AvailablePath(destinationBase);
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     File.Move(full, destination, overwrite: false);
+                }
+
+                if (ledger is not null)
+                {
+                    await ledger.AdjustDeleteAsync(fileBytes, fileBytes > 0 ? 1 : 0, cancellationToken).ConfigureAwait(false);
                 }
 
                 var manifest = new StorageManifestStore(root.Path, issue.Kind);
@@ -417,7 +477,122 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
             }
         }
 
-        return new StorageRepairResult { Items = items };
+        return new StorageRepairResult
+        {
+            Items = items,
+            CleanupManifestPath = cleanupManifestPath,
+            ProtectedPaths = protectedPaths
+        };
+    }
+
+    private async Task<bool> IsProtectedByReplayOrEvidenceAsync(
+        StorageFileIssue issue,
+        CancellationToken cancellationToken)
+    {
+        var tokens = ExtractBusinessTokens(issue);
+        if (tokens.Count == 0)
+        {
+            return false;
+        }
+
+        // 1) 补传队列中仍存在引用该文件/托盘的待补传载荷。
+        var spoolDir = _paths.SpoolDirectory;
+        if (Directory.Exists(spoolDir))
+        {
+            foreach (var file in Directory.EnumerateFiles(spoolDir, "*.json", SearchOption.TopDirectoryOnly))
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                try
+                {
+                    var text = await File.ReadAllTextAsync(file, cancellationToken).ConfigureAwait(false);
+                    if (tokens.Any(token => text.Contains(token, StringComparison.OrdinalIgnoreCase)))
+                    {
+                        return true;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+
+        // 2) 质量事件证据仍引用该序列号/托盘码。
+        if (_configFactory is not null)
+        {
+            try
+            {
+                await using var db = await _configFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+                if (await db.QualityIncidentEvidence.AsNoTracking()
+                        .AnyAsync(evidence => tokens.Contains(evidence.SerialNo) || tokens.Contains(evidence.PalletCode), cancellationToken)
+                        .ConfigureAwait(false))
+                {
+                    return true;
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or Microsoft.Data.Sqlite.SqliteException)
+            {
+            }
+        }
+
+        return false;
+    }
+
+    private static HashSet<string> ExtractBusinessTokens(StorageFileIssue issue)
+    {
+        var tokens = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrWhiteSpace(issue.BusinessKey))
+        {
+            var first = issue.BusinessKey.Split('|', StringSplitOptions.RemoveEmptyEntries).FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(first))
+            {
+                tokens.Add(first);
+            }
+        }
+
+        var fileName = Path.GetFileNameWithoutExtension(issue.RelativePath);
+        foreach (var part in fileName.Split('_', StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (part.Length >= 3)
+            {
+                tokens.Add(part);
+            }
+        }
+
+        return tokens;
+    }
+
+    private async Task<string?> WriteCleanupManifestAsync(
+        IReadOnlyList<StorageFileIssue> targets,
+        HashSet<string> protectedSet,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var metaDir = Path.Combine(_paths.Root, "_meta");
+            Directory.CreateDirectory(metaDir);
+            var path = Path.Combine(metaDir, $"deletion-manifest-{DateTime.Now:yyyyMMddHHmmssfff}.json");
+            var payload = targets.Select(issue => new
+            {
+                Kind = issue.Kind.ToString(),
+                issue.RelativePath,
+                issue.BusinessKey,
+                issue.Reason,
+                Protected = protectedSet.Contains(issue.RelativePath)
+            }).ToList();
+            await File.WriteAllTextAsync(
+                path,
+                JsonSerializer.Serialize(new
+                {
+                    GeneratedAt = DateTime.Now,
+                    Targets = payload
+                }, new JsonSerializerOptions { WriteIndented = true }),
+                cancellationToken).ConfigureAwait(false);
+            return path;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
     }
 
     private async Task<StorageRepairResult> RehashManifestAsync(
@@ -490,7 +665,7 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
     }
 
     private async Task<(Dictionary<StorageFileKind, Dictionary<string, DbReference>> References, List<string> Issues)>
-        CollectDatabaseReferencesAsync(CancellationToken cancellationToken)
+        CollectDatabaseReferencesAsync(bool readOnly, CancellationToken cancellationToken)
     {
         var references = new Dictionary<StorageFileKind, Dictionary<string, DbReference>>
         {
@@ -505,6 +680,12 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
             cancellationToken.ThrowIfCancellationRequested();
             try
             {
+                if (readOnly)
+                {
+                    await CollectDatabaseReferencesReadOnlyAsync(monthKey, references, cancellationToken).ConfigureAwait(false);
+                    continue;
+                }
+
                 await using var db = _runtime.Open(monthKey);
                 var curves = await db.CurveRecords.AsNoTracking()
                     .Select(record => new { record.RelativePath, record.FileSize, record.Crc32 })
@@ -552,6 +733,80 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
         return (references, issues);
     }
 
+    /// <summary>只读一致性检查不打开 EF 迁移路径，避免老月库在检查时被升级或改写。</summary>
+    private async Task CollectDatabaseReferencesReadOnlyAsync(
+        string monthKey,
+        Dictionary<StorageFileKind, Dictionary<string, DbReference>> references,
+        CancellationToken cancellationToken)
+    {
+        var path = _runtime.GetPath(monthKey);
+        var connectionString = new Microsoft.Data.Sqlite.SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = Microsoft.Data.Sqlite.SqliteOpenMode.ReadOnly,
+            Pooling = false
+        }.ToString();
+        await using var connection = new Microsoft.Data.Sqlite.SqliteConnection(connectionString);
+        await connection.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+        async Task<bool> TableExistsAsync(string table)
+        {
+            await using var check = connection.CreateCommand();
+            check.CommandText = """SELECT COUNT(*) FROM sqlite_master WHERE type = 'table' AND name = $name""";
+            check.Parameters.AddWithValue("$name", table);
+            return Convert.ToInt64(await check.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) ?? 0) > 0;
+        }
+
+        if (await TableExistsAsync("CurveRecords").ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """SELECT "RelativePath", "FileSize", "Crc32" FROM "CurveRecords" """;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (reader.IsDBNull(0))
+                {
+                    continue;
+                }
+
+                var referencePath = NormalizeReference(reader.GetString(0));
+                if (referencePath.Length == 0)
+                {
+                    continue;
+                }
+
+                var size = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
+                var crc = reader.IsDBNull(2) ? 0 : unchecked((uint)reader.GetInt64(2));
+                references[StorageFileKind.Curve].TryAdd(referencePath, new DbReference(referencePath, "", size, crc));
+            }
+        }
+
+        if (await TableExistsAsync("CollectRecords").ConfigureAwait(false))
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = """SELECT "ArchivePath", "ArchiveFileSize", "ArchiveCrc32", "SerialNo" FROM "CollectRecords" """;
+            await using var reader = await command.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+            while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                if (reader.IsDBNull(0))
+                {
+                    continue;
+                }
+
+                var referencePath = NormalizeReference(reader.GetString(0));
+                if (referencePath.Length == 0)
+                {
+                    continue;
+                }
+
+                var size = reader.IsDBNull(1) ? 0 : reader.GetInt64(1);
+                var crc = reader.IsDBNull(2) ? 0 : unchecked((uint)reader.GetInt64(2));
+                var serial = reader.IsDBNull(3) ? "" : reader.GetString(3);
+                references[StorageFileKind.Archive].TryAdd(referencePath, new DbReference(referencePath, serial, size, crc));
+            }
+        }
+    }
+
     private IEnumerable<DiskFile> EnumerateRootFiles(RootContext root, List<StorageFileIssue> temporaryFiles)
     {
         if (!Directory.Exists(root.Path))
@@ -564,7 +819,8 @@ public sealed class StorageMaintenanceService : IStorageMaintenanceService
             var relative = StorageIo.NormalizeRelativePath(Path.GetRelativePath(root.Path, full));
             if (relative.Equals("_meta", StringComparison.OrdinalIgnoreCase)
                 || relative.StartsWith("_meta/", StringComparison.OrdinalIgnoreCase)
-                || relative.StartsWith("_quarantine/", StringComparison.OrdinalIgnoreCase))
+                || relative.StartsWith("_quarantine/", StringComparison.OrdinalIgnoreCase)
+                || relative.StartsWith("quarantine/", StringComparison.OrdinalIgnoreCase))
             {
                 continue;
             }

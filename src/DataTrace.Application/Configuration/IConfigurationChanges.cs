@@ -31,6 +31,17 @@ public sealed class ConfigurationChangeFailedException(string message, Exception
 /// 配置写入与它的审计记录在同一个事务里提交：要么都落库，要么都不落。
 /// 失败一律抛 <see cref="ConfigurationChangeFailedException"/>，不再有"改成了但没留痕"这种中间态。
 /// </remarks>
+/// <summary>支持单一事务命令切换当前工单与当前型号的实现标记。</summary>
+public interface IAtomicWorkOrderActivation
+{
+    Task SetCurrentWorkOrderAndRecipeAsync(
+        int? id,
+        int? switchRecipeId,
+        ConfigAudit workOrderAudit,
+        ConfigAudit? recipeAudit = null,
+        CancellationToken cancellationToken = default);
+}
+
 public interface IConfigurationChanges
 {
     Task RestoreRevisionAsync(long revisionId, ConfigAudit audit, CancellationToken cancellationToken = default);
@@ -57,4 +68,37 @@ public interface IConfigurationChanges
     Task DeleteWorkOrderAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default);
 
     Task SetCurrentWorkOrderAsync(int? id, ConfigAudit audit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 单一应用命令：同一事务内设置当前工单，并可同时切换当前型号；任何一步失败两项均保持原值。
+    /// switchRecipeId 为 null 时只设置当前工单，保留用户主动选择“只设工单”的分支。
+    /// </summary>
+    async Task SetCurrentWorkOrderAndRecipeAsync(
+        int? id,
+        int? switchRecipeId,
+        ConfigAudit workOrderAudit,
+        ConfigAudit? recipeAudit = null,
+        CancellationToken cancellationToken = default)
+    {
+        await SetCurrentWorkOrderAsync(id, workOrderAudit, cancellationToken).ConfigureAwait(false);
+        if (switchRecipeId is int recipeId)
+        {
+            await SetActiveRecipeAsync(recipeId, recipeAudit ?? workOrderAudit, cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    /// <summary>读取当前“已入库版本”和“采集器已加载版本”状态。</summary>
+    Task<ConfigurationReloadStatus> GetRuntimeStatusAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(new ConfigurationReloadStatus(0, null, 0, null, false, null, null, null));
+
+    /// <summary>重新加载采集器运行配置；只刷新运行状态，不重复提交配置修订。</summary>
+    Task<ConfigurationReloadStatus> ReloadRuntimeAsync(CancellationToken cancellationToken = default)
+        => GetRuntimeStatusAsync(cancellationToken);
+
+    /// <summary>把高影响候选配置保存为草稿、校验并提交双人审核，不直接修改在线配置。</summary>
+    Task<ConfigurationReviewRecord> SubmitForReviewAsync(
+        AppConfigurationSnapshot candidate,
+        ConfigAudit audit,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前配置写入服务未启用双人审核提交。");
 }

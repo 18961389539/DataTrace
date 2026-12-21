@@ -49,6 +49,18 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
     /// <summary>回给客户端的字，按 PLC 侧顺序（大端字节）上线；默认第 i 个字 = 0x1000 + i。</summary>
     public Func<int, ushort> WordAt { get; set; } = i => (ushort)(0x1000 + i);
 
+    /// <summary>按 PLC 字地址（而非请求内序号）取字；设置后优先于 <see cref="WordAt"/>。</summary>
+    public Func<int, ushort>? WordAtAddress { get; set; }
+
+    /// <summary>只回指定字节数的数据段，用于验证短帧不会被补零。</summary>
+    public int? TruncateDataBytes { get; set; }
+
+    /// <summary>把整条响应帧截断到指定字节数后断开，模拟短帧/半包。</summary>
+    public int? TruncateFrameBytes { get; set; }
+
+    /// <summary>回完当前响应后断开，用于验证断线与自动重连。</summary>
+    public bool DropConnectionAfterResponse { get; set; }
+
     private async Task AcceptLoopAsync()
     {
         while (!_cts.IsCancellationRequested)
@@ -101,8 +113,17 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
                 }
 
                 var reply = BuildResponse(request);
+                if (TruncateFrameBytes is int truncateFrame)
+                {
+                    reply = reply[..Math.Min(reply.Length, truncateFrame)];
+                }
+
                 await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
                 await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
+                if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
+                {
+                    return;
+                }
             }
         }
     }
@@ -131,6 +152,10 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
             ? BinaryPrimitives.ReadUInt16BigEndian(request.AsSpan(23))
             : 4;
         byteCount = Math.Clamp(byteCount, 1, 512);
+        if (TruncateDataBytes is int truncate)
+        {
+            byteCount = Math.Clamp(truncate, 1, byteCount);
+        }
 
         var payload = new byte[26 + byteCount];
         // IoTClient 会检查包内固定位置的"异常代码"，这里一律给成功。
@@ -142,10 +167,17 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
         }
 
         // 数据段：第 i 个字按大端（高字节在前）落两个字。
+        var startWord = 0;
+        if (request.Length > 30 && request[17] == 0x04)
+        {
+            var startBits = (request[28] << 16) | (request[29] << 8) | request[30];
+            startWord = startBits / 16;
+        }
+
         var dataStart = payload.Length - byteCount;
         for (var i = 0; i + 1 < byteCount; i += 2)
         {
-            var word = WordAt(i / 2);
+            var word = WordAtAddress is { } byAddress ? byAddress(startWord + i / 2) : WordAt(i / 2);
             payload[dataStart + i] = (byte)(word >> 8);
             payload[dataStart + i + 1] = (byte)word;
         }

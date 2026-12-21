@@ -24,6 +24,7 @@
 @inject AuthenticationStateProvider Auth
 @inject IConfirmationRecoveryService ConfirmationRecovery
 @inject DataTrace.Domain.Operations.QueueCapacityRegistry CapacityRegistry
+@inject IServiceProvider Services
 
 @* 这一页的职责是回答"为什么变慢了、为什么没采上"，不是"这一件为什么判 NG"。
    所以三块内容都只读、只活在内存里，不参与看板的实时推送 —— 观测手段不该反过来成为负担。 *@
@@ -555,6 +556,46 @@ else
             <div class="dt-metric-value dt-metric-sm">@(metrics.MesSendP95Ms is { } mes ? $"{mes:F0} ms" : "—")</div>
         </div>
     </MudStack>
+    @if (Diag.StationIsolations is { Count: > 0 } isolations)
+    {
+        <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">工站隔离状态（采集器实际实例）</MudText>
+        <MudTable Items="isolations" Dense="true" Hover="true" Class="dt-list-table mb-1">
+            <HeaderContent>
+                <MudTh>工站</MudTh>
+                <MudTh>隔离状态</MudTh>
+                <MudTh>失败连击</MudTh>
+                <MudTh>拒绝/超时</MudTh>
+                <MudTh>最近失败原因</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.StationCode @context.StationName</MudTd>
+                <MudTd>@context.State</MudTd>
+                <MudTd>@context.FailureStreak</MudTd>
+                <MudTd>@context.RejectedCount / @context.TimeoutCount</MudTd>
+                <MudTd>@(context.LastFailureReason ?? "—")</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+    @if (metrics.PlcScanLatencies is { Count: > 0 } plcScans)
+    {
+        <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">分 PLC 扫描延迟与漏采</MudText>
+        <MudTable Items="plcScans" Dense="true" Hover="true" Class="dt-list-table mb-1">
+            <HeaderContent>
+                <MudTh>PLC</MudTh>
+                <MudTh>P95</MudTh>
+                <MudTh>P99</MudTh>
+                <MudTh>漏采</MudTh>
+                <MudTh>跳过原因</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@(context.PlcName ?? context.PlcConnectionId.ToString())</MudTd>
+                <MudTd>@context.P95Ms.ToString("F0") ms</MudTd>
+                <MudTd>@context.P99Ms.ToString("F0") ms</MudTd>
+                <MudTd>@context.MissedCount</MudTd>
+                <MudTd>@string.Join("，", context.SkipReasons.Select(pair => $"{pair.Key}:{pair.Value}"))</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
 }
 
 @if (FilteredActiveCollections.Count > 0)
@@ -682,6 +723,50 @@ else
         <MudButton Size="Size.Small" Variant="Variant.Text" Href="/alarms">设备报警</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" Href="/query">数据查询</MudButton>
     </div>
+@if (_backlog is { } overview)
+{
+    @if (overview.HasMemoryHold)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Filled" Dense="true" Class="mb-2">
+            内存保护独立报警：有 @overview.CountOf(CollectionBacklogState.MemoryOnly) 件原始采集请求仅留在内存，未持久化；掉电将丢失，请立即恢复存储并人工核对。
+        </MudAlert>
+    }
+    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+        @foreach (var state in BacklogStates)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                     Color="@BacklogChipColor(state)"
+                     title="@BacklogStateText(state)">
+                @BacklogStateText(state) @overview.CountOf(state)
+            </MudChip>
+        }
+    </div>
+    @if (overview.Stations.Count > 0)
+    {
+        <MudTable T="StationBacklogSummary" Items="overview.Stations" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table mb-3">
+            <HeaderContent>
+                <MudTh>工站</MudTh>
+                <MudTh>状态</MudTh>
+                <MudTh Class="dt-num">数量</MudTh>
+                <MudTh>最老积压</MudTh>
+                <MudTh>最老原流水</MudTh>
+                <MudTh>失败阶段</MudTh>
+                <MudTh>修复结果</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="工站">@(string.IsNullOrWhiteSpace(context.StationCode) ? (context.StationId?.ToString() ?? "未知") : context.StationCode)</MudTd>
+                <MudTd DataLabel="状态">@BacklogStateText(context.State)</MudTd>
+                <MudTd DataLabel="数量" Class="dt-num">@context.Count</MudTd>
+                <MudTd DataLabel="最老积压" Class="dt-nowrap" title="@context.OldestAt?.ToString("yyyy-MM-dd HH:mm:ss")">
+                    @(context.OldestAt is { } oldest ? WaitText(AgeReference - oldest) : "—")
+                </MudTd>
+                <MudTd DataLabel="最老原流水">@(context.OldestSerial ?? "—")</MudTd>
+                <MudTd DataLabel="失败阶段">@BacklogStageText(context.FailureStage)</MudTd>
+                <MudTd DataLabel="修复结果">@(context.LastRepairResult ?? "—")</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+}
 @if (_spoolCount == 0)
 {
     @if (!_onlyIssues)
@@ -897,6 +982,47 @@ else
 
     /// <summary>超过这个条数就不再自动读每条缓存的内容。</summary>
     private const int SpoolDetailLimit = 200;
+
+    private static readonly CollectionBacklogState[] BacklogStates =
+    [
+        CollectionBacklogState.MemoryOnly,
+        CollectionBacklogState.Spooled,
+        CollectionBacklogState.CommittedRepair,
+        CollectionBacklogState.PendingDeviceAck,
+        CollectionBacklogState.ManualReview
+    ];
+
+    private static string BacklogStateText(CollectionBacklogState state) => state switch
+    {
+        CollectionBacklogState.MemoryOnly => "仅内存",
+        CollectionBacklogState.Spooled => "已落缓存",
+        CollectionBacklogState.CommittedRepair => "已入库待修复",
+        CollectionBacklogState.PendingDeviceAck => "待设备确认",
+        CollectionBacklogState.ManualReview => "需人工核对",
+        _ => state.ToString()
+    };
+
+    private static Color BacklogChipColor(CollectionBacklogState state) => state switch
+    {
+        CollectionBacklogState.MemoryOnly => Color.Error,
+        CollectionBacklogState.ManualReview => Color.Warning,
+        CollectionBacklogState.Spooled or CollectionBacklogState.CommittedRepair or CollectionBacklogState.PendingDeviceAck => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string BacklogStageText(string? stage) => stage switch
+    {
+        null or "" => "—",
+        "memory_hold" or "dual_storage_unavailable" => "双存储失效/仅内存",
+        "dual_storage_power_loss" => "双存储失效掉电",
+        "database_write" => "写库失败",
+        "post_commit_index" => "提交后索引修复",
+        "replay" => "补传重放",
+        "device_ack" or "device_ack_manual_review" => "设备回执",
+        "spool_quarantine" => "缓存隔离",
+        "persistence_unavailable" => "持久化不可用",
+        _ => stage
+    };
 
     /// <summary>诊断摘要里每台 PLC 带上的最新失败条数：够对方看出"最近在报什么错"即可。</summary>
     private const int DigestFailureLines = 3;
@@ -1252,6 +1378,8 @@ else
     private IReadOnlyList<PlcTrafficView> FocusedTraffic => _focusedStation is null
         ? _traffic : _traffic.Where(plc => plc.PlcConnectionId == _focusedStation.PlcConnectionId).ToList();
     private IReadOnlyList<SpoolEntry> _entries = [];
+    private CollectionBacklogOverview? _backlog;
+    private DateTime? _backlogAt;
     private IReadOnlyList<PendingWriteBack> _manualReviewPending = [];
     private readonly Dictionary<string, ManualReviewForm> _manualReviewForms = new(StringComparer.Ordinal);
     private DateTime? _manualReviewAt;
@@ -1586,6 +1714,22 @@ else
             else
             {
                 _spoolTruncated = false;
+            }
+
+            // 五类状态汇总：按明细节拍刷新，避免每次 2 秒轮询都反序列化整个缓存队列。
+            var backlogService = Services.GetService<ICollectionBacklogService>();
+            if (backlogService is not null
+                && (_backlogAt is null || (DateTime.Now - _backlogAt.Value).TotalMilliseconds >= SpoolDetailTickMs || _forceSpoolDetail))
+            {
+                try
+                {
+                    _backlog = await backlogService.BuildAsync();
+                    _backlogAt = DateTime.Now;
+                }
+                catch
+                {
+                    // 汇总失败保留上一次读数，不影响补传队列主体展示。
+                }
             }
 
             _forceSpoolDetail = false;

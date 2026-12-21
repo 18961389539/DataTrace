@@ -105,6 +105,8 @@ partial class DatabaseSeeder
     {
         var demoPlc = await _db.PlcConnections
             .Include(p => p.Stations)
+                .ThenInclude(s => s.Positions)
+            .Include(p => p.Stations)
                 .ThenInclude(s => s.Tags)
             .Include(p => p.Stations)
                 .ThenInclude(s => s.Alarms)
@@ -141,7 +143,7 @@ partial class DatabaseSeeder
             }
 
             // 占位工站曾共用 D3000/D3010 并被禁用：启用时改成模板里的独立地址与点位。
-            if (IsStubAdditionalDemoStation(existing))
+            if (!HasLegacyMultiPosition(existing) && IsStubAdditionalDemoStation(existing))
             {
                 RepairAdditionalDemoStation(existing, template);
                 changed = true;
@@ -159,6 +161,7 @@ partial class DatabaseSeeder
         var legacyFirstStation = demoPlc.Stations.FirstOrDefault(s => s.Code == "ST010");
         if (legacyFirstStation is not null
             && !existingCodes.Contains("OP130")
+            && !HasLegacyMultiPosition(legacyFirstStation)
             && IsLegacyDemoFirstStation(legacyFirstStation))
         {
             var oldTagIds = legacyFirstStation.Tags.Select(tag => tag.Id).ToArray();
@@ -178,6 +181,7 @@ partial class DatabaseSeeder
         var legacySecondStation = demoPlc.Stations.FirstOrDefault(s => s.Code == "ST020");
         if (legacySecondStation is not null
             && !existingCodes.Contains("OP140")
+            && !HasLegacyMultiPosition(legacySecondStation)
             && IsLegacyDemoSecondStation(legacySecondStation))
         {
             var oldTagIds = legacySecondStation.Tags.Select(tag => tag.Id).ToArray();
@@ -197,6 +201,7 @@ partial class DatabaseSeeder
         var legacyThirdStation = demoPlc.Stations.FirstOrDefault(s => s.Code == "ST030");
         if (legacyThirdStation is not null
             && !existingCodes.Contains("OP150")
+            && !HasLegacyMultiPosition(legacyThirdStation)
             && IsLegacyDemoThirdStation(legacyThirdStation))
         {
             var oldTagIds = legacyThirdStation.Tags.Select(tag => tag.Id).ToArray();
@@ -216,6 +221,7 @@ partial class DatabaseSeeder
         var legacyFifthStation = demoPlc.Stations.FirstOrDefault(s => s.Code == "ST050");
         if (legacyFifthStation is not null
             && !existingCodes.Contains("OP20")
+            && !HasLegacyMultiPosition(legacyFifthStation)
             && IsLegacyDemoFifthStation(legacyFifthStation))
         {
             var oldTagIds = legacyFifthStation.Tags.Select(tag => tag.Id).ToArray();
@@ -242,6 +248,7 @@ partial class DatabaseSeeder
         var legacySixthStation = demoPlc.Stations.FirstOrDefault(s => s.Code == "ST060");
         if (legacySixthStation is not null
             && !existingCodes.Contains("OP30")
+            && !HasLegacyMultiPosition(legacySixthStation)
             && IsLegacyDemoSixthStation(legacySixthStation))
         {
             var oldTagIds = legacySixthStation.Tags.Select(tag => tag.Id).ToArray();
@@ -1020,62 +1027,55 @@ partial class DatabaseSeeder
                && curve.Series.Any(series => series.Role == SeriesRole.Y && series.StartAddress == "D10000")
                && curve.Series.Any(series => series.Role == SeriesRole.X && series.StartAddress == "D10400"));
 
-    private async Task CollapseToSingleProductAsync(CancellationToken cancellationToken)
+    /// <summary>
+    /// 启动只做预检与保护：检测到多位旧配置时保留全部原始定义，仅暂停受影响工站采集并记录处理清单。
+    /// 真正的转换必须由管理员在确认可恢复备份和映射后通过显式迁移执行，启动不再静默删点位/曲线或改名。
+    /// </summary>
+    private static bool HasLegacyMultiPosition(Station station)
+        => station.PositionCount != 1
+           || station.Positions.Any(p => p.Index != 1)
+           || station.Tags.Any(t => t.PositionIndex != 1)
+           || station.Curves.Any(c => c.PositionIndex != 1);
+
+    private async Task PauseLegacyMultiPositionStationsAsync(CancellationToken cancellationToken)
     {
         var stations = await _db.Stations
             .Include(s => s.Positions)
             .Include(s => s.Tags)
-            .Include(s => s.Alarms)
             .Include(s => s.Curves)
+            .OrderBy(s => s.Sequence)
+            .ThenBy(s => s.Id)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
+        var paused = new List<string>();
         var changed = false;
         foreach (var station in stations)
         {
-            if (station.PositionCount != 1)
+            var hasLegacyMultiPosition = station.PositionCount != 1
+                || station.Positions.Any(p => p.Index != 1)
+                || station.Tags.Any(t => t.PositionIndex != 1)
+                || station.Curves.Any(c => c.PositionIndex != 1);
+            if (!hasLegacyMultiPosition)
             {
-                station.PositionCount = 1;
-                changed = true;
+                continue;
             }
 
-            foreach (var extra in station.Positions.Where(p => p.Index != 1).ToList())
+            var detail = $"{station.Code}（{station.Name}，PositionCount={station.PositionCount}，" +
+                         $"产品位={station.Positions.Count}，点位={station.Tags.Count}，曲线={station.Curves.Count}）";
+            paused.Add(detail);
+            if (station.Enabled)
             {
-                _db.ProductPositions.Remove(extra);
+                station.Enabled = false;
                 changed = true;
             }
+        }
 
-            var product = station.Positions.FirstOrDefault(p => p.Index == 1);
-            // 只收敛名称：有料地址仍被采集端使用，启动时清掉等于把现场配的空位检测弄没。
-            if (product is not null && product.Name != "产品")
-            {
-                product.Name = "产品";
-                changed = true;
-            }
-
-            foreach (var tag in station.Tags.Where(t => t.PositionIndex > 1).ToList())
-            {
-                _db.Tags.Remove(tag);
-                changed = true;
-            }
-
-            foreach (var tag in station.Tags.Where(t => t.PositionIndex < 1))
-            {
-                tag.PositionIndex = 1;
-                changed = true;
-            }
-
-            foreach (var curve in station.Curves.Where(c => c.PositionIndex > 1).ToList())
-            {
-                _db.Curves.Remove(curve);
-                changed = true;
-            }
-
-            foreach (var curve in station.Curves.Where(c => c.PositionIndex < 1))
-            {
-                curve.PositionIndex = 1;
-                changed = true;
-            }
+        if (paused.Count > 0)
+        {
+            _logger.LogWarning(
+                "检测到未确认的旧多位产品配置，已保留原始设置并暂停受影响工站采集：{Stations}。请先预览迁移清单并确认备份可恢复、映射已核对后再执行显式转换。",
+                string.Join("；", paused));
         }
 
         if (changed)

@@ -19,6 +19,27 @@ public class TagValue
     public double? NumericValue { get; set; }
     public string? TextValue { get; set; }
 
+    /// <summary>解码后的原始值（未应用倍率/偏置）；历史记录 null 表示“历史未记录”。</summary>
+    public double? RawValue { get; set; }
+
+    /// <summary>采集时点位的倍率快照；历史记录 null 表示“历史未记录”。</summary>
+    public double? Scale { get; set; }
+
+    /// <summary>采集时点位的偏置快照；历史记录 null 表示“历史未记录”。</summary>
+    public double? Offset { get; set; }
+
+    /// <summary>换算后的工程值（与 NumericValue 一致，便于明细页同时展示原值和换算值）。</summary>
+    public double? ConvertedValue { get; set; }
+
+    /// <summary>限值来源：点位默认 / 型号覆盖 / 冻结快照 / 未配置 / 不适用；历史记录 null 表示“历史未记录”。</summary>
+    public string? LimitSource { get; set; }
+
+    /// <summary>命中的判定规则（UpperLimit / LowerLimit / Required / NonFinite / Warning…）；历史记录 null 表示“历史未记录”。</summary>
+    public string? MatchedRule { get; set; }
+
+    /// <summary>判定规则版本，用于追溯历史结论所依据的规则口径。</summary>
+    public string? RuleVersion { get; set; }
+
     /// <summary>是否超出规格限。只有它为 true 才判废。</summary>
     public bool IsOutOfLimit { get; set; }
 

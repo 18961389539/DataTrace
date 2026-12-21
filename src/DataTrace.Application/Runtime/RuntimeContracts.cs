@@ -2,8 +2,15 @@ using DataTrace.Application.Alarms;
 using DataTrace.Application.Reporting;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Time;
 
 namespace DataTrace.Application.Runtime;
+
+/// <summary>固定业务时区来源：查询边界按同一时区换算，宿主时区改变不影响结果。</summary>
+public interface IBusinessTimeZoneProvider
+{
+    BusinessTimeZone Current { get; }
+}
 
 public sealed class CollectSaveRequest
 {
@@ -31,6 +38,12 @@ public sealed class CollectSaveRequest
     /// </summary>
     public bool RequiresManualReviewOnPersistence { get; set; }
 
+    /// <summary>
+    /// 月库已提交，仅提交后在制索引/状态修复未完成：补传时先按原记录修复并核对索引、MES 意图与待确认，
+    /// 再删除缓存。诊断按“已入库待修复”单独展示。
+    /// </summary>
+    public bool PostCommitRepairPending { get; set; }
+
     public int? ConfirmationPlcConnectionId { get; set; }
     public string? ConfirmationTriggerAddress { get; set; }
     public short? ConfirmationTriggerValue { get; set; }
@@ -43,7 +56,40 @@ public sealed class CollectSaveRequest
 
     /// <summary>会话级事件身份/触发值/确认值/设备目标指纹更新（随记录同事务落库）。</summary>
     public SessionEventTrace? SessionTrace { get; init; }
+
+    /// <summary>
+    /// 首站新事件替换旧在制会话的可恢复意图：旧会话在新记录提交前保持原状，
+    /// 提交后由索引阶段/对账器按旧月库键标异常并切换索引。
+    /// </summary>
+    public SessionReplacement? SessionReplacement { get; init; }
 }
+
+/// <summary>首站替换旧会话的持久化载荷：旧会话所在月库、会话 ID、流水号，供跨月恢复定位。</summary>
+public sealed record SessionReplacement(
+    string OldMonthKey,
+    long OldSessionId,
+    string OldSerialNo,
+    string PalletCode);
+
+/// <summary>会话索引替换意图载荷：对账器据此把旧月库旧会话标异常，再把新会话写入在制索引。</summary>
+public sealed record SessionIndexReplacementPayload(
+    string OldMonthKey,
+    long OldSessionId,
+    string OldSerialNo,
+    ActiveSessionIndex ActiveSession);
+
+/// <summary>跨月查找到的已提交记录及其所在月库键。</summary>
+public sealed record LocatedCollectRecord(string MonthKey, CollectRecord Record);
+
+/// <summary>设备最近一次已提交事件的游标，用于判断事件号归零/设备更换并生成可追溯设备批次。</summary>
+public sealed record DeviceEventCursor(
+    string MonthKey,
+    long RecordId,
+    int? DeviceId,
+    string? DeviceBatch,
+    long? DeviceEventId,
+    DateTime TriggerTime,
+    string? SerialNo);
 
 /// <summary>
 /// 会话状态推进的持久化载荷：事件身份、托盘身份、PLC 触发值/确认值、设备目标指纹与观测时刻。
@@ -75,6 +121,18 @@ public sealed class CurvePayloadWrite
 
     /// <summary>NG 时的首条违例原因；OK/未判定为 null。</summary>
     public string? JudgementReason { get; init; }
+
+    /// <summary>曲线类型：时间序列或 XY 工艺曲线。</summary>
+    public DataTrace.Application.Evaluation.CurveKind Kind { get; init; }
+
+    /// <summary>完整采样数据质量报告；判定始终使用完整采样，不用抽稀结果。</summary>
+    public DataTrace.Application.Evaluation.CurveDataQualityReport? DataQuality { get; init; }
+
+    /// <summary>数据无效时被跳过的判据名称列表，保留原始波形同时说明跳过范围。</summary>
+    public IReadOnlyList<string> SkippedCriteria { get; init; } = [];
+
+    /// <summary>XY 工艺曲线的加载/保压/卸载分段（按原始采样索引）。</summary>
+    public IReadOnlyList<DataTrace.Application.Evaluation.CurveSegment> Segments { get; init; } = [];
 }
 
 public sealed class CurvePayload
@@ -139,6 +197,23 @@ public sealed class CollectQueryRequest
 
     /// <summary>跨改码追溯同一型号时使用；非空时按列表精确匹配并覆盖 <see cref="RecipeCode"/>。</summary>
     public IReadOnlyList<string>? RecipeCodes { get; init; }
+
+    /// <summary>工单精确绑定过滤：稳定标识；仅匹配首站锁定了该工单的会话记录。</summary>
+    public int? WorkOrderId { get; init; }
+
+    /// <summary>工单快照号过滤；工单改名/删除后仍可按历史快照查询。</summary>
+    public string? WorkOrderCode { get; init; }
+
+    /// <summary>工单归属筛选口径：全部 / 已绑定 / 推断匹配 / 未绑定。</summary>
+    public WorkOrderMatchMode WorkOrderMatchMode { get; init; } = WorkOrderMatchMode.All;
+
+    /// <summary>推断匹配用的工单型号编码；仅 WorkOrderMatchMode=Inferred 时参与过滤。</summary>
+    public string? InferredWorkOrderRecipeCode { get; init; }
+
+    /// <summary>推断匹配用的工单时间窗起止；仅 WorkOrderMatchMode=Inferred 时参与过滤。</summary>
+    public DateTime? InferredWorkOrderFrom { get; init; }
+    public DateTime? InferredWorkOrderTo { get; init; }
+
     public int Skip { get; init; }
     public int Take { get; init; } = 50;
 
@@ -150,6 +225,9 @@ public sealed class CollectQueryRequest
 
     /// <summary>是否降序。时间列默认 true（最近在前）；点击其余列表头时默认升序。</summary>
     public bool SortDescending { get; init; } = true;
+
+    /// <summary>本次查询使用的业务时区 ID；为空时使用系统固定的业务时区。</summary>
+    public string? BusinessTimeZoneId { get; init; }
 }
 
 /// <summary>
@@ -201,8 +279,21 @@ public sealed class SessionQueryRequest
 
     /// <summary>跨改码追溯同一型号时使用；非空时按列表精确匹配并覆盖 <see cref="RecipeCode"/>。</summary>
     public IReadOnlyList<string>? RecipeCodes { get; init; }
+
+    /// <summary>工单精确绑定过滤：会话首站锁定的工单稳定标识。</summary>
+    public int? WorkOrderId { get; init; }
+
+    /// <summary>工单快照号过滤；工单改名/删除后仍可按历史快照查询。</summary>
+    public string? WorkOrderCode { get; init; }
+
+    /// <summary>工单归属筛选口径：全部 / 已绑定 / 推断匹配 / 未绑定。</summary>
+    public WorkOrderMatchMode WorkOrderMatchMode { get; init; } = WorkOrderMatchMode.All;
+
     public int Skip { get; init; }
     public int Take { get; init; } = 50;
+
+    /// <summary>本次查询使用的业务时区 ID；为空时使用系统固定的业务时区。</summary>
+    public string? BusinessTimeZoneId { get; init; }
 }
 
 public sealed class SessionListItem
@@ -433,7 +524,14 @@ public interface ICollectWriter
 public sealed record CollectCommitReceipt(
     long? IndexIntentId = null,
     bool Duplicate = false,
-    long? ExistingRecordId = null);
+    long? ExistingRecordId = null,
+    string? ExistingMonthKey = null,
+    string? ExistingSerialNo = null,
+    short? ExistingResultCode = null,
+    Judgement? ExistingJudgement = null,
+    bool ExistingConfirmed = false,
+    string? ExistingConfirmationStatus = null,
+    CollectRecord? ExistingRecord = null);
 
 /// <summary>
 /// 把「月库提交」与「提交后在制索引更新」拆成两个可独立治理的显式阶段。
@@ -471,6 +569,27 @@ public interface ICollectQuery
         => Task.FromResult<long?>(null);
     Task<PalletSession?> GetSessionAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CollectRecord>> GetSessionRecordsAsync(string monthKey, long sessionId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 按站点、设备、设备批次、工站和设备事件号跨月查找已提交记录（用于设备事件早查重）。
+    /// 旧实现未覆盖时返回 null，由调用方继续走原有落库查重。
+    /// </summary>
+    Task<LocatedCollectRecord?> FindDeviceEventRecordAsync(
+        string siteId,
+        int deviceId,
+        string deviceBatch,
+        int stationId,
+        long deviceEventId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<LocatedCollectRecord?>(null);
+
+    /// <summary>查找同一站点/设备/工站最近一次已提交的设备事件，用于识别设备更换或事件号归零。</summary>
+    Task<DeviceEventCursor?> FindLatestDeviceEventAsync(
+        string siteId,
+        int deviceId,
+        int stationId,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<DeviceEventCursor?>(null);
     Task<IReadOnlyList<CollectSessionTrace>> FindSessionTracesBySerialNoAsync(string serialNo, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<CollectSessionTrace>> FindSessionTracesBySessionIdAsync(long sessionId, CancellationToken cancellationToken = default);
 }
@@ -492,6 +611,14 @@ public interface IRuntimeAnalytics
     /// 型号在取数时过滤；工站筛选留给汇总，因为选了工站之后看的是这一站自己的判定。
     /// </summary>
     Task<IReadOnlyList<FinishedPieceObservation>> ListFinishedPiecesAsync(DateTime from, DateTime to, string? recipeCode = null, CancellationToken cancellationToken = default);
+
+    /// <summary>按工单绑定快照统计进度；单位是件（会话/产品），不累加工站行。</summary>
+    Task<WorkOrderProgress> GetWorkOrderProgressAsync(WorkOrderProgressQuery query, CancellationToken cancellationToken = default)
+        => Task.FromResult(new WorkOrderProgress(query.PlannedQuantity, 0, 0, 0, 0, 0, 0));
+
+    /// <summary>历史记录中出现过的工单绑定快照（去重），供工单改名/删除后仍能按快照查询。</summary>
+    Task<IReadOnlyList<WorkOrderBindingSnapshot>> ListWorkOrderSnapshotsAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<WorkOrderBindingSnapshot>>([]);
 
     /// <summary>
     /// 各站完成时刻。用来判断某一班哪一站停过。
@@ -603,6 +730,13 @@ public interface IRuntimeRetention
 /// <summary>运行库的全部能力。新代码按上面的窄接口依赖，这个组合留给仍要一次拿全的调用方。</summary>
 public interface IRuntimeStore : ICollectWriter, ICollectQuery, IRuntimeAnalytics, IRuntimeRetention
 {
+    /// <summary>有权限人员补认历史记录工单归属；返回实际更新的记录数。</summary>
+    Task<int> AssignWorkOrderAsync(
+        string monthKey,
+        IReadOnlyList<long> recordIds,
+        WorkOrderBindingSnapshot binding,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
 }
 
 public interface IActiveSessionStore
@@ -622,6 +756,12 @@ public interface ISessionIndexRelay
     /// <summary>处理各月库未决意图，返回成功应用（而非作废）的条数。</summary>
     Task<int> RelayPendingAsync(int takePerMonth, CancellationToken cancellationToken = default);
     Task<int> CountPendingAsync(CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 先应用未完成意图，再从各月库未关闭会话重建在制索引；核对索引指向是否存在并清理过期项。
+    /// 幂等：索引已正确时返回 0，重复调用不会重复恢复。
+    /// </summary>
+    Task<int> RebuildFromRuntimeAsync(CancellationToken cancellationToken = default) => Task.FromResult(0);
 }
 
 /// <summary>
@@ -649,6 +789,10 @@ public interface IPendingWriteBackStore
 
     Task RequireManualReviewAsync(string monthKey, long id, string reason, CancellationToken cancellationToken = default);
     Task RequireManualReviewByRecordIdAsync(string monthKey, long collectRecordId, string reason, CancellationToken cancellationToken = default);
+
+    /// <summary>按原月库键与记录 ID 查待确认留证（重复事件返回原确认状态）。</summary>
+    Task<PendingWriteBack?> FindByRecordIdAsync(string monthKey, long collectRecordId, CancellationToken cancellationToken = default)
+        => Task.FromResult<PendingWriteBack?>(null);
 
     Task<bool> ResolveManualReviewAsync(string monthKey, long id, string operatorName, string reason, string deviceStateEvidence, DateTime resolvedAt, CancellationToken cancellationToken = default);
 }
@@ -715,6 +859,18 @@ public interface ICurveFileStore
     Task DeleteMonthAsync(string yyyy, string mm, CancellationToken cancellationToken = default);
 }
 
+/// <summary>归档一次文件源原始字节时携带的来源元数据（格式、编码、原文件名、事件标识、摘要）。</summary>
+public sealed record CollectArchiveWriteRequest(
+    DateTime TriggerTime,
+    string PalletCode,
+    int StationId,
+    byte[] Content,
+    DataFileFormat Format = DataFileFormat.Json,
+    string? OriginalFileName = null,
+    string? SourceEncoding = null,
+    string? EventIdentity = null,
+    string? Sha256 = null);
+
 /// <summary>
 /// 文件源工站读到的原始 JSON 的归档。与曲线文件同一套思路：
 /// 内容单独落盘、记录里只存 相对路径 + 大小 + CRC32，读取时按 CRC 区分损坏与缺失。
@@ -738,6 +894,15 @@ public interface ICollectArchiveStore
         int stationId,
         byte[] content,
         CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 带来源元数据的归档：新实现按格式命名（.json/.csv）并保存格式、编码、原始文件名、事件标识与摘要；
+    /// 旧实现未覆盖时回退到 <see cref="WriteAsync"/>，保证既有存储实现仍可用。
+    /// </summary>
+    Task<(string RelativePath, long FileSize, uint Crc32)> WriteWithMetadataAsync(
+        CollectArchiveWriteRequest request,
+        CancellationToken cancellationToken = default)
+        => WriteAsync(request.TriggerTime, request.PalletCode, request.StationId, request.Content, cancellationToken);
 
     /// <summary>
     /// 读回归档。<paramref name="expectedCrc"/> 非空时校验内容，
@@ -774,7 +939,14 @@ public sealed record SpoolEntry(
     short ResultCode,
     int Attempts,
     DateTime? LastAttemptAt,
-    string? LastError);
+    string? LastError,
+    bool PostCommitRepairPending = false,
+    bool RequiresManualReview = false,
+    string? EventIdentity = null,
+    long? DeviceEventId = null,
+    int? StationId = null,
+    string? FailureStage = null,
+    string? RepairResult = null);
 
 /// <summary>手动补传一条的结果。</summary>
 public sealed record SpoolReplayResult(bool Ok, string? Error)

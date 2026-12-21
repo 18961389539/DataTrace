@@ -1,6 +1,7 @@
 @page "/config/workorders"
 @attribute [Authorize(Roles = "Administrator,Engineer")]
 @using DataTrace.Application.Configuration
+@using DataTrace.Application.Runtime
 @using DataTrace.Domain.Enums
 @using DataTrace.Web.Services
 @inject IConfigRepository Config
@@ -46,7 +47,7 @@
     </MudAlert>
 }
 
-<p class="dt-page-hint">工单是业务档案，不改采集口径。同一工单号只能一张；最多一张「当前工单」（设为当前会改为生产中）。型号可先留空。</p>
+<p class="dt-page-hint">工单是业务档案，不改采集口径。同一工单号只能一张；最多一张「当前工单」（设为当前会改为生产中）。型号可先留空。台账模式按型号+时间窗估算；精确绑定在首站锁定工单快照，切换工单后旧在制件继续属于原单，新增件才归新单。</p>
 
 @if (ModelMismatch)
 {
@@ -95,10 +96,29 @@
     </MudPaper>
 </div>
 
+@if (CurrentOrder is { } progressOrder && _currentProgress is { } progress)
+{
+    <MudPaper Class="dt-filter-card mb-3" Elevation="0">
+        <div class="d-flex align-center flex-wrap gap-3" role="group" aria-label="当前工单进度">
+            <MudText Typo="Typo.subtitle2">当前工单 @progressOrder.Code 进度</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">计划件 @(progress.PlannedQuantity?.ToString() ?? "—")</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">完工件 @progress.Completed</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">一次合格 @progress.FirstPassQualified</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">返工 @progress.Reworked</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">最终合格 @progress.FinalQualified</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">报废 @progress.Scrapped</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">在制 @progress.InProgress</MudChip>
+            <MudText Typo="Typo.caption" Class="dt-muted">@progress.UnitBasis</MudText>
+        </div>
+    </MudPaper>
+}
+
 <MudPaper Class="dt-list-card mt-3" Elevation="0">
     <MudTable Items="FilteredOrders" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.Sm" Class="dt-list-table">
         <HeaderContent>
             <MudTh>工单号</MudTh>
+            <MudTh>绑定方式</MudTh>
+            <MudTh>进度（件）</MudTh>
             <MudTh>型号</MudTh>
             <MudTh>名称</MudTh>
             <MudTh Class="dt-nowrap">计划数量</MudTh>
@@ -113,6 +133,26 @@
         </HeaderContent>
         <RowTemplate>
             <MudTd DataLabel="工单号">@context.Code</MudTd>
+            <MudTd DataLabel="绑定方式">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                         Color="@(context.BindingMode == WorkOrderBindingMode.Exact ? Color.Primary : Color.Default)">
+                    @(context.BindingMode == WorkOrderBindingMode.Exact ? "精确绑定" : "台账估算")
+                </MudChip>
+            </MudTd>
+            <MudTd DataLabel="进度（件）" Class="dt-nowrap">
+                @if (_progressByOrder.TryGetValue(context.Id, out var rowProgress))
+                {
+                    <span title="@rowProgress.UnitBasis">
+                        计划 @(rowProgress.PlannedQuantity?.ToString() ?? "—") · 完工 @rowProgress.Completed
+                        · 一次合格 @rowProgress.FirstPassQualified · 返工 @rowProgress.Reworked
+                        · 最终合格 @rowProgress.FinalQualified · 报废 @rowProgress.Scrapped · 在制 @rowProgress.InProgress
+                    </span>
+                }
+                else
+                {
+                    <span>—</span>
+                }
+            </MudTd>
             <MudTd DataLabel="型号">
                 @if (string.IsNullOrWhiteSpace(context.Model) && string.IsNullOrWhiteSpace(context.Recipe?.Model))
                 {
@@ -210,6 +250,8 @@
     };
 
     private IReadOnlyList<WorkOrder> _orders = [];
+    private WorkOrderProgress? _currentProgress;
+    private Dictionary<int, WorkOrderProgress> _progressByOrder = [];
     private IReadOnlyList<Recipe> _recipes = [];
     private Recipe? _activeRecipe;
     private string _search = string.Empty;
@@ -275,6 +317,24 @@
             _recipes = snapshot.Recipes;
             _activeRecipe = snapshot.ActiveRecipe;
             _orders = await Config.GetWorkOrdersAsync();
+            _currentProgress = null;
+            _progressByOrder = [];
+            foreach (var order in _orders)
+            {
+                try
+                {
+                    var progress = await Config.GetWorkOrderProgressAsync(order);
+                    _progressByOrder[order.Id] = progress;
+                    if (order.IsCurrent)
+                    {
+                        _currentProgress = progress;
+                    }
+                }
+                catch
+                {
+                    // 进度统计失败不影响工单列表维护。
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -327,6 +387,7 @@
         Code = order.Code,
         RecipeId = order.RecipeId,
         Model = order.Model,
+        BindingMode = order.BindingMode,
         PlannedQuantity = order.PlannedQuantity,
         Status = order.Status,
         IsCurrent = order.IsCurrent,
@@ -344,7 +405,7 @@
     }
 
     private static string Describe(WorkOrder order)
-        => $"model={order.Model ?? "-"}; status={DisplayLabels.WorkOrderStatusText(order.Status)}; " +
+        => $"model={order.Model ?? "-"}; binding={(order.BindingMode == WorkOrderBindingMode.Exact ? "exact" : "ledger")}; status={DisplayLabels.WorkOrderStatusText(order.Status)}; " +
            $"recipe={(order.Recipe?.Name ?? order.RecipeId?.ToString() ?? "-")}; " +
            $"qty={order.PlannedQuantity?.ToString() ?? "-"}; " +
            $"start={DateText(order.StartDate)}; end={DateText(order.EndDate)}; " +
@@ -407,6 +468,7 @@
             target.Code = edited.Code;
             target.RecipeId = edited.RecipeId;
             target.Model = edited.Model;
+            target.BindingMode = edited.BindingMode;
             target.PlannedQuantity = edited.PlannedQuantity;
             target.Status = edited.Status;
             target.StartDate = edited.StartDate;
@@ -452,6 +514,9 @@
 
         Add("工单号", existing?.Code, edited.Code);
         Add("产品型号", existing?.Model, edited.Model);
+        Add("绑定方式",
+            existing is null ? null : (existing.BindingMode == WorkOrderBindingMode.Exact ? "精确绑定" : "台账估算"),
+            edited.BindingMode == WorkOrderBindingMode.Exact ? "精确绑定" : "台账估算");
         Add("计划数量", existing?.PlannedQuantity?.ToString(), edited.PlannedQuantity?.ToString());
         Add("状态", existing is null ? null : DisplayLabels.WorkOrderStatusText(existing.Status),
             DisplayLabels.WorkOrderStatusText(edited.Status));
@@ -497,7 +562,8 @@
                 "当前型号不一致",
                 $"工单 {order.Code} 的型号为 {ModelText(targetRecipe)}，" +
                 $"当前型号是 {(_activeRecipe is null ? "未选择" : ModelText(_activeRecipe))}。\n\n" +
-                "是否同时把当前型号切换为该工单的型号？不切换也能继续，只会在页面顶部提示不一致。",
+                "是否同时把当前型号切换为该工单的型号？不切换也能继续，只会在页面顶部提示不一致。\n\n" +
+                "注意：旧在制件继续属于原工单，新增件才归新工单；两项切换在同一事务内完成，任一步失败均保持原值。",
                 yesText: "同时切换当前型号", noText: "只设当前工单", cancelText: "取消");
             if (answer is null)
             {
@@ -509,20 +575,34 @@
 
         await Write("设为当前工单", async () =>
         {
-            await Changes.SetCurrentWorkOrderAsync(order.Id, await AuditOf(
-                "Activate", order.Code, "current=false", "current=true; status=生产中"));
+            var workOrderAudit = await AuditOf(
+                "Activate", order.Code, "current=false", "current=true; status=生产中");
             if (switchModel && targetRecipe is not null)
             {
-                await Changes.SetActiveRecipeAsync(targetRecipe.Id, await AuditOf(
+                var recipeAudit = await AuditOf(
                     "Activate", targetRecipe.Code,
                     _activeRecipe is null ? "(none)" : $"{_activeRecipe.Code}/{_activeRecipe.Name}",
-                    $"{targetRecipe.Code}/{targetRecipe.Name}", "Recipe"));
+                    $"{targetRecipe.Code}/{targetRecipe.Name}", "Recipe");
+                if (Changes is IAtomicWorkOrderActivation atomic)
+                {
+                    await atomic.SetCurrentWorkOrderAndRecipeAsync(
+                        order.Id, targetRecipe.Id, workOrderAudit, recipeAudit);
+                }
+                else
+                {
+                    await Changes.SetCurrentWorkOrderAsync(order.Id, workOrderAudit);
+                    await Changes.SetActiveRecipeAsync(targetRecipe.Id, recipeAudit);
+                }
+            }
+            else
+            {
+                await Changes.SetCurrentWorkOrderAsync(order.Id, workOrderAudit);
             }
 
             await Reload();
             Toast.Add(switchModel && targetRecipe is not null
-                ? $"工单 {order.Code} 已设为当前，当前型号同步为 {targetRecipe.Code}"
-                : $"工单 {order.Code} 已设为当前（状态改为生产中）", Severity.Success);
+                ? $"工单 {order.Code} 已设为当前，当前型号同步为 {targetRecipe.Code}；旧在制件继续属于原工单，新增件才归新工单"
+                : $"工单 {order.Code} 已设为当前（状态改为生产中）；旧在制件继续属于原工单，新增件才归新工单", Severity.Success);
         });
     }
 

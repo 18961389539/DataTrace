@@ -95,11 +95,70 @@ public sealed record RuntimeMetricSnapshot(
     int BackfillBacklog,
     double CollectFailureRate,
     TimeSpan? AvgAlarmRecovery,
-    double? MesSendP95Ms)
+    double? MesSendP95Ms,
+    IReadOnlyList<CollectStageTimingView>? StageTimings = null,
+    IReadOnlyList<PlcScanLatencyView>? PlcScanLatencies = null,
+    CollectionScheduleShadowView? ScheduleShadow = null,
+    IReadOnlyList<StationIsolationView>? StationIsolations = null)
 {
     public static RuntimeMetricSnapshot Empty { get; } = new(
         [], null, null, null, null, null, null, 0, null, 0, 0, null, null);
 }
+
+/// <summary>按 PLC、工站、阶段聚合的耗时统计（调度迟到/排队等待/驱动/判定/持久化/设备确认等分开）。</summary>
+public sealed record CollectStageTimingView(
+    string Stage,
+    string StationCode,
+    int? PlcConnectionId,
+    int SampleCount,
+    double AverageMs,
+    double P50Ms,
+    double P95Ms,
+    double P99Ms,
+    double MaxMs,
+    DateTime LastSampleAt);
+
+/// <summary>单台 PLC 的扫描延迟分位、漏采数与跳过原因。</summary>
+public sealed record PlcScanLatencyView(
+    int PlcConnectionId,
+    string? PlcName,
+    int SampleCount,
+    double AverageMs,
+    double P95Ms,
+    double P99Ms,
+    double MaxMs,
+    long MissedCount,
+    IReadOnlyDictionary<string, long> SkipReasons);
+
+/// <summary>影子调度与现有执行的差值摘要；PolicyAppliedToExecution 恒为 false 表示尚未切换线上执行。</summary>
+public sealed record CollectionScheduleShadowView(
+    long ComparedRounds,
+    long OrderMismatchCount,
+    IReadOnlyList<int> LastPlannedOrder,
+    IReadOnlyList<int> LastActualOrder,
+    int PlannedSkipped,
+    int ActualSkipped,
+    IReadOnlyDictionary<string, long> PlannedSkipReasons,
+    IReadOnlyDictionary<string, long> ActualSkipReasons,
+    double QueueAgeMs,
+    double TailLatencyMs,
+    bool PolicyAppliedToExecution);
+
+/// <summary>工站隔离实际实例的状态视图（诊断页必须读取采集器注入的同一实例）。</summary>
+public sealed record StationIsolationView(
+    int StationId,
+    string StationCode,
+    string StationName,
+    string State,
+    int ActiveCount,
+    int QueuedCount,
+    int FailureStreak,
+    long RejectedCount,
+    long TimeoutCount,
+    long RetryCount,
+    DateTime? LastFailureAtUtc,
+    string? LastFailureReason,
+    DateTime? CircuitOpenUntilUtc);
 
 /// <summary>
 /// 诊断页要的运行时观测数据。
@@ -155,4 +214,25 @@ public interface ICollectorDiagnostics
 
     /// <summary>连接被移除时把它的流水分掉，免得诊断页一直显示一台已经不存在的 PLC。</summary>
     void ForgetPlc(int plcConnectionId);
+
+    /// <summary>按 PLC、工站、阶段聚合的耗时视图。</summary>
+    IReadOnlyList<CollectStageTimingView> StageTimings => Metrics.StageTimings ?? [];
+
+    /// <summary>分 PLC 的扫描延迟分位、漏采数与跳过原因。</summary>
+    IReadOnlyList<PlcScanLatencyView> PlcScanLatencies => Metrics.PlcScanLatencies ?? [];
+
+    /// <summary>影子调度对比摘要。</summary>
+    CollectionScheduleShadowView? ScheduleShadow => Metrics.ScheduleShadow;
+
+    /// <summary>采集器实际隔离实例的工站状态快照。</summary>
+    IReadOnlyList<StationIsolationView> StationIsolations => Metrics.StationIsolations ?? [];
+
+    /// <summary>采集侧上报分 PLC 扫描统计。</summary>
+    void PublishPlcScanLatencies(IReadOnlyList<PlcScanLatencyView> metrics) { }
+
+    /// <summary>采集侧上报影子调度对比摘要。</summary>
+    void PublishScheduleShadow(CollectionScheduleShadowView? shadow) { }
+
+    /// <summary>采集侧上报实际隔离实例状态。</summary>
+    void PublishStationIsolations(IReadOnlyList<StationIsolationView> isolations) { }
 }

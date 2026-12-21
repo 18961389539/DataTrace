@@ -1,9 +1,12 @@
+using System.Diagnostics;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
 using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Codec;
+using DataTrace.Plc.Compatibility;
 using DataTrace.Plc.Planning;
+using DataTrace.Plc.Queue;
 
 namespace DataTrace.Collector;
 
@@ -13,110 +16,202 @@ namespace DataTrace.Collector;
 public sealed class StationAcquisitionPlan
 {
     public required ReadPlan Plan { get; init; }
+
+    /// <summary>进入读计划的原始请求（地址与字数），用于逐点读/块读对比。</summary>
+    public IReadOnlyDictionary<string, AddressReadRequest> Requests { get; init; }
+        = new Dictionary<string, AddressReadRequest>(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>编译时采用的连接能力表快照，试读页据此展示字序与上限。</summary>
+    public PlcConnectionCapability? Capability { get; init; }
 }
 
 public static class StationAcquisitionPlanner
 {
     public static StationAcquisitionPlan Compile(Station station, PlcConnection connection, IPlcDriver driver)
     {
-        if (!driver.TryParseAddress(station.PalletCodeAddress, out var palletAddress))
+        var compilation = StationAcquisitionContract.Compile(
+            station, connection, new DriverAddressParser(driver), driver.Capabilities);
+        if (!compilation.Ok)
         {
-            throw new PlcDriverException($"托盘码地址非法: {station.PalletCodeAddress}");
-        }
-
-        RejectBitAddress(palletAddress, $"托盘码地址 {station.PalletCodeAddress}");
-
-        var requests = new List<AddressReadRequest>
-        {
-            new()
-            {
-                Key = "pallet",
-                Address = palletAddress,
-                WordCount = ValueCodec.WordCountOf(station.PalletCodeDataType, station.PalletCodeLength)
-            }
-        };
-
-        foreach (var pos in station.Positions.Where(p => !string.IsNullOrWhiteSpace(p.OccupiedAddress)))
-        {
-            if (!driver.TryParseAddress(pos.OccupiedAddress!, out var occ))
-            {
-                throw new PlcDriverException($"有料地址非法: {pos.OccupiedAddress}");
-            }
-
-            RejectBitAddress(occ, $"有料地址 {pos.OccupiedAddress}");
-            requests.Add(new AddressReadRequest { Key = $"occ_{pos.Index}", Address = occ, WordCount = 1 });
-        }
-
-        foreach (var tag in station.Tags.Where(t => t.Enabled && t.Source == TagDataSource.Plc))
-        {
-            if (!driver.TryParseAddress(tag.Address, out var addr))
-            {
-                throw new PlcDriverException($"点位地址非法: {tag.Address}");
-            }
-
-            RejectBitAddress(addr, $"点位 {tag.Name} 的地址 {tag.Address}");
-            requests.Add(new AddressReadRequest
-            {
-                Key = $"tag_{tag.Id}",
-                Address = addr,
-                WordCount = ValueCodec.WordCountOf(tag.DataType, tag.Length)
-            });
-        }
-
-        foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0))
-        {
-            foreach (var series in curve.Series)
-            {
-                if (!driver.TryParseAddress(series.StartAddress, out var addr))
-                {
-                    throw new PlcDriverException($"曲线地址非法: {series.StartAddress}");
-                }
-
-                RejectBitAddress(addr, $"曲线 {curve.Code} 的 {series.Role} 起始地址 {series.StartAddress}");
-                var typeWords = ValueCodec.WordCountOf(series.DataType);
-                var stride = Math.Max(typeWords, series.StrideWords);
-                var wordCount = (curve.PointCount - 1) * stride + typeWords;
-                requests.Add(new AddressReadRequest
-                {
-                    Key = $"curve_{curve.Id}_{series.Id}",
-                    Address = addr,
-                    WordCount = wordCount
-                });
-            }
+            throw new PlcDriverException(string.Join("；", compilation.Errors));
         }
 
         return new StationAcquisitionPlan
         {
-            Plan = ReadPlanBuilder.Build(requests, driver.Capabilities.MaxWordsPerRead, connection.MergeGapWords)
+            Plan = compilation.Plan,
+            Requests = compilation.Requests.ToDictionary(x => x.Key, StringComparer.OrdinalIgnoreCase),
+            Capability = compilation.Capability
         };
     }
 
-    private static void RejectBitAddress(PlcAddress address, string what)
+    /// <summary>无驱动实例时按品牌解析器编译（配置校验与测试共用）。</summary>
+    public static StationAcquisitionPlan Compile(Station station, PlcConnection connection)
     {
-        if (address.IsBit)
+        var compilation = StationAcquisitionContract.Compile(station, connection);
+        if (!compilation.Ok)
         {
-            throw new PlcDriverException($"{what} 是位地址，采集不支持位地址（请改用字地址，非 0 即 true）");
+            throw new PlcDriverException(string.Join("；", compilation.Errors));
         }
+
+        return new StationAcquisitionPlan
+        {
+            Plan = compilation.Plan,
+            Requests = compilation.Requests.ToDictionary(x => x.Key, StringComparer.OrdinalIgnoreCase),
+            Capability = compilation.Capability
+        };
+    }
+
+    public static IReadOnlyList<string> Validate(Station station, PlcConnection connection)
+        => StationAcquisitionContract.ValidateForSave(station, connection);
+
+    private sealed class DriverAddressParser(IPlcDriver driver) : IAddressParser
+    {
+        public bool TryParse(string text, out PlcAddress address) => driver.TryParseAddress(text, out address);
     }
 }
+
+/// <summary>字块读取结果与分块耗时，供试读页并列展示。</summary>
+public sealed record StationBlockReadResult(
+    ushort[][] Buffers,
+    IReadOnlyList<long> BlockElapsedMs,
+    long TotalElapsedMs);
+
+/// <summary>同一静态样本的逐点读与块读对比结果。</summary>
+public sealed record StationBlockComparison(
+    string Key,
+    string Address,
+    int WordCount,
+    bool Match,
+    long PointReadMs,
+    long BlockReadMs,
+    string Detail);
 
 public static class StationBlockReader
 {
     public static async Task<ushort[][]> ReadAsync(
         StationAcquisitionPlan plan,
-        Plc.Queue.PlcRequestQueue queue,
-        CancellationToken cancellationToken)
+        PlcRequestQueue queue,
+        CancellationToken cancellationToken,
+        PlcQueuePriority priority = PlcQueuePriority.Normal)
+        => (await ReadTimedAsync(plan, queue, cancellationToken, priority).ConfigureAwait(false)).Buffers;
+
+    public static async Task<StationBlockReadResult> ReadTimedAsync(
+        StationAcquisitionPlan plan,
+        PlcRequestQueue queue,
+        CancellationToken cancellationToken,
+        PlcQueuePriority priority = PlcQueuePriority.Normal)
     {
         var buffers = new ushort[plan.Plan.Blocks.Count][];
+        var timings = new long[plan.Plan.Blocks.Count];
+        var total = Stopwatch.StartNew();
         for (var i = 0; i < plan.Plan.Blocks.Count; i++)
         {
             var block = plan.Plan.Blocks[i];
-            buffers[i] = await queue.ReadWordsAsync(block.StartAddress(), block.WordCount, cancellationToken)
+            var sw = Stopwatch.StartNew();
+            buffers[i] = await queue.ReadWordsAsync(
+                    block.StartAddress(), block.WordCount, priority, cancellationToken)
                 .ConfigureAwait(false);
+            sw.Stop();
+            timings[i] = sw.ElapsedMilliseconds;
         }
 
-        return buffers;
+        total.Stop();
+        return new StationBlockReadResult(buffers, timings, total.ElapsedMilliseconds);
     }
+
+    /// <summary>
+    /// 对同一静态样本比较逐点读与合并块读：块读只是减少请求次数，不能改变任何字的顺序或取值。
+    /// 试读页在信任合并读取前调用；采集热路径不调用，避免无谓翻倍读取。
+    /// </summary>
+    public static async Task<IReadOnlyList<StationBlockComparison>> ComparePointAndBlockAsync(
+        StationAcquisitionPlan plan,
+        PlcRequestQueue queue,
+        IReadOnlyList<ushort[]> blockBuffers,
+        IReadOnlyList<long> blockElapsedMs,
+        CancellationToken cancellationToken,
+        PlcQueuePriority priority = PlcQueuePriority.Normal)
+    {
+        var comparisons = new List<StationBlockComparison>();
+        foreach (var (key, request) in plan.Requests)
+        {
+            var blockMs = 0L;
+            if (plan.Plan.Items.TryGetValue(key, out var slices))
+            {
+                foreach (var blockIndex in slices.Select(s => s.BlockIndex).Distinct())
+                {
+                    if (blockIndex >= 0 && blockIndex < blockElapsedMs.Count)
+                    {
+                        blockMs += blockElapsedMs[blockIndex];
+                    }
+                }
+            }
+
+            if (!TryGetWords(plan.Plan, blockBuffers, key, out var blockWords))
+            {
+                comparisons.Add(new StationBlockComparison(
+                    key, Describe(request.Address), request.WordCount, false, 0, blockMs, "块读切片不足"));
+                continue;
+            }
+
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                var pointWords = await queue.ReadWordsAsync(
+                    request.Address, request.WordCount, priority, cancellationToken).ConfigureAwait(false);
+                sw.Stop();
+                var match = pointWords.SequenceEqual(blockWords);
+                comparisons.Add(new StationBlockComparison(
+                    key,
+                    Describe(request.Address),
+                    request.WordCount,
+                    match,
+                    sw.ElapsedMilliseconds,
+                    blockMs,
+                    match ? "一致" : $"不一致：逐点 {pointWords.Length} 字 / 块读 {blockWords.Length} 字"));
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException)
+            {
+                sw.Stop();
+                comparisons.Add(new StationBlockComparison(
+                    key, Describe(request.Address), request.WordCount, false,
+                    sw.ElapsedMilliseconds, blockMs, $"逐点读失败：{ex.Message}"));
+            }
+        }
+
+        return comparisons;
+    }
+
+    internal static bool TryGetWords(
+        ReadPlan plan,
+        IReadOnlyList<ushort[]> buffers,
+        string key,
+        out ushort[] words)
+    {
+        words = [];
+        if (!plan.Items.TryGetValue(key, out var slices))
+        {
+            return false;
+        }
+
+        foreach (var slice in slices)
+        {
+            if (slice.BlockIndex >= buffers.Count
+                || buffers[slice.BlockIndex].Length < slice.OffsetInBlock + slice.WordCount)
+            {
+                return false;
+            }
+        }
+
+        words = plan.GetWords(key, buffers);
+        return true;
+    }
+
+    private static string Describe(PlcAddress address)
+        => string.IsNullOrWhiteSpace(address.Original) ? $"{address.Area}{address.Offset}" : address.Original;
 }
 
 public static class StationSampleDecoder

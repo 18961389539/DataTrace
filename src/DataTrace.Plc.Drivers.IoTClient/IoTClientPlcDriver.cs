@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
@@ -17,13 +18,19 @@ public sealed class IoTClientDriverFactory : IPhysicalPlcDriverFactory
     public IPlcDriver Create(PlcConnection connection) => new IoTClientPlcDriver(connection);
 }
 
-public sealed class IoTClientPlcDriver : IPlcDriver
+public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
 {
     private readonly PlcConnection _connection;
     private readonly IAddressParser _parser;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private object? _client;
     private volatile bool _connected;
+    private int _disposed;
+    private volatile Task? _pendingUnderlying;
+    private long _lastConnectElapsedMs;
+    private long _lastReadElapsedMs;
+    private long _lastWriteElapsedMs;
+    private PlcCancellationOutcome? _lastCancellationOutcome;
 
     public IoTClientPlcDriver(PlcConnection connection)
     {
@@ -37,6 +44,16 @@ public sealed class IoTClientPlcDriver : IPlcDriver
 
     public bool IsConnected => _connected;
 
+    public long LastConnectElapsedMs => Interlocked.Read(ref _lastConnectElapsedMs);
+
+    public long LastReadElapsedMs => Interlocked.Read(ref _lastReadElapsedMs);
+
+    public long LastWriteElapsedMs => Interlocked.Read(ref _lastWriteElapsedMs);
+
+    public bool HasPendingUnderlyingOperation => _pendingUnderlying is { IsCompleted: false };
+
+    public PlcCancellationOutcome? LastCancellationOutcome => _lastCancellationOutcome;
+
     public bool TryParseAddress(string text, out PlcAddress address) => _parser.TryParse(text, out address);
 
     /// <summary>
@@ -45,46 +62,67 @@ public sealed class IoTClientPlcDriver : IPlcDriver
     /// <remarks>
     /// IoTClient 的 client 各持一条 socket，只覆盖字段而不关闭旧 client 会让 socket 一直挂着：
     /// 反复掉线重连的现场会一处处泄露句柄，直到进程耗尽。
+    /// 连接过程同样经门闩串行：上一次底层调用还没退出时，不允许新连接去抢同一条 socket。
     /// </remarks>
     public Task ConnectAsync(CancellationToken cancellationToken = default)
-    {
-        cancellationToken.ThrowIfCancellationRequested();
-        CloseAndDiscardClient();
-        _client = CreateClient();
-        var result = Open();
-        if (!result.IsSucceed)
-        {
-            _connected = false;
-            CloseAndDiscardClient();
-            throw new PlcDriverException(result.Err ?? "PLC 连接失败");
-        }
-
-        _connected = true;
-        return Task.CompletedTask;
-    }
+        => ExecuteUnderGateAsync<object?>(
+            "连接",
+            async ct =>
+            {
+                await ConnectCoreAsync(ct).ConfigureAwait(false);
+                return null;
+            },
+            cancellationToken);
 
     public Task DisconnectAsync(CancellationToken cancellationToken = default)
-    {
-        CloseAndDiscardClient();
-        _connected = false;
-        return Task.CompletedTask;
-    }
-
-    public async Task<ushort[]> ReadWordsAsync(PlcAddress start, int wordCount, CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
-        {
-            await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
-            var address = ToClientAddress(start);
-            Result<byte[]> result = _connection.Brand switch
+        => ExecuteUnderGateAsync<object?>(
+            "断开",
+            _ =>
             {
-                PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Read(address, (ushort)wordCount, start.IsBit),
-                PlcBrand.SiemensS7 => ((SiemensClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit),
-                PlcBrand.OmronFins => ((OmronFinsClient)_client!).Read(address, (ushort)wordCount, start.IsBit, false),
-                PlcBrand.ModbusTcp => ReadModbus(start, wordCount),
-                _ => throw new PlcDriverException("不支持的品牌")
-            };
+                CloseAndDiscardClient();
+                _connected = false;
+                return Task.FromResult<object?>(null);
+            },
+            cancellationToken);
+
+    public Task<ushort[]> ReadWordsAsync(PlcAddress start, int wordCount, CancellationToken cancellationToken = default)
+        => ExecuteUnderGateAsync("读取", async ct =>
+        {
+            await EnsureOpenAsync(ct).ConfigureAwait(false);
+            var address = ToClientAddress(start);
+            Result<byte[]> result;
+            try
+            {
+                result = await RunSyncAsync(
+                    "读取",
+                    PlcMetrics.OpRead,
+                    () => _connection.Brand switch
+                    {
+                        // IoTClient 的三菱/欧姆龙 Read 长度参数按字节计，内部再除以 2 得到点数。
+                        // 传字数会让多字块只读回一半，随后被短帧检查拒绝 —— 浮点/字符串/曲线全读不出来。
+                        PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit),
+                        PlcBrand.SiemensS7 => ((SiemensClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit),
+                        PlcBrand.OmronFins => ((OmronFinsClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit, false),
+                        PlcBrand.ModbusTcp => ReadModbus(start, wordCount),
+                        _ => throw new PlcDriverException("不支持的品牌")
+                    },
+                    r => r.IsSucceed,
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (PlcDriverException)
+            {
+                _connected = false;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _connected = false;
+                throw new PlcDriverException($"PLC 读取失败：{ex.Message}", ex);
+            }
 
             if (!result.IsSucceed || result.Value is null)
             {
@@ -102,67 +140,110 @@ public sealed class IoTClientPlcDriver : IPlcDriver
                     $"PLC 响应长度不足：请求 {ToClientAddress(start)} 共 {wordCount} 字（{wordCount * 2} 字节），实收 {result.Value.Length} 字节");
             }
 
-            var words = ToWords(result.Value, wordCount);
-            // 西门子读路径会把整段响应字节倒序（IoTClient 的已知行为，见其 Read：result.Value = responseData.Reverse()）。
-            // ToWords 按小端组字，正好把每个字的字节序还原，但多字读取的"字与字"顺序会整体颠倒，
-            // 所以要再倒一次字序；单字没有顺序可倒。真机报文已用本地假 PLC 抓包核对过。
-            if (_connection.Brand == PlcBrand.SiemensS7 && words.Length > 1)
+            // 各品牌把寄存器字节还原成逻辑字序：
+            // 三菱 MC 3E 二进制为字内低字节在前；Modbus 的 IoTClient 会把整段响应字节倒序；
+            // 西门子同样被倒序且多字顺序颠倒；欧姆龙 FINS 字内高字节在前且保持 PLC 顺序。
+            var words = _connection.Brand switch
+            {
+                PlcBrand.OmronFins => ToWordsBigEndian(result.Value, wordCount),
+                _ => ToWords(result.Value, wordCount)
+            };
+
+            if (_connection.Brand is PlcBrand.SiemensS7 or PlcBrand.ModbusTcp && words.Length > 1)
             {
                 Array.Reverse(words);
             }
 
             return words;
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
+        }, cancellationToken);
 
-    public async Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
-    {
-        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
-        try
+    public Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
+        => ExecuteUnderGateAsync<object?>("写入", async ct =>
         {
-            await EnsureOpenAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureOpenAsync(ct).ConfigureAwait(false);
             var address = ToClientAddress(start);
-            if (_connection.Brand == PlcBrand.SiemensS7 && words.Length > 1)
+            Result result;
+            try
             {
-                // 与读路径同一件事的逆运算：IoTClient 写之前会把整段字节倒序，
-                // 多字写入若不先倒字序，PLC 侧收到的两个字是对调的。
-                var reversed = (ushort[])words.Clone();
-                Array.Reverse(reversed);
-                words = reversed;
-            }
+                result = await RunSyncAsync(
+                    "写入",
+                    PlcMetrics.OpWrite,
+                    () =>
+                    {
+                        var bytes = _connection.Brand == PlcBrand.OmronFins
+                            ? ToBytesBigEndian(words)
+                            : ToBytes(words);
+                        if (_connection.Brand == PlcBrand.SiemensS7 && words.Length > 1)
+                        {
+                            // 与读路径同一件事的逆运算：IoTClient 写之前会把整段字节倒序，
+                            // 多字写入若不先倒字序，PLC 侧收到的两个字是对调的。
+                            var reversed = (ushort[])words.Clone();
+                            Array.Reverse(reversed);
+                            bytes = ToBytes(reversed);
+                        }
 
-            var bytes = ToBytes(words);
-            Result result = _connection.Brand switch
+                        return _connection.Brand switch
+                        {
+                            PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Write(address, bytes, start.IsBit),
+                            PlcBrand.SiemensS7 => ((SiemensClient)_client!).Write(address, bytes, start.IsBit),
+                            PlcBrand.OmronFins => ((OmronFinsClient)_client!).Write(address, bytes, start.IsBit),
+                            PlcBrand.ModbusTcp => WriteModbus(start, words),
+                            _ => throw new PlcDriverException("不支持的品牌")
+                        };
+                    },
+                    r => r.IsSucceed,
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
             {
-                PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Write(address, bytes, start.IsBit),
-                PlcBrand.SiemensS7 => ((SiemensClient)_client!).Write(address, bytes, start.IsBit),
-                PlcBrand.OmronFins => ((OmronFinsClient)_client!).Write(address, bytes, start.IsBit),
-                PlcBrand.ModbusTcp => WriteModbus(start, words),
-                _ => throw new PlcDriverException("不支持的品牌")
-            };
+                throw;
+            }
+            catch (PlcDriverException)
+            {
+                _connected = false;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _connected = false;
+                throw new PlcDriverException($"PLC 写入失败：{ex.Message}", ex);
+            }
 
             if (!result.IsSucceed)
             {
                 _connected = false;
                 throw new PlcDriverException(result.Err ?? "PLC 写入失败");
             }
-        }
-        finally
-        {
-            _gate.Release();
-        }
-    }
 
-    public ValueTask DisposeAsync()
+            return (object?)null;
+        }, cancellationToken);
+
+    public async ValueTask DisposeAsync()
     {
+        if (Interlocked.Exchange(ref _disposed, 1) != 0)
+        {
+            return;
+        }
+
+        var pending = _pendingUnderlying;
+        if (pending is not null)
+        {
+            try
+            {
+                await pending.WaitAsync(TimeSpan.FromSeconds(2)).ConfigureAwait(false);
+            }
+            catch
+            {
+                // 底层调用未在宽限期内退出：交给 GC 收尾，但门闩不提前释放。
+            }
+        }
+
         CloseAndDiscardClient();
         _connected = false;
-        _gate.Dispose();
-        return ValueTask.CompletedTask;
+        if (!HasPendingUnderlyingOperation)
+        {
+            _gate.Dispose();
+        }
     }
 
     /// <summary>
@@ -172,12 +253,42 @@ public sealed class IoTClientPlcDriver : IPlcDriver
     /// 以前是 <c>ConnectAsync().GetAwaiter().GetResult()</c>：在同步阻塞里等网络超时，
     /// 既可能抽干线程池，也拿不到调用方的取消意图。这里保持全异步，并把取消传下去。
     /// </remarks>
-    private async Task EnsureOpenAsync(CancellationToken cancellationToken)
+    private Task EnsureOpenAsync(CancellationToken cancellationToken)
+        => _client is null || !_connected
+            ? ConnectCoreAsync(cancellationToken)
+            : Task.CompletedTask;
+
+    private async Task ConnectCoreAsync(CancellationToken cancellationToken)
     {
-        if (_client is null || !_connected)
+        cancellationToken.ThrowIfCancellationRequested();
+        CloseAndDiscardClient();
+        _client = CreateClient();
+        Result result;
+        try
         {
-            await ConnectAsync(cancellationToken).ConfigureAwait(false);
+            result = await RunSyncAsync("连接", PlcMetrics.OpConnect, Open, r => r.IsSucceed, cancellationToken)
+                .ConfigureAwait(false);
         }
+        catch (PlcOperationCanceledException)
+        {
+            _connected = false;
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _connected = false;
+            CloseAndDiscardClient();
+            throw new PlcDriverException($"PLC 连接失败：{ex.Message}", ex);
+        }
+
+        if (!result.IsSucceed)
+        {
+            _connected = false;
+            CloseAndDiscardClient();
+            throw new PlcDriverException(result.Err ?? "PLC 连接失败");
+        }
+
+        _connected = true;
     }
 
     /// <summary>关掉并丢弃当前 client：换连接前必须做，否则旧 socket 会一直挂着。</summary>
@@ -255,24 +366,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver
             return client.Write(start.Offset.ToString(), words[0], station, 6);
         }
 
-        return client.Write(start.Offset.ToString(), ToModbusBytes(words), station, 16, false);
-    }
-
-    /// <summary>
-    /// Modbus 多字写入的字节序：整体倒置 <see cref="ToBytes"/> 的结果。
-    /// </summary>
-    /// <remarks>
-    /// IoTClient 的 Modbus 读路径会把响应字节数组整体倒序后再交回来，写路径却是原样发送，
-    /// 两条路不是互逆运算：写进去的字序与读出来的字序对不上，大端设备会收到逐字倒置的值。
-    /// 倒过来之后写/读互为逆运算，且与 <see cref="ValueCodec"/> 默认 CDAB 字序读 Float 的
-    /// 既有约定一致 —— 设备按 ABCD（高字在前）存放时，读已正确、写也正确。
-    /// 单字走功能码 6，由 IoTClient 自己按大端编码，本来就是对称的，不经过这里。
-    /// </remarks>
-    private static byte[] ToModbusBytes(ushort[] words)
-    {
-        var data = ToBytes(words);
-        Array.Reverse(data);
-        return data;
+        return client.Write(start.Offset.ToString(), ToBytesBigEndian(words), station, 16, false);
     }
 
     private SiemensClient CreateSiemensClient()
@@ -334,6 +428,25 @@ public sealed class IoTClientPlcDriver : IPlcDriver
         return words;
     }
 
+    private static ushort[] ToWordsBigEndian(byte[] data, int wordCount)
+    {
+        var words = new ushort[wordCount];
+        for (var i = 0; i < wordCount; i++)
+        {
+            var offset = i * 2;
+            if (offset + 1 < data.Length)
+            {
+                words[i] = (ushort)((data[offset] << 8) | data[offset + 1]);
+            }
+            else if (offset < data.Length)
+            {
+                words[i] = (ushort)(data[offset] << 8);
+            }
+        }
+
+        return words;
+    }
+
     private static byte[] ToBytes(ushort[] words)
     {
         var data = new byte[words.Length * 2];
@@ -344,5 +457,198 @@ public sealed class IoTClientPlcDriver : IPlcDriver
         }
 
         return data;
+    }
+
+    private static byte[] ToBytesBigEndian(ushort[] words)
+    {
+        var data = new byte[words.Length * 2];
+        for (var i = 0; i < words.Length; i++)
+        {
+            data[i * 2] = (byte)(words[i] >> 8);
+            data[i * 2 + 1] = (byte)(words[i] & 0xFF);
+        }
+
+        return data;
+    }
+
+    /// <summary>
+    /// 门闩串行 + 取消语义：调用方取消时若底层同步调用仍在等待设备，
+    /// 立刻把"底层仍在运行"告知调用方，但门闩由底层完成后的延续释放，旧连接结束前保持串行。
+    /// </summary>
+    private async Task<T> ExecuteUnderGateAsync<T>(
+        string operation,
+        Func<CancellationToken, Task<T>> body,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (Volatile.Read(ref _disposed) != 0)
+        {
+            throw new ObjectDisposedException(nameof(IoTClientPlcDriver));
+        }
+
+        await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var release = true;
+        try
+        {
+            return await body(cancellationToken).ConfigureAwait(false);
+        }
+        catch (PlcOperationCanceledException ex) when (ex.UnderlyingStillRunning)
+        {
+            // 底层同步调用还没退出：由它的延续释放门闩，下一次请求必须继续等待。
+            release = false;
+            throw;
+        }
+        finally
+        {
+            if (release)
+            {
+                _gate.Release();
+            }
+        }
+    }
+
+    private async Task<T> RunSyncAsync<T>(
+        string operation,
+        string metricOp,
+        Func<T> call,
+        Func<T, bool> isSuccess,
+        CancellationToken cancellationToken)
+    {
+        var sw = Stopwatch.StartNew();
+        var ioTask = Task.Run(call);
+        _pendingUnderlying = ioTask;
+
+        if (!cancellationToken.CanBeCanceled)
+        {
+            try
+            {
+                var value = await ioTask.ConfigureAwait(false);
+                sw.Stop();
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, isSuccess(value));
+                return value;
+            }
+            catch
+            {
+                sw.Stop();
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, false);
+                throw;
+            }
+            finally
+            {
+                if (ReferenceEquals(_pendingUnderlying, ioTask))
+                {
+                    _pendingUnderlying = null;
+                }
+            }
+        }
+
+        var cancelSignal = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        using var registration = cancellationToken.Register(
+            static state => ((TaskCompletionSource)state!).TrySetResult(), cancelSignal);
+        var completed = await Task.WhenAny(ioTask, cancelSignal.Task).ConfigureAwait(false);
+        if (completed == ioTask)
+        {
+            sw.Stop();
+            if (ReferenceEquals(_pendingUnderlying, ioTask))
+            {
+                _pendingUnderlying = null;
+            }
+
+            if (cancellationToken.IsCancellationRequested)
+            {
+                Observe(ioTask);
+                _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, false);
+                PlcMetrics.RecordDriverCancellation(_connection.Brand.ToString(), metricOp, PlcCancellationOutcome.UnderlyingExited);
+                throw new PlcOperationCanceledException(operation, PlcCancellationOutcome.UnderlyingExited, cancellationToken);
+            }
+
+            try
+            {
+                var value = await ioTask.ConfigureAwait(false);
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, isSuccess(value));
+                return value;
+            }
+            catch
+            {
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, false);
+                throw;
+            }
+        }
+
+        if (ioTask.IsCompleted)
+        {
+            sw.Stop();
+            if (ReferenceEquals(_pendingUnderlying, ioTask))
+            {
+                _pendingUnderlying = null;
+            }
+
+            Observe(ioTask);
+            _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+            RecordTiming(metricOp, sw.ElapsedMilliseconds, false);
+            PlcMetrics.RecordDriverCancellation(_connection.Brand.ToString(), metricOp, PlcCancellationOutcome.UnderlyingExited);
+            throw new PlcOperationCanceledException(operation, PlcCancellationOutcome.UnderlyingExited, cancellationToken);
+        }
+
+        // 调用方已取消，但底层同步调用仍在等待设备：返回明确状态，门闩留到它真正退出。
+        _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingStillRunning;
+        PlcMetrics.RecordDriverCancellation(_connection.Brand.ToString(), metricOp, PlcCancellationOutcome.UnderlyingStillRunning);
+        _ = ioTask.ContinueWith(
+            t =>
+            {
+                Observe(t);
+                sw.Stop();
+                if (ReferenceEquals(_pendingUnderlying, ioTask))
+                {
+                    _pendingUnderlying = null;
+                }
+
+                _connected = false;
+                RecordTiming(metricOp, sw.ElapsedMilliseconds, false);
+                _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+                try
+                {
+                    _gate.Release();
+                }
+                catch (ObjectDisposedException)
+                {
+                }
+                catch (SemaphoreFullException)
+                {
+                }
+            },
+            CancellationToken.None,
+            TaskContinuationOptions.ExecuteSynchronously,
+            TaskScheduler.Default);
+
+        throw new PlcOperationCanceledException(operation, PlcCancellationOutcome.UnderlyingStillRunning, cancellationToken);
+    }
+
+    private void RecordTiming(string metricOp, long elapsedMs, bool success)
+    {
+        switch (metricOp)
+        {
+            case PlcMetrics.OpConnect:
+                Interlocked.Exchange(ref _lastConnectElapsedMs, elapsedMs);
+                PlcMetrics.RecordDriverConnect(elapsedMs, _connection.Brand.ToString(), success);
+                break;
+            case PlcMetrics.OpRead:
+                Interlocked.Exchange(ref _lastReadElapsedMs, elapsedMs);
+                PlcMetrics.RecordDriverRead(elapsedMs, _connection.Brand.ToString(), success);
+                break;
+            case PlcMetrics.OpWrite:
+                Interlocked.Exchange(ref _lastWriteElapsedMs, elapsedMs);
+                PlcMetrics.RecordDriverWrite(elapsedMs, _connection.Brand.ToString(), success);
+                break;
+        }
+    }
+
+    private static void Observe(Task task)
+    {
+        if (task.IsFaulted)
+        {
+            _ = task.Exception;
+        }
     }
 }

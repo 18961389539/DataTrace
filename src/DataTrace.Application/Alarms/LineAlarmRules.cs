@@ -26,9 +26,25 @@ public static class LineAlarmRules
         long? diskFreeMegabytes = null,
         IReadOnlyList<ActiveCollectionView>? activeCollections = null,
         int collectionMaxAgeSeconds = 0,
-        IReadOnlyList<QueueCapacitySnapshot>? queueCapacities = null)
+        IReadOnlyList<QueueCapacitySnapshot>? queueCapacities = null,
+        IReadOnlyList<StationMemoryHoldNotice>? memoryHolds = null)
     {
         var alarms = new List<LineAlarm>();
+
+        // 内存保护独立报警：双持久化失效时原始请求只在内存，掉电即丢，必须单独呼叫。
+        foreach (var hold in (memoryHolds ?? [])
+                     .OrderBy(x => x.StationCode, StringComparer.Ordinal)
+                     .ThenBy(x => x.StationId))
+        {
+            var code = string.IsNullOrWhiteSpace(hold.StationCode) ? hold.StationId.ToString() : hold.StationCode;
+            var waited = hold.HeldSince == default ? "" : $"，已滞留 {Math.Max(0, (int)(now - hold.HeldSince).TotalSeconds)} 秒";
+            var detail = string.IsNullOrWhiteSpace(hold.Detail) ? "月库与本地 spool 均不可用" : hold.Detail.Trim();
+            alarms.Add(new LineAlarm(
+                $"memory-hold:{hold.StationId}",
+                LineAlarmKind.MemoryHold,
+                $"工站 {code} 内存保护：流水 {hold.SerialNo} 原始请求尚未持久化（重试 {hold.Attempts} 次{waited}）；{detail}",
+                hold.StationId));
+        }
 
         // 队列容量饱和（改进项 5）：任一队列达到上限并已暂停接收新任务就叫人。
         // 与 SpoolBacklog / MesBacklog（时间维度的积压）互补：这里是「已经塞不进去了」。

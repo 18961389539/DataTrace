@@ -99,6 +99,7 @@ partial class ConfigRepository
             existing.Code = workOrder.Code;
             existing.RecipeId = workOrder.RecipeId;
             existing.Model = workOrder.Model;
+            existing.BindingMode = workOrder.BindingMode;
             existing.PlannedQuantity = workOrder.PlannedQuantity;
             existing.Status = workOrder.Status;
             existing.StartDate = workOrder.StartDate;
@@ -144,6 +145,85 @@ partial class ConfigRepository
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// 单一事务：设置当前工单并可同时切换当前型号。先完成全部校验再修改跟踪实体，
+    /// 最后只调用一次 SaveChanges，任何一步失败都不会留下“工单切了、型号没切”的半状态。
+    /// </summary>
+    public async Task SetCurrentWorkOrderWithRecipeAsync(int? id, int? recipeId, CancellationToken cancellationToken = default)
+    {
+        Recipe? recipe = null;
+        if (recipeId is int rid)
+        {
+            recipe = await _db.Recipes.FirstOrDefaultAsync(x => x.Id == rid, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"型号 {rid} 不存在");
+            if (!recipe.Enabled)
+            {
+                throw new InvalidOperationException($"型号 {recipe.Code} 已停用，不能设为当前型号");
+            }
+        }
+
+        WorkOrder? target = null;
+        if (id is int workOrderId)
+        {
+            target = await _db.WorkOrders.FirstOrDefaultAsync(x => x.Id == workOrderId, cancellationToken).ConfigureAwait(false)
+                ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+        }
+
+        SystemSettings? settings = null;
+        if (recipeId is not null)
+        {
+            settings = await _db.SystemSettings.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        var current = await _db.WorkOrders.Where(x => x.IsCurrent).ToListAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var order in current)
+        {
+            order.IsCurrent = false;
+            order.CurrentSince = null;
+        }
+
+        if (target is not null)
+        {
+            target.IsCurrent = true;
+            target.CurrentSince = DateTime.Now;
+            target.Status = WorkOrderStatus.InProgress;
+        }
+
+        if (recipeId is not null)
+        {
+            if (settings is not null)
+            {
+                settings.ActiveRecipeId = recipeId;
+            }
+
+            var versionRow = await _db.ConfigVersions.FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
+            if (versionRow is null)
+            {
+                _db.ConfigVersions.Add(new ConfigVersion { Version = 1 });
+            }
+            else
+            {
+                versionRow.Version++;
+            }
+        }
+
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DataTrace.Application.Runtime.WorkOrderProgress> GetWorkOrderProgressAsync(
+        WorkOrder order,
+        CancellationToken cancellationToken = default)
+    {
+        if (_analytics is null)
+        {
+            return new DataTrace.Application.Runtime.WorkOrderProgress(
+                order.PlannedQuantity, 0, 0, 0, 0, 0, 0);
+        }
+
+        var service = new WorkOrderProgressService(this, _analytics);
+        return await service.GetProgressAsync(order, cancellationToken).ConfigureAwait(false);
     }
 
     public async Task DeleteWorkOrderAsync(int id, CancellationToken cancellationToken = default)

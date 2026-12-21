@@ -120,4 +120,35 @@ public interface ICurveTemplateService
         int recentCount = 30,
         int maxSamples = 2000,
         CancellationToken cancellationToken = default);
+
+    /// <summary>基线版本列表；未接入版本仓储时返回空列表。</summary>
+    Task<IReadOnlyList<DataTrace.Domain.Entities.CurveBaselineVersion>> ListBaselineVersionsAsync(
+        int? curveDefinitionId = null,
+        string? seriesName = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<DataTrace.Domain.Entities.CurveBaselineVersion>>([]);
+
+    Task<DataTrace.Domain.Entities.CurveBaselineVersion?> CreateBaselineCandidateAsync(
+        int curveDefinitionId,
+        string? seriesName,
+        DateTime from,
+        DateTime to,
+        string createdBy,
+        int maxSamples = 2000,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<DataTrace.Domain.Entities.CurveBaselineVersion?>(null);
+
+    Task<DataTrace.Domain.Entities.CurveBaselineVersion?> ApproveBaselineVersionAsync(
+        int versionId,
+        string approvedBy,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<DataTrace.Domain.Entities.CurveBaselineVersion?>(null);
+
+    Task<CurveBaselineRecalculationReport?> RecalculateBaselineHistoryAsync(
+        int versionId,
+        DateTime from,
+        DateTime to,
+        int maxSamples = 500,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<CurveBaselineRecalculationReport?>(null);
 }

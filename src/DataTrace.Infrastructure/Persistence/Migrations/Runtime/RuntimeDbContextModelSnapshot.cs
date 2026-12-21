@@ -49,7 +49,13 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<long?>("ConfigurationRevisionId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("DeviceBatch")
+                        .HasColumnType("TEXT");
+
                     b.Property<long?>("DeviceEventId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("DeviceId")
                         .HasColumnType("INTEGER");
 
                     b.Property<int?>("DstAdjustmentMinutes")
@@ -112,6 +118,21 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int?>("UtcOffsetMinutes")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("WorkOrderBoundAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkOrderCodeSnapshot")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("WorkOrderId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("WorkOrderModelSnapshot")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkOrderRecipeCodeSnapshot")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CompleteTime");
@@ -138,13 +159,21 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("TriggerTime", "Id");
 
+                    b.HasIndex("WorkOrderId", "TriggerTime");
+
                     b.HasIndex("PalletCode", "StationId", "SerialNo")
                         .IsUnique()
                         .HasFilter("\"EventIdentity\" IS NOT NULL");
 
+                    b.HasIndex("SiteId", "DeviceId", "StationId", "DeviceBatch");
+
                     b.HasIndex("StationId", "DeviceEventId")
                         .IsUnique()
-                        .HasFilter("\"DeviceEventId\" IS NOT NULL");
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+
+                    b.HasIndex("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId")
+                        .IsUnique()
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NOT NULL");
 
                     b.HasIndex("StationId", "PalletCode", "TriggerTime")
                         .IsUnique()
@@ -409,10 +438,27 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int?>("UtcOffsetMinutes")
                         .HasColumnType("INTEGER");
 
+                    b.Property<DateTime?>("WorkOrderBoundAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkOrderCodeSnapshot")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("WorkOrderId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("WorkOrderModelSnapshot")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("WorkOrderRecipeCodeSnapshot")
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("SerialNo")
                         .IsUnique();
+
+                    b.HasIndex("WorkOrderId");
 
                     b.HasIndex("PalletCode", "StartTime");
 
@@ -603,11 +649,32 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<long>("CollectRecordId")
                         .HasColumnType("INTEGER");
 
+                    b.Property<double?>("ConvertedValue")
+                        .HasColumnType("REAL");
+
                     b.Property<int>("DataType")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("ExplanationJson")
                         .HasColumnType("TEXT");
+
+                    b.Property<string>("LimitSource")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MatchedRule")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("Offset")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("RawValue")
+                        .HasColumnType("REAL");
+
+                    b.Property<string>("RuleVersion")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("Scale")
+                        .HasColumnType("REAL");
 
                     b.Property<bool>("IsOutOfLimit")
                         .HasColumnType("INTEGER");

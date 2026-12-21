@@ -5,7 +5,9 @@ using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Plc.Abstractions;
+using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Codec;
+using DataTrace.Plc.Compatibility;
 using DataTrace.Plc.Planning;
 using DataTrace.Plc.Queue;
 using Microsoft.Extensions.DependencyInjection;
@@ -38,19 +40,27 @@ public sealed class StationTrialReader : IStationTrialReader
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IPlcQueueAccess _queues;
     private readonly ILogger<StationTrialReader> _logger;
+    private readonly INonProductionWorkGate _nonProductionGate;
 
     public StationTrialReader(
         IServiceScopeFactory scopeFactory,
         IPlcQueueAccess queues,
-        ILogger<StationTrialReader> logger)
+        ILogger<StationTrialReader> logger,
+        INonProductionWorkGate? nonProductionGate = null)
     {
         _scopeFactory = scopeFactory;
         _queues = queues;
         _logger = logger;
+        _nonProductionGate = nonProductionGate ?? AlwaysOpenNonProductionWorkGate.Instance;
     }
 
     public string? UnavailableReason(int plcConnectionId)
     {
+        if (_nonProductionGate.IsThrottled(plcConnectionId, NonProductionWorkKind.TrialRead, out var throttleReason))
+        {
+            return throttleReason;
+        }
+
         if (!_queues.TryGetTrialQueue(plcConnectionId, out var queue, out var reason))
         {
             return reason;
@@ -69,6 +79,11 @@ public sealed class StationTrialReader : IStationTrialReader
     {
         var at = DateTime.Now;
         var sw = Stopwatch.StartNew();
+
+        if (_nonProductionGate.IsThrottled(connection.Id, NonProductionWorkKind.TrialRead, out var throttleReason))
+        {
+            return Failed(at, sw, throttleReason ?? "慢工站/积压期间已暂停非生产试读。");
+        }
 
         if (!_queues.TryGetTrialQueue(connection.Id, out var queue, out var reason))
         {
@@ -95,10 +110,16 @@ public sealed class StationTrialReader : IStationTrialReader
             return Failed(at, sw, ex.Message);
         }
 
+        var capability = plan.Capability ?? PlcConnectionCapabilityTable.For(connection, queue.Driver.Capabilities);
         ushort[][] buffers;
+        IReadOnlyList<long> blockElapsedMs;
         try
         {
-            buffers = await StationBlockReader.ReadAsync(plan, queue, timeout.Token).ConfigureAwait(false);
+            // 工程师试读是交互式操作，使用高优先级；配额仍保证正常采集的最低份额。
+            var blockRead = await StationBlockReader.ReadTimedAsync(
+                plan, queue, timeout.Token, PlcQueuePriority.High).ConfigureAwait(false);
+            buffers = blockRead.Buffers;
+            blockElapsedMs = blockRead.BlockElapsedMs;
         }
         catch (OperationCanceledException) when (timeout.IsCancellationRequested)
         {
@@ -109,7 +130,27 @@ public sealed class StationTrialReader : IStationTrialReader
             return Failed(at, sw, $"PLC 读取失败：{ex.Message}");
         }
 
-        var trigger = await ReadTriggerAsync(station, queue, timeout.Token).ConfigureAwait(false);
+        // 同一静态样本下比较逐点读与合并块读：块读只能减少请求次数，不能改变任何字的顺序或取值。
+        IReadOnlyList<StationBlockComparison> comparisons;
+        try
+        {
+            comparisons = await StationBlockReader.ComparePointAndBlockAsync(
+                plan, queue, buffers, blockElapsedMs, timeout.Token, PlcQueuePriority.High).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+        {
+            comparisons = [new StationBlockComparison("all", "", 0, false, 0, 0, "逐点/块读对比超时")];
+        }
+        catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException)
+        {
+            comparisons = [new StationBlockComparison("all", "", 0, false, 0, 0, $"逐点/块读对比失败：{ex.Message}")];
+        }
+
+        var comparisonByKey = comparisons
+            .GroupBy(c => c.Key, StringComparer.OrdinalIgnoreCase)
+            .ToDictionary(g => g.Key, g => g.First(), StringComparer.OrdinalIgnoreCase);
+
+        var trigger = await ReadTriggerAsync(station, queue, capability, timeout.Token).ConfigureAwait(false);
         var palletCode = TryPalletCode(station, connection, plan.Plan, buffers);
         var occupied = TryOccupied(plan.Plan, buffers);
         var (fileValues, fileError) = ReadFileValues(station);
@@ -118,8 +159,11 @@ public sealed class StationTrialReader : IStationTrialReader
         var config = await SnapshotAsync(timeout.Token).ConfigureAwait(false);
         var recipe = config is null ? null : SessionRecipe.Select(config, station.IsFirstStation, frozenCode: null);
 
-        var tags = BuildTags(station, connection, plan.Plan, buffers, fileValues, recipe);
-        var curves = BuildCurves(station, plan.Plan, buffers);
+        var tags = BuildTags(
+            station, connection, plan.Plan, buffers, blockElapsedMs, comparisonByKey,
+            capability.ByteOrderText, fileValues, recipe);
+        var curves = BuildCurves(
+            station, plan.Plan, buffers, blockElapsedMs, comparisonByKey, capability.ByteOrderText);
 
         sw.Stop();
         return new StationTrialResult(
@@ -132,7 +176,12 @@ public sealed class StationTrialReader : IStationTrialReader
             occupied,
             tags,
             curves,
-            fileError);
+            fileError)
+        {
+            ByteOrder = capability.ByteOrderText,
+            CapabilitySummary = capability.Describe(),
+            BlockComparisons = comparisons
+        };
     }
 
     /// <summary>
@@ -142,29 +191,43 @@ public sealed class StationTrialReader : IStationTrialReader
     private async Task<StationTrialTrigger> ReadTriggerAsync(
         Station station,
         PlcRequestQueue queue,
+        PlcConnectionCapability capability,
         CancellationToken cancellationToken)
     {
+        var byteOrder = capability.ByteOrderText;
         if (string.IsNullOrWhiteSpace(station.TriggerAddress))
         {
-            return new StationTrialTrigger("", station.TriggerValue, null, false, "未配置触发地址");
+            return new StationTrialTrigger("", station.TriggerValue, null, false, "未配置触发地址")
+            {
+                ByteOrder = byteOrder
+            };
         }
 
-        if (!queue.Driver.TryParseAddress(station.TriggerAddress, out var address))
+        if (!capability.TryValidateAddress(
+                station.TriggerAddress, PlcDataType.Int16, 0, 1, 0,
+                out var address, out var addressError, parser: null))
         {
-            return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, "触发地址无法解析");
+            return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, addressError ?? "触发地址无法解析")
+            {
+                ByteOrder = byteOrder
+            };
         }
 
-        if (address.IsBit)
-        {
-            return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, "触发地址是位地址，读取只支持字地址");
-        }
-
+        var boundary = DescribeSingleAddress(address);
+        var sw = Stopwatch.StartNew();
         try
         {
-            var words = await queue.ReadWordsAsync(address, 1, cancellationToken).ConfigureAwait(false);
+            var words = await queue.ReadWordsAsync(
+                address, 1, PlcQueuePriority.High, cancellationToken).ConfigureAwait(false);
+            sw.Stop();
             if (words.Length == 0)
             {
-                return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, "读到空");
+                return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, "读到空")
+                {
+                    BlockBoundary = boundary,
+                    ElapsedMs = sw.ElapsedMilliseconds,
+                    ByteOrder = byteOrder
+                };
             }
 
             var value = words[0];
@@ -173,11 +236,23 @@ public sealed class StationTrialReader : IStationTrialReader
                 station.TriggerValue,
                 value,
                 (short)value == station.TriggerValue,
-                null);
+                null)
+            {
+                RawText = $"0x{value:X4}",
+                BlockBoundary = boundary,
+                ElapsedMs = sw.ElapsedMilliseconds,
+                ByteOrder = byteOrder
+            };
         }
         catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException)
         {
-            return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, ex.Message);
+            sw.Stop();
+            return new StationTrialTrigger(station.TriggerAddress, station.TriggerValue, null, false, ex.Message)
+            {
+                BlockBoundary = boundary,
+                ElapsedMs = sw.ElapsedMilliseconds,
+                ByteOrder = byteOrder
+            };
         }
     }
 
@@ -248,6 +323,9 @@ public sealed class StationTrialReader : IStationTrialReader
         PlcConnection connection,
         ReadPlan plan,
         IReadOnlyList<ushort[]> buffers,
+        IReadOnlyList<long> blockElapsedMs,
+        IReadOnlyDictionary<string, StationBlockComparison> comparisons,
+        string byteOrder,
         IReadOnlyDictionary<int, SourceTagValue> fileValues,
         Recipe? recipe)
     {
@@ -259,6 +337,13 @@ public sealed class StationTrialReader : IStationTrialReader
             string? text = null;
             double? numeric = null;
             bool failed;
+            var key = $"tag_{tag.Id}";
+            var (boundary, elapsed) = fromFile
+                ? ("", 0L)
+                : DescribeBlocks(plan, key, blockElapsedMs);
+            bool? blockMatch = !fromFile && comparisons.TryGetValue(key, out var comparison)
+                ? comparison.Match
+                : null;
 
             if (fromFile)
             {
@@ -314,7 +399,14 @@ public sealed class StationTrialReader : IStationTrialReader
                 failed,
                 status == LimitStatus.OutOfSpec,
                 status == LimitStatus.Warning,
-                DescribeLimits(limits)));
+                DescribeLimits(limits))
+            {
+                Unit = tag.Unit ?? "",
+                BlockBoundary = boundary,
+                ElapsedMs = elapsed,
+                ByteOrder = byteOrder,
+                PointVsBlockMatch = blockMatch
+            });
         }
 
         return result;
@@ -323,20 +415,38 @@ public sealed class StationTrialReader : IStationTrialReader
     private static List<StationTrialCurve> BuildCurves(
         Station station,
         ReadPlan plan,
-        IReadOnlyList<ushort[]> buffers)
+        IReadOnlyList<ushort[]> buffers,
+        IReadOnlyList<long> blockElapsedMs,
+        IReadOnlyDictionary<string, StationBlockComparison> comparisons,
+        string byteOrder)
     {
         var result = new List<StationTrialCurve>();
         foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0))
         {
             var series = curve.Series.ToList();
             var readOk = true;
+            long elapsed = 0;
+            var boundaries = new List<string>();
+            bool? allMatch = series.Count == 0 ? null : true;
             foreach (var item in series)
             {
                 var typeWords = ValueCodec.WordCountOf(item.DataType);
                 var stride = Math.Max(typeWords, item.StrideWords);
                 var expected = (curve.PointCount - 1) * stride + typeWords;
-                if (!TryGetWords(plan, buffers, $"curve_{curve.Id}_{item.Id}", out var words)
-                    || words.Length < expected)
+                var key = $"curve_{curve.Id}_{item.Id}";
+                var (boundary, blockMs) = DescribeBlocks(plan, key, blockElapsedMs);
+                if (boundary.Length > 0)
+                {
+                    boundaries.Add(boundary);
+                }
+
+                elapsed += blockMs;
+                if (comparisons.TryGetValue(key, out var comparison) && !comparison.Match)
+                {
+                    allMatch = false;
+                }
+
+                if (!TryGetWords(plan, buffers, key, out var words) || words.Length < expected)
                 {
                     readOk = false;
                     break;
@@ -351,10 +461,57 @@ public sealed class StationTrialReader : IStationTrialReader
                 readOk,
                 readOk
                     ? $"{curve.PointCount} 点 · {series.Count} 序列读齐"
-                    : $"{curve.PointCount} 点未读齐（字块不足）"));
+                    : $"{curve.PointCount} 点未读齐（字块不足）")
+            {
+                BlockBoundary = string.Join("；", boundaries),
+                ElapsedMs = elapsed,
+                ByteOrder = byteOrder,
+                PointVsBlockMatch = allMatch
+            });
         }
 
         return result;
+    }
+
+    private static (string Boundary, long ElapsedMs) DescribeBlocks(
+        ReadPlan plan,
+        string key,
+        IReadOnlyList<long> blockElapsedMs)
+    {
+        if (!plan.Items.TryGetValue(key, out var slices) || slices.Count == 0)
+        {
+            return ("", 0);
+        }
+
+        var indices = slices.Select(s => s.BlockIndex).Distinct().OrderBy(i => i).ToList();
+        var elapsed = indices.Where(i => i >= 0 && i < blockElapsedMs.Count).Sum(i => blockElapsedMs[i]);
+        var parts = new List<string>();
+        foreach (var index in indices)
+        {
+            if (index < 0 || index >= plan.Blocks.Count)
+            {
+                continue;
+            }
+
+            var block = plan.Blocks[index];
+            var stride = block.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+            var start = block.StartOffset;
+            var end = block.StartOffset + Math.Max(0, block.WordCount - 1) * stride;
+            parts.Add(block.OffsetUnit == OffsetUnit.Byte && block.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+                ? $"{block.Area} 字节 {start}–{end}（块#{index + 1}，{block.WordCount} 字）"
+                : $"{block.Area} {start}–{end}（块#{index + 1}，{block.WordCount} 字）");
+        }
+
+        return (string.Join("；", parts), elapsed);
+    }
+
+    private static string DescribeSingleAddress(PlcAddress address)
+    {
+        var stride = address.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var end = address.Offset + stride - 1;
+        return address.OffsetUnit == OffsetUnit.Byte
+            ? $"{address.Area} 字节 {address.Offset}–{end}（1 字 / 2 字节）"
+            : $"{address.Area} {address.Offset}（1 字）";
     }
 
     /// <summary>
@@ -382,56 +539,20 @@ public sealed class StationTrialReader : IStationTrialReader
             return (new Dictionary<int, SourceTagValue>(), $"数据文件读取失败：{ex.Message}");
         }
 
-        var values = new Dictionary<int, SourceTagValue>();
-        if (station.DataFileFormat == DataFileFormat.Csv)
+        var parsed = FileSourceContentParser.Parse(station, bytes);
+        if (parsed.Status != FileSourceReadStatus.Ok)
         {
-            if (!CsvFieldReader.TryParse(bytes, out var row, out var error))
+            var prefix = parsed.Status switch
             {
-                return (values, $"数据文件不是合法 CSV：{error}");
-            }
-
-            foreach (var tag in fileTags)
-            {
-                if (tag.DataType == PlcDataType.String)
-                {
-                    if (CsvFieldReader.TryReadText(row, tag.Address, out var text))
-                    {
-                        values[tag.Id] = new SourceTagValue(null, text);
-                    }
-                }
-                else if (CsvFieldReader.TryReadNumeric(row, tag.Address, out var numeric))
-                {
-                    values[tag.Id] = new SourceTagValue(numeric, null);
-                }
-            }
-
-            return (values, null);
+                FileSourceReadStatus.EncodingError => "数据文件编码错误：",
+                FileSourceReadStatus.MissingColumn => "数据文件缺列：",
+                FileSourceReadStatus.TypeMismatch => "数据文件字段类型不匹配：",
+                _ => "数据文件解析失败："
+            };
+            return (parsed.Values, $"{prefix}{parsed.Error}");
         }
 
-        try
-        {
-            using var document = JsonDocument.Parse(bytes);
-            foreach (var tag in fileTags)
-            {
-                if (tag.DataType == PlcDataType.String)
-                {
-                    if (JsonFieldReader.TryReadText(document.RootElement, tag.Address, out var text))
-                    {
-                        values[tag.Id] = new SourceTagValue(null, text);
-                    }
-                }
-                else if (JsonFieldReader.TryReadNumeric(document.RootElement, tag.Address, out var numeric))
-                {
-                    values[tag.Id] = new SourceTagValue(numeric, null);
-                }
-            }
-        }
-        catch (JsonException ex)
-        {
-            return (values, $"数据文件不是合法 JSON：{ex.Message}");
-        }
-
-        return (values, null);
+        return (parsed.Values, null);
     }
 
     /// <summary>取当前配置快照，只为了拿生效型号（限值覆盖来自型号）。取不到就回落到点位默认限值。</summary>

@@ -5,7 +5,11 @@ using DataTrace.Application.Realtime;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Runtime;
 using DataTrace.Plc.Codec;
+using DataTrace.Plc.Planning;
+using DataTrace.Plc.Queue;
+using DataTrace.Plc.Security;
 
 namespace DataTrace.Collector;
 
@@ -22,6 +26,7 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
     private readonly IDataMaintenanceBarrier? _maintenance;
     private readonly IRuntimeStatusHub? _status;
     private readonly IActiveSessionStore? _sessions;
+    private readonly PlcWriteGuardRegistry _writeGuards;
 
     public ConfirmationRecoveryService(
         IPendingWriteBackStore pending,
@@ -30,7 +35,8 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
         IPlcQueueAccess? queues = null,
         IDataMaintenanceBarrier? maintenance = null,
         IRuntimeStatusHub? status = null,
-        IActiveSessionStore? sessions = null)
+        IActiveSessionStore? sessions = null,
+        PlcWriteGuardRegistry? writeGuards = null)
     {
         _pending = pending;
         _authorizer = authorizer;
@@ -39,7 +45,11 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
         _maintenance = maintenance;
         _status = status;
         _sessions = sessions;
+        _writeGuards = writeGuards ?? new PlcWriteGuardRegistry();
     }
+
+    /// <summary>统一 PLC 写入审计（人工恢复写入同样留痕）。</summary>
+    public PlcWriteAuditLog WriteAudit => _writeGuards.Audit;
 
     public async Task<IReadOnlyList<PendingWriteBack>> ListPendingAsync(CancellationToken cancellationToken = default)
     {
@@ -110,20 +120,27 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
 
         try
         {
-            var words = await queue.ReadWordsAsync(address, 1, cancellationToken).ConfigureAwait(false);
+            var words = await queue.ReadWordsAsync(address, 1, PlcQueuePriority.High, cancellationToken).ConfigureAwait(false);
             if (words.Length != 1) return Fail("原触发地址未返回完整数据，保持人工阻塞。");
             var current = unchecked((short)words[0]);
+            var fingerprint = ConfirmationTargetFingerprint.Of(connection);
+            var targetFingerprint = DeviceTargetFingerprint.Of(connection, station);
             if (mode == PendingConfirmationResolutionMode.DeviceAlreadyAcknowledged)
             {
                 if (current == pending.TriggerValue) return Fail("触发位仍为触发值；不能按设备已确认解除。");
                 if (pending.DeviceEventId is { } eventId
-                    && (!DataTrace.Plc.Planning.DeviceEventProtocol.Enabled(station)
-                        || DataTrace.Plc.Planning.DeviceEventProtocol.ConfigurationError(station, connection.Brand) is not null))
+                    && (!DeviceEventProtocol.Enabled(station)
+                        || DeviceEventProtocol.ConfigurationError(station, connection.Brand) is not null))
                     return Fail("条件确认协议与原留证不一致，保持人工阻塞。");
-                if (pending.DeviceEventId is { } acknowledgedEventId
-                    && !await DataTrace.Plc.Planning.DeviceEventProtocol.ReadAcknowledgedAsync(
-                        queue, station, acknowledgedEventId, pending.ResultCode, cancellationToken).ConfigureAwait(false))
-                    return Fail("PLC持久确认回执与原事件号或结果码不匹配；保持人工阻塞。");
+                if (pending.DeviceEventId is { } acknowledgedEventId)
+                {
+                    var ack = await DeviceEventProtocol.ReadAckWordsAsync(queue, station, cancellationToken).ConfigureAwait(false);
+                    var expected = DeviceEventProtocol.Request(acknowledgedEventId, pending.ResultCode);
+                    if (!ack.SequenceEqual(expected))
+                    {
+                        return Fail($"PLC持久确认回执与原事件号或结果码不匹配（请求事件号={acknowledgedEventId} 结果码={pending.ResultCode}，读回={DeviceEventProtocol.DescribeWords(ack)}）；保持人工阻塞。");
+                    }
+                }
             }
             else if (mode == PendingConfirmationResolutionMode.SameEventConfirmed)
             {
@@ -131,16 +148,63 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
                 if (current != pending.TriggerValue) return Fail("触发位已变化；原事件身份无法从 PLC 值确认，保持人工阻塞。");
                 if (pending.DeviceEventId is { } eventId)
                 {
-                    if (!DataTrace.Plc.Planning.DeviceEventProtocol.Enabled(station)
-                        || !await DataTrace.Plc.Planning.DeviceEventProtocol.ConfirmAsync(queue, station, eventId, pending.ResultCode, cancellationToken).ConfigureAwait(false))
-                        return Fail("PLC条件确认回执与原事件不匹配，保持人工阻塞。");
+                    if (!DeviceEventProtocol.Enabled(station))
+                        return Fail("条件确认协议与原留证不一致，保持人工阻塞。");
+                    var guard = _writeGuards.GetOrCreate(
+                        connection, station, PlcWritePurpose.ManualRecovery, fingerprint,
+                        expectedTargetFingerprint: targetFingerprint);
+                    var confirmation = await DeviceEventProtocol.ConfirmDetailedAsync(
+                        queue,
+                        station,
+                        eventId,
+                        pending.ResultCode,
+                        cancellationToken,
+                        PlcQueuePriority.High,
+                        guard,
+                        actor,
+                        fingerprint,
+                        pending.StationId,
+                        station.Code,
+                        connection.Brand,
+                        pending.Id.ToString(),
+                        PlcWritePurpose.ManualRecovery,
+                        targetFingerprint).ConfigureAwait(false);
+                    if (!confirmation.Ok)
+                        return Fail($"PLC条件确认回执与原事件不匹配，保持人工阻塞：{confirmation.Error}");
                 }
                 else
                 {
-                    await queue.WriteWordsAsync(address, ValueCodec.EncodeInt16(pending.ResultCode), cancellationToken).ConfigureAwait(false);
-                    var readback = await queue.ReadWordsAsync(address, 1, cancellationToken).ConfigureAwait(false);
-                    if (readback.Length != 1 || unchecked((short)readback[0]) != pending.ResultCode)
-                        return Fail("回写读回不匹配，保持人工阻塞。");
+                    var guard = _writeGuards.GetOrCreate(
+                        connection, station, PlcWritePurpose.ManualRecovery, fingerprint,
+                        expectedTargetFingerprint: targetFingerprint);
+                    var writeWords = ValueCodec.EncodeInt16(pending.ResultCode);
+                    var request = new PlcWriteRequest(
+                        Actor: actor,
+                        ConnectionName: connection.Name,
+                        Address: pending.TriggerAddress!,
+                        Words: writeWords,
+                        EventId: pending.DeviceEventId,
+                        Reason: $"人工恢复：{reason.Trim()}",
+                        RecordKey: pending.Id.ToString(),
+                        Purpose: PlcWritePurpose.ManualRecovery,
+                        ConnectionFingerprint: fingerprint,
+                        StationId: pending.StationId,
+                        StationCode: station.Code,
+                        Brand: connection.Brand,
+                        TargetFingerprint: targetFingerprint);
+                    var executor = new PlcWriteExecutor(guard);
+                    var execution = await executor.ExecuteAsync(
+                        request,
+                        ct => queue.WriteWordsAsync(address, writeWords, PlcQueuePriority.High, ct),
+                        readBack: ct => queue.ReadWordsAsync(address, 1, PlcQueuePriority.High, ct),
+                        stateCheck: async ct =>
+                        {
+                            var check = await queue.ReadWordsAsync(address, 1, PlcQueuePriority.High, ct).ConfigureAwait(false);
+                            return check.Length == 1 && unchecked((short)check[0]) == pending.TriggerValue;
+                        },
+                        cancellationToken).ConfigureAwait(false);
+                    if (!execution.Success)
+                        return Fail($"人工恢复写入未确认，保持人工阻塞：{execution.Error}");
                 }
             }
             else return Fail("未知核对模式，保持人工阻塞。");

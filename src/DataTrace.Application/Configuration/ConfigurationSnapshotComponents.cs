@@ -111,7 +111,18 @@ public sealed record ConfigurationSystemSnapshot(
     int? ActiveRecipeId,
     int ShiftStartHour,
     int ShiftLengthHours,
-    string? AlarmWebhookUrl);
+    string? AlarmWebhookUrl,
+    string BusinessTimeZoneId = "",
+    MesReceiptMode MesReceiptMode = MesReceiptMode.LegacyHttp2xx,
+    string MesSuccessField = "success",
+    string MesBusinessCodeField = "code",
+    string MesReceiptNoField = "receiptNo",
+    string MesErrorMessageField = "message",
+    string MesRetryableField = "retryable",
+    string MesSuccessValues = "true,0,OK,SUCCESS",
+    string MesAcceptedValues = "202,ACCEPTED,PENDING,PROCESSING",
+    string? MesQueryEndpoint = null,
+    int MesAcceptedTimeoutMinutes = 30);
 
 public sealed record DeviceConnectionSnapshot(
     string ComponentHash,
@@ -162,7 +173,10 @@ public sealed record StationSnapshot(
     string DataFilePath,
     DataFileFormat DataFileFormat,
     IReadOnlyList<ProductPositionSnapshot> Positions,
-    IReadOnlyList<TagPointSnapshot> Tags);
+    IReadOnlyList<TagPointSnapshot> Tags,
+    string DataFileEventField = "",
+    int DataFileStabilityWindowMs = 200,
+    int DataFileMaxAgeMs = 300000);
 
 public sealed record ProductPositionSnapshot(
     int Id,
@@ -415,7 +429,18 @@ public static class ConfigurationSnapshotComponents
             s.ActiveRecipeId,
             s.ShiftStartHour,
             s.ShiftLengthHours,
-            s.AlarmWebhookUrl);
+            s.AlarmWebhookUrl,
+            s.BusinessTimeZoneId,
+            s.MesReceiptMode,
+            s.MesSuccessField,
+            s.MesBusinessCodeField,
+            s.MesReceiptNoField,
+            s.MesErrorMessageField,
+            s.MesRetryableField,
+            s.MesSuccessValues,
+            s.MesAcceptedValues,
+            s.MesQueryEndpoint,
+            s.MesAcceptedTimeoutMinutes);
 
     private static PlcConnectionSnapshot ToPlc(PlcConnection p)
         => new(
@@ -464,7 +489,10 @@ public static class ConfigurationSnapshotComponents
                 .OrderBy(x => x.Id)
                 .ThenBy(x => x.Name, StringComparer.Ordinal)
                 .Select(ToTag)
-                .ToList());
+                .ToList(),
+            s.DataFileEventField,
+            s.DataFileStabilityWindowMs,
+            s.DataFileMaxAgeMs);
 
     private static TagPointSnapshot ToTag(TagDefinition t)
         => new(

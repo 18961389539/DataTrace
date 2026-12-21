@@ -39,6 +39,17 @@ public static class PlcAddressRanges
         "CIO"
     };
 
+    /// <summary>品牌支持的字/位地址区清单，供连接能力表与配置页展示。</summary>
+    public static IReadOnlyList<string> AreasFor(PlcBrand brand) => brand switch
+    {
+        PlcBrand.MitsubishiMc3E => ["D", "W", "R", "ZR", "SD", "SW", "CN", "TN"],
+        PlcBrand.Simulator => ["D", "W", "R", "ZR", "SD", "SW", "CN", "TN", "MD", "MW"],
+        PlcBrand.SiemensS7 => ["DB", "M", "I", "Q", "V"],
+        PlcBrand.ModbusTcp => ["HOLDING", "INPUT", "COIL", "DISCRETE"],
+        PlcBrand.OmronFins => ["DM", "WR", "HR", "AR", "CIO"],
+        _ => []
+    };
+
     public static PlcAddressRange? For(PlcBrand brand, string area)
     {
         if (string.IsNullOrWhiteSpace(area))

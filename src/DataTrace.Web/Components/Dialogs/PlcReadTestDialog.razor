@@ -1,6 +1,7 @@
 @implements IDisposable
 @using DataTrace.Application.Configuration
 @using DataTrace.Collector
+@using DataTrace.Plc.Compatibility
 @inject IPlcConnectionProbe Probe
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider Auth
@@ -79,11 +80,22 @@
                         }
                         else
                         {
-                            <div>值：@result.Display</div>
+                            <div>解码值：@result.Display</div>
+                            <div>工程单位：@(string.IsNullOrWhiteSpace(result.Unit) ? "—" : result.Unit)</div>
                             <div>原始字：@result.RawText</div>
+                            <div>数据块边界：@(string.IsNullOrEmpty(result.BlockBoundary) ? "—" : result.BlockBoundary)</div>
+                            <div>采用的字节序：@(string.IsNullOrEmpty(result.ByteOrder) ? "—" : result.ByteOrder)</div>
+                            @if (result.PointVsBlockMatch is { } match)
+                            {
+                                <div>逐点读与块读：@(match ? "一致" : "不一致") · @result.PointVsBlockDetail</div>
+                            }
                         }
                         <div class="dt-muted">
                             @result.ElapsedMs ms
+                            @if (result.BlockReadMs > 0 || result.PointReadMs > 0)
+                            {
+                                <span> · 块读 @result.BlockReadMs ms / 逐点 @result.PointReadMs ms</span>
+                            }
                             @if (result.UsedCollectorQueue is { } usedQueue)
                             {
                                 <span> · @(usedQueue ? "采集器现有连接" : "临时连接")</span>
@@ -103,6 +115,18 @@
                             <dt>超时</dt><dd>@Connection.TimeoutMs ms</dd>
                             <dt>启用状态</dt><dd>@(Connection.Enabled ? "启用" : "停用")</dd>
                             <dt>合并间隙字数</dt><dd>@Connection.MergeGapWords</dd>
+                            @if (Capability is { } capability)
+                            {
+                                <dt>型号 / 协议</dt><dd>@capability.Model · @capability.ProtocolVersion</dd>
+                                <dt>固件</dt><dd>@string.Join(" / ", capability.FirmwareVersions)</dd>
+                                <dt>站号</dt><dd>@capability.StationText</dd>
+                                <dt>验证状态</dt><dd>@capability.VerificationStatusText</dd>
+                                <dt>地址区</dt><dd>@string.Join(" / ", capability.AddressAreas)</dd>
+                                <dt>数据类型</dt><dd>@string.Join(" / ", capability.SupportedDataTypes)</dd>
+                                <dt>单次最大长度</dt><dd>读 @capability.MaxWordsPerRead 字 / 写 @capability.MaxWordsPerWrite 字</dd>
+                                <dt>字序 / 字节序</dt><dd>@capability.ByteOrderText</dd>
+                                <dt>缩放</dt><dd>@($"{capability.DefaultScale}× + {capability.DefaultOffset}")（点位可覆盖）</dd>
+                            }
                         </dl>
                     </MudItem>
                     <MudItem xs="12" sm="6">
@@ -160,6 +184,7 @@
     private int _version;
     private PlcProbeResult? _result;
     private PlcConnectTestResult? _connectResult;
+    private PlcConnectionCapability? Capability => Connection is null ? null : PlcConnectionCapabilityTable.For(Connection);
 
     protected override void OnInitialized()
     {

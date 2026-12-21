@@ -24,6 +24,7 @@ public static class PageTitles
     public const string Logs = "审计日志";
     public const string McpTokens = "MCP 令牌";
     public const string Diagnostics = "运行诊断";
+    public const string Databases = "数据库清单";
     public const string RecordDetail = "记录明细";
     public const string QualityIncidents = "异常处置台";
     public const string QualityIncidentDetail = "质量异常详情";
@@ -74,6 +75,7 @@ public static class PageTitles
             "logs" => Logs,
             "alarms" => "报警",
             "diagnostics" => Diagnostics,
+            "databases" => Databases,
             "record" => RecordDetail,
             "quality/incidents" => QualityIncidents,
             "not-found" => NotFound,
@@ -94,6 +96,7 @@ public static class PageDescriptions
     public const string Alarms = "工站配置的设备报警置顶优先处置；系统规则报警在下方。还没人接手的会一直留着并在顶部响铃。静音只关本机声音。";
     public const string CurveBaseline = "用较早的 OK 波形建基线，最近样本独立评估";
     public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
+    public const string Databases = "只读检查配置库与各月库的结构版本、文件大小、WAL、最早/最晚实际触发时间与待升级状态；检查不会修改数据库。";
     public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";
     public const string NewQualityIncident = "异常单记录调查与处置，不会修改原始采集判定。";
     public const string QualityIncidentClosedReport = "已关闭质量异常单的原因分类、措施与复核汇总。";

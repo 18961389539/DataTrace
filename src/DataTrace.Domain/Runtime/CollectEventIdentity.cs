@@ -34,7 +34,8 @@ public sealed record CollectEventIdentity(
     long? DeviceEventIdValue = null,
     DateTimeOffset? TriggerTimeUtc = null,
     long? ConfigurationRevisionId = null,
-    string? CollectionAttemptId = null)
+    string? CollectionAttemptId = null,
+    string? DeviceBatch = null)
 {
     public const string DeviceEventSource = "device";
     public const string LocalBatchSource = "local";
@@ -70,6 +71,11 @@ public sealed record CollectEventIdentity(
             text += string.Create(CultureInfo.InvariantCulture, $";configRevision={revision}");
         }
 
+        if (!string.IsNullOrWhiteSpace(DeviceBatch))
+        {
+            text += $";deviceBatch={DeviceBatch.Trim()}";
+        }
+
         if (!string.IsNullOrWhiteSpace(CollectionAttemptId))
         {
             text += $";attempt={CollectionAttemptId.Trim()}";
@@ -91,7 +97,8 @@ public sealed record CollectEventIdentity(
         string? siteId = null,
         DateTimeOffset? triggerTimeUtc = null,
         long? configurationRevisionId = null,
-        string? collectionAttemptId = null)
+        string? collectionAttemptId = null,
+        string? deviceBatch = null)
     {
         if (deviceEventId <= 0)
         {
@@ -109,7 +116,8 @@ public sealed record CollectEventIdentity(
             DeviceEventIdValue: deviceEventId,
             TriggerTimeUtc: triggerTimeUtc?.ToUniversalTime(),
             ConfigurationRevisionId: configurationRevisionId,
-            CollectionAttemptId: NormalizeAttempt(collectionAttemptId));
+            CollectionAttemptId: NormalizeAttempt(collectionAttemptId),
+            DeviceBatch: string.IsNullOrWhiteSpace(deviceBatch) ? null : deviceBatch.Trim());
     }
 
     public static CollectEventIdentity ForLocalBatch(
@@ -201,6 +209,9 @@ public sealed record CollectEventIdentity(
         }
 
         var attempt = parts.TryGetValue("attempt", out var attemptText) ? NormalizeAttempt(attemptText) : null;
+        var deviceBatch = parts.TryGetValue("deviceBatch", out var deviceBatchText)
+            ? (string.IsNullOrWhiteSpace(deviceBatchText) ? null : deviceBatchText.Trim())
+            : null;
         identity = new CollectEventIdentity(
             pallet,
             stationId,
@@ -212,7 +223,8 @@ public sealed record CollectEventIdentity(
             fromDevice ? eventNumber : null,
             triggerUtc,
             revisionId,
-            string.IsNullOrWhiteSpace(attempt) ? null : attempt);
+            string.IsNullOrWhiteSpace(attempt) ? null : attempt,
+            deviceBatch);
         return true;
     }
 }

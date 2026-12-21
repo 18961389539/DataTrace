@@ -73,7 +73,61 @@ public sealed class BusinessTimeZone
 
     public static BusinessTimeZone Local { get; } = new(TimeZoneInfo.Local);
 
+    private static readonly Dictionary<string, string> WindowsToIanaIds = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["China Standard Time"] = "Asia/Shanghai",
+        ["Taipei Standard Time"] = "Asia/Taipei",
+        ["Tokyo Standard Time"] = "Asia/Tokyo",
+        ["Korea Standard Time"] = "Asia/Seoul",
+        ["Singapore Standard Time"] = "Asia/Singapore",
+        ["India Standard Time"] = "Asia/Kolkata",
+        ["GMT Standard Time"] = "Europe/London",
+        ["W. Europe Standard Time"] = "Europe/Berlin",
+        ["Eastern Standard Time"] = "America/New_York",
+        ["Central Standard Time"] = "America/Chicago",
+        ["Mountain Standard Time"] = "America/Denver",
+        ["Pacific Standard Time"] = "America/Los_Angeles",
+        ["UTC"] = "UTC"
+    };
+
     public static BusinessTimeZone From(TimeZoneInfo timeZone) => new(timeZone);
+
+    /// <summary>
+    /// 解析固定业务时区：配置为空时继承旧安装环境（宿主本地时区）。
+    /// Windows 旧时区 ID 在 Linux 上按 IANA 别名回落，保证迁移前后同一产线口径一致。
+    /// </summary>
+    public static BusinessTimeZone Resolve(string? configuredTimeZoneId, BusinessTimeZone? legacyFallback = null)
+    {
+        if (string.IsNullOrWhiteSpace(configuredTimeZoneId))
+        {
+            return legacyFallback ?? Local;
+        }
+
+        return TryFromId(configuredTimeZoneId, out var zone) ? zone : legacyFallback ?? Local;
+    }
+
+    public static bool TryFromId(string? timeZoneId, out BusinessTimeZone zone)
+    {
+        zone = null!;
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return false;
+        }
+
+        var raw = timeZoneId.Trim();
+        foreach (var candidate in CandidateIds(raw))
+        {
+            if (TimeZoneInfo.TryFindSystemTimeZoneById(candidate, out var info))
+            {
+                zone = new BusinessTimeZone(info);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    public static bool IsValidId(string? timeZoneId) => TryFromId(timeZoneId, out _);
 
     public static BusinessTimeZone FromId(string timeZoneId)
     {
@@ -82,13 +136,29 @@ public sealed class BusinessTimeZone
             throw new ArgumentException("业务时区 ID 不能为空", nameof(timeZoneId));
         }
 
-        try
+        if (TryFromId(timeZoneId, out var zone))
         {
-            return new BusinessTimeZone(TimeZoneInfo.FindSystemTimeZoneById(timeZoneId.Trim()));
+            return zone;
         }
-        catch (Exception ex) when (ex is TimeZoneNotFoundException or InvalidTimeZoneException)
+
+        throw new ArgumentException($"找不到业务时区「{timeZoneId}」", nameof(timeZoneId));
+    }
+
+    private static IEnumerable<string> CandidateIds(string id)
+    {
+        yield return id;
+        if (WindowsToIanaIds.TryGetValue(id, out var iana) && !string.Equals(iana, id, StringComparison.OrdinalIgnoreCase))
         {
-            throw new ArgumentException($"找不到业务时区「{timeZoneId}」", nameof(timeZoneId), ex);
+            yield return iana;
+        }
+
+        foreach (var pair in WindowsToIanaIds)
+        {
+            if (string.Equals(pair.Value, id, StringComparison.OrdinalIgnoreCase)
+                && !string.Equals(pair.Key, id, StringComparison.OrdinalIgnoreCase))
+            {
+                yield return pair.Key;
+            }
         }
     }
 
@@ -127,6 +197,64 @@ public sealed class BusinessTimeZone
             dst.UtcOffsetMinutes,
             dst.AdjustmentMinutes,
             dst.IsDaylightSaving);
+    }
+
+    /// <summary>
+    /// 由系统时钟值生成完整业务时间戳：Local/Utc 按绝对时刻换算，避免宿主时区改变后同一时刻落入不同班次；
+    /// Unspecified（测试或 PLC 无时区墙钟）按业务时区本地墙钟解释。
+    /// </summary>
+    public BusinessTimeStamp StampFromClock(
+        DateTime clockTime,
+        int startHour,
+        int lengthHours,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+    {
+        var instant = ToInstant(clockTime, resolution);
+        return StampFromUtc(instant, startHour, lengthHours, resolution);
+    }
+
+    /// <summary>把系统时钟值换算成绝对时刻；Unspecified 按业务时区墙钟解释。</summary>
+    public DateTimeOffset ToInstant(
+        DateTime clockTime,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+        => clockTime.Kind switch
+        {
+            DateTimeKind.Utc => new DateTimeOffset(clockTime, TimeSpan.Zero),
+            DateTimeKind.Local => new DateTimeOffset(clockTime).ToUniversalTime(),
+            _ => ToUtc(clockTime, resolution, rejectInvalidTime: false)
+        };
+
+    /// <summary>会话归档月：按首站触发绝对时刻在业务时区所在月定义。</summary>
+    public string ArchiveMonthFor(DateTimeOffset triggerInstant) => MonthKey(triggerInstant);
+
+    /// <summary>完工班次：按末站完工绝对时刻在业务时区所在班次定义。</summary>
+    public string CompletionShiftFor(
+        DateTimeOffset completeInstant,
+        int startHour,
+        int lengthHours,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+        => ShiftCodeFor(completeInstant, startHour, lengthHours);
+
+    /// <summary>同时定义会话归档月、记录触发时刻与完工班次，保留各自原偏移。</summary>
+    public BusinessRecordTimeParts RecordTimeParts(
+        DateTimeOffset triggerInstant,
+        DateTimeOffset completeInstant,
+        int startHour,
+        int lengthHours,
+        AmbiguousTimeResolution resolution = AmbiguousTimeResolution.Earlier)
+    {
+        var trigger = StampFromUtc(triggerInstant, startHour, lengthHours, resolution);
+        var complete = StampFromUtc(completeInstant, startHour, lengthHours, resolution);
+        return new BusinessRecordTimeParts(
+            ArchiveMonthKey: MonthKey(trigger.Utc),
+            TriggerTimeUtc: trigger.UtcDateTime,
+            TriggerLocalTime: trigger.Local,
+            TriggerOffsetMinutes: trigger.UtcOffsetMinutes,
+            TriggerShiftCode: trigger.ShiftCode,
+            CompleteTimeUtc: complete.UtcDateTime,
+            CompleteLocalTime: complete.Local,
+            CompleteOffsetMinutes: complete.UtcOffsetMinutes,
+            CompletionShiftCode: complete.ShiftCode);
     }
 
     /// <summary>

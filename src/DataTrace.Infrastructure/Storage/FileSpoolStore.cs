@@ -9,7 +9,7 @@ using DataTrace.Infrastructure.Persistence;
 
 namespace DataTrace.Infrastructure.Storage;
 
-public sealed class FileSpoolStore : ISpoolStore
+public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
 {
     private const string PayloadSuffix = ".spool.json";
     private const string SidecarSuffix = ".spool.json.err.json";
@@ -20,6 +20,7 @@ public sealed class FileSpoolStore : ISpoolStore
     private readonly long _maxBacklogBytes;
     private readonly long _maxEntryBytes;
     private readonly StorageManifestStore _manifest;
+    private readonly StorageUsageLedger _usage;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
 
     // 工位→待处理位置的轻量索引（性能审查 P1）：HasPendingForStation / HasMonthEntries
@@ -41,7 +42,8 @@ public sealed class FileSpoolStore : ISpoolStore
     public FileSpoolStore(
         string root,
         long maxBacklogBytes = DefaultMaxBacklogBytes,
-        long maxEntryBytes = MaxPayloadBytes)
+        long maxEntryBytes = MaxPayloadBytes,
+        long minFreeDiskBytes = 0)
     {
         if (maxBacklogBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBacklogBytes));
         if (maxEntryBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxEntryBytes));
@@ -50,6 +52,8 @@ public sealed class FileSpoolStore : ISpoolStore
         _maxEntryBytes = maxEntryBytes;
         Directory.CreateDirectory(_root);
         _manifest = new StorageManifestStore(_root, StorageFileKind.Spool);
+        _usage = new StorageUsageLedger(_root, StorageFileKind.Spool, maxBacklogBytes, minFreeDiskBytes);
+        _usage.Initialize();
         // 容量守卫（改进项 5）：补传队列按字节计量，上限就是磁盘配额；
         // 条数超 SystemDefaults.SpoolQueueCapacity 时同样进 Warn，让"条数涨得快"在打满磁盘前先可见。
         Capacity = new QueueCapacityGuard(
@@ -61,6 +65,12 @@ public sealed class FileSpoolStore : ISpoolStore
 
     /// <summary>补传队列容量守卫：深度按字节，与磁盘配额同口径。</summary>
     public QueueCapacityGuard Capacity { get; }
+
+    Task<StorageUsageSnapshot> IStorageUsageStore.GetUsageAsync(CancellationToken cancellationToken)
+        => _usage.GetSnapshotAsync(cancellationToken);
+
+    Task<StorageUsageSnapshot> IStorageUsageStore.ReconcileUsageAsync(CancellationToken cancellationToken)
+        => _usage.ReconcileAsync(cancellationToken);
 
     public async Task<string> SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
     {
@@ -76,6 +86,8 @@ public sealed class FileSpoolStore : ISpoolStore
         var path = Path.Combine(_root, name);
         var temporaryPath = StorageIo.TempPathFor(path);
         await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        var reserved = false;
+        long payloadLength = 0;
         try
         {
             await using (var stream = new FileStream(
@@ -87,19 +99,25 @@ public sealed class FileSpoolStore : ISpoolStore
                 stream.Flush(flushToDisk: true);
             }
 
-            var payloadLength = new FileInfo(temporaryPath).Length;
+            payloadLength = new FileInfo(temporaryPath).Length;
             if (payloadLength > _maxEntryBytes)
             {
                 throw new IOException($"Spool request exceeds the {_maxEntryBytes} byte per-entry limit");
             }
 
-            var currentBytes = GetBacklogBytes();
-            if (payloadLength > _maxBacklogBytes - currentBytes)
+            // 容量账本与真实磁盘余量保护：不再递归枚举全部历史缓存文件，预留成功后才发布。
+            try
             {
+                await _usage.ReserveAsync(payloadLength, tempAlreadyOnDisk: true, cancellationToken).ConfigureAwait(false);
+                reserved = true;
+            }
+            catch (IOException ex)
+            {
+                var currentBytes = _usage.GetSnapshot().CommittedBytes;
                 Capacity.ReportRejected(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
-                Capacity.SetBacklogReason($"补传队列字节配额已满（{currentBytes} + {payloadLength} > {_maxBacklogBytes}）");
+                Capacity.SetBacklogReason($"补传队列容量不足：{ex.Message}");
                 Capacity.ReportDepth(currentBytes);
-                throw new IOException($"Spool backlog quota exceeded ({currentBytes} + {payloadLength} > {_maxBacklogBytes} bytes)");
+                throw;
             }
 
             // 背压闸门：饱和后暂停接收新的补传缓存，避免磁盘配额被持续打满。
@@ -107,8 +125,8 @@ public sealed class FileSpoolStore : ISpoolStore
             {
                 Capacity.ReportRejected(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
                 Capacity.SetBacklogReason("补传队列饱和，已暂停接收新的缓存写入，等待补传消化");
-                Capacity.ReportDepth(currentBytes);
-                throw new IOException($"Spool backlog saturated, intake paused (depth {currentBytes} bytes)");
+                Capacity.ReportDepth(_usage.GetSnapshot().CommittedBytes);
+                throw new IOException($"Spool backlog saturated, intake paused (depth {_usage.GetSnapshot().CommittedBytes} bytes)");
             }
 
             var hash = await StorageIo.ComputeHashAsync(temporaryPath, cancellationToken).ConfigureAwait(false);
@@ -118,13 +136,20 @@ public sealed class FileSpoolStore : ISpoolStore
                 $"{request.Record.SerialNo}|{request.Record.StationId}",
                 request.Record.TriggerTime,
                 hash).ConfigureAwait(false);
+            await _usage.CommitAsync(payloadLength, CancellationToken.None).ConfigureAwait(false);
+            reserved = false;
             NoteIndexAdd(name, request);
             Capacity.OnEnqueued(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
-            Capacity.ReportDepth(GetBacklogBytes());
+            Capacity.ReportDepth(_usage.GetSnapshot().CommittedBytes);
             return name;
         }
         catch
         {
+            if (reserved)
+            {
+                await _usage.ReleaseAsync(payloadLength, CancellationToken.None).ConfigureAwait(false);
+            }
+
             StorageIo.TryDelete(temporaryPath);
             throw;
         }
@@ -265,6 +290,15 @@ public sealed class FileSpoolStore : ISpoolStore
             // 反序列化失败的文件不跳过：它本身就是一条"这里有问题"的线索，
             // 从诊断页消失只会让人以为补传队列已经空了。
             var record = request?.Record;
+            var attempts = failure?.Attempts ?? 0;
+            var stage = request?.PostCommitRepairPending == true
+                ? "post_commit_index"
+                : request?.RequiresManualReviewOnPersistence == true
+                    ? "persistence_unavailable"
+                    : attempts > 0 ? "replay" : "database_write";
+            var repairResult = request?.PostCommitRepairPending == true
+                ? (attempts > 0 ? $"已入库待修复；修复尝试 {attempts} 次：{failure?.Error}" : "已入库待修复")
+                : attempts > 0 ? $"补传失败 {attempts} 次：{failure?.Error}" : "等待补传";
             entries.Add(new SpoolEntry(
                 name,
                 CreatedAt(file),
@@ -274,9 +308,16 @@ public sealed class FileSpoolStore : ISpoolStore
                 record?.SerialNo ?? "",
                 record?.TriggerTime ?? CreatedAt(file),
                 record?.ResultCode ?? 0,
-                failure?.Attempts ?? 0,
+                attempts,
                 failure?.LastAttemptAt,
-                failure?.Error ?? (request is null ? "缓存文件无法解析" : null)));
+                failure?.Error ?? (request is null ? "缓存文件无法解析" : null),
+                PostCommitRepairPending: request?.PostCommitRepairPending ?? false,
+                RequiresManualReview: request?.RequiresManualReviewOnPersistence ?? false,
+                EventIdentity: record?.EventIdentity,
+                DeviceEventId: request?.ConfirmationDeviceEventId,
+                StationId: record?.StationId,
+                FailureStage: stage,
+                RepairResult: repairResult));
         }
 
         return entries;
@@ -313,7 +354,7 @@ public sealed class FileSpoolStore : ISpoolStore
         }
 
         // 同步容量守卫：深度按字节，最老任务信息跟着 Describe 一起刷新，诊断页与报警同源。
-        var bytes = GetBacklogBytes();
+        var bytes = _usage.GetSnapshot().CommittedBytes;
         Capacity.ReportDepth(bytes);
         if (oldest is { } oldestAt)
         {
@@ -360,8 +401,17 @@ public sealed class FileSpoolStore : ISpoolStore
         }
 
         var path = Path.Combine(_root, fileName);
+        long deletedBytes = 0;
         if (File.Exists(path))
         {
+            try
+            {
+                deletedBytes = new FileInfo(path).Length;
+            }
+            catch (IOException)
+            {
+            }
+
             File.Delete(path);
         }
 
@@ -371,6 +421,11 @@ public sealed class FileSpoolStore : ISpoolStore
         if (File.Exists(sidecar))
         {
             File.Delete(sidecar);
+        }
+
+        if (deletedBytes > 0)
+        {
+            await _usage.AdjustDeleteAsync(deletedBytes, 1, CancellationToken.None).ConfigureAwait(false);
         }
 
         try

@@ -852,6 +852,10 @@ else
         return outbox.Status switch
         {
             MesOutboxStatus.Sent => $"已推送{(outbox.LastAttemptAt is { } successAt ? $"（{successAt:HH:mm:ss}）" : "")}{attempts}",
+            MesOutboxStatus.Booked => $"已入账{(string.IsNullOrWhiteSpace(outbox.CustomerReceiptNo) ? "" : $"（回执 {outbox.CustomerReceiptNo}）")}{attempts}",
+            MesOutboxStatus.Accepted => $"已受理，等待回查或回调{attempts}",
+            MesOutboxStatus.BusinessRejected => $"业务拒收{attempts}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
+            MesOutboxStatus.ManualReview => $"待人工核对{attempts}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
             MesOutboxStatus.DeadLetter => $"死信待处理{attempts}{lastAttempt}{(string.IsNullOrWhiteSpace(outbox.LastError) ? "" : $"：{outbox.LastError}")}",
             MesOutboxStatus.ManuallyResolved => $"人工已处理{attempts}{lastAttempt}",
             MesOutboxStatus.Sending => $"发送中{attempts}",

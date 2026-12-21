@@ -6,6 +6,7 @@ using DataTrace.Application.Reporting;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Time;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -30,6 +31,90 @@ partial class RuntimeStore
         }
     }
 
+    public async Task<LocatedCollectRecord?> FindDeviceEventRecordAsync(
+        string siteId,
+        int deviceId,
+        string deviceBatch,
+        int stationId,
+        long deviceEventId,
+        CancellationToken cancellationToken = default)
+    {
+        foreach (var monthKey in _factory.ListMonthKeys().Where(RuntimeDbFactory.IsValidMonthKey).OrderBy(x => x, StringComparer.Ordinal))
+        {
+            await using var db = _factory.Open(monthKey);
+            var record = await db.CollectRecords.AsNoTracking()
+                .Include(x => x.TagValues)
+                .Include(x => x.Products)
+                .Where(x => x.SiteId == siteId
+                            && x.DeviceId == deviceId
+                            && x.DeviceBatch == deviceBatch
+                            && x.StationId == stationId
+                            && x.DeviceEventId == deviceEventId)
+                .OrderBy(x => x.TriggerTime)
+                .ThenBy(x => x.Id)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (record is not null)
+            {
+                return new LocatedCollectRecord(monthKey, record);
+            }
+        }
+
+        return null;
+    }
+
+    public async Task<DeviceEventCursor?> FindLatestDeviceEventAsync(
+        string siteId,
+        int deviceId,
+        int stationId,
+        CancellationToken cancellationToken = default)
+    {
+        DeviceEventCursor? latest = null;
+        foreach (var monthKey in _factory.ListMonthKeys().Where(RuntimeDbFactory.IsValidMonthKey))
+        {
+            await using var db = _factory.Open(monthKey);
+            var candidate = await db.CollectRecords.AsNoTracking()
+                .Where(x => x.SiteId == siteId
+                            && x.DeviceId == deviceId
+                            && x.StationId == stationId
+                            && x.DeviceEventId != null)
+                .OrderByDescending(x => x.TriggerTimeUtc)
+                .ThenByDescending(x => x.TriggerTime)
+                .ThenByDescending(x => x.Id)
+                .Select(x => new
+                {
+                    x.Id,
+                    x.DeviceId,
+                    x.DeviceBatch,
+                    x.DeviceEventId,
+                    x.TriggerTime,
+                    x.TriggerTimeUtc,
+                    x.SerialNo
+                })
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (candidate is null)
+            {
+                continue;
+            }
+
+            var stamp = candidate.TriggerTimeUtc ?? candidate.TriggerTime;
+            if (latest is null || stamp >= latest.TriggerTime)
+            {
+                latest = new DeviceEventCursor(
+                    monthKey,
+                    candidate.Id,
+                    candidate.DeviceId,
+                    candidate.DeviceBatch,
+                    candidate.DeviceEventId,
+                    stamp,
+                    candidate.SerialNo);
+            }
+        }
+
+        return latest;
+    }
+
     public Task<CollectQueryResult> QueryAsync(CollectQueryRequest request, CancellationToken cancellationToken = default)
         => _queries.ExecuteWithTimeoutAsync("collect.query", async token =>
         {
@@ -38,6 +123,7 @@ partial class RuntimeStore
             var months = _queries.ListMonthKeys();
             var desc = request.SortDescending;
             var issues = new List<MonthQueryIssue>();
+            var businessZone = ResolveBusinessTimeZone(request.BusinessTimeZoneId);
 
             // 先对每个月库做两次索引扫描（TriggerTime 有单列索引）：
             // - COUNT 合成 Total（配合短 TTL 缓存，连续翻页不再每次重算全部月库的计数）；
@@ -45,7 +131,7 @@ partial class RuntimeStore
             // 月库按会话开始月归档：记录的触发时间可能落在别的月份的库里，
             // 所以边界必须查每个库自己的实际最小/最大触发时间，不能拿月份名字当时间范围。
             var generation = _factory.QueryGeneration;
-            var cacheKey = QueryCountCacheKey(request, months);
+            var cacheKey = QueryCountCacheKey(request, months, businessZone.Id);
             var cachedTotal = _factory.TryGetQueryTotal(cacheKey, generation, QueryCountCacheTtl, out var totalCount);
             if (!cachedTotal) totalCount = 0;
 
@@ -53,7 +139,7 @@ partial class RuntimeStore
                 "collect.query.stats",
                 async (db, month, ct) =>
                 {
-                    var filtered = Filter(db.CollectRecords.AsNoTracking(), request);
+                    var filtered = Filter(db.CollectRecords.AsNoTracking(), request, businessZone);
                     var count = cachedTotal ? 1 : await filtered.CountAsync(ct).ConfigureAwait(false);
                     if (!cachedTotal && count == 0)
                     {
@@ -90,7 +176,7 @@ partial class RuntimeStore
                 };
             }
 
-            var cursorFilterKey = QueryCursorFilterKey(request, months);
+            var cursorFilterKey = QueryCursorFilterKey(request, months, businessZone.Id);
             var cursor = DecodeCursor(request.AfterCursor, request, cursorFilterKey);
             var cursorMode = cursor is not null || (string.IsNullOrEmpty(request.AfterCursor) && skip == 0);
             var perMonthTake = cursorMode ? (int)Math.Min(int.MaxValue, (long)take + 1) : (int)Math.Min(int.MaxValue, (long)skip + take);
@@ -103,7 +189,7 @@ partial class RuntimeStore
                     return await _queries.ReadMonthAsync(
                         "collect.query.fetch",
                         month,
-                        (db, ct) => FetchLocalTopAsync(db, month, request, perMonthTake, ct, cursorForMonth),
+                        (db, ct) => FetchLocalTopAsync(db, month, request, perMonthTake, ct, businessZone, cursorForMonth),
                         token).ConfigureAwait(false);
                 }
                 catch (MonthDatabaseCorruptException ex)
@@ -181,12 +267,13 @@ partial class RuntimeStore
     /// 单个月库的局部前 N。必须按"和全局同一个次序"取：按耗时排序时某个月库若仍按时间取前 N，
     /// 会先把全局真正靠前的记录裁掉，合并结果就错了。
     /// </summary>
-    private static async Task<List<CollectRecordListItem>> FetchLocalTopAsync(
+    private async Task<List<CollectRecordListItem>> FetchLocalTopAsync(
         RuntimeDbContext db,
         string month,
         CollectQueryRequest request,
         int perMonthTake,
         CancellationToken cancellationToken,
+        BusinessTimeZone businessZone,
         QueryCursor? cursor = null)
     {
         IQueryable<CollectRecord> source = db.CollectRecords.AsNoTracking();
@@ -195,7 +282,7 @@ partial class RuntimeStore
             source = source.Include(x => x.TagValues);
         }
 
-        var filtered = Filter(source, request);
+        var filtered = Filter(source, request, businessZone);
         if (cursor is not null) filtered = ApplyCursor(filtered, request, cursor, month);
         var page = await ApplySort(filtered, request)
             .Take(perMonthTake)
@@ -246,10 +333,10 @@ partial class RuntimeStore
             _ => (record.TriggerTime.Ticks.ToString(System.Globalization.CultureInfo.InvariantCulture), false)
         };
 
-    private string QueryCursorFilterKey(CollectQueryRequest request, IReadOnlyList<string> months)
+    private string QueryCursorFilterKey(CollectQueryRequest request, IReadOnlyList<string> months, string timeZoneId)
         => JsonSerializer.Serialize(new
         {
-            Filters = QueryCountCacheKey(request, months),
+            Filters = QueryCountCacheKey(request, months, timeZoneId),
             request.SortBy,
             request.SortDescending,
             RootScope = _factory.QueryScopeId
@@ -345,9 +432,10 @@ partial class RuntimeStore
         return int.Parse(value, System.Globalization.CultureInfo.InvariantCulture);
     }
 
-    private static string QueryCountCacheKey(CollectQueryRequest r, IReadOnlyList<string> months)
+    private static string QueryCountCacheKey(CollectQueryRequest r, IReadOnlyList<string> months, string timeZoneId)
         => JsonSerializer.Serialize(new
         {
+            TimeZone = timeZoneId,
             From = r.From.Ticks,
             To = r.To.Ticks,
             Pallet = r.PalletCode?.Trim(),
@@ -367,6 +455,12 @@ partial class RuntimeStore
                 ? codes.OrderBy(x => x, StringComparer.Ordinal).ToArray()
                 : null,
             Recipe = r.RecipeCodes is { Count: > 0 } ? null : r.RecipeCode,
+            r.WorkOrderId,
+            WorkOrderCode = string.IsNullOrWhiteSpace(r.WorkOrderCode) ? null : r.WorkOrderCode.Trim(),
+            r.WorkOrderMatchMode,
+            InferredRecipe = r.InferredWorkOrderRecipeCode,
+            InferredFrom = r.InferredWorkOrderFrom?.Ticks,
+            InferredTo = r.InferredWorkOrderTo?.Ticks,
             Months = months
         });
 
@@ -591,12 +685,13 @@ partial class RuntimeStore
             var take = Math.Max(0, request.Take);
             var skip = Math.Max(0, request.Skip);
             var perMonthTake = take == 0 ? 0 : skip + take;
+            var businessZone = ResolveBusinessTimeZone(request.BusinessTimeZoneId);
 
             var aggregation = await _queries.AggregateAsync<(string Month, int Count, List<SessionListItem> Items)>(
                 "sessions.query.months",
                 async (db, month, ct) =>
                 {
-                    var filtered = FilterSessions(db.PalletSessions.AsNoTracking(), request);
+                    var filtered = FilterSessions(db.PalletSessions.AsNoTracking(), request, businessZone);
                     var count = await filtered.CountAsync(ct).ConfigureAwait(false);
                     if (count == 0)
                     {
@@ -655,10 +750,19 @@ partial class RuntimeStore
             };
         }, cancellationToken);
 
-    private static IQueryable<PalletSession> FilterSessions(IQueryable<PalletSession> query, SessionQueryRequest request)
+    private static IQueryable<PalletSession> FilterSessions(
+        IQueryable<PalletSession> query,
+        SessionQueryRequest request,
+        BusinessTimeZone businessZone)
     {
         // 按开始时刻落在区间内：进行中的 Open 会话没有结束时刻，不能用 EndTime 筛。
-        query = query.Where(x => x.StartTime >= request.From && x.StartTime <= request.To);
+        // 查询边界是业务时区墙钟，先统一换算成 UTC 再比较；历史未写 UTC 的记录按墙钟兜底。
+        var range = businessZone.ToUtcQueryRange(request.From, request.To);
+        var fromUtc = range.FromInclusiveUtc.UtcDateTime;
+        var toUtc = range.ToInclusiveUtc.UtcDateTime;
+        query = query.Where(x =>
+            (x.StartTimeUtc != null && x.StartTimeUtc >= fromUtc && x.StartTimeUtc <= toUtc)
+            || (x.StartTimeUtc == null && x.StartTime >= request.From && x.StartTime <= request.To));
         if (!string.IsNullOrWhiteSpace(request.PalletCode))
         {
             query = query.Where(x => x.PalletCode.Contains(request.PalletCode));
@@ -679,6 +783,38 @@ partial class RuntimeStore
             query = query.Where(x => x.Judgement == judgement);
         }
 
+        var hasBoundFilter = request.WorkOrderId is not null || !string.IsNullOrWhiteSpace(request.WorkOrderCode);
+        var workOrderMode = request.WorkOrderMatchMode == WorkOrderMatchMode.All && hasBoundFilter
+            ? WorkOrderMatchMode.Bound
+            : request.WorkOrderMatchMode;
+        if (workOrderMode == WorkOrderMatchMode.Bound)
+        {
+            if (request.WorkOrderId is { } workOrderId)
+            {
+                query = query.Where(x => x.WorkOrderId == workOrderId
+                    || x.Records.Any(r => r.WorkOrderId == workOrderId));
+            }
+            else if (!string.IsNullOrWhiteSpace(request.WorkOrderCode))
+            {
+                var code = request.WorkOrderCode.Trim();
+                query = query.Where(x => x.WorkOrderCodeSnapshot == code
+                    || x.Records.Any(r => r.WorkOrderCodeSnapshot == code));
+            }
+            else
+            {
+                query = query.Where(x => x.WorkOrderId != null || x.WorkOrderCodeSnapshot != null);
+            }
+        }
+        else if (workOrderMode == WorkOrderMatchMode.Unbound)
+        {
+            query = query.Where(x => x.WorkOrderId == null && x.WorkOrderCodeSnapshot == null);
+        }
+        else if (workOrderMode == WorkOrderMatchMode.Inferred)
+        {
+            // 推断匹配只针对未绑定会话，不把已绑定给其它工单的会话再次算入。
+            query = query.Where(x => x.WorkOrderId == null && x.WorkOrderCodeSnapshot == null);
+        }
+
         if (request.RecipeCodes is { Count: > 0 } recipeCodes)
         {
             return query.Where(x => x.Records.Any(r => recipeCodes.Contains(r.RecipeCode)));
@@ -692,9 +828,19 @@ partial class RuntimeStore
         return query;
     }
 
-    private static IQueryable<CollectRecord> Filter(IQueryable<CollectRecord> query, CollectQueryRequest request)
+    private static IQueryable<CollectRecord> Filter(
+        IQueryable<CollectRecord> query,
+        CollectQueryRequest request,
+        BusinessTimeZone businessZone)
     {
-        query = query.Where(x => x.TriggerTime >= request.From && x.TriggerTime <= request.To);
+        // 查询边界按固定业务时区换算到 UTC，与记录保存的触发绝对时刻比较；
+        // 旧记录没有 TriggerTimeUtc 时退回业务墙钟比较。
+        var range = businessZone.ToUtcQueryRange(request.From, request.To);
+        var fromUtc = range.FromInclusiveUtc.UtcDateTime;
+        var toUtc = range.ToInclusiveUtc.UtcDateTime;
+        query = query.Where(x =>
+            (x.TriggerTimeUtc != null && x.TriggerTimeUtc >= fromUtc && x.TriggerTimeUtc <= toUtc)
+            || (x.TriggerTimeUtc == null && x.TriggerTime >= request.From && x.TriggerTime <= request.To));
         if (!string.IsNullOrWhiteSpace(request.PalletCode))
         {
             query = query.Where(x => x.PalletCode.Contains(request.PalletCode));
@@ -754,12 +900,68 @@ partial class RuntimeStore
             query = query.Where(x => x.TagValues.Any(t => t.IsWarning));
         }
 
+        query = ApplyWorkOrderFilter(query, request);
+
         if (request.RecipeCodes is { Count: > 0 } recipeCodes)
         {
             return query.Where(x => recipeCodes.Contains(x.RecipeCode));
         }
 
         return ApplyRecipeFilter(query, request.RecipeCode);
+    }
+
+    /// <summary>
+    /// 工单归属过滤：已绑定只匹配首站锁定快照；未绑定排除任何已绑定记录；
+    /// 推断匹配只匹配未绑定记录，并按调用方给出的型号/时间窗筛选；历史记录不做批量猜填。
+    /// </summary>
+    private static IQueryable<CollectRecord> ApplyWorkOrderFilter(IQueryable<CollectRecord> query, CollectQueryRequest request)
+    {
+        var hasBoundFilter = request.WorkOrderId is not null || !string.IsNullOrWhiteSpace(request.WorkOrderCode);
+        var mode = request.WorkOrderMatchMode == WorkOrderMatchMode.All && hasBoundFilter
+            ? WorkOrderMatchMode.Bound
+            : request.WorkOrderMatchMode;
+
+        if (mode == WorkOrderMatchMode.Bound)
+        {
+            if (request.WorkOrderId is { } workOrderId)
+            {
+                query = query.Where(x => x.WorkOrderId == workOrderId);
+            }
+            else if (!string.IsNullOrWhiteSpace(request.WorkOrderCode))
+            {
+                var code = request.WorkOrderCode.Trim();
+                query = query.Where(x => x.WorkOrderCodeSnapshot == code);
+            }
+            else
+            {
+                query = query.Where(x => x.WorkOrderId != null || x.WorkOrderCodeSnapshot != null);
+            }
+        }
+        else if (mode == WorkOrderMatchMode.Unbound)
+        {
+            query = query.Where(x => x.WorkOrderId == null && x.WorkOrderCodeSnapshot == null);
+        }
+        else if (mode == WorkOrderMatchMode.Inferred)
+        {
+            query = query.Where(x => x.WorkOrderId == null && x.WorkOrderCodeSnapshot == null);
+            if (!string.IsNullOrWhiteSpace(request.InferredWorkOrderRecipeCode))
+            {
+                var recipe = request.InferredWorkOrderRecipeCode.Trim();
+                query = query.Where(x => x.RecipeCode == recipe);
+            }
+
+            if (request.InferredWorkOrderFrom is { } from)
+            {
+                query = query.Where(x => x.TriggerTime >= from);
+            }
+
+            if (request.InferredWorkOrderTo is { } to)
+            {
+                query = query.Where(x => x.TriggerTime <= to);
+            }
+        }
+
+        return query;
     }
 
     /// <summary>

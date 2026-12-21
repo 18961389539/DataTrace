@@ -5,6 +5,10 @@
                             <MudText Typo="Typo.subtitle2">试读结果 · @Station.Code @Station.Name</MudText>
                             <MudText Typo="Typo.caption" Class="dt-muted">
                                 @Trial.At.ToString("HH:mm:ss") · @Trial.ElapsedMs ms@(Trial.Ok ? $" · {Trial.BlockCount} 块 {Trial.WordCount} 字" : "")
+                                @if (!string.IsNullOrEmpty(Trial.ByteOrder))
+                                {
+                                    <span> · 字节序：@Trial.ByteOrder</span>
+                                }
                             </MudText>
                             <MudSpacer />
                             <MudButton Size="Size.Small" Variant="Variant.Text" aria-label="@AccessibilityLabels.CloseTrialResults"
@@ -29,7 +33,11 @@
                                         <th>项目</th>
                                         <th>地址</th>
                                         <th>原始字</th>
-                                        <th>值</th>
+                                        <th>解码值</th>
+                                        <th>单位</th>
+                                        <th>数据块边界</th>
+                                        <th>耗时</th>
+                                        <th>字节序</th>
                                         <th>限值</th>
                                         <th>判定</th>
                                     </tr>
@@ -38,8 +46,12 @@
                                     <tr>
                                         <td>触发</td>
                                         <td>@Trial.Trigger.Address</td>
-                                        <td class="dt-trial-raw">@(Trial.Trigger.Value?.ToString() ?? "—")</td>
+                                        <td class="dt-trial-raw">@(string.IsNullOrEmpty(Trial.Trigger.RawText) ? Trial.Trigger.Value?.ToString() ?? "—" : Trial.Trigger.RawText)</td>
                                         <td>期望 @Trial.Trigger.Expected</td>
+                                        <td>—</td>
+                                        <td>@(string.IsNullOrEmpty(Trial.Trigger.BlockBoundary) ? "—" : Trial.Trigger.BlockBoundary)</td>
+                                        <td>@(Trial.Trigger.ElapsedMs > 0 ? $"{Trial.Trigger.ElapsedMs} ms" : "—")</td>
+                                        <td>@(string.IsNullOrEmpty(Trial.Trigger.ByteOrder) ? "—" : Trial.Trigger.ByteOrder)</td>
                                         <td>—</td>
                                         <td class="@TrialCellClass(Trial.Trigger.Error is not null, !Trial.Trigger.Matched)">
                                             @(Trial.Trigger.Error ?? (Trial.Trigger.Matched ? "匹配" : "不匹配"))
@@ -51,6 +63,10 @@
                                         <td>—</td>
                                         <td>@(Trial.PalletCode ?? "—")</td>
                                         <td>—</td>
+                                        <td>—</td>
+                                        <td>—</td>
+                                        <td>@(string.IsNullOrEmpty(Trial.ByteOrder) ? "—" : Trial.ByteOrder)</td>
+                                        <td>—</td>
                                         <td class="@TrialCellClass(Trial.PalletCode is null, false)">
                                             @(Trial.PalletCode is null ? "未读到" : "已读到")
                                         </td>
@@ -61,6 +77,10 @@
                                         <td>—</td>
                                         <td>@TrialOccupiedText(Trial.Occupied)</td>
                                         <td>—</td>
+                                        <td>—</td>
+                                        <td>—</td>
+                                        <td>@(string.IsNullOrEmpty(Trial.ByteOrder) ? "—" : Trial.ByteOrder)</td>
+                                        <td>—</td>
                                         <td class="dt-trial-ok">—</td>
                                     </tr>
                                     @foreach (var tag in Trial.Tags)
@@ -70,6 +90,10 @@
                                             <td>@tag.Address</td>
                                             <td class="dt-trial-raw">@(string.IsNullOrEmpty(tag.RawText) ? "—" : tag.RawText)</td>
                                             <td>@tag.Display</td>
+                                            <td>@(string.IsNullOrWhiteSpace(tag.Unit) ? "—" : tag.Unit)</td>
+                                            <td>@(string.IsNullOrEmpty(tag.BlockBoundary) ? "—" : tag.BlockBoundary)</td>
+                                            <td>@(tag.ElapsedMs > 0 ? $"{tag.ElapsedMs} ms" : "—")</td>
+                                            <td>@(string.IsNullOrEmpty(tag.ByteOrder) ? "—" : tag.ByteOrder)</td>
                                             <td>@tag.LimitText</td>
                                             <td class="@TrialCellClass(tag.ReadFailed, tag.OutOfLimit)">
                                                 @(tag.ReadFailed ? "未读到" : tag.OutOfLimit ? "超限" : tag.Warning ? "预警" : "合格")
@@ -84,11 +108,33 @@
                                             <td>@curve.PointCount 点</td>
                                             <td>@curve.SeriesCount 序列</td>
                                             <td>—</td>
+                                            <td>@(string.IsNullOrEmpty(curve.BlockBoundary) ? "—" : curve.BlockBoundary)</td>
+                                            <td>@(curve.ElapsedMs > 0 ? $"{curve.ElapsedMs} ms" : "—")</td>
+                                            <td>@(string.IsNullOrEmpty(curve.ByteOrder) ? "—" : curve.ByteOrder)</td>
+                                            <td>—</td>
                                             <td class="@TrialCellClass(!curve.ReadOk, false)">@curve.Detail</td>
                                         </tr>
                                     }
                                 </tbody>
                             </MudSimpleTable>
+
+                            @if (Trial.BlockComparisons.Count > 0)
+                            {
+                                <MudAlert Severity="@(Trial.PointVsBlockMismatchCount == 0 ? Severity.Success : Severity.Warning)"
+                                          Dense="true" Variant="Variant.Outlined" Class="mt-2" role="status">
+                                    <div>
+                                        逐点读与块读：@(Trial.PointVsBlockMismatchCount == 0
+                                            ? $"一致（{Trial.BlockComparisons.Count} 项）"
+                                            : $"{Trial.PointVsBlockMismatchCount} 项不一致")
+                                    </div>
+                                    @foreach (var comparison in Trial.BlockComparisons.Where(c => !c.Match))
+                                    {
+                                        <div class="dt-muted">
+                                            @comparison.Key @comparison.Address：@comparison.Detail（逐点 @comparison.PointReadMs ms / 块读 @comparison.BlockReadMs ms）
+                                        </div>
+                                    }
+                                </MudAlert>
+                            }
 
                             @* 这两句是必须写明的边界：不然用户会以为"试读过了就等于验过了"，
                                而回写、会话、MES 这三样试读按定义不碰。 *@

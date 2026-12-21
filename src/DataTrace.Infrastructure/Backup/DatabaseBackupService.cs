@@ -23,6 +23,17 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
 
     private static readonly string[] DataDirectories = ["runtime", "curves", "archive", "audit-archive", "spool"];
 
+    /// <summary>逻辑目录 → 实际来源目录：spool 可配置为独立故障缓存路径，但备份内仍按 spool/ 归档。</summary>
+    private IReadOnlyList<(string Logical, string Source)> DataDirectorySources()
+        =>
+        [
+            ("runtime", _paths.RuntimeDirectory),
+            ("curves", _paths.CurvesDirectory),
+            ("archive", _paths.ArchiveDirectory),
+            ("audit-archive", _paths.AuditArchiveDirectory),
+            ("spool", _paths.SpoolDirectory)
+        ];
+
     private readonly DataRootPaths _paths;
 
     private readonly IOptionsMonitor<BackupOptions> _options;
@@ -207,10 +218,9 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 }
             }
 
-            foreach (var directory in DataDirectories)
+            foreach (var (directory, sourceDirectory) in DataDirectorySources())
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                var sourceDirectory = Path.Combine(_paths.Root, directory);
                 if (!Directory.Exists(sourceDirectory))
                 {
                     continue;
@@ -219,7 +229,9 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 foreach (var sourcePath in EnumerateDataFiles(sourceDirectory, directory, opts.ResolveBackupDirectory(_paths.Root)))
                 {
                     cancellationToken.ThrowIfCancellationRequested();
-                    var logicalName = Path.GetRelativePath(_paths.Root, sourcePath).Replace('\\', '/');
+                    // 逻辑名按“逻辑目录/来源内相对路径”生成：spool 配置在数据根外时仍归档为 spool/...。
+                    var relativeInSource = Path.GetRelativePath(sourceDirectory, sourcePath).Replace('\\', '/');
+                    var logicalName = $"{directory}/{relativeInSource}";
                     var destination = ResolveChildPath(incompleteSet, logicalName);
                     Directory.CreateDirectory(Path.GetDirectoryName(destination)!);
                     var (length, sha) = await CopyAndHashAsync(sourcePath, destination, cancellationToken).ConfigureAwait(false);
@@ -308,6 +320,7 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 FinishedAt = finishedAt.ToString("o"),
                 DataRoot = _paths.Root,
                 Roots = new[] { "config.db" }.Concat(DataDirectories).ToList(),
+                ExternalSpoolDirectory = _paths.IsSpoolExternal ? _paths.SpoolDirectory : null,
                 DatabaseMonths = databaseMonths,
                 CustomerConfigFiles = customerConfigFiles,
                 RuntimeSchemaVersions = runtimeSchemaVersions,

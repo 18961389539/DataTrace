@@ -9,12 +9,12 @@ using DataTrace.Domain.Enums;
 
 namespace DataTrace.Infrastructure.Storage;
 
-public sealed class CurveFileStore : ICurveFileStore
+public sealed class CurveFileStore : ICurveFileStore, IStorageUsageStore
 {
     private readonly string _root;
     private readonly StorageCapacityOptions _capacity;
     private readonly StorageManifestStore _manifest;
-    private readonly SemaphoreSlim _writeGate = new(1, 1);
+    private readonly StorageUsageLedger _usage;
     private const byte Version = 2;
 
     /// <summary>单条序列的点数上限。仅用于挡住损坏文件里的非法长度，远高于任何真实配置。</summary>
@@ -33,7 +33,15 @@ public sealed class CurveFileStore : ICurveFileStore
         _root = root;
         Directory.CreateDirectory(_root);
         _manifest = new StorageManifestStore(_root, StorageFileKind.Curve);
+        _usage = new StorageUsageLedger(_root, StorageFileKind.Curve, _capacity.MaxCurveTotalBytes, _capacity.MinFreeDiskBytes);
+        _usage.Initialize();
     }
+
+    public Task<StorageUsageSnapshot> GetUsageAsync(CancellationToken cancellationToken = default)
+        => _usage.GetSnapshotAsync(cancellationToken);
+
+    public Task<StorageUsageSnapshot> ReconcileUsageAsync(CancellationToken cancellationToken = default)
+        => _usage.ReconcileAsync(cancellationToken);
 
     public async Task<(string RelativePath, long FileSize, uint Crc32)> WriteAsync(
         DateTime triggerTime,
@@ -53,68 +61,66 @@ public sealed class CurveFileStore : ICurveFileStore
         var baseFinal = Path.Combine(_root, relative);
         Directory.CreateDirectory(Path.GetDirectoryName(baseFinal)!);
 
-        await _writeGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        // 正常写入只读小账本，不遍历历史目录；压缩与临时文件写入在锁外完成，避免工站互相等待。
+        await _usage.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+
+        // 绝不覆盖已存在的文件：文件名里没有记录的唯一标识，序列号重复时
+        // （配置库回滚/恢复后计数器重发同一号，或人工改库）两条记录会争同一个路径。
+        // 覆盖之后再回滚，删掉的就是上一条记录的波形 —— 而它已经不在事务里，救不回来。
+        // 撞名就让开一格，本次写的永远是自己那份。
+        var finalFull = StorageIo.AvailablePath(baseFinal);
+        var tempFull = StorageIo.TempPathFor(finalFull);
+        long size = 0;
+        var reserved = false;
         try
         {
-            var currentTotal = GetDirectoryBytes();
-            if (currentTotal >= _capacity.MaxCurveTotalBytes)
+            var (crc, sha256) = WriteCompressed(tempFull, payload);
+            size = new FileInfo(tempFull).Length;
+            if (size > _capacity.MaxCurveFileBytes)
             {
-                throw new IOException($"曲线存储目录已达容量上限（{_capacity.MaxCurveTotalBytes} 字节）");
+                throw new IOException($"曲线文件超过单文件容量上限（{_capacity.MaxCurveFileBytes} 字节）");
             }
 
-            // 绝不覆盖已存在的文件：文件名里没有记录的唯一标识，序列号重复时
-            // （配置库回滚/恢复后计数器重发同一号，或人工改库）两条记录会争同一个路径。
-            // 覆盖之后再回滚，删掉的就是上一条记录的波形 —— 而它已经不在事务里，救不回来。
-            // 撞名就让开一格，本次写的永远是自己那份。
-            var finalFull = StorageIo.AvailablePath(baseFinal);
-            var tempFull = StorageIo.TempPathFor(finalFull);
-            try
+            // 临时文件已落盘：预留按实际压缩大小记账并校验总容量/真实磁盘余量。
+            await _usage.ReserveAsync(size, tempAlreadyOnDisk: true, cancellationToken).ConfigureAwait(false);
+            reserved = true;
+
+            // 发布前再确认一次目标未被并发写入占用；File.Move(overwrite:false) 保证绝不覆盖。
+            for (var attempt = 0; ; attempt++)
             {
-                var (crc, sha256) = WriteCompressed(tempFull, payload);
-                var size = new FileInfo(tempFull).Length;
-                if (size > _capacity.MaxCurveFileBytes)
+                try
                 {
-                    throw new IOException($"曲线文件超过单文件容量上限（{_capacity.MaxCurveFileBytes} 字节）");
+                    File.Move(tempFull, finalFull, overwrite: false);
+                    break;
                 }
-
-                if (size > _capacity.MaxCurveTotalBytes - currentTotal)
+                catch (IOException) when (File.Exists(finalFull) && attempt < 64)
                 {
-                    throw new IOException($"曲线存储目录容量不足（已用 {currentTotal}，本次 {size}，上限 {_capacity.MaxCurveTotalBytes} 字节）");
+                    finalFull = StorageIo.AvailablePath(baseFinal);
                 }
-
-                // 发布前再确认一次目标未被并发写入占用；File.Move(overwrite:false) 保证绝不覆盖。
-                for (var attempt = 0; ; attempt++)
-                {
-                    try
-                    {
-                        File.Move(tempFull, finalFull, overwrite: false);
-                        break;
-                    }
-                    catch (IOException) when (File.Exists(finalFull) && attempt < 64)
-                    {
-                        finalFull = StorageIo.AvailablePath(baseFinal);
-                    }
-                }
-
-                var relativePath = StorageIo.NormalizeRelativePath(Path.GetRelativePath(_root, finalFull));
-                await RecordManifestAsync(
-                    relativePath,
-                    $"{serialNo}|{stationId}|{positionIndex}|{curveCode}",
-                    triggerTime,
-                    size,
-                    crc,
-                    sha256).ConfigureAwait(false);
-                return (relativePath, size, crc);
             }
-            catch
-            {
-                StorageIo.TryDelete(tempFull);
-                throw;
-            }
+
+            // 发布成功：预留转为已用；之后即使清单记录失败也不能把已落盘文件判失败。
+            await _usage.CommitAsync(size).ConfigureAwait(false);
+            reserved = false;
+            var relativePath = StorageIo.NormalizeRelativePath(Path.GetRelativePath(_root, finalFull));
+            await RecordManifestAsync(
+                relativePath,
+                $"{serialNo}|{stationId}|{positionIndex}|{curveCode}",
+                triggerTime,
+                size,
+                crc,
+                sha256).ConfigureAwait(false);
+            return (relativePath, size, crc);
         }
-        finally
+        catch
         {
-            _writeGate.Release();
+            if (reserved)
+            {
+                await _usage.ReleaseAsync(size).ConfigureAwait(false);
+            }
+
+            StorageIo.TryDelete(tempFull);
+            throw;
         }
     }
 
@@ -220,11 +226,15 @@ public sealed class CurveFileStore : ICurveFileStore
     public async Task DeleteFileAsync(string relativePath, CancellationToken cancellationToken = default)
     {
         var full = StorageIo.ResolveUnderRoot(_root, relativePath);
+        await _usage.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
+        long size = 0;
         if (File.Exists(full))
         {
+            size = new FileInfo(full).Length;
             File.Delete(full);
         }
 
+        await _usage.AdjustDeleteAsync(size, size > 0 ? 1 : 0, cancellationToken).ConfigureAwait(false);
         await RemoveManifestAsync(relativePath).ConfigureAwait(false);
     }
 
@@ -232,12 +242,28 @@ public sealed class CurveFileStore : ICurveFileStore
     {
         ValidateMonthPart(yyyy, 4, nameof(yyyy));
         ValidateMonthPart(mm, 2, nameof(mm));
+        await _usage.EnsureReadyAsync(cancellationToken).ConfigureAwait(false);
         var dir = Path.Combine(_root, yyyy, mm);
+        long deletedBytes = 0;
+        var deletedFiles = 0;
         if (Directory.Exists(dir))
         {
+            foreach (var file in Directory.EnumerateFiles(dir, "*.curve", SearchOption.AllDirectories))
+            {
+                try
+                {
+                    deletedBytes += new FileInfo(file).Length;
+                    deletedFiles++;
+                }
+                catch (FileNotFoundException)
+                {
+                }
+            }
+
             Directory.Delete(dir, recursive: true);
         }
 
+        await _usage.AdjustDeleteAsync(deletedBytes, deletedFiles, cancellationToken).ConfigureAwait(false);
         await RemoveManifestPrefixAsync($"{yyyy}/{mm}/").ConfigureAwait(false);
     }
 
@@ -325,40 +351,6 @@ public sealed class CurveFileStore : ICurveFileStore
         }
 
         return new CurvePayload { PointCount = pointCount, Series = series };
-    }
-
-    private long GetDirectoryBytes()
-    {
-        if (!Directory.Exists(_root))
-        {
-            return 0;
-        }
-
-        long total = 0;
-        foreach (var file in Directory.EnumerateFiles(_root, "*", SearchOption.AllDirectories))
-        {
-            if (IsMetaPath(file) || file.EndsWith(".tmp", StringComparison.OrdinalIgnoreCase))
-            {
-                continue;
-            }
-
-            try
-            {
-                total = checked(total + new FileInfo(file).Length);
-            }
-            catch (FileNotFoundException)
-            {
-            }
-        }
-
-        return total;
-    }
-
-    private bool IsMetaPath(string fullPath)
-    {
-        var relative = Path.GetRelativePath(_root, fullPath);
-        return relative.StartsWith("_meta" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase)
-            || relative.StartsWith("_quarantine" + Path.DirectorySeparatorChar, StringComparison.OrdinalIgnoreCase);
     }
 
     private async Task RemoveManifestAsync(string relativePath)
