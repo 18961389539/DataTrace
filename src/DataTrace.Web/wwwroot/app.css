@@ -6817,3 +6817,89 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     color: var(--mud-palette-error);
     font-weight: 600;
 }
+
+/* 两点线性标定：由两个标定点反推倍率与偏移 */
+.dt-tag-editor-calibration {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-calibration-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-calibration-note {
+    margin-left: auto;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-calibration-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.dt-tag-editor-calibration-point {
+    min-width: 56px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-calibration-row .mud-input-control {
+    flex: 0 1 180px;
+    margin-top: 0;
+}
+
+.dt-tag-editor-calibration-result {
+    display: grid;
+    gap: 4px;
+    margin-top: 4px;
+}
+
+.dt-tag-editor-calibration-formula {
+    display: block;
+    padding: 4px 8px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-lines-default) 12%, transparent);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.8125rem;
+    word-break: break-all;
+}
+
+.dt-tag-editor-calibration-error {
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border-left: 3px solid var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent);
+    color: var(--mud-palette-error);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-calibration-hint {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-calibration-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.dt-tag-editor-calibration-actions .mud-button-root {
+    min-width: 0;
+    padding: 4px 12px;
+    font-size: 0.8125rem;
+    text-transform: none;
+}

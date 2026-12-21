@@ -248,6 +248,51 @@
                             </tbody>
                         </table>
                     </div>
+                    @* 两点线性标定：由两个已知「原始值 → 工程值」标定点反推倍率与偏移。 *@
+                    <div class="dt-tag-editor-calibration" aria-label="两点线性标定">
+                        <div class="dt-tag-editor-calibration-head">
+                            <strong>两点线性标定</strong>
+                            <span class="dt-tag-editor-calibration-note">输入传感器两个已知标定点的原始值与工程值，自动计算倍率与偏移</span>
+                        </div>
+                        <div class="dt-tag-editor-calibration-row">
+                            <span class="dt-tag-editor-calibration-point">标定点 1</span>
+                            <MudNumericField T="double?" @bind-Value="_calibrationRaw1" Label="原始值" Immediate="true"
+                                             Placeholder="如 0"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点1原始值" />
+                            <MudNumericField T="double?" @bind-Value="_calibrationEng1" Label="@CalibrationEngLabel" Immediate="true"
+                                             Placeholder="如 0"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点1工程值" />
+                        </div>
+                        <div class="dt-tag-editor-calibration-row">
+                            <span class="dt-tag-editor-calibration-point">标定点 2</span>
+                            <MudNumericField T="double?" @bind-Value="_calibrationRaw2" Label="原始值" Immediate="true"
+                                             Placeholder="如 4000"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点2原始值" />
+                            <MudNumericField T="double?" @bind-Value="_calibrationEng2" Label="@CalibrationEngLabel" Immediate="true"
+                                             Placeholder="如 10"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点2工程值" />
+                        </div>
+                        @if (CalibrationResult is not null)
+                        {
+                            <div class="dt-tag-editor-calibration-result" aria-label="标定计算结果" role="status">
+                                <code class="dt-tag-editor-calibration-formula">@CalibrationScaleExpression</code>
+                                <code class="dt-tag-editor-calibration-formula">@CalibrationOffsetExpression</code>
+                            </div>
+                        }
+                        else if (CalibrationError is { } calibrationError)
+                        {
+                            <div class="dt-tag-editor-calibration-error" role="alert">⚠ @calibrationError</div>
+                        }
+                        else
+                        {
+                            <span class="dt-tag-editor-calibration-hint">填写两个标定点后自动计算倍率与偏移</span>
+                        }
+                        <div class="dt-tag-editor-calibration-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                       Disabled="@(CalibrationResult is null)" OnClick="ApplyCalibration">应用计算结果</MudButton>
+                            <span class="dt-tag-editor-calibration-hint">应用后自动填写倍率与偏移，可继续微调</span>
+                        </div>
+                    </div>
                 </section>
             }
 
@@ -838,6 +883,16 @@
     /// <summary>换算参数校验中阻断保存的错误（NaN/Infinity、转换结果溢出）；无错误时为 null。</summary>
     private string? _conversionError;
 
+    /// <summary>两点线性标定：标定点 1 的原始值与工程值。</summary>
+    private double? _calibrationRaw1;
+
+    private double? _calibrationEng1;
+
+    /// <summary>两点线性标定：标定点 2 的原始值与工程值。</summary>
+    private double? _calibrationRaw2;
+
+    private double? _calibrationEng2;
+
     private string RecommendNoteClass => _recommendFailed
         ? "dt-tag-editor-recommend dt-tag-editor-recommend--error"
         : "dt-tag-editor-recommend";
@@ -1356,6 +1411,65 @@
             : "dt-tag-editor-conversion-issue--warning";
 
     private static string IssuePrefix(TagConversionIssue issue) => issue.BlocksSave ? "✖ " : "⚠ ";
+
+    /// <summary>标定区工程值输入框标签：带上当前单位（如「工程值（MPa）」）。</summary>
+    private string CalibrationEngLabel
+        => string.IsNullOrWhiteSpace(_tag.Unit) ? "工程值" : $"工程值（{_tag.Unit.Trim()}）";
+
+    /// <summary>两个标定点的四个数值是否都已填写。</summary>
+    private bool CalibrationComplete
+        => _calibrationRaw1 is not null && _calibrationEng1 is not null
+            && _calibrationRaw2 is not null && _calibrationEng2 is not null;
+
+    /// <summary>两点线性标定计算结果；未填齐或计算失败时为 null。</summary>
+    private TwoPointCalibrationResult? CalibrationResult
+        => CalibrationComplete && TwoPointCalibration.TryCompute(
+                _calibrationRaw1!.Value, _calibrationEng1!.Value, _calibrationRaw2!.Value, _calibrationEng2!.Value,
+                out var result, out _)
+            ? result
+            : null;
+
+    /// <summary>两点线性标定的失败原因（原始值相同、非有限数值、结果溢出）；未填齐或成功时为 null。</summary>
+    private string? CalibrationError
+        => CalibrationComplete && !TwoPointCalibration.TryCompute(
+                _calibrationRaw1!.Value, _calibrationEng1!.Value, _calibrationRaw2!.Value, _calibrationEng2!.Value,
+                out _, out var error)
+            ? error
+            : null;
+
+    /// <summary>标定倍率计算过程：倍率 = (工程值2 - 工程值1) / (原始值2 - 原始值1) = (10 - 0) / (4000 - 0) = 0.0025。</summary>
+    private string? CalibrationScaleExpression
+        => CalibrationResult is { } result
+            ? $"倍率 = (工程值2 - 工程值1) / (原始值2 - 原始值1) = ({FormatSubtract(_calibrationEng2!.Value, _calibrationEng1!.Value)}) / ({FormatSubtract(_calibrationRaw2!.Value, _calibrationRaw1!.Value)}) = {FormatNumber(result.Scale)}"
+            : null;
+
+    /// <summary>标定偏移计算过程：偏移 = 工程值1 - 倍率 × 原始值1 = 0 - 0.0025 × 0 = 0。</summary>
+    private string? CalibrationOffsetExpression
+        => CalibrationResult is { } result
+            ? $"偏移 = 工程值1 - 倍率 × 原始值1 = {FormatFactor(_calibrationEng1!.Value)} - {FormatFactor(result.Scale)} × {FormatFactor(_calibrationRaw1!.Value)} = {FormatNumber(result.Offset)}"
+            : null;
+
+    /// <summary>把标定结果写入当前点位的倍率与偏移；结果直接参与公式预览、模拟对照与换算校验。</summary>
+    private void ApplyCalibration()
+    {
+        if (CalibrationResult is not { } result)
+        {
+            return;
+        }
+
+        _tag.Scale = result.Scale;
+        _tag.Offset = result.Offset;
+    }
+
+    /// <summary>减法展示：右侧为负时写成加法（如 10 - -5 → 10 + 5）。</summary>
+    private static string FormatSubtract(double left, double right)
+        => right < 0
+            ? $"{FormatNumber(left)} + {FormatNumber(Math.Abs(right))}"
+            : $"{FormatNumber(left)} - {FormatNumber(right)}";
+
+    /// <summary>乘数展示：负数加括号，避免出现「× -0.0025」这类易误读写法。</summary>
+    private static string FormatFactor(double value)
+        => value < 0 ? $"({FormatNumber(value)})" : FormatNumber(value);
 
     private string PlcBrandDisplay
     {

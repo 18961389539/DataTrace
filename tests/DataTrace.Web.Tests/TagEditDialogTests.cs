@@ -1040,6 +1040,141 @@ public class TagEditDialogTests : WebTestBase
         Assert.Equal(-400, Assert.IsType<TagDefinition>(result!.Data).LowerLimit);
     }
 
+    /// <summary>读取两点线性标定的计算过程行（倍率公式、偏移公式）。</summary>
+    private static List<string> ReadCalibrationFormulas(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-calibration-formula")
+            .Select(formula => formula.TextContent.Trim())
+            .ToList();
+
+    private static double ReadNumericInput(IRenderedFragment provider, string ariaLabel)
+        => double.Parse(
+            provider.FindAll($"input[aria-label=\"{ariaLabel}\"]").Single().GetAttribute("value")!,
+            CultureInfo.InvariantCulture);
+
+    [Fact]
+    public async Task Two_point_calibration_computes_scale_and_offset_and_applies_them()
+    {
+        var tag = PlcTagAt(34, "压力", "D100", PlcDataType.Int16);
+        tag.Scale = 1;
+        tag.Offset = 0;
+        tag.Unit = "MPa";
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        // 未填齐标定点：只显示提示，「应用计算结果」不可点。
+        Assert.Contains("填写两个标定点后自动计算倍率与偏移", provider.Markup);
+        Assert.Empty(ReadCalibrationFormulas(provider));
+        Assert.True(provider.Find(".dt-tag-editor-calibration-actions button").HasAttribute("disabled"));
+
+        // 需求示例：标定点1 0 → 0 MPa，标定点2 4000 → 10 MPa。
+        TypeIntoAriaLabel(provider, "标定点1原始值", "0");
+        TypeIntoAriaLabel(provider, "标定点1工程值", "0");
+        TypeIntoAriaLabel(provider, "标定点2原始值", "4000");
+        TypeIntoAriaLabel(provider, "标定点2工程值", "10");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                new[]
+                {
+                    "倍率 = (工程值2 - 工程值1) / (原始值2 - 原始值1) = (10 - 0) / (4000 - 0) = 0.0025",
+                    "偏移 = 工程值1 - 倍率 × 原始值1 = 0 - 0.0025 × 0 = 0"
+                },
+                ReadCalibrationFormulas(provider));
+            Assert.False(provider.Find(".dt-tag-editor-calibration-actions button").HasAttribute("disabled"));
+        });
+
+        // 未点「应用计算结果」前不改动当前倍率与偏移。
+        Assert.Equal(1, ReadNumericInput(provider, "倍率"));
+
+        ClickDialogButton(provider, "应用计算结果");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(0.0025, ReadNumericInput(provider, "倍率"));
+            Assert.Equal(0, ReadNumericInput(provider, "偏移"));
+            Assert.Contains("工程值 = 原始值 × 0.0025", provider.Markup);
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        var saved = Assert.IsType<TagDefinition>(result!.Data);
+        Assert.Equal(0.0025, saved.Scale);
+        Assert.Equal(0, saved.Offset);
+    }
+
+    [Fact]
+    public async Task Two_point_calibration_with_non_zero_offset_fills_both_fields()
+    {
+        var tag = PlcTagAt(34, "压力", "D100", PlcDataType.Int16);
+        tag.Scale = 1;
+        tag.Offset = 0;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        // 原始值 100 → 2，1000 → 11：倍率 (11 - 2) / (1000 - 100) = 0.01，偏移 2 - 0.01 × 100 = 1。
+        TypeIntoAriaLabel(provider, "标定点1原始值", "100");
+        TypeIntoAriaLabel(provider, "标定点1工程值", "2");
+        TypeIntoAriaLabel(provider, "标定点2原始值", "1000");
+        TypeIntoAriaLabel(provider, "标定点2工程值", "11");
+
+        provider.WaitForAssertion(() => Assert.Equal(
+            new[]
+            {
+                "倍率 = (工程值2 - 工程值1) / (原始值2 - 原始值1) = (11 - 2) / (1000 - 100) = 0.01",
+                "偏移 = 工程值1 - 倍率 × 原始值1 = 2 - 0.01 × 100 = 1"
+            },
+            ReadCalibrationFormulas(provider)));
+
+        ClickDialogButton(provider, "应用计算结果");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(0.01, ReadNumericInput(provider, "倍率"));
+            Assert.Equal(1, ReadNumericInput(provider, "偏移"));
+            Assert.Contains("工程值 = 原始值 × 0.01 + 1", provider.Markup);
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var result = await reference.Result;
+        var saved = Assert.IsType<TagDefinition>(result!.Data);
+        Assert.Equal(0.01, saved.Scale);
+        Assert.Equal(1, saved.Offset);
+    }
+
+    [Fact]
+    public async Task Two_point_calibration_rejects_identical_raw_values()
+    {
+        var tag = PlcTagAt(34, "压力", "D100", PlcDataType.Int16);
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        TypeIntoAriaLabel(provider, "标定点1原始值", "100");
+        TypeIntoAriaLabel(provider, "标定点1工程值", "0");
+        TypeIntoAriaLabel(provider, "标定点2原始值", "100");
+        TypeIntoAriaLabel(provider, "标定点2工程值", "10");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("⚠ 两个标定点的原始值不能相同，无法计算倍率", provider.Markup);
+            Assert.Empty(ReadCalibrationFormulas(provider));
+            Assert.True(provider.Find(".dt-tag-editor-calibration-actions button").HasAttribute("disabled"));
+        });
+
+        // 修正后自动恢复计算结果。
+        TypeIntoAriaLabel(provider, "标定点2原始值", "200");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.DoesNotContain("两个标定点的原始值不能相同", provider.Markup);
+            Assert.Equal(2, ReadCalibrationFormulas(provider).Count);
+            Assert.False(provider.Find(".dt-tag-editor-calibration-actions button").HasAttribute("disabled"));
+        });
+    }
+
+    [Fact]
+    public async Task Two_point_calibration_is_hidden_for_string_tags()
+    {
+        var tag = PlcTagAt(34, "条码", "D100", PlcDataType.String);
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.DoesNotContain("dt-tag-editor-calibration", provider.Markup);
+    }
+
     [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {
