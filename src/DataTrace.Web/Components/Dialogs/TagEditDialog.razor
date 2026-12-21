@@ -189,6 +189,41 @@
                         <span class="dt-tag-editor-formula-process-label">计算过程</span>
                         <code class="dt-tag-editor-formula-expression">@FormulaExpression</code>
                     </div>
+                    @* 手动模拟：PLC 未连接或未试读时，工程师也能输入原始值验证倍率/偏移换算结果。 *@
+                    <div class="dt-tag-editor-simulate" aria-label="手动模拟原始值">
+                        <div class="dt-tag-editor-simulate-head">
+                            <strong>手动模拟原始值</strong>
+                            <span class="dt-tag-editor-simulate-note">无需连接 PLC：输入模拟原始值，按当前倍率与偏移实时得到转换结果</span>
+                        </div>
+                        <div class="dt-tag-editor-simulate-row">
+                            <MudNumericField T="double?" @bind-Value="_simulatedRaw" Label="模拟输入" Immediate="true"
+                                             Placeholder="如 523"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="模拟输入" />
+                            <span class="dt-tag-editor-simulate-arrow" aria-hidden="true">→</span>
+                            <div class="dt-tag-editor-simulate-result">
+                                <span class="dt-tag-editor-simulate-label">转换结果</span>
+                                <strong class="dt-tag-editor-simulate-value" role="status" aria-label="模拟转换结果">@SimulatedResultDisplay</strong>
+                            </div>
+                        </div>
+                        @if (SimulatedExpression is { } simulatedExpression)
+                        {
+                            <code class="dt-tag-editor-simulate-expression">@simulatedExpression</code>
+                        }
+                        <table class="dt-tag-editor-simulate-presets" aria-label="常用模拟值">
+                            <thead>
+                                <tr><th>模拟输入</th><th>转换结果</th></tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var preset in SimulationPresets)
+                                {
+                                    <tr>
+                                        <td>@FormatNumber(preset)</td>
+                                        <td>@FormatSimulatedResult(preset)</td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
                 </section>
             }
 
@@ -767,6 +802,12 @@
     /// <summary>推荐失败时用错误色提示。</summary>
     private bool _recommendFailed;
 
+    /// <summary>手动模拟输入的原始值：不依赖 PLC 连接或试读结果，用于实时验证倍率/偏移换算。</summary>
+    private double? _simulatedRaw;
+
+    /// <summary>常用模拟验证点（原始值 0 / 100 / 500 / 1000），按当前参数实时换算供快速对照。</summary>
+    private static readonly double[] SimulationPresets = [0, 100, 500, 1000];
+
     private string RecommendNoteClass => _recommendFailed
         ? "dt-tag-editor-recommend dt-tag-editor-recommend--error"
         : "dt-tag-editor-recommend";
@@ -1249,6 +1290,22 @@
         => offset < 0
             ? $" - {FormatNumber(Math.Abs(offset))}"
             : $" + {FormatNumber(offset)}";
+
+    /// <summary>手动模拟输入的转换结果：模拟原始值 × 倍率 + 偏移（带单位）；未输入时显示 —。</summary>
+    private string SimulatedResultDisplay
+        => _simulatedRaw is double raw ? FormatSimulatedResult(raw) : "—";
+
+    /// <summary>手动模拟的计算过程：代入模拟原始值的完整等式；未输入时为 null。</summary>
+    private string? SimulatedExpression
+        => _simulatedRaw is double raw
+            ? $"工程值 = {FormatNumber(raw)} × {FormatNumber(_tag.Scale)}{FormatOffsetTerm(_tag.Offset)} = {FormatSimulatedResult(raw)}"
+            : null;
+
+    private string FormatSimulatedResult(double raw)
+    {
+        var value = ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset);
+        return double.IsFinite(value) ? FormatNumber(value) + UnitSuffix : "—";
+    }
 
     private string PlcBrandDisplay
     {

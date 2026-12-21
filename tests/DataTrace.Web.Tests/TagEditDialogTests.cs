@@ -834,6 +834,7 @@ public class TagEditDialogTests : WebTestBase
         // 字符串点位不做数值换算，不显示倍率/偏移公式预览。
         Assert.DoesNotContain("PLC原始值", provider.Markup);
         Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+        Assert.DoesNotContain("模拟输入", provider.Markup);
     }
 
     [Fact]
@@ -848,6 +849,7 @@ public class TagEditDialogTests : WebTestBase
         // Bool 只按非 0 即 true 判定，不做倍率/偏移换算。
         Assert.DoesNotContain("PLC原始值", provider.Markup);
         Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+        Assert.DoesNotContain("模拟输入", provider.Markup);
     }
 
     [Fact]
@@ -858,6 +860,47 @@ public class TagEditDialogTests : WebTestBase
         Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
         Assert.DoesNotContain("PLC原始值", provider.Markup);
         Assert.DoesNotContain("计算过程", provider.Markup);
+        Assert.DoesNotContain("模拟输入", provider.Markup);
+    }
+
+    /// <summary>读取常用模拟值表：模拟输入 → 转换结果。</summary>
+    private static Dictionary<string, string> ReadSimulationPresets(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-simulate-presets tbody tr").ToDictionary(
+            row => row.QuerySelectorAll("td")[0].TextContent.Trim(),
+            row => row.QuerySelectorAll("td")[1].TextContent.Trim());
+
+    [Fact]
+    public async Task Manual_simulated_raw_value_converts_without_a_plc_connection()
+    {
+        var tag = PlcPressureTag();
+        tag.Offset = -0.2;
+        // 不传工站/PLC 连接，也未做过试读：模拟换算与 PLC 通信状态无关。
+        var (provider, _) = await OpenAsync(tag);
+
+        var presets = ReadSimulationPresets(provider);
+        Assert.Equal("-0.2 MPa", presets["0"]);
+        Assert.Equal("0.8 MPa", presets["100"]);
+        Assert.Equal("4.8 MPa", presets["500"]);
+        Assert.Equal("9.8 MPa", presets["1000"]);
+        Assert.Equal("—", provider.Find(".dt-tag-editor-simulate-value").TextContent.Trim());
+        Assert.DoesNotContain("dt-tag-editor-simulate-expression", provider.Markup);
+
+        TypeIntoAriaLabel(provider, "模拟输入", "523");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("5.03 MPa", provider.Find(".dt-tag-editor-simulate-value").TextContent.Trim());
+            Assert.Contains("工程值 = 523 × 0.01 - 0.2 = 5.03 MPa", provider.Markup);
+        });
+
+        // 修改倍率后：手动模拟结果与常用模拟值表都即时刷新。
+        TypeIntoAriaLabel(provider, "倍率", "0.1");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("52.1 MPa", provider.Find(".dt-tag-editor-simulate-value").TextContent.Trim());
+            Assert.Equal("9.8 MPa", ReadSimulationPresets(provider)["100"]);
+            Assert.Contains("工程值 = 523 × 0.1 - 0.2 = 52.1 MPa", provider.Markup);
+        });
+        Assert.Equal(0, PlcProbe.CallCount);
     }
 
     [Fact]

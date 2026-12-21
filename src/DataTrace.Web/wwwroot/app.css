@@ -6680,3 +6680,91 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     font-size: 0.8125rem;
     word-break: break-all;
 }
+
+/* 手动模拟原始值：无需连接 PLC 即可验证倍率/偏移换算。 */
+.dt-tag-editor-simulate {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-simulate-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-simulate-note {
+    margin-left: auto;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-simulate-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.dt-tag-editor-simulate-row .mud-input-control {
+    flex: 0 1 180px;
+    margin-top: 0;
+}
+
+.dt-tag-editor-simulate-arrow {
+    color: var(--mud-palette-text-secondary);
+    font-size: 1rem;
+}
+
+.dt-tag-editor-simulate-result {
+    display: flex;
+    align-items: baseline;
+    gap: 6px;
+    padding: 4px 10px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-primary) 10%, transparent);
+}
+
+.dt-tag-editor-simulate-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-simulate-value {
+    font-variant-numeric: tabular-nums;
+    color: var(--mud-palette-primary);
+}
+
+.dt-tag-editor-simulate-expression {
+    display: block;
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-lines-default) 12%, transparent);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.8125rem;
+    word-break: break-all;
+}
+
+.dt-tag-editor-simulate-presets {
+    width: 100%;
+    margin-top: 6px;
+    border-collapse: collapse;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-simulate-presets th,
+.dt-tag-editor-simulate-presets td {
+    padding: 2px 8px;
+    text-align: left;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-simulate-presets th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 500;
+}
