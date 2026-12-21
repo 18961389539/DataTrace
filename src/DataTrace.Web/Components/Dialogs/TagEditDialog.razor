@@ -624,6 +624,81 @@
                     {
                         <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block" role="alert">@_limitError</MudText>
                     }
+                    @* 公差模式：工程师直接按图纸输入标称值与偏差，自动换算并填入规格上下限。 *@
+                    <div class="dt-tag-editor-tolerance" aria-label="公差模式">
+                        <div class="dt-tag-editor-tolerance-head">
+                            <strong>公差模式</strong>
+                            <span class="dt-tag-editor-tolerance-note">按图纸标称值与偏差自动换算规格上下限，支持对称/非对称/仅上限/仅下限/不限制</span>
+                        </div>
+                        <div class="dt-tag-editor-tolerance-row">
+                            <MudSelect T="ToleranceMode" @bind-Value="_toleranceMode" @bind-Value:after="OnToleranceModeChanged"
+                                       Label="公差模式" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="公差模式">
+                                @foreach (var mode in Enum.GetValues<ToleranceMode>())
+                                {
+                                    <MudSelectItem Value="mode">@ToleranceModeText(mode)</MudSelectItem>
+                                }
+                            </MudSelect>
+                            @if (_toleranceMode != ToleranceMode.None)
+                            {
+                                <MudNumericField T="double?" @bind-Value="_toleranceNominal" Label="标称值" Immediate="true"
+                                                 Placeholder="如 5.00" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                 aria-label="标称值" />
+                                @if (_toleranceMode == ToleranceMode.Symmetric)
+                                {
+                                    <MudNumericField T="double?" @bind-Value="_toleranceUpperDeviation" Label="对称偏差（±）" Immediate="true"
+                                                     Placeholder="如 0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                     aria-label="对称偏差" />
+                                }
+                                else
+                                {
+                                    @if (_toleranceMode is ToleranceMode.Asymmetric or ToleranceMode.UpperOnly)
+                                    {
+                                        <MudNumericField T="double?" @bind-Value="_toleranceUpperDeviation" Label="上偏差" Immediate="true"
+                                                         Placeholder="如 +0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                         aria-label="上偏差" />
+                                    }
+                                    @if (_toleranceMode is ToleranceMode.Asymmetric or ToleranceMode.LowerOnly)
+                                    {
+                                        <MudNumericField T="double?" @bind-Value="_toleranceLowerDeviation" Label="下偏差" Immediate="true"
+                                                         Placeholder="如 -0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                         aria-label="下偏差" />
+                                    }
+                                }
+                            }
+                        </div>
+                        @if (ToleranceResult.Error is { } toleranceError)
+                        {
+                            <div class="dt-tag-editor-tolerance-error" role="alert">⚠ @toleranceError</div>
+                        }
+                        else if (_toleranceMode == ToleranceMode.None)
+                        {
+                            <span class="dt-tag-editor-tolerance-hint">不限制：不设置规格上下限，判定不再按规格限判废。</span>
+                        }
+                        else if (ToleranceResult.CanApply)
+                        {
+                            <div class="dt-tag-editor-tolerance-result" aria-label="公差计算结果" role="status">
+                                <span class="dt-tag-editor-tolerance-item">
+                                    <span class="dt-tag-editor-tolerance-label">自动计算上限</span>
+                                    <strong class="dt-tag-editor-tolerance-value">@ToleranceUpperDisplay</strong>
+                                </span>
+                                <span class="dt-tag-editor-tolerance-item">
+                                    <span class="dt-tag-editor-tolerance-label">自动计算下限</span>
+                                    <strong class="dt-tag-editor-tolerance-value">@ToleranceLowerDisplay</strong>
+                                </span>
+                                <code class="dt-tag-editor-tolerance-expression">@ToleranceExpression</code>
+                            </div>
+                        }
+                        else
+                        {
+                            <span class="dt-tag-editor-tolerance-hint">填写标称值与偏差后自动计算规格上限与下限</span>
+                        }
+                        <div class="dt-tag-editor-tolerance-actions">
+                            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                       Disabled="@(!ToleranceResult.CanApply)" OnClick="ApplyTolerance">@ApplyToleranceLabel</MudButton>
+                            <span class="dt-tag-editor-tolerance-hint">应用后写入规格下限/规格上限，可继续手动微调</span>
+                        </div>
+                    </div>
                     @if (ShowWarningLimits)
                     {
                         <div class="dt-tag-editor-zone" role="img" aria-label="判定分区：低于规格下限 NG，规格下限至预警下限为预警，预警限之间为正常，预警上限至规格上限为预警，高于规格上限 NG">
@@ -993,6 +1068,16 @@
 
     /// <summary>限值判定预览的自定义输入值：留空只显示按当前限值生成的典型输入值。</summary>
     private double? _previewInput;
+
+    /// <summary>公差模式：按图纸标称值与偏差换算规格上下限（仅作为规格限的输入方式，不新增持久化字段）。</summary>
+    private ToleranceMode _toleranceMode = ToleranceMode.None;
+
+    private double? _toleranceNominal;
+
+    /// <summary>上偏差；对称公差模式下复用为「± 偏差」。</summary>
+    private double? _toleranceUpperDeviation;
+
+    private double? _toleranceLowerDeviation;
 
     /// <summary>常用模拟验证点（原始值 0 / 100 / 500 / 1000），按当前参数实时换算供快速对照。</summary>
     private static readonly double[] SimulationPresets = [0, 100, 500, 1000];
@@ -1676,6 +1761,101 @@
     /// <summary>乘数展示：负数加括号，避免出现「× -0.0025」这类易误读写法。</summary>
     private static string FormatFactor(double value)
         => value < 0 ? $"({FormatNumber(value)})" : FormatNumber(value);
+
+    /// <summary>公差模式的中文名称（下拉框与提示共用）。</summary>
+    private static string ToleranceModeText(ToleranceMode mode) => mode switch
+    {
+        ToleranceMode.None => "不限制",
+        ToleranceMode.Symmetric => "对称公差（±）",
+        ToleranceMode.Asymmetric => "非对称公差",
+        ToleranceMode.UpperOnly => "仅上限",
+        ToleranceMode.LowerOnly => "仅下限",
+        _ => mode.ToString()
+    };
+
+    /// <summary>公差换算结果：未填齐时 IsComplete 为 false 且不报错，界面继续等待输入。</summary>
+    private ToleranceComputation ToleranceResult => ToleranceCalculator.Compute(
+        _toleranceMode, _toleranceNominal, _toleranceUpperDeviation, _toleranceLowerDeviation);
+
+    /// <summary>自动计算的规格上限（带单位）；未计算或该模式不产生上限时显示破折号。</summary>
+    private string ToleranceUpperDisplay
+        => ToleranceResult.UpperLimit is double upper ? FormatNumber(upper) + UnitSuffix : "—";
+
+    /// <summary>自动计算的规格下限（带单位）；未计算或该模式不产生下限时显示破折号。</summary>
+    private string ToleranceLowerDisplay
+        => ToleranceResult.LowerLimit is double lower ? FormatNumber(lower) + UnitSuffix : "—";
+
+    /// <summary>公差换算过程（直接展示标称值与偏差如何得到上下限，便于工程师核对）。</summary>
+    private string ToleranceExpression
+    {
+        get
+        {
+            if (ToleranceResult is not { CanApply: true } result || _toleranceNominal is not { } nominal)
+            {
+                return "";
+            }
+
+            switch (_toleranceMode)
+            {
+                case ToleranceMode.Symmetric:
+                {
+                    var deviation = _toleranceUpperDeviation!.Value;
+                    return $"规格上限 = 标称值 + 偏差 = {FormatNumber(nominal)} + {FormatNumber(deviation)} = {FormatNumber(result.UpperLimit!.Value)}；"
+                        + $"规格下限 = 标称值 - 偏差 = {FormatNumber(nominal)} - {FormatNumber(deviation)} = {FormatNumber(result.LowerLimit!.Value)}";
+                }
+                case ToleranceMode.Asymmetric:
+                    return $"规格上限 = 标称值 + 上偏差 = {FormatAdd(nominal, _toleranceUpperDeviation!.Value)} = {FormatNumber(result.UpperLimit!.Value)}；"
+                        + $"规格下限 = 标称值 + 下偏差 = {FormatAdd(nominal, _toleranceLowerDeviation!.Value)} = {FormatNumber(result.LowerLimit!.Value)}";
+                case ToleranceMode.UpperOnly:
+                    return $"规格上限 = 标称值 + 上偏差 = {FormatAdd(nominal, _toleranceUpperDeviation!.Value)} = {FormatNumber(result.UpperLimit!.Value)}";
+                case ToleranceMode.LowerOnly:
+                    return $"规格下限 = 标称值 + 下偏差 = {FormatAdd(nominal, _toleranceLowerDeviation!.Value)} = {FormatNumber(result.LowerLimit!.Value)}";
+                default:
+                    return "";
+            }
+        }
+    }
+
+    /// <summary>
+    /// 应用按钮文案：不限制模式下语义是清除规格上下限，其余模式是写入换算结果。
+    /// 与两点标定的「应用计算结果」区分开，避免同一弹窗里出现两个同名按钮。
+    /// </summary>
+    private string ApplyToleranceLabel
+        => _toleranceMode == ToleranceMode.None ? "清除规格上下限" : "应用公差结果";
+
+    /// <summary>切换公差模式：只切换输入方式，不改动已保存的规格限；重新校验一次让提示与模式同步。</summary>
+    private void OnToleranceModeChanged() => Validate();
+
+    /// <summary>
+    /// 把公差换算结果写入规格上下限：不限制模式清空上下限，仅上限/仅下限模式把未计算的另一侧置空
+    /// （否则残留的旧规格限会让「仅上限」实际仍按双侧判定）；写入后规格限仍可手动微调。
+    /// </summary>
+    private void ApplyTolerance()
+    {
+        if (!ToleranceResult.CanApply)
+        {
+            return;
+        }
+
+        _tag.LowerLimit = ToleranceResult.LowerLimit;
+        _tag.UpperLimit = ToleranceResult.UpperLimit;
+        Validate();
+    }
+
+    /// <summary>清空公差输入草稿：复制/恢复原值后重新开始，避免沿用上一个点位的图纸公差。</summary>
+    private void ResetTolerance()
+    {
+        _toleranceMode = ToleranceMode.None;
+        _toleranceNominal = null;
+        _toleranceUpperDeviation = null;
+        _toleranceLowerDeviation = null;
+    }
+
+    /// <summary>加法展示：右侧为负时写成减法（如 5 + -0.2 写作 5 - 0.2）。</summary>
+    private static string FormatAdd(double left, double right)
+        => right < 0
+            ? $"{FormatNumber(left)} - {FormatNumber(Math.Abs(right))}"
+            : $"{FormatNumber(left)} + {FormatNumber(right)}";
 
     private string PlcBrandDisplay
     {
@@ -2593,6 +2773,7 @@
         _tag = copy;
         _copySourceName = sourceName;
         _creating = true;
+        ResetTolerance();
         ResetIgnoredConfirmation();
         ClearRecommendNote();
         ResetConflictConfirmation();
@@ -2623,6 +2804,7 @@
         _tag = _original.Clone();
         _creating = false;
         _copySourceName = null;
+        ResetTolerance();
         ResetIgnoredConfirmation();
         ClearRecommendNote();
         ResetConflictConfirmation();

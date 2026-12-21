@@ -7116,3 +7116,108 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .dt-tag-editor-judgement-status--none {
     color: var(--mud-palette-text-secondary);
 }
+
+/* 公差模式：按图纸标称值与偏差换算规格上下限 */
+.dt-tag-editor-tolerance {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-tolerance-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-tolerance-note {
+    margin-left: auto;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-tolerance-row {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+}
+
+.dt-tag-editor-tolerance-row .mud-input-control {
+    flex: 0 1 170px;
+    margin-top: 0;
+}
+
+.dt-tag-editor-tolerance-result {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 12px;
+    margin-top: 6px;
+}
+
+.dt-tag-editor-tolerance-item {
+    display: inline-flex;
+    align-items: baseline;
+    gap: 6px;
+}
+
+.dt-tag-editor-tolerance-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-tolerance-value {
+    font-size: 0.9375rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-tolerance-expression {
+    flex: 1 1 100%;
+    display: block;
+    padding: 4px 8px;
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-lines-default) 12%, transparent);
+    font-family: Consolas, "Courier New", monospace;
+    font-size: 0.8125rem;
+    word-break: break-all;
+}
+
+.dt-tag-editor-tolerance-error {
+    margin-top: 4px;
+    padding: 4px 8px;
+    border-radius: 3px;
+    border-left: 3px solid var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent);
+    color: var(--mud-palette-error);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-tolerance-hint {
+    display: inline-block;
+    margin-top: 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-tolerance-actions {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.dt-tag-editor-tolerance-actions .mud-button-root {
+    min-width: 0;
+    padding: 4px 12px;
+    font-size: 0.8125rem;
+    text-transform: none;
+}
+
+.dt-tag-editor-tolerance-actions .dt-tag-editor-tolerance-hint {
+    margin-top: 0;
+}

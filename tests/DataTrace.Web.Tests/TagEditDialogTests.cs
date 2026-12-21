@@ -657,6 +657,333 @@ public class TagEditDialogTests : WebTestBase
             provider.FindAll(".dt-tag-editor-limit-tick").Select(tick => tick.TextContent.Trim()).ToArray());
     }
 
+    // ---------- 公差模式：按图纸标称值与偏差换算规格上下限 ----------
+
+    /// <summary>公差测试用点位：只保留规格限，清掉预警限与目标值，避免换算后的规格限与黄线冲突拦住保存。</summary>
+    private static TagDefinition ToleranceTag()
+    {
+        var tag = PlcPressureTag();
+        tag.WarningLowerLimit = null;
+        tag.TargetValue = null;
+        tag.WarningUpperLimit = null;
+        return tag;
+    }
+
+    private static async Task SelectToleranceModeAsync(IRenderedFragment provider, ToleranceMode mode)
+    {
+        var selector = provider.FindComponent<MudSelect<ToleranceMode>>();
+        await selector.InvokeAsync(() => selector.Instance.ValueChanged.InvokeAsync(mode));
+    }
+
+    /// <summary>读取公差计算结果：自动计算上限、自动计算下限与换算过程。</summary>
+    private static (string Upper, string Lower, string Expression) ReadToleranceResult(IRenderedFragment provider)
+    {
+        var values = provider.FindAll(".dt-tag-editor-tolerance-value")
+            .Select(value => value.TextContent.Trim())
+            .ToList();
+        Assert.Equal(2, values.Count);
+        return (values[0], values[1], provider.Find(".dt-tag-editor-tolerance-expression").TextContent.Trim());
+    }
+
+    private static string? ReadOptionalNumericInput(IRenderedFragment provider, string ariaLabel)
+    {
+        var raw = provider.FindAll($"input[aria-label=\"{ariaLabel}\"]").Single().GetAttribute("value");
+        return string.IsNullOrWhiteSpace(raw) ? null : raw;
+    }
+
+    [Fact]
+    public async Task Tolerance_panel_shows_for_numeric_tags_with_spec_limits()
+    {
+        var (provider, _) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("公差模式", provider.Markup);
+        Assert.Contains("按图纸标称值与偏差自动换算规格上下限", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Tolerance_panel_is_hidden_for_identity_tags_without_spec_limits()
+    {
+        // 身份追溯字段不配置规格限：公差面板一并隐藏。
+        var tag = ToleranceTag();
+        tag.Purpose = TagPurpose.Identity;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.DoesNotContain("公差模式", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Tolerance_panel_is_hidden_for_text_tags()
+    {
+        // 文本类型不参与数值规格判定：隐藏。
+        var tag = ToleranceTag();
+        tag.DataType = PlcDataType.String;
+        tag.Purpose = TagPurpose.Identity;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.DoesNotContain("公差模式", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Tolerance_none_mode_clears_both_spec_limits()
+    {
+        var (provider, reference) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        Assert.Contains("不限制：不设置规格上下限，判定不再按规格限判废。", provider.Markup);
+        Assert.Equal(4, ReadNumericInput(provider, "规格下限"));
+        Assert.Equal(6, ReadNumericInput(provider, "规格上限"));
+
+        ClickDialogButton(provider, "清除规格上下限");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Null(ReadOptionalNumericInput(provider, "规格下限"));
+            Assert.Null(ReadOptionalNumericInput(provider, "规格上限"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Null(saved.LowerLimit);
+        Assert.Null(saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Tolerance_symmetric_converts_deviation_and_writes_spec_limits()
+    {
+        var (provider, reference) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.Symmetric);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Single(provider.FindAll("input[aria-label=\"标称值\"]"));
+            Assert.Single(provider.FindAll("input[aria-label=\"对称偏差\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"上偏差\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"下偏差\"]"));
+            Assert.Contains("填写标称值与偏差后自动计算规格上限与下限", provider.Markup);
+            Assert.True(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+        });
+
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "对称偏差", "0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                ("5.2 MPa", "4.8 MPa",
+                    "规格上限 = 标称值 + 偏差 = 5 + 0.2 = 5.2；规格下限 = 标称值 - 偏差 = 5 - 0.2 = 4.8"),
+                ReadToleranceResult(provider));
+            Assert.False(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+        });
+
+        // 未点「应用公差结果」前不改动已保存的规格限。
+        Assert.Equal(4, ReadNumericInput(provider, "规格下限"));
+        Assert.Equal(6, ReadNumericInput(provider, "规格上限"));
+
+        ClickDialogButton(provider, "应用公差结果");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(4.8, ReadNumericInput(provider, "规格下限"));
+            Assert.Equal(5.2, ReadNumericInput(provider, "规格上限"));
+        });
+
+        // 应用后仍可手动微调。
+        InputForAriaLabel(provider, "规格下限").Change("4.7");
+        provider.WaitForAssertion(() => Assert.Equal(4.7, ReadNumericInput(provider, "规格下限")));
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(4.7, saved.LowerLimit);
+        Assert.Equal(5.2, saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Tolerance_asymmetric_converts_each_deviation_and_writes_spec_limits()
+    {
+        var (provider, reference) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.Asymmetric);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Single(provider.FindAll("input[aria-label=\"标称值\"]"));
+            Assert.Single(provider.FindAll("input[aria-label=\"上偏差\"]"));
+            Assert.Single(provider.FindAll("input[aria-label=\"下偏差\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"对称偏差\"]"));
+        });
+
+        // 图纸示例：5 +0.3 / -0.2 → 规格下限 4.8、规格上限 5.3。
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "上偏差", "0.3");
+        TypeIntoAriaLabel(provider, "下偏差", "-0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                ("5.3 MPa", "4.8 MPa",
+                    "规格上限 = 标称值 + 上偏差 = 5 + 0.3 = 5.3；规格下限 = 标称值 + 下偏差 = 5 - 0.2 = 4.8"),
+                ReadToleranceResult(provider));
+            Assert.False(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+        });
+
+        ClickDialogButton(provider, "应用公差结果");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(4.8, ReadNumericInput(provider, "规格下限"));
+            Assert.Equal(5.3, ReadNumericInput(provider, "规格上限"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(4.8, saved.LowerLimit);
+        Assert.Equal(5.3, saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Tolerance_upper_only_clears_the_lower_limit()
+    {
+        var (provider, reference) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.UpperOnly);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Single(provider.FindAll("input[aria-label=\"标称值\"]"));
+            Assert.Single(provider.FindAll("input[aria-label=\"上偏差\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"下偏差\"]"));
+        });
+
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "上偏差", "0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                ("5.2 MPa", "—", "规格上限 = 标称值 + 上偏差 = 5 + 0.2 = 5.2"),
+                ReadToleranceResult(provider));
+        });
+
+        ClickDialogButton(provider, "应用公差结果");
+        provider.WaitForAssertion(() =>
+        {
+            // 「仅上限」把未计算的规格下限置空，避免旧的下限仍按双侧判定。
+            Assert.Null(ReadOptionalNumericInput(provider, "规格下限"));
+            Assert.Equal(5.2, ReadNumericInput(provider, "规格上限"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Null(saved.LowerLimit);
+        Assert.Equal(5.2, saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Tolerance_lower_only_clears_the_upper_limit()
+    {
+        var (provider, reference) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.LowerOnly);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Single(provider.FindAll("input[aria-label=\"标称值\"]"));
+            Assert.Single(provider.FindAll("input[aria-label=\"下偏差\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"上偏差\"]"));
+        });
+
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "下偏差", "-0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(
+                ("—", "4.8 MPa", "规格下限 = 标称值 + 下偏差 = 5 - 0.2 = 4.8"),
+                ReadToleranceResult(provider));
+        });
+
+        ClickDialogButton(provider, "应用公差结果");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(4.8, ReadNumericInput(provider, "规格下限"));
+            Assert.Null(ReadOptionalNumericInput(provider, "规格上限"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(4.8, saved.LowerLimit);
+        Assert.Null(saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Tolerance_invalid_asymmetric_bounds_show_error_and_block_apply()
+    {
+        var (provider, _) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.Asymmetric);
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "上偏差", "-0.2");
+        TypeIntoAriaLabel(provider, "下偏差", "0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains(
+                "计算得到的规格上限（4.8）不高于规格下限（5.2），请检查上偏差与下偏差",
+                provider.Find(".dt-tag-editor-tolerance-error").TextContent);
+            Assert.True(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+            Assert.Empty(provider.FindAll(".dt-tag-editor-tolerance-result"));
+        });
+
+        // 修正偏差后错误消失，结果与按钮恢复可用。
+        TypeIntoAriaLabel(provider, "上偏差", "0.2");
+        TypeIntoAriaLabel(provider, "下偏差", "-0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Empty(provider.FindAll(".dt-tag-editor-tolerance-error"));
+            Assert.Equal(
+                ("5.2 MPa", "4.8 MPa",
+                    "规格上限 = 标称值 + 上偏差 = 5 + 0.2 = 5.2；规格下限 = 标称值 + 下偏差 = 5 - 0.2 = 4.8"),
+                ReadToleranceResult(provider));
+            Assert.False(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+        });
+    }
+
+    [Fact]
+    public async Task Tolerance_symmetric_rejects_negative_deviation()
+    {
+        var (provider, _) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.Symmetric);
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "对称偏差", "-0.2");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains(
+                "对称公差的偏差不能为负数（上下偏差互为相反数）",
+                provider.Find(".dt-tag-editor-tolerance-error").TextContent);
+            Assert.True(provider.Find(".dt-tag-editor-tolerance-actions button").HasAttribute("disabled"));
+        });
+    }
+
+    [Fact]
+    public async Task Copying_a_tag_resets_the_tolerance_draft()
+    {
+        var (provider, _) = await OpenAsync(ToleranceTag(), siblings: Array.Empty<TagDefinition>());
+
+        await SelectToleranceModeAsync(provider, ToleranceMode.Symmetric);
+        TypeIntoAriaLabel(provider, "标称值", "5");
+        TypeIntoAriaLabel(provider, "对称偏差", "0.2");
+        provider.WaitForAssertion(() => Assert.Contains("dt-tag-editor-tolerance-expression", provider.Markup));
+
+        ClickDialogButton(provider, "复制点位");
+
+        provider.WaitForAssertion(() =>
+        {
+            // 复制后公差草稿清零，避免沿用上一个点位的图纸公差；规格限随点位原样复制。
+            Assert.Empty(provider.FindAll("input[aria-label=\"标称值\"]"));
+            Assert.Empty(provider.FindAll("input[aria-label=\"对称偏差\"]"));
+            Assert.Contains("不限制：不设置规格上下限，判定不再按规格限判废。", provider.Markup);
+            Assert.Equal(4, ReadNumericInput(provider, "规格下限"));
+            Assert.Equal(6, ReadNumericInput(provider, "规格上限"));
+        });
+    }
+
     [Fact]
     public async Task Plc_source_dialog_validates_the_address_against_the_brand()
     {
