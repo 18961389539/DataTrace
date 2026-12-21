@@ -128,11 +128,22 @@ public static class CanonicalAddressParser
         return PlcAddressType.Word;
     }
 
-    private static string Examples(PlcBrand brand) => brand switch
+    private static string Examples(PlcBrand brand)
     {
-        PlcBrand.SiemensS7 => "请写 DB1.DBW0、DB1.DBD4、DB1.DBX0.0、MW10 这类地址",
-        PlcBrand.ModbusTcp => "请写 40001、30001、10001 或 4x100 这类地址",
-        PlcBrand.OmronFins => "请写 D100、CIO0.0、WR10 这类地址",
-        _ => "请写 D100、W1A、D100.3、MW3000 这类地址"
-    };
+        // 字地址示例与统一校验共用同一份动态生成结果；位地址示例也按品牌校验后再给出。
+        var description = PlcAddressExamples.Describe(brand);
+        var bitExample = PlcAddressExamples.BitExample(brand);
+        var parts = new List<string>();
+        if (description.Length > 0)
+        {
+            parts.Add(description);
+        }
+
+        if (bitExample is not null)
+        {
+            parts.Add(bitExample);
+        }
+
+        return parts.Count == 0 ? "请写该品牌驱动支持的地址" : $"请写 {string.Join("、", parts)} 这类地址";
+    }
 }

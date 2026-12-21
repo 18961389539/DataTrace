@@ -32,32 +32,17 @@ public static class PlcAddressValidator
 
         if (!AddressParsers.For(brand).TryParse(trimmed, out address))
         {
-            error = $"地址写法不对，{Examples(brand)}";
+            // 示例由 PlcAddressExamples 按该品牌驱动实际支持的语法动态生成，避免提示读不了的地址。
+            error = $"地址写法不对，{PlcAddressExamples.HintText(brand)}";
             return false;
         }
 
         if (address.IsBit)
         {
-            error = $"位地址暂不支持，{BitHint(brand)}";
+            error = $"位地址暂不支持，{PlcAddressExamples.BitHint(brand)}";
             return false;
         }
 
         return true;
     }
-
-    private static string Examples(PlcBrand brand) => brand switch
-    {
-        PlcBrand.SiemensS7 => "西门子请写 DB1.DBW0、DB1.DBD4、MW10 这类地址",
-        PlcBrand.ModbusTcp => "Modbus 请写 40001（保持寄存器）或 30001（输入寄存器）这类地址",
-        PlcBrand.OmronFins => "欧姆龙请写 D100、CIO100、W0、H10 这类地址",
-        _ => "三菱请写 D100、W1A、ZR100、SD10 这类字地址"
-    };
-
-    private static string BitHint(PlcBrand brand) => brand switch
-    {
-        PlcBrand.SiemensS7 => "Bool 请改用字地址（如 DB1.DBW0 或 MW10，非 0 即 true）",
-        PlcBrand.ModbusTcp => "Bool 请改用保持寄存器字地址（如 40001，非 0 即 true）",
-        PlcBrand.OmronFins => "Bool 请改用 DM 字地址（如 D100，非 0 即 true）",
-        _ => "Bool 请改用字地址（如 D100，非 0 即 true）"
-    };
 }

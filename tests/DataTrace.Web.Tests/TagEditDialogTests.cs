@@ -253,6 +253,50 @@ public class TagEditDialogTests : WebTestBase
         AssertStillOpen(reference);
     }
 
+    [Theory]
+    [InlineData(PlcBrand.MitsubishiMc3E, "D100", "示例：D100、W100、R100、ZR100")]
+    [InlineData(PlcBrand.SiemensS7, "DB1.DBW100", "示例：DB1.DBW100、DB1.DBD100、MW100")]
+    [InlineData(PlcBrand.ModbusTcp, "40001", "示例：40001（保持寄存器）、30001（输入寄存器）")]
+    [InlineData(PlcBrand.OmronFins, "D100", "示例：D100、CIO100、W100、H100")]
+    [InlineData(PlcBrand.Simulator, "MW100", "示例：D100、W100、R100、ZR100、MD100、MW100")]
+    public async Task Plc_source_address_helper_shows_examples_generated_for_the_brand(
+        PlcBrand brand, string validAddress, string expected)
+    {
+        var plc = SamplePlc();
+        plc.Brand = brand;
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        // 地址先填成该品牌的合法写法：出错时输入框显示错误文案而不是辅助说明。
+        tag.Address = validAddress;
+        var (provider, _) = await OpenAsync(tag, brand: brand, station: station, connection: plc);
+
+        // 示例跟着所属 PLC 的品牌走，而且只列该品牌驱动解析得了的字地址。
+        Assert.Contains(expected, provider.Markup);
+    }
+
+    [Fact]
+    public async Task File_source_address_helper_does_not_show_plc_address_examples()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.Contains("文件里的字段名", provider.Markup);
+        Assert.DoesNotContain("示例：D100", provider.Markup);
+        Assert.DoesNotContain("示例：DB1.DBW100", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Wrong_syntax_error_uses_examples_generated_for_the_connection_brand()
+    {
+        var plc = SamplePlc();
+        plc.Brand = PlcBrand.SiemensS7;
+        var tag = PlcPressureTag();
+        tag.Address = "D100";
+        var station = SampleStation(plc);
+        var (provider, _) = await OpenAsync(tag, brand: PlcBrand.SiemensS7, station: station, connection: plc);
+
+        Assert.Contains("西门子请写 DB1.DBW100、DB1.DBD100、MW100", provider.Markup);
+    }
+
     [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {

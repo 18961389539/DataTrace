@@ -162,7 +162,7 @@ public class AddressValidationPageTests : WebTestBase
 
         // 老配置不该"看着没事"：进页面按所属 PLC 的品牌重算一遍，并给出该品牌的写法。
         Assert.Contains("地址写法不对", cut.Markup);
-        Assert.Contains("西门子请写 DB1.DBW0", cut.Markup);
+        Assert.Contains("西门子请写 DB1.DBW100", cut.Markup);
 
         // 改好触发地址但托盘码还非法时仍不能保存。
         TypeInto(cut, "触发 / 回写地址", "DB1.DBW0");

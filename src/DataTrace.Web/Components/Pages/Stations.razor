@@ -1160,13 +1160,12 @@
     {
         get
         {
-            return CurrentPlc?.Brand switch
-            {
-                PlcBrand.SiemensS7 => "西门子示例：DB1.DBW0、DB1.DBD4、MW10（不支持位地址）",
-                PlcBrand.ModbusTcp => "Modbus 示例：40001 保持寄存器、30001 输入寄存器（不支持线圈/离散量）",
-                PlcBrand.OmronFins => "欧姆龙示例：D100、CIO100、W0、H10（不支持位地址）",
-                _ => "三菱示例：D100、W1A、ZR100（不支持 M/X/Y 等位地址）"
-            };
+            // 示例按所属 PLC 品牌动态生成，品牌支持变化后提示会自动跟着变。
+            var brand = CurrentPlc?.Brand ?? PlcBrand.MitsubishiMc3E;
+            var examples = PlcAddressExamples.Describe(brand);
+            return examples.Length == 0
+                ? "仅支持字地址，不支持位地址"
+                : $"{PlcAddressExamples.BrandName(brand)}示例：{examples}（不支持位地址）";
         }
     }
 

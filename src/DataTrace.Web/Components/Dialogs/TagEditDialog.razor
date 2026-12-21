@@ -667,7 +667,36 @@
 
     private string AddressLabel => IsCsv ? "CSV 列" : IsFileSource ? "JSON 字段" : "PLC 地址";
 
-    private string? AddressHelper => IsCsv ? "表头里的列名" : IsFileSource ? "文件里的字段名，支持 a.b.c 嵌套" : null;
+    /// <summary>点位地址对应的 PLC 品牌：以所属连接为准，没传连接时退回页面传入的品牌。</summary>
+    private PlcBrand? EffectiveBrand => Connection?.Brand ?? Brand;
+
+    /// <summary>
+    /// 地址输入框的辅助说明：文件源说明字段写法，PLC 源按当前品牌动态给出驱动支持的地址示例。
+    /// </summary>
+    private string? AddressHelper
+    {
+        get
+        {
+            if (IsCsv)
+            {
+                return "表头里的列名";
+            }
+
+            if (IsFileSource)
+            {
+                return "文件里的字段名，支持 a.b.c 嵌套";
+            }
+
+            // 示例由 PlcAddressExamples 按该品牌解析器动态生成，保证不会提示驱动不认识的写法。
+            if (EffectiveBrand is not { } brand)
+            {
+                return null;
+            }
+
+            var examples = PlcAddressExamples.Describe(brand);
+            return examples.Length == 0 ? null : $"示例：{examples}";
+        }
+    }
 
     private string StationLabel => Station is { } station && (!string.IsNullOrWhiteSpace(station.Code) || !string.IsNullOrWhiteSpace(station.Name))
         ? $"{station.Code} {station.Name}".Trim()

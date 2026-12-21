@@ -92,7 +92,7 @@ public sealed record PlcConnectionCapability(
         var activeParser = parser ?? AddressParsers.For(Brand);
         if (!activeParser.TryParse(trimmed, out address))
         {
-            error = $"地址写法不对，{Examples(Brand)}";
+            error = $"地址写法不对，{PlcAddressExamples.HintText(Brand)}";
             return false;
         }
 
@@ -151,14 +151,6 @@ public sealed record PlcConnectionCapability(
     /// <summary>按本连接的能力生成读计划：单块上限、合簇间隙与字序约定都来自同一张表。</summary>
     public ReadPlan BuildReadPlan(IEnumerable<AddressReadRequest> requests)
         => ReadPlanBuilder.Build(requests, MaxWordsPerRead, MergeGapWords);
-
-    private static string Examples(PlcBrand brand) => brand switch
-    {
-        PlcBrand.SiemensS7 => "西门子请写 DB1.DBW0、DB1.DBD4、MW10 这类地址",
-        PlcBrand.ModbusTcp => "Modbus 请写 40001（保持寄存器）或 30001（输入寄存器）这类地址",
-        PlcBrand.OmronFins => "欧姆龙请写 D100、CIO100、W0、H10 这类地址",
-        _ => "三菱请写 D100、W1A、ZR100、SD10 这类字地址"
-    };
 }
 
 /// <summary>连接能力表的唯一入口：品牌能力 + 兼容矩阵 + 连接配置合成一条连接的能力画像。</summary>
