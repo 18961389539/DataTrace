@@ -724,6 +724,142 @@ public class TagEditDialogTests : WebTestBase
         Assert.DoesNotContain("查看地址占用", provider.Markup);
     }
 
+    /// <summary>读取倍率与偏移实时预览表：参数 → 数值。</summary>
+    private static Dictionary<string, string> ReadFormula(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-formula-item").ToDictionary(
+            item => item.QuerySelector("dt")!.TextContent.Trim(),
+            item => item.QuerySelector("dd")!.TextContent.Trim());
+
+    [Fact]
+    public async Task Formula_preview_shows_the_conversion_process_from_the_trial_reading()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        tag.Offset = -0.2;
+        PlcProbe.Result = SampleResult(523, 3);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        // 尚未试读：仍按当前倍率/偏移展示参数化公式，原始值与结果留空。
+        Assert.Equal("—", ReadFormula(provider)["PLC原始值"]);
+        Assert.Equal("0.01", ReadFormula(provider)["倍率"]);
+        Assert.Equal("-0.2", ReadFormula(provider)["偏移"]);
+        Assert.Equal("—", ReadFormula(provider)["最终工程值"]);
+        Assert.Contains("工程值 = 原始值 × 0.01 - 0.2", provider.Markup);
+        Assert.Contains("先点「读取一次」获取 PLC 原始值，或先输入倍率与偏移预览公式。", provider.Markup);
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            var formula = ReadFormula(provider);
+            Assert.Equal("523", formula["PLC原始值"]);
+            Assert.Equal("0.01", formula["倍率"]);
+            Assert.Equal("-0.2", formula["偏移"]);
+            Assert.Equal("5.03 MPa", formula["最终工程值"]);
+            Assert.Contains("工程值 = 523 × 0.01 - 0.2 = 5.03 MPa", provider.Markup);
+            Assert.Contains("按当前倍率与偏移实时换算，修改倍率、偏移或单位即时更新。", provider.Markup);
+        });
+    }
+
+    [Fact]
+    public async Task Formula_preview_updates_when_scale_or_offset_changes_without_re_reading()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        tag.Offset = -0.2;
+        PlcProbe.Result = SampleResult(523, 3);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "读取一次");
+        provider.WaitForAssertion(() => Assert.Equal("5.03 MPa", ReadFormula(provider)["最终工程值"]));
+        Assert.Equal(1, PlcProbe.CallCount);
+
+        TypeIntoAriaLabel(provider, "倍率", "0.1");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("52.1 MPa", ReadFormula(provider)["最终工程值"]);
+            Assert.Contains("工程值 = 523 × 0.1 - 0.2 = 52.1 MPa", provider.Markup);
+        });
+
+        TypeIntoAriaLabel(provider, "偏移", "0.5");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("52.8 MPa", ReadFormula(provider)["最终工程值"]);
+            Assert.Contains("工程值 = 523 × 0.1 + 0.5 = 52.8 MPa", provider.Markup);
+        });
+
+        // 改换算参数只影响预览，不应触发新的 PLC 读取。
+        Assert.Equal(1, PlcProbe.CallCount);
+    }
+
+    [Fact]
+    public async Task Formula_preview_is_marked_stale_after_editing_the_data_type()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        tag.Offset = -0.2;
+        PlcProbe.Result = SampleResult(523, 3);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "读取一次");
+        provider.WaitForAssertion(() => Assert.Equal("5.03 MPa", ReadFormula(provider)["最终工程值"]));
+
+        var typeSelect = provider.FindComponent<MudSelect<PlcDataType>>();
+        await typeSelect.InvokeAsync(() => typeSelect.Instance.ValueChanged.InvokeAsync(PlcDataType.Int32));
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains(
+                "结果已过期（数据类型已修改）：以下按修改前读数实时换算，请重新读取。",
+                provider.Markup);
+            Assert.Equal("523", ReadFormula(provider)["PLC原始值"]);
+            Assert.Equal("5.03 MPa", ReadFormula(provider)["最终工程值"]);
+            Assert.Contains("工程值 = 523 × 0.01 - 0.2 = 5.03 MPa", provider.Markup);
+        });
+    }
+
+    [Fact]
+    public async Task Formula_preview_is_hidden_for_string_tags()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var stringTag = PlcPressureTag();
+        stringTag.DataType = PlcDataType.String;
+        stringTag.Length = 16;
+        var (provider, _) = await OpenAsync(stringTag, station: station, connection: plc);
+
+        // 字符串点位不做数值换算，不显示倍率/偏移公式预览。
+        Assert.DoesNotContain("PLC原始值", provider.Markup);
+        Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Formula_preview_is_hidden_for_bool_tags()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var boolTag = PlcPressureTag();
+        boolTag.DataType = PlcDataType.Bool;
+        var (provider, _) = await OpenAsync(boolTag, station: station, connection: plc);
+
+        // Bool 只按非 0 即 true 判定，不做倍率/偏移换算。
+        Assert.DoesNotContain("PLC原始值", provider.Markup);
+        Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+    }
+
+    [Fact]
+    public async Task File_source_dialog_does_not_show_the_formula_preview()
+    {
+        var (provider, _) = await OpenAsync(Tag());
+
+        Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+        Assert.DoesNotContain("PLC原始值", provider.Markup);
+        Assert.DoesNotContain("计算过程", provider.Markup);
+    }
+
     [Fact]
     public async Task Plc_source_dialog_accepts_a_field_name_looking_address()
     {

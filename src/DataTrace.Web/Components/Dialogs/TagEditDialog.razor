@@ -90,6 +90,7 @@
                         @if (TagUsesNumericLimits && !IsFileSource)
                         {
                             <MudNumericField @bind-Value="_tag.Scale" Label="倍率" HelperText="默认 1"
+                                             Immediate="true"
                                              Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="倍率" />
                         }
                         <div class="dt-tag-editor-switch">
@@ -144,6 +145,7 @@
                         @if (TagUsesNumericLimits && !IsFileSource)
                         {
                             <MudNumericField @bind-Value="_tag.Offset" Label="偏移" HelperText="默认 0"
+                                             Immediate="true"
                                              Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="偏移" />
                         }
                         <div class="dt-tag-editor-switch">
@@ -152,6 +154,43 @@
                     </div>
                 </section>
             </div>
+
+            @* 实时公式预览：直接展示当前倍率/偏移对最近一次试读原始值的换算过程与最终工程值。 *@
+            @if (!IsFileSource && TagUsesNumericLimits)
+            {
+                <section class="dt-tag-editor-formula" aria-label="倍率与偏移实时预览" role="region">
+                    <div class="dt-tag-editor-formula-head">
+                        <h3 class="dt-tag-editor-card-title">倍率与偏移 · 实时预览</h3>
+                        @if (_sampleStale && FormulaRawValue is not null)
+                        {
+                            <span class="dt-tag-editor-stale-badge" role="status">已过期</span>
+                        }
+                        <span class="dt-tag-editor-formula-note">@FormulaPreviewNote</span>
+                    </div>
+                    <dl class="dt-tag-editor-formula-table" aria-label="换算参数与最终工程值">
+                        <div class="dt-tag-editor-formula-item">
+                            <dt>PLC原始值</dt>
+                            <dd class="dt-tag-editor-formula-raw">@FormulaRawDisplay</dd>
+                        </div>
+                        <div class="dt-tag-editor-formula-item">
+                            <dt>倍率</dt>
+                            <dd>@FormatNumber(_tag.Scale)</dd>
+                        </div>
+                        <div class="dt-tag-editor-formula-item">
+                            <dt>偏移</dt>
+                            <dd>@FormatNumber(_tag.Offset)</dd>
+                        </div>
+                        <div class="dt-tag-editor-formula-item dt-tag-editor-formula-item--result">
+                            <dt>最终工程值</dt>
+                            <dd>@FormulaResultDisplay</dd>
+                        </div>
+                    </dl>
+                    <div class="dt-tag-editor-formula-process" aria-label="计算过程">
+                        <span class="dt-tag-editor-formula-process-label">计算过程</span>
+                        <code class="dt-tag-editor-formula-expression">@FormulaExpression</code>
+                    </div>
+                </section>
+            }
 
             @if (!IsFileSource && _showAddressUsage)
             {
@@ -1154,6 +1193,62 @@
             ? ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset)
             : raw;
     }
+
+    /// <summary>实时公式预览的 PLC 原始值：取最近一次成功试读的原始数值（修改倍率/偏移不影响它）。</summary>
+    private double? FormulaRawValue
+        => _lastSample is { Ok: true, RawNumeric: double raw } ? raw : null;
+
+    private string FormulaRawDisplay => FormulaRawValue is double raw ? FormatNumber(raw) : "—";
+
+    /// <summary>按当前倍率/偏移换算的最终工程值，与试读表「工程值」同一口径。</summary>
+    private double? FormulaResultValue
+        => FormulaRawValue is double raw
+            ? ValueCodec.ApplyConversion(raw, _tag.Scale, _tag.Offset)
+            : null;
+
+    private string FormulaResultDisplay
+        => FormulaResultValue is double value && double.IsFinite(value)
+            ? FormatNumber(value) + UnitSuffix
+            : "—";
+
+    /// <summary>
+    /// 计算过程：有真实读数时代入原始值、倍率、偏移与结果；尚未试读时只展示参数化公式。
+    /// 偏移为负写成「- 0.2」而不是「+ -0.2」。
+    /// </summary>
+    private string FormulaExpression
+    {
+        get
+        {
+            var scale = FormatNumber(_tag.Scale);
+            var offsetTerm = FormatOffsetTerm(_tag.Offset);
+            if (FormulaRawValue is not double raw)
+            {
+                return $"工程值 = 原始值 × {scale}{offsetTerm}";
+            }
+
+            return $"工程值 = {FormatNumber(raw)} × {scale}{offsetTerm} = {FormulaResultDisplay}";
+        }
+    }
+
+    private string FormulaPreviewNote
+    {
+        get
+        {
+            if (FormulaRawValue is not null && _sampleStale)
+            {
+                return $"结果已过期（{_staleReason}）：以下按修改前读数实时换算，请重新读取。";
+            }
+
+            return FormulaRawValue is not null
+                ? "按当前倍率与偏移实时换算，修改倍率、偏移或单位即时更新。"
+                : "先点「读取一次」获取 PLC 原始值，或先输入倍率与偏移预览公式。";
+        }
+    }
+
+    private static string FormatOffsetTerm(double offset)
+        => offset < 0
+            ? $" - {FormatNumber(Math.Abs(offset))}"
+            : $" + {FormatNumber(offset)}";
 
     private string PlcBrandDisplay
     {
