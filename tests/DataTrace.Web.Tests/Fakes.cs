@@ -650,6 +650,23 @@ public sealed class DialogSpy
                 reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
                 return Task.FromResult(reference.Object);
             });
+
+        // 型号限值对话框：从点位编辑跳转定位时会自动打开，页面用例据此断言定位参数（型号、点位 Id）。
+        Mock.Setup(d => d.ShowAsync<RecipeLimitDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Shown)
+                {
+                    Shown.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
+                return Task.FromResult(reference.Object);
+            });
     }
 }
 

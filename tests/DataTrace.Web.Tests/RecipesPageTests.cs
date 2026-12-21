@@ -1,8 +1,10 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Dialogs;
 using DataTrace.Web.Components.Pages;
+using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
@@ -13,17 +15,60 @@ public class RecipesPageTests : WebTestBase
     private readonly Mock<IConfigurationChanges> _changes = new();
     private readonly Mock<IRuntimeStatusHub> _status = new();
 
-    private IRenderedComponent<Recipes> Render(Recipe recipe, bool active = false)
+    private IRenderedComponent<Recipes> Render(Recipe recipe, bool active = false, string? query = null, Station? station = null)
     {
         Config.Snapshot = new AppConfigurationSnapshot
         {
             Recipes = [recipe],
-            ActiveRecipe = active ? recipe : null
+            ActiveRecipe = active ? recipe : null,
+            Stations = station is null ? [] : [station]
         };
         Context.Services.AddSingleton<IConfigurationChanges>(_changes.Object);
         Context.Services.AddSingleton<IRuntimeStatusHub>(_status.Object);
+        if (query is not null)
+        {
+            Context.Services.GetRequiredService<NavigationManager>().NavigateTo(query);
+        }
+
         RenderPopoverHost();
         return Context.Render<Recipes>();
+    }
+
+    [Fact]
+    public void Jump_query_highlights_the_model_and_opens_its_limit_dialog_with_the_tag_focus()
+    {
+        var recipe = new Recipe { Id = 7, Code = "A100", Model = "Model-A", Name = "演示型号", Enabled = true };
+        var station = new Station
+        {
+            Id = 10,
+            Code = "ST010",
+            Name = "压装工站",
+            Tags = [new TagDefinition { Id = 31, Name = "压力", DataType = PlcDataType.Float, LowerLimit = 4, UpperLimit = 6 }]
+        };
+
+        var cut = Render(recipe, active: true, query: "/config/recipes?recipe=A100&tagId=31", station: station);
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("已从点位编辑定位到型号", cut.Markup);
+            Assert.Contains("A100（演示型号）", cut.Markup);
+            Assert.Contains("点位「压力」", cut.Markup);
+            Assert.Contains("dt-row-highlight", cut.Markup);
+            var dialog = Assert.Single(Dialogs.Shown, item => item.Title.StartsWith("型号限值", StringComparison.Ordinal));
+            Assert.Contains("A100", dialog.Title);
+            Assert.Equal(31, dialog.Parameters.Get<int>("TagId"));
+        });
+    }
+
+    [Fact]
+    public void Jump_query_for_an_unknown_model_reports_it_without_opening_a_dialog()
+    {
+        var recipe = new Recipe { Id = 7, Code = "A100", Model = "Model-A", Name = "演示型号", Enabled = true };
+
+        var cut = Render(recipe, active: true, query: "/config/recipes?recipe=MISSING&tagId=31");
+
+        Assert.Contains("未找到型号「MISSING」", cut.Markup);
+        Assert.DoesNotContain(Dialogs.Shown, item => item.Title.StartsWith("型号限值", StringComparison.Ordinal));
     }
 
     [Fact]

@@ -620,6 +620,8 @@
     private IReadOnlyList<Station> _stations = [];
     private IReadOnlyList<PlcConnection> _plcs = [];
     private IReadOnlyList<Recipe> _recipes = [];
+    /// <summary>当前生产型号（快照的 ActiveRecipe）：点位弹窗的「型号限值预览」默认展示它。</summary>
+    private Recipe? _activeRecipe;
     /// <summary>本页读取配置时的版本号：保存时作为并发令牌。</summary>
     private int _configVersion;
     /// <summary>页面打开时的配置基线（深拷贝），用于保存前差异摘要。</summary>
@@ -1232,7 +1234,8 @@
             // 上下文条与单点试读需要工站/PLC/型号数据；只传引用，对话框内不修改它们。
             ["Station"] = station,
             ["Connection"] = CurrentPlc,
-            ["Recipes"] = _recipes
+            ["Recipes"] = _recipes,
+            ["ActiveRecipe"] = _activeRecipe
         };
         var dialog = await DialogService.ShowAsync<TagEditDialog>(
             isNew ? "新增点位" : $"编辑点位 · {tag.Name}",
@@ -1456,6 +1459,7 @@
         _plcs = snapshot.PlcConnections;
         _stations = snapshot.Stations;
         _recipes = snapshot.Recipes;
+        _activeRecipe = snapshot.ActiveRecipe;
         _configVersion = snapshot.Version;
         _baseline = ConfigChangeSummary.Clone(snapshot);
         _latestRevision = (await Config.GetRevisionHistoryAsync(0, 1)).FirstOrDefault();

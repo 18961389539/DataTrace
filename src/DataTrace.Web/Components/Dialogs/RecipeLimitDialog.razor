@@ -211,6 +211,9 @@
 
     [Parameter] public IReadOnlyList<Station> Stations { get; set; } = [];
 
+    /// <summary>从点位编辑弹窗跳转来时带上点位 Id：打开后高亮并滚动到该点位所在行。</summary>
+    [Parameter] public int? TagId { get; set; }
+
     private readonly List<Row> _rows = [];
     private readonly List<Row> _errorRows = [];
     private string? _error;
@@ -220,6 +223,8 @@
     private int? _firstErrorTagId;
     private ConfigLocalDraft? _pendingDraft;
     private DateTime? _draftSavedAt;
+    private int? _focusedTagId;
+    private bool _focusScrollPending;
 
     private string DraftKey => $"recipe-limits:{Recipe.Id}";
 
@@ -357,6 +362,10 @@
                 });
             }
         }
+
+        // 跳转定位：保留目标点位 Id 用于行高亮，首次渲染后滚动到该行（必须放在矩阵行构建完之后）。
+        _focusedTagId = TagId;
+        _focusScrollPending = TagId is not null && _rows.Any(row => row.Tag.Id == TagId);
     }
 
     private void OnSearchChanged(string? value) => _searchText = value ?? "";
@@ -372,14 +381,44 @@
 
     private static string RowAnchorId(Row row) => $"dt-recipe-limit-row-{row.Tag.Id}";
 
-    private static string RowClass(DisplayRow display, int _)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || !_focusScrollPending)
+        {
+            return;
+        }
+
+        _focusScrollPending = false;
+        var row = _rows.FirstOrDefault(item => item.Tag.Id == _focusedTagId);
+        if (row is null)
+        {
+            return;
+        }
+
+        try
+        {
+            await Js.InvokeVoidAsync("dtScrollIntoView", RowAnchorId(row));
+        }
+        catch (Exception)
+        {
+            // 预渲染/测试宿主没有 JS 时静默：行高亮已足够定位。
+        }
+    }
+
+    private string RowClass(DisplayRow display, int _)
     {
         if (display.IsGroupHeader) return "dt-recipe-limit-group-row";
         var row = display.Row!;
-        if (row.Error is not null) return "dt-row-error";
-        if (row.IsEdited) return "dt-recipe-limit-row-edited";
-        if (row.IsOverridden) return "dt-recipe-limit-row-overridden";
-        return "";
+        var css = row.Error is not null ? "dt-row-error"
+            : row.IsEdited ? "dt-recipe-limit-row-edited"
+            : row.IsOverridden ? "dt-recipe-limit-row-overridden"
+            : "";
+        if (row.Tag.Id == _focusedTagId)
+        {
+            css = string.IsNullOrEmpty(css) ? "dt-recipe-limit-row-focused" : $"{css} dt-recipe-limit-row-focused";
+        }
+
+        return css;
     }
 
     private void ClearOverride(Row row)

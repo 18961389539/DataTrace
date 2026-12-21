@@ -273,6 +273,31 @@ public class RecipeLimitDialogTests : WebTestBase
     }
 
     [Fact]
+    public async Task Focused_tag_from_jump_is_highlighted_in_the_matrix()
+    {
+        var (recipe, stations) = Fixtures();
+
+        Context.Services.AddSingleton<IDialogService, DialogService>();
+        RenderPopoverHost();
+        var provider = Context.Render<MudDialogProvider>();
+        await Context.Services.GetRequiredService<IDialogService>().ShowAsync<RecipeLimitDialog>("型号限值", new DialogParameters
+        {
+            ["Recipe"] = recipe,
+            ["Stations"] = stations,
+            ["TagId"] = 2
+        });
+        provider.Render();
+
+        var focused = provider.FindAll("tr").Single(row => row.TextContent.Contains("ST010_P1"));
+        Assert.Contains("dt-recipe-limit-row-focused", focused.ClassList);
+        var other = provider.FindAll("tr").Single(row => row.TextContent.Contains("ST010_TEMP"));
+        Assert.DoesNotContain("dt-recipe-limit-row-focused", other.ClassList);
+        provider.WaitForAssertion(() => Assert.Equal(
+            "dt-recipe-limit-row-2",
+            Context.JSInterop.Invocations["dtScrollIntoView"].Last().Arguments[0]));
+    }
+
+    [Fact]
     public async Task Save_with_inconsistent_limits_marks_error_and_offers_jump()
     {
         var (recipe, stations) = Fixtures();

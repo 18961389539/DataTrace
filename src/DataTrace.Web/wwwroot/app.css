@@ -7328,3 +7328,161 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     font-size: 0.8125rem;
     text-transform: none;
 }
+
+/* 八、型号限值预览：点位默认 / 型号覆盖 / 最终生效逐字段对照，被覆盖提示与跳转型号配置 */
+.dt-tag-editor-recipe-preview {
+    margin-top: 10px;
+}
+
+.dt-tag-editor-recipe-preview-head {
+    display: flex;
+    align-items: baseline;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dt-tag-editor-recipe-current {
+    margin-left: auto;
+    color: var(--mud-palette-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-recipe-preview-toolbar {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.dt-tag-editor-recipe-preview-toolbar .mud-input-control {
+    flex: 0 1 260px;
+    margin-top: 0;
+}
+
+.dt-tag-editor-recipe-preview-toolbar .mud-button-root {
+    min-width: 0;
+    padding: 4px 10px;
+    font-size: 0.8125rem;
+    text-transform: none;
+}
+
+.dt-tag-editor-recipe-table-wrap {
+    overflow-x: auto;
+}
+
+.dt-tag-editor-recipe-table,
+.dt-tag-editor-recipe-overrides-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.8125rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-recipe-table th,
+.dt-tag-editor-recipe-table td,
+.dt-tag-editor-recipe-overrides-table th,
+.dt-tag-editor-recipe-overrides-table td {
+    padding: 4px 8px;
+    border-bottom: 1px solid color-mix(in srgb, var(--mud-palette-lines-default) 70%, transparent);
+    text-align: left;
+    vertical-align: top;
+}
+
+.dt-tag-editor-recipe-table th,
+.dt-tag-editor-recipe-overrides-table th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 500;
+    white-space: nowrap;
+}
+
+.dt-tag-editor-recipe-table tr:last-child td,
+.dt-tag-editor-recipe-overrides-table tr:last-child td {
+    border-bottom: none;
+}
+
+.dt-tag-editor-recipe-row--overridden td {
+    background: color-mix(in srgb, var(--mud-palette-warning) 9%, transparent);
+}
+
+.dt-tag-editor-recipe-override--set {
+    color: var(--mud-palette-warning);
+    font-weight: 600;
+}
+
+.dt-tag-editor-recipe-effective {
+    color: var(--mud-palette-text-primary);
+    font-weight: 700;
+}
+
+.dt-tag-editor-recipe-note {
+    margin-top: 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-recipe-warning {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border-left: 3px solid var(--mud-palette-warning);
+    background: color-mix(in srgb, var(--mud-palette-warning) 14%, transparent);
+    color: var(--mud-palette-text-primary);
+    font-size: 0.8125rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-recipe-invalid {
+    margin-top: 6px;
+    padding: 6px 8px;
+    border-radius: 4px;
+    border-left: 3px solid var(--mud-palette-error);
+    background: color-mix(in srgb, var(--mud-palette-error) 12%, transparent);
+    color: var(--mud-palette-error);
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-recipe-invalid ul {
+    margin: 4px 0 0;
+    padding-left: 18px;
+}
+
+.dt-tag-editor-recipe-impact {
+    margin-top: 6px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+    font-weight: 600;
+}
+
+.dt-tag-editor-recipe-overrides {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-recipe-row--previewing td {
+    background: color-mix(in srgb, var(--mud-palette-primary) 9%, transparent);
+}
+
+.dt-tag-editor-recipe-overrides-table .mud-button-root {
+    min-width: 0;
+    padding: 2px 8px;
+    font-size: 0.75rem;
+    text-transform: none;
+}
+
+.dt-tag-editor-recipe-issue {
+    color: var(--mud-palette-error);
+    font-weight: 600;
+}
+
+.dt-tag-editor-recipe-ok {
+    color: var(--mud-palette-success);
+}
+
+/* 跳转定位：型号列表与限值矩阵里高亮目标行 */
+.dt-list-table tr.dt-row-highlight > td,
+.dt-recipe-limit-matrix tr.dt-recipe-limit-row-focused > td {
+    background: color-mix(in srgb, var(--mud-palette-primary) 12%, transparent);
+}

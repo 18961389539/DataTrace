@@ -54,6 +54,26 @@
 
 <p class="dt-page-hint">限值是覆盖值：留空沿用点位默认。无当前型号时全部按默认限值判定。系统编码仅内部追溯，列表默认不显示。</p>
 
+@if (_jumpMissingCode is { } missingCode)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="alert">
+        未找到型号「@missingCode」，可能已删除或编码已变更。
+    </MudAlert>
+}
+else if (JumpRecipe is { } jumpRecipe)
+{
+    @* 从点位编辑弹窗「跳转型号配置」过来：标出目标型号与点位，并自动打开该型号的限值配置。 *@
+    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>
+                已从点位编辑定位到型号 @jumpRecipe.Code（@jumpRecipe.Name）的限值覆盖@(JumpTagName is { } tagName ? $"：点位「{tagName}」" : "")。
+            </span>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_saving"
+                       OnClick="@(() => EditLimits(jumpRecipe, _jumpTagId))">打开限值配置</MudButton>
+        </div>
+    </MudAlert>
+}
+
 @if (WorkOrderModelMismatch)
 {
     <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
@@ -67,7 +87,8 @@
 }
 
 <MudPaper Class="dt-list-card" Elevation="0">
-    <MudTable Items="_recipes" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.Sm" Class="dt-list-table">
+    <MudTable Items="_recipes" Dense="true" Hover="true" Loading="_loading" Breakpoint="Breakpoint.Sm"
+              Class="dt-list-table" RowClassFunc="@RecipeRowClass">
         <HeaderContent>
             <MudTh>型号 <InfoHint Topic="HelpTexts.RecipeModel" /><InfoHint Topic="HelpTexts.RecipeCode" /></MudTh>
             <MudTh>名称</MudTh>
@@ -199,7 +220,71 @@
     private bool _saving;
     private string? _loadError;
 
-    protected override async Task OnInitializedAsync() => await Reload();
+    /// <summary>从点位编辑弹窗跳转时带的型号编码与点位 Id（/config/recipes?recipe=...&amp;tagId=...）。</summary>
+    [SupplyParameterFromQuery(Name = "recipe")] public string? RecipeQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tagId")] public int? TagIdQuery { get; set; }
+
+    /// <summary>跳转定位到的型号 Id；null 表示当前不是跳转进入。</summary>
+    private int? _jumpRecipeId;
+
+    private int? _jumpTagId;
+
+    private string? _jumpMissingCode;
+
+    /// <summary>跳转进入时只自动打开一次限值对话框（后续用户关闭后不再自动弹）。</summary>
+    private bool _jumpDialogOpened;
+
+    private Recipe? JumpRecipe
+        => _jumpRecipeId is int id ? _recipes.FirstOrDefault(recipe => recipe.Id == id) : null;
+
+    private string? JumpTagName
+        => _jumpTagId is int id
+            ? _stations.SelectMany(station => station.Tags).FirstOrDefault(tag => tag.Id == id)?.Name
+            : null;
+
+    protected override async Task OnInitializedAsync()
+    {
+        await Reload();
+        LocateFromQuery();
+    }
+
+    /// <summary>解析跳转查询参数：按系统编码定位型号；找不到时在页面上给出明确提示。</summary>
+    private void LocateFromQuery()
+    {
+        _jumpRecipeId = null;
+        _jumpMissingCode = null;
+        _jumpTagId = TagIdQuery;
+        if (string.IsNullOrWhiteSpace(RecipeQuery))
+        {
+            return;
+        }
+
+        var code = RecipeQuery.Trim();
+        var recipe = _recipes.FirstOrDefault(item => string.Equals(item.Code, code, StringComparison.OrdinalIgnoreCase));
+        if (recipe is null)
+        {
+            _jumpMissingCode = code;
+            return;
+        }
+
+        _jumpRecipeId = recipe.Id;
+    }
+
+    private string RecipeRowClass(Recipe recipe, int _)
+        => recipe.Id == _jumpRecipeId ? "dt-row-highlight" : "";
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _jumpDialogOpened || JumpRecipe is not { } recipe)
+        {
+            return;
+        }
+
+        // 跳转进入：直接打开目标型号的限值配置（带点位 Id 定位到对应行）。
+        _jumpDialogOpened = true;
+        await EditLimits(recipe, _jumpTagId);
+    }
 
     private async Task Reload()
     {
@@ -445,7 +530,7 @@
         });
     }
 
-    private async Task EditLimits(Recipe recipe)
+    private async Task EditLimits(Recipe recipe, int? focusTagId = null)
     {
         var before = Overrides(recipe);
         var parameters = new DialogParameters
@@ -453,6 +538,10 @@
             ["Recipe"] = recipe,
             ["Stations"] = _stations
         };
+        if (focusTagId is int tagId)
+        {
+            parameters["TagId"] = tagId;
+        }
         var dialog = await DialogService.ShowAsync<RecipeLimitDialog>($"型号限值 · {recipe.Code}", parameters,
             new DialogOptions
             {
