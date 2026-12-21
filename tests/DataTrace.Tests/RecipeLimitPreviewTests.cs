@@ -6,7 +6,7 @@ namespace DataTrace.Tests;
 
 /// <summary>
 /// 型号配方限值预览：逐字段给出点位默认值、型号覆盖值与最终生效值，
-/// 并检查覆盖合并后的限值是否合法、改动默认值影响多少个启用型号。
+/// 并检查覆盖合并后的限值是否合法、统计有多少启用型号覆盖了改动的默认字段。
 /// </summary>
 public class RecipeLimitPreviewTests
 {
@@ -208,18 +208,18 @@ public class RecipeLimitPreviewTests
     }
 
     [Fact]
-    public void Affected_recipe_count_only_counts_enabled_recipes_overriding_changed_fields()
+    public void Changed_field_override_count_only_counts_enabled_recipes_overriding_changed_fields()
     {
         var tag = PressureTag();
         var recipes = new List<Recipe>
         {
-            // 覆盖规格上限（改动的字段）→ 计入
+            // 覆盖规格上限（改动的字段）→ 计入（该型号生效上限仍取覆盖值 5.5）
             Recipe(7, "R-001", "Model-A", true, Override(1, 7, lower: 4.2, upper: 5.5)),
             // 只覆盖预警下限（未改动的字段）→ 不计入
             Recipe(8, "R-002", "Model-B", true, Override(2, 8, warningLower: 4.6)),
             // 覆盖规格上限但已停用 → 不计入
             Recipe(9, "R-003", "Model-C", false, Override(3, 9, upper: 5.7)),
-            // 没有任何覆盖行 → 不计入
+            // 没有任何覆盖行（规格上限继承默认值）→ 不计入：它虽未覆盖改动字段，但不属于覆盖型号
             Recipe(10, "R-004", "Model-D", true)
         };
 
@@ -238,7 +238,7 @@ public class RecipeLimitPreviewTests
     }
 
     [Fact]
-    public void Affected_recipe_count_ignores_fields_hidden_by_purpose()
+    public void Changed_field_override_count_ignores_fields_hidden_by_purpose()
     {
         var tag = PressureTag(TagPurpose.DiscreteResult);
         var recipes = new List<Recipe>
@@ -248,7 +248,7 @@ public class RecipeLimitPreviewTests
         var baseline = new TagLimits(4, 6, 4.5, 5.4, 5);
         var current = new TagLimits(4, 6, 4.5, 5.6, 5);
 
-        // 离散结果只看规格限：改预警上限不会影响这个只覆盖预警上限的型号。
+        // 离散结果只看规格限：改预警上限不会计入这个只覆盖预警上限的型号。
         Assert.Equal(0, RecipeLimitPreview.CountAffectedRecipes(tag, recipes, baseline, current));
     }
 }
