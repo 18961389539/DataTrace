@@ -19,7 +19,9 @@ public static class RecipeLimitResolver
     /// <summary>解析生效限值并给出限值来源，供历史明细解释。</summary>
     public static (TagLimits Limits, string Source) ResolveWithSource(TagDefinition tag, Recipe? recipe)
     {
-        var fallback = TagLimits.From(tag);
+        // 按字段用途收敛：离散结果只保留规格限，身份/诊断字段不参与限值判定。
+        // 配置里保留下来的预警限、目标值（隐藏草稿）不能因为这里漏过滤而悄悄生效。
+        var fallback = TagLimits.From(tag).ForPurpose(tag.Purpose);
         if (recipe is null || !recipe.Enabled)
         {
             return (fallback, fallback.HasAny ? LimitSources.TagDefault : LimitSources.None);
@@ -31,7 +33,7 @@ public static class RecipeLimitResolver
             return (fallback, fallback.HasAny ? LimitSources.TagDefault : LimitSources.None);
         }
 
-        var resolved = fallback.Override(TagLimits.From(overrides));
+        var resolved = fallback.Override(TagLimits.From(overrides).ForPurpose(tag.Purpose));
         return (resolved, resolved.HasAny ? LimitSources.RecipeOverride : LimitSources.None);
     }
 

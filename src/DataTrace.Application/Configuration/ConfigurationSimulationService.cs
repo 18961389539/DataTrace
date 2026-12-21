@@ -128,9 +128,9 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
                     $"点位 {station.Code}/{tag.Name} 解码值 {(decoded?.ToString("0.###") ?? "null")} {tag.Unit}".Trim(),
                     $"{raw?.ToString("0.###") ?? "null"}*{tag.Scale}+{tag.Offset}"));
 
-                var limits = effectiveLimits.TryGetValue((station.Id, tag.Id), out var effective)
+                var limits = (effectiveLimits.TryGetValue((station.Id, tag.Id), out var effective)
                     ? effective
-                    : TagLimits.From(tag);
+                    : TagLimits.From(tag)).ForPurpose(tag.Purpose);
                 var evaluation = LimitEvaluator.Explain(limits, decoded, tag.IsRequired);
                 var judgement = ToJudgement(evaluation.Status);
                 judgements.Add(judgement);

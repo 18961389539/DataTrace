@@ -1,4 +1,5 @@
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 
 namespace DataTrace.Domain.Evaluation;
 
@@ -14,6 +15,21 @@ public readonly record struct TagLimits(
     double? WarningUpper,
     double? Target)
 {
+    /// <summary>
+    /// 按点位用途收敛生效限值：
+    /// 连续质量测量使用全部限值与目标值；离散结果只用规格上下限（预警限、目标值不参与判定与统计）；
+    /// 身份与追溯、诊断与状态字段不参与限值判定，返回空限值。
+    /// </summary>
+    /// <remarks>
+    /// 只用于"参与计算/判定"的链路；配置校验与编辑页面仍用 <see cref="From(TagDefinition)"/> 读取原始配置。
+    /// </remarks>
+    public TagLimits ForPurpose(TagPurpose purpose) => purpose switch
+    {
+        TagPurpose.QualityMeasurement => this,
+        TagPurpose.DiscreteResult => new TagLimits(Lower, Upper, null, null, null),
+        _ => default
+    };
+
     /// <summary>点位自身的默认限值。</summary>
     public static TagLimits From(TagDefinition tag)
         => new(tag.LowerLimit, tag.UpperLimit, tag.WarningLowerLimit, tag.WarningUpperLimit, tag.TargetValue);

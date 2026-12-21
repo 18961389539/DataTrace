@@ -43,8 +43,10 @@ public static class TagConversionValidator
 
         var scale = tag.Scale;
         var offset = tag.Offset;
+        // 只有参与判定的限值才校验：离散结果不看预警限/目标值，身份与诊断字段不参与限值判定。
+        var limits = TagLimits.From(tag).ForPurpose(tag.Purpose);
 
-        // 1. 禁止 NaN / Infinity：倍率、偏移与各项限值都必须是有限数值。
+        // 1. 禁止 NaN / Infinity：倍率、偏移与生效限值都必须是有限数值。
         if (!double.IsFinite(scale))
         {
             issues.Add(new TagConversionIssue(
@@ -59,11 +61,11 @@ public static class TagConversionValidator
                 "偏移不能是 NaN 或 Infinity（非有限数值），请填写有效数字"));
         }
 
-        CheckFiniteLimit(issues, tag.LowerLimit, "规格下限");
-        CheckFiniteLimit(issues, tag.WarningLowerLimit, "预警下限");
-        CheckFiniteLimit(issues, tag.TargetValue, "目标值");
-        CheckFiniteLimit(issues, tag.WarningUpperLimit, "预警上限");
-        CheckFiniteLimit(issues, tag.UpperLimit, "规格上限");
+        CheckFiniteLimit(issues, limits.Lower, "规格下限");
+        CheckFiniteLimit(issues, limits.WarningLower, "预警下限");
+        CheckFiniteLimit(issues, limits.Target, "目标值");
+        CheckFiniteLimit(issues, limits.WarningUpper, "预警上限");
+        CheckFiniteLimit(issues, limits.Upper, "规格上限");
 
         if (!double.IsFinite(scale) || !double.IsFinite(offset))
         {
@@ -104,14 +106,14 @@ public static class TagConversionValidator
         var unit = string.IsNullOrWhiteSpace(tag.Unit) ? "" : $" {tag.Unit.Trim()}";
         var rangeText = $"{Format(engMin)}～{Format(engMax)}{unit}";
 
-        if (tag.LowerLimit is { } lower && double.IsFinite(lower) && (lower < engMin || lower > engMax))
+        if (limits.Lower is { } lower && double.IsFinite(lower) && (lower < engMin || lower > engMax))
         {
             issues.Add(new TagConversionIssue(
                 TagConversionIssueSeverity.Warning,
                 $"规格下限 {Format(lower)}{unit} 超出 {tag.DataType} 在当前倍率/偏移下可表示的范围 {rangeText}，规格限与数据类型可表示范围不匹配"));
         }
 
-        if (tag.UpperLimit is { } upper && double.IsFinite(upper) && (upper < engMin || upper > engMax))
+        if (limits.Upper is { } upper && double.IsFinite(upper) && (upper < engMin || upper > engMax))
         {
             issues.Add(new TagConversionIssue(
                 TagConversionIssueSeverity.Warning,

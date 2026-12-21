@@ -6903,3 +6903,46 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     font-size: 0.8125rem;
     text-transform: none;
 }
+
+/* 字段用途联动：不再参与计算的配置提示 */
+.dt-tag-editor-ignored {
+    grid-column: 1 / -1;
+    display: grid;
+    gap: 4px;
+    padding: 6px 10px;
+    margin-top: 2px;
+    border-left: 3px solid var(--mud-palette-warning);
+    border-radius: 3px;
+    background: color-mix(in srgb, var(--mud-palette-warning) 10%, transparent);
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-ignored-title {
+    color: var(--mud-palette-warning);
+    font-size: 0.8125rem;
+}
+
+.dt-tag-editor-ignored-list {
+    margin: 0;
+    padding-left: 18px;
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-tag-editor-ignored-note {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-ignored-confirm {
+    margin-top: 0;
+}
+
+.dt-tag-editor-zone--spec {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+}
+
+@media (max-width: 960px) {
+    .dt-tag-editor-zone--spec {
+        grid-template-columns: repeat(3, minmax(56px, 1fr));
+    }
+}

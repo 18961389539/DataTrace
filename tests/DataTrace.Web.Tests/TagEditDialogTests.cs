@@ -239,10 +239,273 @@ public class TagEditDialogTests : WebTestBase
             () => selector.Instance.ValueChanged.InvokeAsync(TagPurpose.DiscreteResult));
 
         Assert.Contains("可按规格限判定，但不参与连续测量 SPC", provider.Markup);
+        // 离散结果隐藏预警限等配置：原有预警上限保留为草稿，保存前明确列出并需勾选确认。
+        Assert.Equal("预警上限（18 kN）", provider.Find(".dt-tag-editor-ignored-list li").TextContent.Trim());
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup);
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
         ClickDialogButton(provider, "保存并下发");
 
         var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
         Assert.Equal(TagPurpose.DiscreteResult, edited.Purpose);
+        // 草稿保留：预警上限仍随点位保存，但不参与离散结果判定。
+        Assert.Equal(18, edited.WarningUpperLimit);
+    }
+
+    // ---------- 字段用途与参数动态联动 ----------
+
+    private static List<string> ReadIgnoredConfigurations(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-ignored-list li")
+            .Select(item => item.TextContent.Trim())
+            .ToList();
+
+    private static async Task SelectPurposeAsync(IRenderedFragment provider, TagPurpose purpose)
+    {
+        var selector = provider.FindComponent<MudSelect<TagPurpose>>();
+        await selector.InvokeAsync(() => selector.Instance.ValueChanged.InvokeAsync(purpose));
+    }
+
+    [Fact]
+    public async Task Quality_measurement_shows_all_limit_and_spc_configuration()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        foreach (var label in new[] { "规格下限", "预警下限", "目标值", "预警上限", "规格上限", "单位", "倍率", "偏移" })
+        {
+            Assert.Single(provider.FindAll($"input[aria-label=\"{label}\"]"));
+        }
+
+        Assert.Contains("SPC 判异规则 · 已启用 5/5", provider.Markup);
+        Assert.Equal(5, provider.FindAll(".dt-tag-editor-zone-seg").Count);
+        Assert.Empty(ReadIgnoredConfigurations(provider));
+    }
+
+    [Fact]
+    public async Task Discrete_result_shows_only_spec_limits_and_hides_warning_target_and_spc()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.DiscreteResult;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Single(provider.FindAll("input[aria-label=\"规格下限\"]"));
+        Assert.Single(provider.FindAll("input[aria-label=\"规格上限\"]"));
+        Assert.Empty(provider.FindAll("input[aria-label=\"预警下限\"]"));
+        Assert.Empty(provider.FindAll("input[aria-label=\"目标值\"]"));
+        Assert.Empty(provider.FindAll("input[aria-label=\"预警上限\"]"));
+        // SPC 面板不渲染（说明文案里的"SPC 判异规则不适用于该用途"不算配置项）。
+        Assert.DoesNotContain("SPC 判异规则 · 已启用", provider.Markup);
+        // 单位、倍率、偏移与换算预览仍然可用（按需配置）。
+        Assert.Single(provider.FindAll("input[aria-label=\"单位\"]"));
+        Assert.Single(provider.FindAll("input[aria-label=\"偏移\"]"));
+        Assert.Contains("倍率与偏移 · 实时预览", provider.Markup);
+
+        // 离散结果只显示规格限判定分区，不显示预警带。
+        Assert.Contains("dt-tag-editor-zone--spec", provider.Markup);
+        var segments = provider.FindAll(".dt-tag-editor-zone-seg").Select(seg => seg.TextContent).ToList();
+        Assert.Equal(3, segments.Count);
+        Assert.Contains(segments, text => text.Contains("合格"));
+
+        // 已填写的预警限/目标值保留为草稿，但明确列入"不再参与计算"清单。
+        Assert.Equal(
+            new[] { "预警下限（4.5 MPa）", "目标值（5 MPa）", "预警上限（5.5 MPa）" },
+            ReadIgnoredConfigurations(provider));
+    }
+
+    [Fact]
+    public async Task Identity_purpose_hides_unit_and_all_limits_but_keeps_conversion_parameters()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.Identity;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Empty(provider.FindAll("input[aria-label=\"单位\"]"));
+        Assert.DoesNotContain("aria-label=\"质量判定\"", provider.Markup);
+        Assert.DoesNotContain("SPC 判异规则", provider.Markup);
+        foreach (var label in new[] { "规格下限", "预警下限", "目标值", "预警上限", "规格上限" })
+        {
+            Assert.Empty(provider.FindAll($"input[aria-label=\"{label}\"]"));
+        }
+
+        // 倍率/偏移"按需"保留：身份追溯仍可做原值换算，预览面板继续显示。
+        Assert.Single(provider.FindAll("input[aria-label=\"倍率\"]"));
+        Assert.Single(provider.FindAll("input[aria-label=\"偏移\"]"));
+        Assert.Contains("倍率与偏移 · 实时预览", provider.Markup);
+
+        Assert.Equal(
+            new[]
+            {
+                "规格下限（4 MPa）", "规格上限（6 MPa）", "预警下限（4.5 MPa）", "目标值（5 MPa）", "预警上限（5.5 MPa）"
+            },
+            ReadIgnoredConfigurations(provider));
+    }
+
+    [Fact]
+    public async Task Diagnostic_purpose_keeps_unit_and_conversion_but_hides_limits_and_spc()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.Diagnostic;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Single(provider.FindAll("input[aria-label=\"单位\"]"));
+        Assert.Single(provider.FindAll("input[aria-label=\"倍率\"]"));
+        Assert.Single(provider.FindAll("input[aria-label=\"偏移\"]"));
+        Assert.DoesNotContain("aria-label=\"质量判定\"", provider.Markup);
+        Assert.DoesNotContain("SPC 判异规则", provider.Markup);
+        Assert.Empty(provider.FindAll("input[aria-label=\"规格下限\"]"));
+        Assert.Equal(5, ReadIgnoredConfigurations(provider).Count);
+    }
+
+    [Fact]
+    public async Task Switching_purpose_preserves_drafts_and_restores_them_when_switching_back()
+    {
+        var (provider, reference) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        Assert.Equal(4, ReadNumericInput(provider, "规格下限"));
+        Assert.Equal(4.5, ReadNumericInput(provider, "预警下限"));
+        Assert.Equal(5, ReadNumericInput(provider, "目标值"));
+        Assert.Equal(5.5, ReadNumericInput(provider, "预警上限"));
+        Assert.Equal(6, ReadNumericInput(provider, "规格上限"));
+
+        await SelectPurposeAsync(provider, TagPurpose.Identity);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Empty(provider.FindAll("input[aria-label=\"规格下限\"]"));
+            Assert.Equal(5, ReadIgnoredConfigurations(provider).Count);
+        });
+
+        // 切回质量测量：原有参数草稿完整恢复，按钮高亮与 SPC 面板回来，无需确认即可保存。
+        await SelectPurposeAsync(provider, TagPurpose.QualityMeasurement);
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(4, ReadNumericInput(provider, "规格下限"));
+            Assert.Equal(4.5, ReadNumericInput(provider, "预警下限"));
+            Assert.Equal(5, ReadNumericInput(provider, "目标值"));
+            Assert.Equal(5.5, ReadNumericInput(provider, "预警上限"));
+            Assert.Equal(6, ReadNumericInput(provider, "规格上限"));
+            Assert.Contains("SPC 判异规则 · 已启用 5/5", provider.Markup);
+            Assert.Empty(ReadIgnoredConfigurations(provider));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(TagPurpose.QualityMeasurement, saved.Purpose);
+        Assert.Equal(4, saved.LowerLimit);
+        Assert.Equal(4.5, saved.WarningLowerLimit);
+        Assert.Equal(5, saved.TargetValue);
+        Assert.Equal(5.5, saved.WarningUpperLimit);
+        Assert.Equal(6, saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Saving_requires_confirmation_when_filled_configs_no_longer_participate()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.Identity;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup);
+
+        // 勾选确认后切换用途：确认作废，必须按新用途重新确认。
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        await SelectPurposeAsync(provider, TagPurpose.Diagnostic);
+        provider.WaitForAssertion(() => Assert.Equal(5, ReadIgnoredConfigurations(provider).Count));
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup);
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(TagPurpose.Diagnostic, saved.Purpose);
+        // 草稿随点位保留，但按用途不参与判定与计算。
+        Assert.Equal(4, saved.LowerLimit);
+        Assert.Equal(6, saved.UpperLimit);
+        Assert.Equal(5.5, saved.WarningUpperLimit);
+        Assert.Equal(5, saved.TargetValue);
+    }
+
+    [Fact]
+    public async Task Switching_to_a_text_type_hides_numeric_configuration_and_lists_ignored_drafts()
+    {
+        var (provider, reference) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        var typeSelect = provider.FindComponent<MudSelect<PlcDataType>>();
+        await typeSelect.InvokeAsync(() => typeSelect.Instance.ValueChanged.InvokeAsync(PlcDataType.String));
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.DoesNotContain("SPC 判异规则", provider.Markup);
+            Assert.DoesNotContain("倍率与偏移 · 实时预览", provider.Markup);
+            foreach (var label in new[] { "规格下限", "预警下限", "目标值", "预警上限", "规格上限", "倍率", "偏移" })
+            {
+                Assert.Empty(provider.FindAll($"input[aria-label=\"{label}\"]"));
+            }
+
+            Assert.Single(provider.FindAll("input[aria-label=\"字符串长度\"]"));
+            Assert.Equal(
+                new[]
+                {
+                    "规格下限（4 MPa）", "规格上限（6 MPa）", "预警下限（4.5 MPa）", "目标值（5 MPa）",
+                    "预警上限（5.5 MPa）", "倍率（0.01）"
+                },
+                ReadIgnoredConfigurations(provider));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(PlcDataType.String, saved.DataType);
+        // 草稿保留：切回数值类型可继续使用。
+        Assert.Equal(4, saved.LowerLimit);
+        Assert.Equal(0.01, saved.Scale);
+    }
+
+    [Fact]
+    public async Task Discrete_result_preview_does_not_apply_warning_limits()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.DiscreteResult;
+        // 原始值 580 × 0.01 = 5.8 MPa：在预警上限 5.5 与规格上限 6 之间。
+        PlcProbe.Result = SampleResult(580, 2);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("5.8 MPa", ReadTable(provider)["工程值"]);
+            // 离散结果只用规格限判定，不因隐藏的预警上限而显示"预警"。
+            Assert.Equal("OK", ReadTable(provider)["判定结果"]);
+        });
+    }
+
+    [Fact]
+    public async Task Identity_numeric_preview_is_not_judged_against_limits()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.Identity;
+        PlcProbe.Result = SampleResult(523, 2);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal("5.23 MPa", ReadTable(provider)["工程值"]);
+            Assert.Equal("不判定", ReadTable(provider)["判定结果"]);
+            Assert.Contains("当前字段用途不参与限值判定", provider.Markup);
+        });
     }
 
     [Fact]

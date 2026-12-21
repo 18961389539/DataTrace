@@ -88,7 +88,8 @@ public sealed class CollectionReplayService : ICollectionReplayService
                     replayed = numeric * tag.Scale + tag.Offset;
                 }
 
-                var limits = effective.TryGetValue(tag.Id, out var overrideLimits) ? overrideLimits : TagLimits.From(tag);
+                var limits = (effective.TryGetValue(tag.Id, out var overrideLimits) ? overrideLimits : TagLimits.From(tag))
+                    .ForPurpose(tag.Purpose);
                 var evaluation = LimitEvaluator.Explain(limits, replayed, tag.IsRequired);
                 var judgement = evaluation.Status == LimitStatus.OutOfSpec ? Judgement.Ng
                     : evaluation.Status is LimitStatus.InSpec or LimitStatus.Warning ? Judgement.Ok
