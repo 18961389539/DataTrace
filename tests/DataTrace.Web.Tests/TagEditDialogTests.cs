@@ -322,6 +322,7 @@ public class TagEditDialogTests : WebTestBase
 
         Assert.Empty(provider.FindAll("input[aria-label=\"单位\"]"));
         Assert.DoesNotContain("aria-label=\"质量判定\"", provider.Markup);
+        Assert.DoesNotContain("实时判定预览", provider.Markup);
         Assert.DoesNotContain("SPC 判异规则", provider.Markup);
         foreach (var label in new[] { "规格下限", "预警下限", "目标值", "预警上限", "规格上限" })
         {
@@ -506,6 +507,154 @@ public class TagEditDialogTests : WebTestBase
             Assert.Equal("不判定", ReadTable(provider)["判定结果"]);
             Assert.Contains("当前字段用途不参与限值判定", provider.Markup);
         });
+    }
+
+    // ---------- 限值配置可视化（7 / 7.1） ----------
+
+    private static List<(string Input, string Status, string Reason)> ReadJudgementPreview(IRenderedFragment provider)
+        => provider.FindAll(".dt-tag-editor-judgement-table tbody tr")
+            .Select(row =>
+            {
+                var cells = row.QuerySelectorAll("td");
+                return (cells[0].TextContent.Trim(), cells[1].TextContent.Trim(), cells[2].TextContent.Trim());
+            })
+            .ToList();
+
+    [Fact]
+    public async Task Limit_inputs_are_ordered_from_small_to_large()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        var labels = provider.FindAll(".dt-tag-editor-limit-grid input[aria-label]")
+            .Select(input => input.GetAttribute("aria-label"))
+            .ToList();
+        Assert.Equal(new[] { "规格下限", "预警下限", "目标值", "预警上限", "规格上限" }, labels);
+        Assert.Equal(
+            new[] { 4d, 4.5d, 5d, 5.5d, 6d },
+            labels.Select(label => ReadNumericInput(provider, label!)).ToArray());
+    }
+
+    [Fact]
+    public async Task Discrete_limit_inputs_keep_spec_limits_in_ascending_order()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.DiscreteResult;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        var labels = provider.FindAll(".dt-tag-editor-limit-grid input[aria-label]")
+            .Select(input => input.GetAttribute("aria-label"))
+            .ToList();
+        Assert.Equal(new[] { "规格下限", "规格上限" }, labels);
+    }
+
+    [Fact]
+    public async Task Judgement_preview_lists_typical_inputs_with_results_and_reasons()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        Assert.Equal(
+            new[]
+            {
+                ("3.8 MPa", "🔴 NG", "低于规格下限"),
+                ("4.2 MPa", "🟡 预警", "低于预警下限"),
+                ("5 MPa", "🟢 OK", "正常"),
+                ("5.7 MPa", "🟡 预警", "高于预警上限"),
+                ("6.2 MPa", "🔴 NG", "高于规格上限")
+            },
+            ReadJudgementPreview(provider));
+    }
+
+    [Fact]
+    public async Task Judgement_preview_uses_formal_boundary_rules_and_updates_live()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        // 边界值直接走正式判定逻辑：规格限是闭区间（不高于上限、不低于下限），
+        // 但在规格带内先命中预警带时以预警为准——4 低于预警下限 4.5、6 高于预警上限 5.5，均显示预警。
+        TypeIntoAriaLabel(provider, "自定义判定输入值", "3.99");
+        provider.WaitForAssertion(() =>
+            Assert.Equal(("3.99 MPa（自定义）", "🔴 NG", "低于规格下限"), ReadJudgementPreview(provider)[0]));
+
+        TypeIntoAriaLabel(provider, "自定义判定输入值", "4");
+        provider.WaitForAssertion(() =>
+            Assert.Equal(("4 MPa（自定义）", "🟡 预警", "低于预警下限"), ReadJudgementPreview(provider)[0]));
+
+        TypeIntoAriaLabel(provider, "自定义判定输入值", "4.5");
+        provider.WaitForAssertion(() =>
+            Assert.Equal(("4.5 MPa（自定义）", "🟢 OK", "正常"), ReadJudgementPreview(provider)[0]));
+
+        TypeIntoAriaLabel(provider, "自定义判定输入值", "6");
+        provider.WaitForAssertion(() =>
+            Assert.Equal(("6 MPa（自定义）", "🟡 预警", "高于预警上限"), ReadJudgementPreview(provider)[0]));
+
+        TypeIntoAriaLabel(provider, "自定义判定输入值", "6.01");
+        provider.WaitForAssertion(() =>
+            Assert.Equal(("6.01 MPa（自定义）", "🔴 NG", "高于规格上限"), ReadJudgementPreview(provider)[0]));
+
+        // 修改限值后典型输入值与判定结果实时刷新。
+        provider.FindAll("input[aria-label=\"目标值\"]").Single().Change("5.2");
+        provider.WaitForAssertion(() =>
+        {
+            var rows = ReadJudgementPreview(provider);
+            Assert.Contains(("5.2 MPa", "🟢 OK", "正常"), rows);
+            Assert.DoesNotContain(rows, row => row.Input.StartsWith("5 MPa", StringComparison.Ordinal));
+        });
+    }
+
+    [Fact]
+    public async Task Limit_axis_renders_colored_bands_ticks_and_current_value_marker()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = SampleResult(523, 2);
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc, siblings: Array.Empty<TagDefinition>());
+
+        // 未读取时只有颜色区间和刻度，没有当前值指示器。
+        Assert.Contains("dt-tag-editor-limit-axis", provider.Markup);
+        Assert.Equal(2, provider.FindAll(".dt-tag-editor-limit-band--ng").Count);
+        Assert.Equal(2, provider.FindAll(".dt-tag-editor-limit-band--warn").Count);
+        Assert.Equal(2, provider.FindAll(".dt-tag-editor-limit-band--ok").Count);
+        var ticks = provider.FindAll(".dt-tag-editor-limit-tick").Select(tick => tick.TextContent.Trim()).ToList();
+        Assert.Equal(
+            new[] { "规格下限 4", "预警下限 4.5", "目标值 5", "预警上限 5.5", "规格上限 6" },
+            ticks);
+        Assert.Empty(provider.FindAll(".dt-tag-editor-limit-marker"));
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            var marker = provider.Find(".dt-tag-editor-limit-marker");
+            Assert.Contains("当前值 5.23 MPa", marker.TextContent);
+            // 5.23 位于 3.76～6.24 刻度域的 59% 左右。
+            var style = marker.GetAttribute("style")!;
+            var left = double.Parse(
+                style.Split(';').First(part => part.Trim().StartsWith("left:", StringComparison.Ordinal))
+                    .Split(':')[1].Trim().TrimEnd('%'),
+                CultureInfo.InvariantCulture);
+            Assert.InRange(left, 55, 63);
+        });
+    }
+
+    [Fact]
+    public async Task Discrete_result_preview_and_axis_use_spec_limits_only()
+    {
+        var tag = PlcPressureTag();
+        tag.Purpose = TagPurpose.DiscreteResult;
+        var (provider, _) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        Assert.Equal(
+            new[]
+            {
+                ("3.8 MPa", "🔴 NG", "低于规格下限"),
+                ("5 MPa", "🟢 OK", "正常"),
+                ("6.2 MPa", "🔴 NG", "高于规格上限")
+            },
+            ReadJudgementPreview(provider));
+        Assert.Equal(
+            new[] { "规格下限 4", "规格上限 6" },
+            provider.FindAll(".dt-tag-editor-limit-tick").Select(tick => tick.TextContent.Trim()).ToArray());
     }
 
     [Fact]

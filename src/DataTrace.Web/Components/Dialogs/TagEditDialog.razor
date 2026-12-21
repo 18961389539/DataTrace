@@ -667,7 +667,68 @@
                             </div>
                         </div>
                     }
+                    @if (LimitAxis is { } axis)
+                    {
+                        @* 按当前限值等比例绘制的颜色区间：色带直接由正式判定逻辑取色，当前值以指示器标在刻度上。 *@
+                        <div class="dt-tag-editor-limit-axis" aria-label="限值颜色区间与当前值指示器">
+                            <div class="dt-tag-editor-limit-track" role="img" aria-label="@LimitAxisAriaLabel">
+                                @foreach (var band in axis.Bands)
+                                {
+                                    <span class="dt-tag-editor-limit-band dt-tag-editor-limit-band--@band.CssClass"
+                                          style="@AxisBandStyle(band)"></span>
+                                }
+                            </div>
+                            @if (axis.CurrentLeft is double markerLeft)
+                            {
+                                <div class="dt-tag-editor-limit-marker" style="@AxisLeftStyle(markerLeft)"
+                                     role="status" aria-label="当前值指示器">
+                                    <span class="dt-tag-editor-limit-marker-pin" aria-hidden="true"></span>
+                                    <span class="dt-tag-editor-limit-marker-label">当前值 @axis.CurrentLabel</span>
+                                </div>
+                            }
+                            <div class="dt-tag-editor-limit-ticks">
+                                @foreach (var tick in axis.Ticks)
+                                {
+                                    <span class="dt-tag-editor-limit-tick dt-tag-editor-limit-tick--@tick.CssClass"
+                                          style="@AxisLeftStyle(tick.Left)">@tick.Label</span>
+                                }
+                            </div>
+                        </div>
+                    }
                     <MudText Typo="Typo.body2" Class="dt-tag-editor-limit-summary">@CurrentValueSummary</MudText>
+                    <div class="dt-tag-editor-judgement-preview" aria-label="实时判定预览">
+                        <div class="dt-tag-editor-judgement-head">
+                            <h4 class="dt-tag-editor-subtitle">实时判定预览</h4>
+                            <span class="dt-tag-editor-judgement-note">直接调用正式判定逻辑，边界值处理与采集判定完全一致</span>
+                            <MudNumericField T="double?" @bind-Value="_previewInput" Label="自定义输入值" Immediate="true"
+                                             Placeholder="如 4.00" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             aria-label="自定义判定输入值" />
+                        </div>
+                        @if (JudgementPreviewRows.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">
+                                配置规格限后，这里会按当前限值实时列出典型输入值的判定结果。
+                            </MudText>
+                        }
+                        else
+                        {
+                            <table class="dt-tag-editor-judgement-table" aria-label="实时判定预览表">
+                                <thead>
+                                    <tr><th>输入值</th><th>判定结果</th><th>原因</th></tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var row in JudgementPreviewRows)
+                                    {
+                                        <tr class="@(row.IsCustom ? "dt-tag-editor-judgement-row--custom" : "")">
+                                            <td>@FormatNumber(row.Input)@UnitSuffix@(row.IsCustom ? "（自定义）" : "")</td>
+                                            <td class="dt-tag-editor-judgement-status dt-tag-editor-judgement-status--@row.StatusClass">@row.StatusText</td>
+                                            <td>@row.Reason</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        }
+                    </div>
                     @if (ShowWarningLimits)
                     {
                         <MudText Typo="Typo.caption" Class="dt-muted d-block">
@@ -929,6 +990,9 @@
 
     /// <summary>手动模拟输入的原始值：不依赖 PLC 连接或试读结果，用于实时验证倍率/偏移换算。</summary>
     private double? _simulatedRaw;
+
+    /// <summary>限值判定预览的自定义输入值：留空只显示按当前限值生成的典型输入值。</summary>
+    private double? _previewInput;
 
     /// <summary>常用模拟验证点（原始值 0 / 100 / 500 / 1000），按当前参数实时换算供快速对照。</summary>
     private static readonly double[] SimulationPresets = [0, 100, 500, 1000];
@@ -1960,6 +2024,248 @@
             ? "未配置限值"
             : FormatRange(_tag.LowerLimit, _tag.UpperLimit);
 
+    /// <summary>
+    /// 限值可视化刻度：按当前用途生效限值等比例划分颜色区间（色带直接由正式判定逻辑给区间中点取色），
+    /// 叠加各级限值刻度与最近一次试读的当前值指示器。
+    /// </summary>
+    private LimitAxisView? LimitAxis
+    {
+        get
+        {
+            if (!ShowSpecLimits)
+            {
+                return null;
+            }
+
+            var limits = TagLimits.From(_tag).ForPurpose(_tag.Purpose);
+            if (!limits.HasAny)
+            {
+                return null;
+            }
+
+            var points = new List<double>();
+            static void AddFinite(List<double> list, double? value)
+            {
+                if (value is { } v && double.IsFinite(v))
+                {
+                    list.Add(v);
+                }
+            }
+
+            AddFinite(points, limits.Lower);
+            AddFinite(points, limits.WarningLower);
+            AddFinite(points, limits.Target);
+            AddFinite(points, limits.WarningUpper);
+            AddFinite(points, limits.Upper);
+            if (points.Count == 0)
+            {
+                return null;
+            }
+
+            var min = points.Min();
+            var max = points.Max();
+            var span = max - min;
+            if (span <= 0)
+            {
+                // 只配了一个限值（如仅目标值）：以该值为中心扩出可视化刻度域。
+                span = Math.Max(Math.Abs(max) * 0.2, 1);
+                min -= span / 2;
+                max += span / 2;
+            }
+
+            var pad = span * 0.12;
+            var domainMin = min - pad;
+            var domainMax = max + pad;
+            var domainSpan = domainMax - domainMin;
+            double Position(double value)
+                => Math.Clamp((value - domainMin) / domainSpan * 100, 0, 100);
+
+            // 颜色区间：断点取全部已配置限值（含目标值），每个区间的颜色由正式判定逻辑对区间中点求值决定，
+            // 保证色带与 7.1 判定预览、采集判定使用同一套边界口径。
+            var breaks = new List<double> { domainMin };
+            breaks.AddRange(points.Distinct().OrderBy(value => value));
+            breaks.Add(domainMax);
+            var bands = new List<LimitAxisBand>();
+            for (var i = 0; i < breaks.Count - 1; i++)
+            {
+                var start = breaks[i];
+                var end = breaks[i + 1];
+                if (end <= start)
+                {
+                    continue;
+                }
+
+                var status = LimitEvaluator.Evaluate(limits, (start + end) / 2, isRequired: false);
+                var cssClass = status switch
+                {
+                    LimitStatus.OutOfSpec => "ng",
+                    LimitStatus.Warning => "warn",
+                    LimitStatus.InSpec => "ok",
+                    _ => "neutral"
+                };
+                bands.Add(new LimitAxisBand(
+                    Position(start),
+                    (end - start) / domainSpan * 100,
+                    cssClass));
+            }
+
+            var ticks = new List<LimitAxisTick>();
+            void AddTick(double? value, string label, string cssClass)
+            {
+                if (value is { } v && double.IsFinite(v))
+                {
+                    ticks.Add(new LimitAxisTick($"{label} {FormatNumber(v)}", Position(v), cssClass));
+                }
+            }
+
+            AddTick(limits.Lower, "规格下限", "spec");
+            AddTick(limits.WarningLower, "预警下限", "warn");
+            AddTick(limits.Target, "目标值", "target");
+            AddTick(limits.WarningUpper, "预警上限", "warn");
+            AddTick(limits.Upper, "规格上限", "spec");
+
+            double? currentLeft = null;
+            var currentLabel = "";
+            if (!_sampleStale && _lastSample is { Ok: true } && ConvertedNumeric is double current && double.IsFinite(current))
+            {
+                currentLeft = Position(current);
+                currentLabel = $"{FormatNumber(current)}{UnitSuffix}";
+            }
+
+            return new LimitAxisView(bands, ticks, currentLeft, currentLabel);
+        }
+    }
+
+    private const string LimitAxisAriaLabel
+        = "按当前限值等比例着色的颜色区间：红色为超规格，黄色为预警，绿色为合格；刻度标出各级限值，指示器标出当前读数位置";
+
+    private static string AxisBandStyle(LimitAxisBand band)
+        => $"left:{band.Left.ToString("0.##", CultureInfo.InvariantCulture)}%;" +
+           $"width:{band.Width.ToString("0.##", CultureInfo.InvariantCulture)}%";
+
+    private static string AxisLeftStyle(double percent)
+        => $"left:{percent.ToString("0.##", CultureInfo.InvariantCulture)}%";
+
+    /// <summary>实时判定预览：典型输入值 + 自定义输入值，全部直接交给正式判定逻辑解释。</summary>
+    private IReadOnlyList<JudgementPreviewRow> JudgementPreviewRows
+    {
+        get
+        {
+            if (!ShowSpecLimits)
+            {
+                return [];
+            }
+
+            var limits = TagLimits.From(_tag).ForPurpose(_tag.Purpose);
+            if (!limits.HasAny)
+            {
+                return [];
+            }
+
+            var rows = new List<JudgementPreviewRow>();
+            if (_previewInput is double custom)
+            {
+                rows.Add(BuildJudgementPreviewRow(custom, limits, isCustom: true));
+            }
+
+            foreach (var value in PreviewSampleInputs(limits))
+            {
+                rows.Add(BuildJudgementPreviewRow(value, limits, isCustom: false));
+            }
+
+            return rows;
+        }
+    }
+
+    /// <summary>
+    /// 典型输入值：按当前限值生成各区间代表值（规格外、预警带、合格区），
+    /// 例如 4 / 4.5 / 5 / 5.5 / 6 会得到 3.8、4.2、5.0、5.7、6.2。
+    /// </summary>
+    private static IReadOnlyList<double> PreviewSampleInputs(TagLimits limits)
+    {
+        if (!limits.HasAny)
+        {
+            return [];
+        }
+
+        var lower = limits.Lower;
+        var upper = limits.Upper;
+        var step = lower is { } lowerBound && upper is { } upperBound && upperBound > lowerBound
+            ? (upperBound - lowerBound) / 10
+            : Math.Max(Math.Max(Math.Abs(lower ?? 0), Math.Abs(upper ?? 0)) * 0.1, 1);
+
+        var samples = new List<double>();
+        if (lower is { } specLower)
+        {
+            samples.Add(specLower - step);
+            if (limits.WarningLower is { } warningLower)
+            {
+                var candidate = specLower + step;
+                samples.Add(candidate > specLower && candidate < warningLower
+                    ? candidate
+                    : (specLower + warningLower) / 2);
+            }
+        }
+
+        if (limits.Target is { } target)
+        {
+            samples.Add(target);
+        }
+        else if (lower is { } l && upper is { } u)
+        {
+            samples.Add((l + u) / 2);
+        }
+        else if (lower is { } onlyLower)
+        {
+            samples.Add(onlyLower + step);
+        }
+        else if (upper is { } onlyUpper)
+        {
+            samples.Add(onlyUpper - step);
+        }
+
+        if (upper is { } specUpper)
+        {
+            if (limits.WarningUpper is { } warningUpper)
+            {
+                var candidate = warningUpper + step;
+                samples.Add(candidate > warningUpper && candidate < specUpper
+                    ? candidate
+                    : (warningUpper + specUpper) / 2);
+            }
+
+            samples.Add(specUpper + step);
+        }
+
+        return samples.Distinct().OrderBy(value => value).ToList();
+    }
+
+    private JudgementPreviewRow BuildJudgementPreviewRow(double input, TagLimits limits, bool isCustom)
+    {
+        // 直接复用正式判定器：边界值（等于限值算合格/落在哪一侧）与采集判定完全一致。
+        var evaluation = LimitEvaluator.Explain(limits, input, _tag.IsRequired);
+        var (statusText, statusClass) = evaluation.Status switch
+        {
+            LimitStatus.OutOfSpec => ("🔴 NG", "ng"),
+            LimitStatus.Warning => ("🟡 预警", "warning"),
+            LimitStatus.InSpec => ("🟢 OK", "ok"),
+            _ => ("⚪ 未判定", "none")
+        };
+        var reason = evaluation.Explanation.Rule switch
+        {
+            "LowerLimit" => "低于规格下限",
+            "WarningLowerLimit" => "低于预警下限",
+            "WarningUpperLimit" => "高于预警上限",
+            "UpperLimit" => "高于规格上限",
+            "InSpec" => "正常",
+            "None" => "未配置限值，不参与判定",
+            "Required" => "必填点位无有效读数",
+            "NonFinite" => "读数不是有限数值",
+            _ => evaluation.Explanation.Message ?? evaluation.Explanation.Rule
+        };
+        return new JudgementPreviewRow(input, statusText, statusClass, reason, isCustom);
+    }
+
     private int EnabledRuleCount => SpcRuleMask.AllRules.Count(rule => SpcRuleMask.IsEnabled(_tag.SpcRuleMask, rule));
 
     private string SpcPanelText => $"SPC 判异规则 · 已启用 {EnabledRuleCount}/{SpcRuleMask.AllRules.Count}";
@@ -2851,4 +3157,21 @@
     }
 
     private sealed record FieldChange(string Label, string Before, string After);
+
+    private sealed record LimitAxisBand(double Left, double Width, string CssClass);
+
+    private sealed record LimitAxisTick(string Label, double Left, string CssClass);
+
+    private sealed record LimitAxisView(
+        IReadOnlyList<LimitAxisBand> Bands,
+        IReadOnlyList<LimitAxisTick> Ticks,
+        double? CurrentLeft,
+        string CurrentLabel);
+
+    private sealed record JudgementPreviewRow(
+        double Input,
+        string StatusText,
+        string StatusClass,
+        string Reason,
+        bool IsCustom);
 }

@@ -6946,3 +6946,173 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         grid-template-columns: repeat(3, minmax(56px, 1fr));
     }
 }
+
+/* 限值配置可视化：按比例颜色区间、刻度与当前值指示器 */
+.dt-tag-editor-limit-axis {
+    position: relative;
+    margin: 4px 0 2px;
+    padding: 24px 0 22px;
+}
+
+.dt-tag-editor-limit-track {
+    position: relative;
+    height: 12px;
+    border-radius: 3px;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--mud-palette-text-secondary) 10%, transparent);
+}
+
+.dt-tag-editor-limit-band {
+    position: absolute;
+    top: 0;
+    bottom: 0;
+}
+
+.dt-tag-editor-limit-band--ng {
+    background: color-mix(in srgb, var(--mud-palette-error) 55%, transparent);
+}
+
+.dt-tag-editor-limit-band--warn {
+    background: color-mix(in srgb, var(--mud-palette-warning) 55%, transparent);
+}
+
+.dt-tag-editor-limit-band--ok {
+    background: color-mix(in srgb, var(--mud-palette-success) 50%, transparent);
+}
+
+.dt-tag-editor-limit-band--neutral {
+    background: color-mix(in srgb, var(--mud-palette-text-secondary) 18%, transparent);
+}
+
+.dt-tag-editor-limit-marker {
+    position: absolute;
+    top: 0;
+    transform: translateX(-50%);
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 1px;
+    pointer-events: none;
+    z-index: 2;
+}
+
+.dt-tag-editor-limit-marker-label {
+    padding: 0 4px;
+    border-radius: 2px;
+    background: var(--mud-palette-primary);
+    color: var(--mud-palette-primary-text);
+    font-size: 0.6875rem;
+    line-height: 1.4;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-limit-marker-pin {
+    width: 0;
+    height: 0;
+    border-left: 5px solid transparent;
+    border-right: 5px solid transparent;
+    border-top: 7px solid var(--mud-palette-primary);
+}
+
+.dt-tag-editor-limit-ticks {
+    position: absolute;
+    left: 0;
+    right: 0;
+    bottom: 0;
+    height: 18px;
+}
+
+.dt-tag-editor-limit-tick {
+    position: absolute;
+    transform: translateX(-50%);
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.6875rem;
+    line-height: 1.3;
+    white-space: nowrap;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-limit-tick--spec {
+    color: var(--mud-palette-error);
+}
+
+.dt-tag-editor-limit-tick--warn {
+    color: var(--mud-palette-warning);
+}
+
+.dt-tag-editor-limit-tick--target {
+    color: var(--mud-palette-primary);
+}
+
+/* 7.1 实时判定预览 */
+.dt-tag-editor-judgement-preview {
+    margin-top: 8px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+}
+
+.dt-tag-editor-judgement-head {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-judgement-note {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+}
+
+.dt-tag-editor-judgement-head .mud-input-control {
+    flex: 0 1 170px;
+    margin-top: 0;
+    margin-left: auto;
+}
+
+.dt-tag-editor-judgement-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.75rem;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tag-editor-judgement-table th,
+.dt-tag-editor-judgement-table td {
+    padding: 3px 6px;
+    border-bottom: 1px solid color-mix(in srgb, var(--mud-palette-lines-default) 70%, transparent);
+    text-align: left;
+}
+
+.dt-tag-editor-judgement-table th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 500;
+}
+
+.dt-tag-editor-judgement-table tr:last-child td {
+    border-bottom: none;
+}
+
+.dt-tag-editor-judgement-row--custom td {
+    background: color-mix(in srgb, var(--mud-palette-primary) 8%, transparent);
+}
+
+.dt-tag-editor-judgement-status--ng {
+    color: var(--mud-palette-error);
+    font-weight: 600;
+}
+
+.dt-tag-editor-judgement-status--warning {
+    color: var(--mud-palette-warning);
+    font-weight: 600;
+}
+
+.dt-tag-editor-judgement-status--ok {
+    color: var(--mud-palette-success);
+    font-weight: 600;
+}
+
+.dt-tag-editor-judgement-status--none {
+    color: var(--mud-palette-text-secondary);
+}
