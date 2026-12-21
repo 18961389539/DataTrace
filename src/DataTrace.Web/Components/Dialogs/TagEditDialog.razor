@@ -15,6 +15,7 @@
 @inject AuthenticationStateProvider Auth
 @inject DtToast Toast
 @inject IRuntimeStatusHub RuntimeStatus
+@inject IJSRuntime Js
 
 <MudDialog Class="dt-tag-editor-dialog">
     <DialogContent>
@@ -601,29 +602,41 @@
                 <section class="dt-tag-editor-card dt-tag-editor-limits" aria-label="质量判定">
                     <h3 class="dt-tag-editor-card-title">质量判定</h3>
                     <div class="dt-tag-editor-limit-grid">
+                        @* 限值错误精确到字段：出错的输入框自身标红并在下方显示带数值的说明，不再只在区块顶部放一条统一提示。 *@
                         <MudNumericField @bind-Value="_tag.LowerLimit" @bind-Value:after="OnSpecLimitChanged" Label="规格下限"
                                          HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         data-dt-validation="@LimitFieldKey(LimitField.SpecLower)"
+                                         Error="@(LimitErrorFor(LimitField.SpecLower) is not null)"
+                                         ErrorText="@LimitErrorFor(LimitField.SpecLower)"
                                          aria-label="规格下限" />
                         @if (ShowWarningLimits)
                         {
                             <MudNumericField @bind-Value="_tag.WarningLowerLimit" @bind-Value:after="Validate" Label="预警下限"
                                              HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             data-dt-validation="@LimitFieldKey(LimitField.WarningLower)"
+                                             Error="@(LimitErrorFor(LimitField.WarningLower) is not null)"
+                                             ErrorText="@LimitErrorFor(LimitField.WarningLower)"
                                              aria-label="预警下限" />
                             <MudNumericField @bind-Value="_tag.TargetValue" @bind-Value:after="Validate" Label="目标值"
                                              HelperText="仅统计" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             data-dt-validation="@LimitFieldKey(LimitField.TargetValue)"
+                                             Error="@(LimitErrorFor(LimitField.TargetValue) is not null)"
+                                             ErrorText="@LimitErrorFor(LimitField.TargetValue)"
                                              aria-label="目标值" />
                             <MudNumericField @bind-Value="_tag.WarningUpperLimit" @bind-Value:after="Validate" Label="预警上限"
                                              HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             data-dt-validation="@LimitFieldKey(LimitField.WarningUpper)"
+                                             Error="@(LimitErrorFor(LimitField.WarningUpper) is not null)"
+                                             ErrorText="@LimitErrorFor(LimitField.WarningUpper)"
                                              aria-label="预警上限" />
                         }
                         <MudNumericField @bind-Value="_tag.UpperLimit" @bind-Value:after="OnSpecLimitChanged" Label="规格上限"
                                          HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         data-dt-validation="@LimitFieldKey(LimitField.SpecUpper)"
+                                         Error="@(LimitErrorFor(LimitField.SpecUpper) is not null)"
+                                         ErrorText="@LimitErrorFor(LimitField.SpecUpper)"
                                          aria-label="规格上限" />
                     </div>
-                    @if (_limitError is not null)
-                    {
-                        <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block" role="alert">@_limitError</MudText>
-                    }
                     @* 公差模式：工程师直接按图纸输入标称值与偏差，自动换算并填入规格上下限。 *@
                     <div class="dt-tag-editor-tolerance" aria-label="公差模式">
                         <div class="dt-tag-editor-tolerance-head">
@@ -1090,7 +1103,6 @@
     private string? _nameError;
     private string? _addressError;
     private string? _lengthError;
-    private string? _limitError;
 
     /// <summary>用户是否已确认地址冲突（完全相同/部分重叠/写入区域）。地址、类型或长度改动后重置。</summary>
     private bool _conflictConfirmed;
@@ -1191,6 +1203,12 @@
     private bool _disposed;
     private string? _appliedTitle;
 
+    /// <summary>保存被限值错误拦下后待聚焦的字段键（交给前端 dtFocusValidation 滚动并聚焦）。</summary>
+    private string? _pendingFocusField;
+
+    /// <summary>聚焦重试计数：对话框刚重渲染时 DOM 可能尚未就绪，最多重试一次。</summary>
+    private int _focusAttempts;
+
     /// <summary>该点位是否取自本工站的数据文件。由点位自己的来源决定，不是工站级的。</summary>
     private bool IsFileSource => _tag.Source == TagDataSource.JsonFile;
 
@@ -1227,6 +1245,35 @@
 
     /// <summary>质量判定区是否判定当前值：只有参与限值判定的用途才有判定结果。</summary>
     private bool CanJudgeLimits => ShowSpecLimits;
+
+    /// <summary>
+    /// 字段级限值错误（只校验当前用途真正参与判定的限值）：按控件顺序排列，
+    /// 每项带出错字段与带数值的说明；空表示限值一致。保存时据此聚焦第一个错误字段。
+    /// </summary>
+    private IReadOnlyList<LimitFieldIssue> LimitIssues
+        => ShowSpecLimits
+            ? LimitFieldValidator.Validate(TagLimits.From(_tag).ForPurpose(_tag.Purpose))
+            : Array.Empty<LimitFieldIssue>();
+
+    /// <summary>某个限值字段自己的错误说明；没有错误时返回 null（输入框保持正常样式）。</summary>
+    private string? LimitErrorFor(LimitField field)
+        => LimitIssues.FirstOrDefault(issue => issue.Field == field)?.Message;
+
+    /// <summary>限值输入框的聚焦键：带 limit- 前缀，避免与页面上其他 data-dt-validation 字段重名。</summary>
+    private static string LimitFieldKey(LimitField field) => $"limit-{field}";
+
+    /// <summary>请求聚焦第一个错误限值字段：下一次渲染完成后由前端滚动并聚焦。</summary>
+    private void RequestFocusFirstLimitIssue()
+    {
+        if (LimitIssues.FirstOrDefault() is not { } first)
+        {
+            return;
+        }
+
+        _pendingFocusField = LimitFieldKey(first.Field);
+        _focusAttempts = 0;
+        StateHasChanged();
+    }
 
     /// <summary>当前字段用途/数据类型下已经填写、但保存后不再参与计算的配置项（按配置顺序列出）。</summary>
     private IReadOnlyList<string> IgnoredConfigurations
@@ -2707,7 +2754,7 @@
         }
     }
 
-    protected override void OnAfterRender(bool firstRender)
+    protected override async Task OnAfterRenderAsync(bool firstRender)
     {
         // MudDialogInstance 只在注册时拷贝一次 TitleContent；标题改为走 SetTitle，
         // 复制/恢复/改名后标题才会跟着变（否则会停在"编辑点位 · 旧名称"）。
@@ -2716,6 +2763,27 @@
         {
             _appliedTitle = title;
             MudDialog?.SetTitle(title);
+        }
+
+        // 保存被限值错误拦下后：滚动并把焦点移到第一个出错的限值输入框。
+        if (_pendingFocusField is not { } focusField)
+        {
+            return;
+        }
+
+        _pendingFocusField = null;
+        try
+        {
+            if (!await Js.InvokeAsync<bool>("dtFocusValidation", focusField) && _focusAttempts++ < 1)
+            {
+                // 首次渲染后目标元素可能还没进 DOM：保留请求再试一次。
+                _pendingFocusField = focusField;
+                StateHasChanged();
+            }
+        }
+        catch (JSException)
+        {
+            // JS 不可用（如单元测试或连接中断）时不阻断保存流程。
         }
     }
 
@@ -2885,10 +2953,6 @@
         }
 
         _lengthError = TagIsString && !IsFileSource && _tag.Length <= 0 ? "字符串长度必须大于 0" : null;
-        // 只校验当前用途真正参与判定的限值：隐藏草稿即使互相矛盾也不该拦住保存。
-        _limitError = ShowSpecLimits
-            ? TagLimits.From(_tag).ForPurpose(_tag.Purpose).ConsistencyError()
-            : null;
 
         // 换算出 NaN/Infinity 或结果溢出时禁止保存；零倍率、负倍率、规格限越界只作警告提示。
         _conversionError = ConversionIssues.FirstOrDefault(issue => issue.BlocksSave)?.Message;
@@ -3280,8 +3344,10 @@
     {
         Validate();
         if (_nameError is not null || _addressError is not null || _lengthError is not null
-            || _limitError is not null || _conversionError is not null)
+            || LimitIssues.Count > 0 || _conversionError is not null)
         {
+            // 限值错误已精确挂到对应输入框上；保存被拦下时把焦点移到第一个出错字段。
+            RequestFocusFirstLimitIssue();
             return;
         }
 

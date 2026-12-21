@@ -1274,6 +1274,136 @@ public class TagEditDialogTests : WebTestBase
         });
     }
 
+    // ---------- 7.4 限值校验提示精确到输入框：标红 + 保存时聚焦第一个错误字段 ----------
+
+    [Fact]
+    public async Task Limit_error_marks_the_offending_field_and_focuses_it_on_save()
+    {
+        Context.JSInterop.Setup<bool>("dtFocusValidation", _ => true).SetResult(true);
+        var (provider, reference) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        InputForAriaLabel(provider, "预警上限").Change("6.5");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("预警上限 6.5 超过规格上限 6.0，请调整。", provider.Markup);
+            // 只有出错的输入框标红，其他限值字段保持正常。
+            Assert.Equal("true", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
+            foreach (var label in new[] { "规格下限", "预警下限", "目标值", "规格上限" })
+            {
+                Assert.Equal("false", InputForAriaLabel(provider, label).GetAttribute("aria-invalid"));
+            }
+        });
+
+        // 未点保存前不触发聚焦。
+        Assert.DoesNotContain(Context.JSInterop.Invocations, invocation => invocation.Identifier == "dtFocusValidation");
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        // 保存被拦下后聚焦第一个出错字段（预警上限）。
+        provider.WaitForAssertion(() => Assert.Equal(
+            "limit-WarningUpper",
+            Context.JSInterop.Invocations["dtFocusValidation"].Last().Arguments[0]));
+    }
+
+    [Fact]
+    public async Task Saving_with_multiple_limit_errors_focuses_the_first_field_in_form_order()
+    {
+        Context.JSInterop.Setup<bool>("dtFocusValidation", _ => true).SetResult(true);
+        var (provider, reference) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        // 目标值 3 低于规格下限 4，预警上限 6.5 超过规格上限 6：两个字段同时标红。
+        InputForAriaLabel(provider, "目标值").Change("3");
+        InputForAriaLabel(provider, "预警上限").Change("6.5");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("目标值 3.0 低于规格下限 4.0，请调整。", provider.Markup);
+            Assert.Contains("预警上限 6.5 超过规格上限 6.0，请调整。", provider.Markup);
+            Assert.Equal("true", InputForAriaLabel(provider, "目标值").GetAttribute("aria-invalid"));
+            Assert.Equal("true", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
+            Assert.Equal("false", InputForAriaLabel(provider, "预警下限").GetAttribute("aria-invalid"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+
+        // 表单顺序为 规格下限 → 预警下限 → 目标值 → 预警上限 → 规格上限：先聚焦目标值。
+        provider.WaitForAssertion(() => Assert.Equal(
+            "limit-TargetValue",
+            Context.JSInterop.Invocations["dtFocusValidation"].Last().Arguments[0]));
+    }
+
+    [Fact]
+    public async Task Warning_lower_below_spec_lower_is_reported_on_its_own_field()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        InputForAriaLabel(provider, "预警下限").Change("3.5");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("预警下限 3.5 低于规格下限 4.0，请调整。", provider.Markup);
+            Assert.Equal("true", InputForAriaLabel(provider, "预警下限").GetAttribute("aria-invalid"));
+            Assert.Equal("false", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
+        });
+    }
+
+    [Fact]
+    public async Task Spec_upper_error_is_attached_to_spec_upper_and_clears_after_fixing()
+    {
+        Context.JSInterop.Setup<bool>("dtFocusValidation", _ => true).SetResult(true);
+        var tag = PlcPressureTag();
+        // 只保留规格限，避免预警限/目标值的连带错误干扰断言。
+        tag.WarningLowerLimit = null;
+        tag.WarningUpperLimit = null;
+        tag.TargetValue = null;
+        var (provider, reference) = await OpenAsync(tag, siblings: Array.Empty<TagDefinition>());
+
+        InputForAriaLabel(provider, "规格上限").Change("4");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("规格上限 4.0 不高于规格下限 4.0，请调整。", provider.Markup);
+            Assert.Equal("true", InputForAriaLabel(provider, "规格上限").GetAttribute("aria-invalid"));
+            Assert.Equal("false", InputForAriaLabel(provider, "规格下限").GetAttribute("aria-invalid"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+        provider.WaitForAssertion(() => Assert.Equal(
+            "limit-SpecUpper",
+            Context.JSInterop.Invocations["dtFocusValidation"].Last().Arguments[0]));
+
+        // 改回 6：字段错误消失、标红取消，保存可以通过。
+        InputForAriaLabel(provider, "规格上限").Change("6");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.DoesNotContain("请调整。", provider.Markup);
+            Assert.Equal("false", InputForAriaLabel(provider, "规格上限").GetAttribute("aria-invalid"));
+        });
+
+        ClickDialogButton(provider, "保存并下发");
+        var saved = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(6, saved.UpperLimit);
+    }
+
+    [Fact]
+    public async Task Target_outside_spec_band_is_reported_on_target_field()
+    {
+        var (provider, _) = await OpenAsync(PlcPressureTag(), siblings: Array.Empty<TagDefinition>());
+
+        InputForAriaLabel(provider, "目标值").Change("7");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("目标值 7.0 超过规格上限 6.0，请调整。", provider.Markup);
+            Assert.Equal("true", InputForAriaLabel(provider, "目标值").GetAttribute("aria-invalid"));
+            Assert.Equal("false", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
+        });
+    }
+
     [Fact]
     public async Task Plc_source_dialog_validates_the_address_against_the_brand()
     {
@@ -2263,7 +2393,8 @@ public class TagEditDialogTests : WebTestBase
         tag.WarningUpperLimit = 30;
         var (provider, reference) = await OpenAsync(tag);
 
-        Assert.Contains("不能", provider.Markup);
+        Assert.Contains("预警上限 30.0 超过规格上限 20.0，请调整。", provider.Markup);
+        Assert.Equal("true", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
         ClickDialogButton(provider, "保存并下发");
         AssertStillOpen(reference);
     }
@@ -2523,7 +2654,7 @@ public class TagEditDialogTests : WebTestBase
         provider.WaitForAssertion(() =>
         {
             Assert.Contains("已超出规格上限 0.23 MPa", provider.Markup);
-            Assert.Contains("预警上限不能高于规格上限", provider.Markup);
+            Assert.Contains("预警上限 5.5 超过规格上限 5.0，请调整。", provider.Markup);
         });
         Assert.False(reference.Result.IsCompleted);
     }
