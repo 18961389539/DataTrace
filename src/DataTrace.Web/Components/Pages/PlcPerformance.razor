@@ -7,10 +7,13 @@
 @using DataTrace.Domain.Enums
 @using DataTrace.Globalization
 @using DataTrace.Plc.Abstractions
+@using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject ICollectorDiagnostics Diag
 @inject IStationTrialReader Trial
 @inject DtToast Toast
+@inject IServiceProvider Services
+@inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
 
 <PageHeader Title="@PageTitles.PlcPerformance" HelpRoute="plc-performance" Busy="@_busy"
             Description="@PageDescriptions.PlcPerformance">
@@ -150,6 +153,344 @@
     </MudPaper>
 </section>
 
+<section aria-label="智能 PLC 通信优化">
+    <MudPaper Class="pa-4 mb-3">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+            <MudText Typo="Typo.subtitle2">智能 PLC 通信优化</MudText>
+            <InfoHint Topic="HelpTexts.PlcPerformance" />
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                自动生成候选读取计划 · 对比不同分块大小 · 空闲地址额外成本 · 受控只读实测 · 实测参数推荐 · 优化后退化监控
+            </MudText>
+        </MudStack>
+        @if (_rows.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">配置 PLC 与工站点位后，这里会自动生成多种候选读取计划并与现场实测结果比较。</MudText>
+        }
+        @foreach (var row in _rows)
+        {
+            var plcId = row.Connection.Id;
+            var analysis = _optimizations.GetValueOrDefault(plcId);
+            var regression = _regressions.GetValueOrDefault(plcId);
+            var verification = _verifications.GetValueOrDefault(plcId);
+            var measured = _measuredRecommendations.GetValueOrDefault(plcId);
+            var confirmed = _windowConfirmed.GetValueOrDefault(plcId);
+            var isVerifying = _verifying.Contains(plcId);
+            var unavailable = _verifier is null
+                ? "当前宿主未注册受控只读验证服务。"
+                : _verifier.UnavailableReason(plcId);
+            <div class="dt-plc-opt-card mb-4" data-testid="plc-optimization-@plcId">
+                <div class="dt-plc-opt-title">
+                    <strong>@row.Connection.Name</strong>
+                    <span class="dt-muted">@analysis?.BrandLimit.BrandName · @(analysis?.StationCount ?? 0) 个工站 · @(analysis?.PointCount ?? 0) 个采集点位</span>
+                </div>
+
+                @if (analysis is null)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">暂无候选读取计划分析结果。</MudText>
+                }
+                else
+                {
+                    <div class="dt-plc-brand-limit" data-testid="plc-brand-limit-@plcId">
+                        <div>
+                            <strong>品牌通信限制：@analysis.BrandLimit.BrandName</strong>
+                            <span class="dt-muted"> · @analysis.BrandLimit.Model · @analysis.BrandLimit.ProtocolVersion</span>
+                        </div>
+                        <div class="dt-muted">
+                            @analysis.BrandLimit.LimitSummary · 批量读取 @(analysis.BrandLimit.SupportsBatchRead ? "支持" : "不支持")
+                            · 位地址 @(analysis.BrandLimit.SupportsBitAddress ? "支持" : "不支持")
+                            · @analysis.BrandLimit.VerificationStatusText
+                        </div>
+                        <details class="dt-plc-brand-details">
+                            <summary>查看 @analysis.BrandLimit.BrandName 通信限制（@analysis.BrandLimit.Limitations.Count 条）</summary>
+                            <ul class="dt-plc-brand-list">
+                                @foreach (var limitation in analysis.BrandLimit.Limitations)
+                                {
+                                    <li>@limitation</li>
+                                }
+                            </ul>
+                        </details>
+                    </div>
+
+                    @if (analysis.Errors.Count > 0)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Error" Class="mb-2">
+                            部分工站无法生成候选计划：@string.Join("；", analysis.Errors.Take(3))
+                        </MudText>
+                    }
+
+                    @if (analysis.PointCount == 0)
+                    {
+                        <MudText Typo="Typo.body2" Class="dt-muted">@analysis.RecommendationReason</MudText>
+                    }
+                    else
+                    {
+                        <div class="dt-table-wrap dt-plc-plan-compare" data-testid="plc-plan-compare-@plcId">
+                            <table class="dt-plc-opt-table" aria-label="@($"当前方案与推荐方案对比 {row.Connection.Name}")">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">参数</th>
+                                        <th scope="col">当前方案</th>
+                                        <th scope="col">推荐方案</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    <tr>
+                                        <td>采集点位</td>
+                                        <td>@analysis.Baseline.PointCount</td>
+                                        <td>@analysis.Recommended.PointCount</td>
+                                    </tr>
+                                    <tr>
+                                        <td>读取次数</td>
+                                        <td>@analysis.Baseline.BlockCount</td>
+                                        <td>@analysis.Recommended.BlockCount</td>
+                                    </tr>
+                                    <tr>
+                                        <td>总读取字数</td>
+                                        <td>@analysis.Baseline.TotalWordsRead 字（有效 @analysis.Baseline.UsefulWordCount / 空闲 @analysis.Baseline.IdleWordCount）</td>
+                                        <td>@analysis.Recommended.TotalWordsRead 字（有效 @analysis.Recommended.UsefulWordCount / 空闲 @analysis.Recommended.IdleWordCount）</td>
+                                    </tr>
+                                    <tr>
+                                        <td>平均耗时</td>
+                                        <td>@PlanDurationText(plcId, analysis.Baseline, isP95: false)</td>
+                                        <td>@PlanDurationText(plcId, analysis.Recommended, isP95: false)</td>
+                                    </tr>
+                                    <tr>
+                                        <td>P95 耗时</td>
+                                        <td>@PlanDurationText(plcId, analysis.Baseline, isP95: true)</td>
+                                        <td>@PlanDurationText(plcId, analysis.Recommended, isP95: true)</td>
+                                    </tr>
+                                </tbody>
+                            </table>
+                            <div class="dt-muted dt-plc-plan-note">
+                                未完成受控实测前，耗时按当前通信样本或估算模型折算并标注“预计”；完成受控只读验证后改为展示“实测”值。
+                            </div>
+                        </div>
+
+                        <div class="dt-plc-idle-cost" data-testid="plc-idle-cost-@plcId">
+                            <strong>读取空闲地址额外成本</strong>
+                            <div>当前方案：@analysis.BaselineIdleCost.Summary</div>
+                            <div>推荐方案：@analysis.RecommendedIdleCost.Summary</div>
+                            @if (analysis.CanImprove)
+                            {
+                                <div class="dt-muted">
+                                    推荐方案相对当前方案：减少 @analysis.ReducibleBlocks 次读取，空闲字变化 @(analysis.ExtraIdleWords >= 0 ? "+" : "")@analysis.ExtraIdleWords 字，估算成本降低 @analysis.EstimatedCostSavingPercent.ToString("0.#")%。
+                                </div>
+                            }
+                        </div>
+
+                        <div class="dt-plc-recommendation" data-testid="plc-recommendation-@plcId">
+                            @analysis.RecommendationReason
+                        </div>
+                        @foreach (var note in analysis.Notes)
+                        {
+                            <div class="dt-muted dt-plc-plan-note">@note</div>
+                        }
+
+                        <div class="dt-plc-subhead">候选读取计划（@analysis.Candidates.Count 种）</div>
+                        <div class="dt-table-wrap">
+                            <table class="dt-plc-opt-table" data-testid="plc-candidates-@plcId" aria-label="@($"候选读取计划 {row.Connection.Name}")">
+                                <thead>
+                                    <tr>
+                                        <th scope="col">方案</th>
+                                        <th scope="col">合并间隙</th>
+                                        <th scope="col">分块大小</th>
+                                        <th scope="col">读取次数</th>
+                                        <th scope="col">总读取字数</th>
+                                        <th scope="col">其中空闲</th>
+                                        <th scope="col">空闲占比</th>
+                                        <th scope="col">估算成本</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var candidate in analysis.Candidates)
+                                    {
+                                        <tr data-candidate-key="@candidate.Key"
+                                            class="@(candidate.IsBaseline ? "dt-plc-row-baseline" : candidate.IsRecommended ? "dt-plc-row-recommended" : "")">
+                                            <td>
+                                                @candidate.Name
+                                                @if (candidate.IsBaseline)
+                                                {
+                                                    <span class="dt-plc-tag">当前</span>
+                                                }
+                                                @if (candidate.IsRecommended)
+                                                {
+                                                    <span class="dt-plc-tag dt-plc-tag-recommended">推荐</span>
+                                                }
+                                            </td>
+                                            <td>@candidate.MergeGapWords 字</td>
+                                            <td>@candidate.MaxWordsPerRead 字</td>
+                                            <td>@candidate.BlockCount</td>
+                                            <td>@candidate.TotalWordsRead</td>
+                                            <td>@candidate.IdleWordCount</td>
+                                            <td>@(candidate.IdleRatio * 100).ToString("0.#")%</td>
+                                            <td>@candidate.EstimatedCost.ToString("0")</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </table>
+                        </div>
+
+                        @if (analysis.BlockSizeComparisons.Count > 0)
+                        {
+                            <div class="dt-plc-subhead">分块大小对比（合并间隙 @analysis.BlockSizeComparisonGapWords 字）</div>
+                            <div class="dt-table-wrap">
+                                <table class="dt-plc-opt-table" data-testid="plc-block-size-comparison-@plcId" aria-label="@($"分块大小对比 {row.Connection.Name}")">
+                                    <thead>
+                                        <tr>
+                                            <th scope="col">分块大小</th>
+                                            <th scope="col">读取次数</th>
+                                            <th scope="col">总读取字数</th>
+                                            <th scope="col">空闲字数</th>
+                                            <th scope="col">最大单块</th>
+                                            <th scope="col">估算成本</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var item in analysis.BlockSizeComparisons)
+                                        {
+                                            <tr class="@(item.IsRecommended ? "dt-plc-row-recommended" : item.IsBaseline ? "dt-plc-row-baseline" : "")">
+                                                <td>@item.MaxWordsPerRead 字</td>
+                                                <td>@item.BlockCount</td>
+                                                <td>@item.TotalWordsRead</td>
+                                                <td>@item.IdleWordCount</td>
+                                                <td>@item.MaxBlockWords 字</td>
+                                                <td>@item.EstimatedCost.ToString("0")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+
+                        <div class="dt-plc-verify-panel" data-testid="plc-verify-panel-@plcId">
+                            <div class="dt-plc-subhead">受控调试窗口：只读性能测试</div>
+                            <div class="dt-muted dt-plc-plan-note">
+                                受控预算：@PolicySummaryText()。只发送低优先级只读请求，与工站/点位试读共用串行闸门，生产采集优先占用 PLC；不写 PLC、不改配置、不落业务数据。
+                            </div>
+                            <label class="dt-plc-window-confirm">
+                                <input type="checkbox"
+                                       data-testid="plc-window-confirm-@plcId"
+                                       checked="@confirmed"
+                                       disabled="@isVerifying"
+                                       @onchange="args => SetWindowConfirmed(plcId, args.Value is true)" />
+                                <span>我确认当前处于受控调试窗口（停线或低负载窗口），仅执行受限只读测试</span>
+                            </label>
+                            <div class="dt-plc-verify-actions">
+                                <button type="button"
+                                        class="dt-plc-verify-button"
+                                        data-testid="plc-verify-button-@plcId"
+                                        aria-label="@($"受控只读验证 {row.Connection.Name}")"
+                                        disabled="@(isVerifying || unavailable is not null || !confirmed)"
+                                        @onclick="() => VerifyPlcAsync(row)">
+                                    @(isVerifying ? "受控验证中…" : "开始受控只读验证")
+                                </button>
+                                @if (unavailable is not null && _verifier is not null)
+                                {
+                                    <span class="dt-muted">@unavailable</span>
+                                }
+                            </div>
+                            @if (_verificationErrors.TryGetValue(plcId, out var verifyError) && !string.IsNullOrWhiteSpace(verifyError))
+                            {
+                                <div class="dt-plc-verify-error" data-testid="plc-verify-error-@plcId">@verifyError</div>
+                            }
+                            @if (verification is not null)
+                            {
+                                <div class="dt-plc-verify-result" data-testid="plc-verification-result-@plcId">
+                                    <div class="@(verification.Ok ? "dt-plc-verify-ok" : "dt-plc-verify-warn")">@verification.WindowSummary</div>
+                                    <div class="dt-table-wrap">
+                                        <table class="dt-plc-opt-table" aria-label="@($"受控只读实测结果 {row.Connection.Name}")">
+                                            <thead>
+                                                <tr>
+                                                    <th scope="col">候选方案</th>
+                                                    <th scope="col">读取次数</th>
+                                                    <th scope="col">总读取字数</th>
+                                                    <th scope="col">平均耗时</th>
+                                                    <th scope="col">P95</th>
+                                                    <th scope="col">最大耗时</th>
+                                                    <th scope="col">结果</th>
+                                                </tr>
+                                            </thead>
+                                            <tbody>
+                                                @foreach (var result in verification.Candidates)
+                                                {
+                                                    <tr>
+                                                        <td>@result.CandidateName</td>
+                                                        <td>@result.RequestCount</td>
+                                                        <td>@result.TotalWordsRead</td>
+                                                        <td>@result.AverageDurationMs.ToString("0.##") ms</td>
+                                                        <td>@result.P95DurationMs.ToString("0.##") ms</td>
+                                                        <td>@result.MaxDurationMs.ToString("0.##") ms</td>
+                                                        <td>
+                                                            @if (result.Ok)
+                                                            {
+                                                                <span class="dt-plc-verify-ok">完成</span>
+                                                            }
+                                                            else
+                                                            {
+                                                                <span class="dt-plc-verify-error">@result.Error</span>
+                                                            }
+                                                        </td>
+                                                    </tr>
+                                                }
+                                            </tbody>
+                                        </table>
+                                    </div>
+                                </div>
+                            }
+                            @if (measured is not null)
+                            {
+                                <div class="dt-plc-measured" data-testid="plc-measured-recommendation-@plcId">
+                                    <strong>实测参数推荐：</strong>@measured.Reason
+                                    @if (measured.Adopted && measured.CandidateKey != analysis.Baseline.Key)
+                                    {
+                                        <div class="dt-muted">
+                                            建议将现场配置调整为：合并间隙 @measured.MergeGapWords 字、分块大小 @measured.MaxWordsPerRead 字（本页只给建议，不会自动修改配置）。
+                                        </div>
+                                    }
+                                </div>
+                            }
+                        </div>
+
+                        <div class="dt-plc-regression" data-testid="plc-regression-@plcId">
+                            <div class="dt-plc-regression-head">
+                                <strong>优化后性能退化监控</strong>
+                                @if (regression is not null)
+                                {
+                                    <span class="dt-plc-regression-chip is-@regression.Status.ToString().ToLowerInvariant()"
+                                          data-testid="plc-regression-status-@plcId">@regression.StatusText</span>
+                                }
+                            </div>
+                            @if (regression is null)
+                            {
+                                <div class="dt-muted">尚无退化监控结果。</div>
+                            }
+                            else
+                            {
+                                <div class="dt-plc-regression-summary" data-testid="plc-regression-summary-@plcId">@regression.Summary</div>
+                                @if (regression.Baseline is { } baseline)
+                                {
+                                    <div class="dt-muted">
+                                        实测基线：@baseline.CandidateName · 平均 @baseline.AverageDurationMs.ToString("0.##") ms / P95 @baseline.P95DurationMs.ToString("0.##") ms
+                                        · @baseline.BlockCount 块 / @baseline.TotalWordsRead 字 · 记录于 @baseline.RecordedAt.ToString("yyyy-MM-dd HH:mm")（@baseline.RecordedBy）
+                                    </div>
+                                    <div class="dt-muted">
+                                        当前：实时样本 @regression.ObservedSamples 次 · 平均 @(regression.ObservedSamples > 0 ? $"{regression.CurrentAverageMs:0.##} ms" : "—") / P95 @(regression.ObservedSamples > 0 ? $"{regression.CurrentP95Ms:0.##} ms" : "—")
+                                        · 读取计划 @regression.CurrentBlockCount 块 / @regression.CurrentTotalWordsRead 字
+                                    </div>
+                                }
+                                @foreach (var reason in regression.Reasons)
+                                {
+                                    <div class="dt-plc-regression-reason">@reason</div>
+                                }
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        }
+    </MudPaper>
+</section>
+
 <section aria-label="工站地址批量测试">
     <MudPaper Class="pa-4">
         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
@@ -248,6 +589,17 @@
     private readonly Dictionary<int, StationTrialResult> _trialResults = [];
     private readonly Dictionary<int, string?> _trialErrors = [];
     private readonly HashSet<int> _trialBusy = [];
+    private IPlcReadPerformanceVerifier? _verifier;
+    private IPlcPerformanceBaselineStore? _baselineStore;
+    private Dictionary<int, List<Station>> _stationsByPlc = [];
+    private readonly Dictionary<int, PlcReadOptimizationAnalysis> _optimizations = [];
+    private readonly Dictionary<int, PlcReadPlanVerificationResult> _verifications = [];
+    private readonly Dictionary<int, string?> _verificationErrors = [];
+    private readonly Dictionary<int, bool> _windowConfirmed = [];
+    private readonly HashSet<int> _verifying = [];
+    private readonly Dictionary<int, PlcMeasuredRecommendation> _measuredRecommendations = [];
+    private readonly Dictionary<int, PlcPerformanceBaseline?> _baselines = [];
+    private readonly Dictionary<int, PlcPerformanceRegressionReport> _regressions = [];
 
     protected override Task OnInitializedAsync() => LoadAsync();
 
@@ -257,6 +609,8 @@
         _error = null;
         try
         {
+            _verifier ??= Services.GetService(typeof(IPlcReadPerformanceVerifier)) as IPlcReadPerformanceVerifier;
+            _baselineStore ??= Services.GetService(typeof(IPlcPerformanceBaselineStore)) as IPlcPerformanceBaselineStore;
             var snapshot = await Config.GetSnapshotAsync();
             var plcs = (snapshot.PlcConnections ?? []).OrderBy(plc => plc.Id).ToList();
             var stations = (snapshot.Stations ?? []).ToList();
@@ -269,6 +623,35 @@
                     PlcReadPlanAnalyzer.Summarize(plc, stations),
                     trafficByPlc.GetValueOrDefault(plc.Id) ?? PlcTrafficView.Empty(plc.Id, plc.Name)))
                 .ToList();
+            _stationsByPlc = stations
+                .Where(station => plcs.Any(plc => plc.Id == station.PlcConnectionId))
+                .GroupBy(station => station.PlcConnectionId)
+                .ToDictionary(group => group.Key, group => group.ToList());
+            _optimizations.Clear();
+            _regressions.Clear();
+            foreach (var row in _rows)
+            {
+                var plcId = row.Connection.Id;
+                var plcStations = _stationsByPlc.GetValueOrDefault(plcId) ?? [];
+                var analysis = PlcReadOptimizationAnalyzer.Analyze(row.Connection, plcStations, row.Traffic);
+                _optimizations[plcId] = analysis;
+                PlcPerformanceBaseline? baseline = null;
+                if (_baselineStore is not null)
+                {
+                    try
+                    {
+                        baseline = await _baselineStore.GetAsync(plcId);
+                    }
+                    catch (Exception)
+                    {
+                        baseline = null;
+                    }
+                }
+
+                _baselines[plcId] = baseline;
+                _regressions[plcId] = PlcPerformanceRegressionAnalyzer.Evaluate(baseline, analysis, row.Traffic);
+            }
+
             var plcById = plcs.ToDictionary(plc => plc.Id);
             _stationRows = stations
                 .Where(station => plcById.ContainsKey(station.PlcConnectionId))
@@ -319,6 +702,147 @@
         finally
         {
             _trialBusy.Remove(row.Station.Id);
+            StateHasChanged();
+        }
+    }
+
+    private void SetWindowConfirmed(int plcId, bool confirmed)
+    {
+        _windowConfirmed[plcId] = confirmed;
+        _verificationErrors.Remove(plcId);
+    }
+
+    private string PolicySummaryText()
+    {
+        var policy = _verifier?.Policy ?? PlcReadPerformanceTestPolicy.Default;
+        return $"最多 {policy.MaxCandidatePlans} 个候选 / {policy.MaxRequests} 次读取 / {policy.MaxTotalWords} 字 / {policy.WindowDuration.TotalSeconds:0} 秒窗口"
+               + $" / 请求间隔 {policy.RequestIntervalMs} ms / 冷却 {policy.Cooldown.TotalSeconds:0} 秒";
+    }
+
+    private string PlanDurationText(int plcId, PlcReadPlanCandidate candidate, bool isP95)
+    {
+        if (_verifications.TryGetValue(plcId, out var verification))
+        {
+            var measured = verification.Candidates.FirstOrDefault(result =>
+                result.Ok && string.Equals(result.CandidateKey, candidate.Key, StringComparison.OrdinalIgnoreCase));
+            if (measured is not null)
+            {
+                return $"{(isP95 ? measured.P95DurationMs : measured.AverageDurationMs):0.##} ms（实测）";
+            }
+        }
+
+        return $"预计 {(isP95 ? candidate.EstimatedP95Ms : candidate.EstimatedAverageMs):0.##} ms";
+    }
+
+    private static List<PlcReadPlanCandidate> SelectVerificationCandidates(
+        PlcReadOptimizationAnalysis analysis,
+        int maxCandidates)
+    {
+        var result = new List<PlcReadPlanCandidate>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        void Add(PlcReadPlanCandidate? candidate)
+        {
+            if (candidate is not null && seen.Add(candidate.Key))
+            {
+                result.Add(candidate);
+            }
+        }
+
+        Add(analysis.Baseline);
+        Add(analysis.Recommended);
+        foreach (var candidate in analysis.Candidates
+                     .OrderBy(item => item.EstimatedCost)
+                     .ThenBy(item => item.BlockCount)
+                     .ThenBy(item => item.MergeGapWords)
+                     .ThenBy(item => item.MaxWordsPerRead))
+        {
+            Add(candidate);
+        }
+
+        return result.Take(Math.Max(1, maxCandidates)).ToList();
+    }
+
+    private async Task VerifyPlcAsync(PlcPerfRow row)
+    {
+        var plcId = row.Connection.Id;
+        if (_verifier is null)
+        {
+            _verificationErrors[plcId] = "当前宿主未注册受控只读性能验证服务。";
+            return;
+        }
+
+        if (!_windowConfirmed.GetValueOrDefault(plcId))
+        {
+            _verificationErrors[plcId] = "请先勾选确认当前处于受控调试窗口（停线或低负载窗口）。";
+            return;
+        }
+
+        if (!_optimizations.TryGetValue(plcId, out var analysis))
+        {
+            _verificationErrors[plcId] = "尚未生成候选读取计划分析结果。";
+            return;
+        }
+
+        if (!_verifying.Add(plcId))
+        {
+            return;
+        }
+
+        _verificationErrors.Remove(plcId);
+        StateHasChanged();
+        try
+        {
+            var candidates = SelectVerificationCandidates(analysis, _verifier.Policy.MaxCandidatePlans);
+            var stations = _stationsByPlc.GetValueOrDefault(plcId) ?? [];
+            var result = await _verifier.VerifyAsync(row.Connection, stations, candidates, debugWindowConfirmed: true);
+            _verifications[plcId] = result;
+            if (result.Candidates.Count == 0)
+            {
+                _verificationErrors[plcId] = result.StoppedReason ?? "受控只读验证未执行。";
+                Toast.Add(_verificationErrors[plcId]!, Severity.Warning);
+                return;
+            }
+
+            var measured = PlcReadOptimizationAnalyzer.RecommendFromMeasurement(analysis, result);
+            _measuredRecommendations[plcId] = measured;
+
+            // 仅当当前方案完成实测时自动记录/刷新基线，避免把尚未应用的推荐方案误当作当前基线。
+            var baselineCandidateResult = result.Candidates.FirstOrDefault(item =>
+                item.Ok && string.Equals(item.CandidateKey, analysis.Baseline.Key, StringComparison.OrdinalIgnoreCase));
+            if (baselineCandidateResult is not null && _baselineStore is not null)
+            {
+                var auth = await AuthState.GetAuthenticationStateAsync();
+                var userName = auth.User.Identity?.Name ?? "未知用户";
+                var baseline = PlcPerformanceRegressionAnalyzer.CreateBaseline(
+                    analysis, baselineCandidateResult, userName, DateTime.Now);
+                await _baselineStore.SaveAsync(baseline);
+                _baselines[plcId] = baseline;
+                _regressions[plcId] = PlcPerformanceRegressionAnalyzer.Evaluate(baseline, analysis, row.Traffic);
+            }
+            else if (baselineCandidateResult is not null)
+            {
+                _regressions[plcId] = PlcPerformanceRegressionAnalyzer.Evaluate(
+                    _regressions.GetValueOrDefault(plcId)?.Baseline, analysis, row.Traffic);
+            }
+
+            if (result.Ok)
+            {
+                Toast.Add($"PLC {row.Connection.Name} 受控只读验证完成：{result.WindowSummary}", Severity.Success);
+            }
+            else
+            {
+                Toast.Add(result.StoppedReason ?? "受控只读验证未完全完成，请查看结果明细。", Severity.Warning);
+            }
+        }
+        catch (Exception ex)
+        {
+            var friendlyError = ErrorMessages.ToUserMessage(ex);
+            _verificationErrors[plcId] = $"受控只读验证失败：{friendlyError}";
+            Toast.Add($"PLC {row.Connection.Name} 受控只读验证失败：{friendlyError}", Severity.Error);
+        }
+        finally
+        {
+            _verifying.Remove(plcId);
             StateHasChanged();
         }
     }

@@ -8798,6 +8798,247 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     }
 }
 
+/* 智能 PLC 通信优化：候选读取计划、分块对比、空闲成本、受控只读实测与退化监控 */
+.dt-plc-opt-card {
+    padding: 14px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 10px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-plc-opt-title {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 10px;
+    margin-bottom: 10px;
+}
+
+.dt-plc-opt-title strong {
+    font-size: 1rem;
+}
+
+.dt-plc-brand-limit {
+    margin-bottom: 10px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--mud-palette-info);
+    border-radius: 6px;
+    background: var(--mud-palette-background);
+    font-size: 0.86rem;
+    line-height: 1.55;
+}
+
+.dt-plc-brand-details {
+    margin-top: 6px;
+}
+
+.dt-plc-brand-details summary {
+    cursor: pointer;
+    color: var(--mud-palette-primary);
+}
+
+.dt-plc-brand-list {
+    margin: 6px 0 0;
+    padding-left: 18px;
+}
+
+.dt-plc-plan-compare {
+    margin-bottom: 10px;
+}
+
+.dt-plc-opt-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.84rem;
+}
+
+.dt-plc-opt-table th,
+.dt-plc-opt-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.dt-plc-opt-table th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-plc-row-baseline {
+    background: var(--mud-palette-action-default-hover, #f5f5f5);
+}
+
+.dt-plc-row-recommended {
+    background: var(--mud-palette-primary-hover, rgba(25, 118, 210, 0.06));
+}
+
+.dt-plc-tag {
+    display: inline-block;
+    margin-left: 6px;
+    padding: 1px 6px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    font-size: 0.72rem;
+    color: var(--mud-palette-text-secondary);
+    white-space: nowrap;
+}
+
+.dt-plc-tag-recommended {
+    border-color: var(--mud-palette-primary);
+    color: var(--mud-palette-primary);
+}
+
+.dt-plc-plan-note {
+    margin-top: 4px;
+    font-size: 0.8rem;
+    line-height: 1.5;
+}
+
+.dt-plc-idle-cost,
+.dt-plc-recommendation,
+.dt-plc-measured {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--mud-palette-background);
+    font-size: 0.86rem;
+    line-height: 1.6;
+}
+
+.dt-plc-recommendation {
+    border-left: 3px solid var(--mud-palette-primary);
+}
+
+.dt-plc-subhead {
+    margin: 14px 0 6px;
+    font-size: 0.9rem;
+    font-weight: 600;
+}
+
+.dt-plc-verify-panel {
+    margin-top: 14px;
+    padding: 12px;
+    border: 1px dashed var(--mud-palette-lines-default);
+    border-radius: 8px;
+}
+
+.dt-plc-window-confirm {
+    display: flex;
+    align-items: flex-start;
+    gap: 8px;
+    margin: 8px 0;
+    font-size: 0.86rem;
+    cursor: pointer;
+}
+
+.dt-plc-window-confirm input {
+    margin-top: 3px;
+    width: 16px;
+    height: 16px;
+}
+
+.dt-plc-verify-actions {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 6px;
+}
+
+.dt-plc-verify-button {
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--mud-palette-primary);
+    border-radius: 8px;
+    background: var(--mud-palette-primary);
+    color: #fff;
+    font: inherit;
+    font-size: 0.86rem;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.dt-plc-verify-button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+.dt-plc-verify-result {
+    margin-top: 8px;
+    font-size: 0.84rem;
+}
+
+.dt-plc-verify-ok {
+    color: var(--mud-palette-success);
+}
+
+.dt-plc-verify-warn {
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
+.dt-plc-verify-error {
+    color: var(--mud-palette-error);
+}
+
+.dt-plc-measured {
+    border-left: 3px solid var(--mud-palette-success);
+}
+
+.dt-plc-regression {
+    margin-top: 14px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--mud-palette-lines-default);
+    border-radius: 6px;
+    background: var(--mud-palette-background);
+    font-size: 0.86rem;
+    line-height: 1.6;
+}
+
+.dt-plc-regression-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 4px;
+}
+
+.dt-plc-regression-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    font-size: 0.76rem;
+    white-space: nowrap;
+}
+
+.dt-plc-regression-chip.is-regressing {
+    border-color: var(--mud-palette-error);
+    color: var(--mud-palette-error);
+}
+
+.dt-plc-regression-chip.is-improved {
+    border-color: var(--mud-palette-success);
+    color: var(--mud-palette-success);
+}
+
+.dt-plc-regression-chip.is-stable {
+    border-color: var(--mud-palette-info);
+    color: var(--mud-palette-info);
+}
+
+.dt-plc-regression-chip.is-planChanged {
+    border-color: var(--mud-palette-warning);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
+.dt-plc-regression-reason {
+    margin-top: 2px;
+    color: var(--mud-palette-error);
+}
+
 @media (max-width: 600px) {
     .dt-lookup-input-row {
         flex-direction: column;

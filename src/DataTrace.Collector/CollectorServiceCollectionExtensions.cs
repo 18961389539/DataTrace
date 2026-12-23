@@ -58,6 +58,9 @@ public static class CollectorServiceCollectionExtensions
         services.AddHostedService<AcquisitionStrategyHostedService>();
         // 试读并发闸门：连接页读取测试、工站试读、点位单点试读共用同一实例，同一台 PLC 同时只允许一个试读在途。
         services.AddSingleton<TrialRequestGate>();
+        // 受控只读性能验证：低优先级只读、硬预算限制，与试读共用串行闸门。
+        services.AddSingleton(PlcReadPerformanceTestPolicy.Default);
+        services.AddSingleton<IPlcReadPerformanceVerifier, PlcReadPerformanceVerifier>();
         // 点位编辑弹窗的单点只读试读：解码与判定复用 TrialTagDecoder，与正式采集同口径。
         services.AddSingleton<ITagTrialReader, TagTrialReader>();
         // 连接页读取测试：有队列就复用，没有才临时连一次。与工站试读共用队列出口与并发闸门。

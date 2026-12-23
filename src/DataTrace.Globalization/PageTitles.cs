@@ -117,7 +117,7 @@ public static class PageDescriptions
     public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
     public const string TagQuality = "自动分析采集到的数据本身是否可信：长期不变、倍率跳变、类型/字序异常、周期丢失、重复配置、跳变、无效值、贴限与文件未更新。诊断建议默认只读，参数修改由工程师确认。";
     public const string FaultAnalysis = "把报警证据、PLC 通信性能、采集耗时、失败留证与 MES 出站对账收成一份证据，按通信→握手→读取→数据保存→业务判定与回写的次序判定根因，给出优先排查方向与处置建议。全程只读。";
-    public const string PlcPerformance = "按 PLC 汇总通信耗时、分位值、超时率、断线与重连，给出质量评分、读取优化建议，并支持一键批量测试整个工站地址。";
+    public const string PlcPerformance = "按 PLC 汇总通信耗时、分位值、超时率、断线与重连，给出质量评分、读取优化建议，并支持一键批量测试整个工站地址；自动生成候选读取计划、对比分块大小与空闲地址成本，标记品牌通信限制，在受控调试窗口内执行低优先级只读实测并推荐参数，同时监控优化后性能是否退化。";
     public const string PlcAddressMap = "把每台 PLC 的地址占用画成可筛选的内存地图：点位、曲线、握手/固定地址、心跳、保留区与空闲区间一目了然；支持查找连续空闲地址、对比修改前后变化、显示分块读取边界与导出地址分配表。软件未配置的地址不能直接认定为 PLC 实际空闲，请与 PLC 程序核对。";
     public const string Databases = "只读检查配置库与各月库的结构版本、文件大小、WAL、最早/最晚实际触发时间与待升级状态；检查不会修改数据库。";
     public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";
