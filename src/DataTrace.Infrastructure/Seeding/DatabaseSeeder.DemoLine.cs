@@ -954,15 +954,15 @@ partial class DatabaseSeeder
         string name,
         string address,
         TagPurpose purpose = TagPurpose.QualityMeasurement) => new()
-    {
-        Name = name,
-        Address = address,
-        DataType = PlcDataType.Int16,
-        Purpose = purpose,
-        PositionIndex = 1,
-        Enabled = true,
-        IsRequired = true
-    };
+        {
+            Name = name,
+            Address = address,
+            DataType = PlcDataType.Int16,
+            Purpose = purpose,
+            PositionIndex = 1,
+            Enabled = true,
+            IsRequired = true
+        };
 
     private static bool IsLegacyDemoFirstStation(Station station)
         => station.Name == "上料工站"

@@ -694,11 +694,11 @@ public class AcquisitionStrategyTests
         outOfLimit,
         false,
         outOfLimit ? "0 ~ 9.5" : "")
-    {
-        NumericValue = value,
-        Unit = unit,
-        Quality = DataQuality.Normal
-    };
+        {
+            NumericValue = value,
+            Unit = unit,
+            Quality = DataQuality.Normal
+        };
 
     private static StationTrialResult Trial(
         DateTime at,

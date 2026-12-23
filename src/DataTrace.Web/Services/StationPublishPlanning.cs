@@ -219,42 +219,42 @@ public static class StationPublishPlanRules
         switch (plan.Trigger)
         {
             case StationPublishTrigger.StationIdle:
-            {
-                var busy = activeSessions
-                    .Where(session => string.IsNullOrWhiteSpace(plan.StationCode)
-                                      || string.Equals(session.StationCode, plan.StationCode, StringComparison.OrdinalIgnoreCase))
-                    .ToList();
-                if (busy.Count > 0)
                 {
-                    waitReason = $"工站 {plan.StationCode} 仍有 {busy.Count} 件在制托盘，等待空闲";
-                    return false;
-                }
+                    var busy = activeSessions
+                        .Where(session => string.IsNullOrWhiteSpace(plan.StationCode)
+                                          || string.Equals(session.StationCode, plan.StationCode, StringComparison.OrdinalIgnoreCase))
+                        .ToList();
+                    if (busy.Count > 0)
+                    {
+                        waitReason = $"工站 {plan.StationCode} 仍有 {busy.Count} 件在制托盘，等待空闲";
+                        return false;
+                    }
 
-                break;
-            }
+                    break;
+                }
             case StationPublishTrigger.ShiftChange:
-            {
-                var due = plan.DueAt ?? NextShiftBoundary(plan.CreatedAt, settings);
-                if (now < due)
                 {
-                    waitReason = $"等待换班时刻 {due:MM-dd HH:mm}";
-                    return false;
-                }
+                    var due = plan.DueAt ?? NextShiftBoundary(plan.CreatedAt, settings);
+                    if (now < due)
+                    {
+                        waitReason = $"等待换班时刻 {due:MM-dd HH:mm}";
+                        return false;
+                    }
 
-                break;
-            }
+                    break;
+                }
             case StationPublishTrigger.ScheduledTime:
-            {
-                if (plan.DueAt is null || now < plan.DueAt)
                 {
-                    waitReason = plan.DueAt is null
-                        ? "发布计划缺少执行时间"
-                        : $"等待计划时间 {plan.DueAt:MM-dd HH:mm}";
-                    return false;
-                }
+                    if (plan.DueAt is null || now < plan.DueAt)
+                    {
+                        waitReason = plan.DueAt is null
+                            ? "发布计划缺少执行时间"
+                            : $"等待计划时间 {plan.DueAt:MM-dd HH:mm}";
+                        return false;
+                    }
 
-                break;
-            }
+                    break;
+                }
         }
 
         if (collectEnabled)

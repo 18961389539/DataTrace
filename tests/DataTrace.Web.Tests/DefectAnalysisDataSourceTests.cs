@@ -41,11 +41,19 @@ public sealed class DefectAnalysisDataSourceTests : IDisposable
             db.PlcConnections.Add(new PlcConnection { Id = 1, Name = "PLC1", Host = "127.0.0.1", Port = 6000, Enabled = true });
             db.Stations.Add(new Station
             {
-                Id = 30, PlcConnectionId = 1, Code = "ST030", Name = "压装工站", Sequence = 1, Enabled = true
+                Id = 30,
+                PlcConnectionId = 1,
+                Code = "ST030",
+                Name = "压装工站",
+                Sequence = 1,
+                Enabled = true
             });
             db.TestEquipments.Add(new TestEquipment
             {
-                Id = 1, Code = "EQ-01", Name = "压装设备", StationCode = "ST030",
+                Id = 1,
+                Code = "EQ-01",
+                Name = "压装设备",
+                StationCode = "ST030",
                 CalibrationDate = new DateTime(2026, 1, 1),
                 NextCalibrationDueAt = new DateTime(2026, 12, 31),
                 Enabled = true
@@ -62,8 +70,12 @@ public sealed class DefectAnalysisDataSourceTests : IDisposable
 
             db.AlarmIncidents.Add(new AlarmIncident
             {
-                Id = 11, Key = "ng:30", StationId = 30, Message = "连续不合格",
-                RaisedAt = start.AddMinutes(-1), ClearedAt = start.AddMinutes(1)
+                Id = 11,
+                Key = "ng:30",
+                StationId = 30,
+                Message = "连续不合格",
+                RaisedAt = start.AddMinutes(-1),
+                ClearedAt = start.AddMinutes(1)
             });
             db.QualityIncidents.Add(new QualityIncident
             {

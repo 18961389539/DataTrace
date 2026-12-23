@@ -207,7 +207,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"加载工站列表失败：{ex.Message}";
+            _error = $"加载工站列表失败：{ErrorMessages.ToUserMessage(ex)}";
         }
 
         await AnalyzeAsync();
@@ -232,7 +232,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"诊断失败：{ex.Message}";
+            _error = $"诊断失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

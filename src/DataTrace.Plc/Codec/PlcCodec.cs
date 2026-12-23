@@ -171,7 +171,8 @@ public static class PlcCodec
         if (double.IsNaN(decoded) || double.IsInfinity(decoded))
         {
             return PlcCodecResult.Failure(PlcDecodeStatus.InvalidValue,
-                "缩放后的值不是有限数", words, rawBytes) with { RawValue = rawValue };
+                "缩放后的值不是有限数", words, rawBytes) with
+            { RawValue = rawValue };
         }
 
         return new PlcCodecResult(
@@ -214,7 +215,8 @@ public static class PlcCodec
         if (options.InvalidValue is not null && text == options.InvalidValue)
         {
             return PlcCodecResult.Failure(PlcDecodeStatus.InvalidValue,
-                $"原始值 {text} 命中无效值标记 {options.InvalidValue}", words, rawBytes) with { RawValue = text };
+                $"原始值 {text} 命中无效值标记 {options.InvalidValue}", words, rawBytes) with
+            { RawValue = text };
         }
 
         if (text.Length > options.StringLength)

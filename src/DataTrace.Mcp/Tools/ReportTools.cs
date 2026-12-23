@@ -77,7 +77,12 @@ public sealed class ReportTools(
 
         await audit.RecordAsync("get_report", "Success", 1, new
         {
-            kind = normalized, fromLocal, toLocal, stationId, recipeCode, take = topN
+            kind = normalized,
+            fromLocal,
+            toLocal,
+            stationId,
+            recipeCode,
+            take = topN
         }, cancellationToken).ConfigureAwait(false);
         return McpResults.Ok(
             call,

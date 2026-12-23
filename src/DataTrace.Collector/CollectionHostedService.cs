@@ -1228,16 +1228,24 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                         var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
                         _status.UpsertStation(new StationRuntimeStatus
                         {
-                            StationId = station.Id, StationCode = station.Code, StationName = station.Name,
-                            Sequence = station.Sequence, State = StationRuntimeState.Fault,
-                            LastPalletCode = previous?.LastPalletCode, LastSerialNo = previous?.LastSerialNo,
+                            StationId = station.Id,
+                            StationCode = station.Code,
+                            StationName = station.Name,
+                            Sequence = station.Sequence,
+                            State = StationRuntimeState.Fault,
+                            LastPalletCode = previous?.LastPalletCode,
+                            LastSerialNo = previous?.LastSerialNo,
                             LastResultCode = ResultCodes.DatabaseWriteFailed,
                             LastJudgement = previous?.LastJudgement ?? Judgement.None,
-                            LastCompleteTime = previous?.LastCompleteTime, LastDurationMs = previous?.LastDurationMs,
+                            LastCompleteTime = previous?.LastCompleteTime,
+                            LastDurationMs = previous?.LastDurationMs,
                             LastError = "该工站存在待补传 spool 事件，补传入库前禁止重新采集",
-                            LastMonthKey = previous?.LastMonthKey, LastRecordId = previous?.LastRecordId,
+                            LastMonthKey = previous?.LastMonthKey,
+                            LastRecordId = previous?.LastRecordId,
                             LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
-                            LastWriteBackOk = false, LastTags = previous?.LastTags ?? [], LastCurves = previous?.LastCurves ?? []
+                            LastWriteBackOk = false,
+                            LastTags = previous?.LastTags ?? [],
+                            LastCurves = previous?.LastCurves ?? []
                         });
                         CountSkip("spool_pending", missedTrigger: true);
                         continue;
@@ -1252,15 +1260,24 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                             var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
                             _status.UpsertStation(new StationRuntimeStatus
                             {
-                                StationId = station.Id, StationCode = station.Code, StationName = station.Name,
-                                Sequence = station.Sequence, State = StationRuntimeState.Fault,
-                                LastPalletCode = pending.PalletCode, LastSerialNo = pending.SerialNo,
-                                LastResultCode = pending.ResultCode, LastJudgement = previous?.LastJudgement ?? Judgement.None,
-                                LastCompleteTime = previous?.LastCompleteTime, LastDurationMs = previous?.LastDurationMs,
+                                StationId = station.Id,
+                                StationCode = station.Code,
+                                StationName = station.Name,
+                                Sequence = station.Sequence,
+                                State = StationRuntimeState.Fault,
+                                LastPalletCode = pending.PalletCode,
+                                LastSerialNo = pending.SerialNo,
+                                LastResultCode = pending.ResultCode,
+                                LastJudgement = previous?.LastJudgement ?? Judgement.None,
+                                LastCompleteTime = previous?.LastCompleteTime,
+                                LastDurationMs = previous?.LastDurationMs,
                                 LastError = pending.ManualReviewReason ?? "存在待人工核对的设备事件身份留证",
-                                LastMonthKey = pending.MonthKey, LastRecordId = pending.CollectRecordId ?? previous?.LastRecordId,
-                                LastWriteBackAttempts = pending.Attempts, LastWriteBackOk = false,
-                                LastTags = previous?.LastTags ?? [], LastCurves = previous?.LastCurves ?? []
+                                LastMonthKey = pending.MonthKey,
+                                LastRecordId = pending.CollectRecordId ?? previous?.LastRecordId,
+                                LastWriteBackAttempts = pending.Attempts,
+                                LastWriteBackOk = false,
+                                LastTags = previous?.LastTags ?? [],
+                                LastCurves = previous?.LastCurves ?? []
                             });
                             CountSkip("manual_review", missedTrigger: true);
                             continue;

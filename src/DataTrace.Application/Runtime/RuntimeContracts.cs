@@ -560,7 +560,7 @@ public interface ICollectStagedWriter
 public interface ICollectQuery
 {
     Task<CollectQueryResult> QueryAsync(CollectQueryRequest request, CancellationToken cancellationToken = default);
-    Task<SessionQueryResult> QuerySessionsAsync(SessionQueryRequest request, CancellationToken cancellationToken = default);    Task<CollectRecord?> GetRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken = default);
+    Task<SessionQueryResult> QuerySessionsAsync(SessionQueryRequest request, CancellationToken cancellationToken = default); Task<CollectRecord?> GetRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// 某个月库里是否已有这个流水号。单个托盘会跨工站复用流水号，不能用它判断某次采集是否已入库。

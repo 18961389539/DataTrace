@@ -98,7 +98,7 @@ public sealed record PlcConnectionCapability(
 
         if (address.IsBit)
         {
-            error = $"地址 {trimmed} 是位地址，采集不支持位地址（请改用字地址，非 0 即 true）";
+            error = $"位地址暂不支持：地址 {trimmed} 是位地址，采集读不到位地址（请改用字地址，非 0 即 true）";
             return false;
         }
 
@@ -227,29 +227,29 @@ public static class PlcConnectionCapabilityTable
         switch (connection.Brand)
         {
             case PlcBrand.ModbusTcp:
-            {
-                var station = byte.TryParse(extra, out var parsed) ? parsed : (byte)1;
-                return ($"站号 {station}", station, null, null);
-            }
+                {
+                    var station = byte.TryParse(extra, out var parsed) ? parsed : (byte)1;
+                    return ($"站号 {station}", station, null, null);
+                }
             case PlcBrand.SiemensS7:
-            {
-                var parts = extra.Replace('/', ',').Split(
-                    ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
-                var rack = parts.Length == 2 && int.TryParse(parts[0], out var r) ? r : 0;
-                var slot = parts.Length == 2 && int.TryParse(parts[1], out var s) ? s : 1;
-                return ($"机架 {rack} / 插槽 {slot}", null, rack, slot);
-            }
+                {
+                    var parts = extra.Replace('/', ',').Split(
+                        ',', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+                    var rack = parts.Length == 2 && int.TryParse(parts[0], out var r) ? r : 0;
+                    var slot = parts.Length == 2 && int.TryParse(parts[1], out var s) ? s : 1;
+                    return ($"机架 {rack} / 插槽 {slot}", null, rack, slot);
+                }
             case PlcBrand.Simulator:
                 return ("模拟器", null, null, null);
             default:
-            {
-                if (byte.TryParse(extra, out var station))
                 {
-                    return ($"站号 {station}", station, null, null);
-                }
+                    if (byte.TryParse(extra, out var station))
+                    {
+                        return ($"站号 {station}", station, null, null);
+                    }
 
-                return ("默认站号", null, null, null);
-            }
+                    return ("默认站号", null, null, null);
+                }
         }
     }
 }

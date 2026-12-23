@@ -140,7 +140,12 @@ public sealed class TrendPredictionPageTests : WebTestBase
     {
         var normal = TrendPredictionEngine.Analyze(new TrendPredictionInput
         {
-            TagId = 2, TagName = "压装压力", StationId = 20, StationCode = "ST020", StationName = "压装工位", Unit = "kN",
+            TagId = 2,
+            TagName = "压装压力",
+            StationId = 20,
+            StationCode = "ST020",
+            StationName = "压装工位",
+            Unit = "kN",
             Buckets = new[] { 15.0, 15.05, 14.95, 15.02, 14.98 }
                 .Select((value, index) => new TrendBucket(T0.AddHours(index), value, 20, 0, 20)).ToList()
         });
@@ -226,7 +231,12 @@ public sealed class TrendPredictionPageTests : WebTestBase
         };
         var critical = TrendPredictionEngine.Analyze(new TrendPredictionInput
         {
-            TagId = 1, TagName = "压装压力", StationId = 30, StationCode = "ST030", StationName = "压装二工位", Unit = "kN",
+            TagId = 1,
+            TagName = "压装压力",
+            StationId = 30,
+            StationCode = "ST030",
+            StationName = "压装二工位",
+            Unit = "kN",
             Buckets = criticalValues.Select((value, index) => new TrendBucket(T0.AddHours(index), value, 20, 0, 20)).ToList()
         }, new TrendPredictionOptions
         {
@@ -236,13 +246,23 @@ public sealed class TrendPredictionPageTests : WebTestBase
         });
         var warning = TrendPredictionEngine.Analyze(new TrendPredictionInput
         {
-            TagId = 2, TagName = "压装压力", StationId = 20, StationCode = "ST020", StationName = "压装工位", Unit = "kN",
+            TagId = 2,
+            TagName = "压装压力",
+            StationId = 20,
+            StationCode = "ST020",
+            StationName = "压装工位",
+            Unit = "kN",
             Buckets = new[] { 15.2, 15.8, 16.4, 17.1, 17.8 }
                 .Select((value, index) => new TrendBucket(T0.AddHours(index), value, 30, 0, 20)).ToList()
         });
         var normal = TrendPredictionEngine.Analyze(new TrendPredictionInput
         {
-            TagId = 3, TagName = "拧紧扭矩", StationId = 20, StationCode = "ST020", StationName = "压装工位", Unit = "N·m",
+            TagId = 3,
+            TagName = "拧紧扭矩",
+            StationId = 20,
+            StationCode = "ST020",
+            StationName = "压装工位",
+            Unit = "N·m",
             Buckets = new[] { 25.0, 25.1, 24.9, 25.0, 25.05 }
                 .Select((value, index) => new TrendBucket(T0.AddHours(index), value, 30, 10, 50)).ToList()
         });

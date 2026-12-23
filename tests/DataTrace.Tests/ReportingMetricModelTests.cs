@@ -174,7 +174,10 @@ public class ReportingMetricModelTests
     {
         var tag = new TagDefinition
         {
-            Id = 2, Name = "结果码", DataType = PlcDataType.Int16, Purpose = TagPurpose.DiscreteResult
+            Id = 2,
+            Name = "结果码",
+            DataType = PlcDataType.Int16,
+            Purpose = TagPurpose.DiscreteResult
         };
         TrendPoint[] points =
         [

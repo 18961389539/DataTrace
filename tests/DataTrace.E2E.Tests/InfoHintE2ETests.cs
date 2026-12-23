@@ -165,7 +165,7 @@ public sealed class InfoHintE2ETests : E2ETestBase
                         .some(t => (t.innerText || '').trim().length > 10)
                 """);
 
-            raw = await Page.EvaluateAsync<string?>( """
+            raw = await Page.EvaluateAsync<string?>("""
                 () => {
                     const tip = [...document.querySelectorAll('.mud-tooltip.mud-popover-open')]
                         .find(t => (t.innerText || '').trim().length > 10);

@@ -98,94 +98,94 @@ public sealed partial class MesOutboxQueue : IMesOutboxQueue
             switch (outcome)
             {
                 case MesOutboxAttemptOutcome.Delivered:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerDeliver, "MES 推送成功", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = null;
-                    row.FailureKind = MesOutboxFailureKind.None;
-                    row.DeadLetteredAt = null;
-                    row.FinalizedAt = attempt.AttemptedAt;
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerDeliver, "MES 推送成功", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = null;
+                        row.FailureKind = MesOutboxFailureKind.None;
+                        row.DeadLetteredAt = null;
+                        row.FinalizedAt = attempt.AttemptedAt;
+                        break;
+                    }
                 case MesOutboxAttemptOutcome.Booked:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerBook, "MES 业务入账成功", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = null;
-                    row.FailureKind = MesOutboxFailureKind.None;
-                    row.DeadLetteredAt = null;
-                    row.FinalizedAt = attempt.AttemptedAt;
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerBook, "MES 业务入账成功", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = null;
+                        row.FailureKind = MesOutboxFailureKind.None;
+                        row.DeadLetteredAt = null;
+                        row.FinalizedAt = attempt.AttemptedAt;
+                        break;
+                    }
                 case MesOutboxAttemptOutcome.Accepted:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerAccept, "MES 已受理，等待回查或回调", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = null;
-                    row.FailureKind = MesOutboxFailureKind.None;
-                    row.DeadLetteredAt = null;
-                    row.AcceptedAt = attempt.AttemptedAt;
-                    row.NextAttemptAt = null;
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerAccept, "MES 已受理，等待回查或回调", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = null;
+                        row.FailureKind = MesOutboxFailureKind.None;
+                        row.DeadLetteredAt = null;
+                        row.AcceptedAt = attempt.AttemptedAt;
+                        row.NextAttemptAt = null;
+                        break;
+                    }
                 case MesOutboxAttemptOutcome.BusinessRejected:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerReject, attempt.Error ?? "MES 业务拒收", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = attempt.Error ?? "MES 业务拒收";
-                    row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
-                        ? MesOutboxFailureKind.Rejected
-                        : attempt.FailureKind;
-                    row.DeadLetteredAt = null;
-                    row.FinalizedAt = attempt.AttemptedAt;
-                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerReject, attempt.Error ?? "MES 业务拒收", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = attempt.Error ?? "MES 业务拒收";
+                        row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
+                            ? MesOutboxFailureKind.Rejected
+                            : attempt.FailureKind;
+                        row.DeadLetteredAt = null;
+                        row.FinalizedAt = attempt.AttemptedAt;
+                        failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                        break;
+                    }
                 case MesOutboxAttemptOutcome.ManualReview:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerManualReview, attempt.Error ?? "MES 回执待人工核对", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = attempt.Error ?? "MES 回执待人工核对";
-                    row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
-                        ? MesOutboxFailureKind.Unknown
-                        : attempt.FailureKind;
-                    row.DeadLetteredAt = null;
-                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerManualReview, attempt.Error ?? "MES 回执待人工核对", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = attempt.Error ?? "MES 回执待人工核对";
+                        row.FailureKind = attempt.FailureKind == MesOutboxFailureKind.None
+                            ? MesOutboxFailureKind.Unknown
+                            : attempt.FailureKind;
+                        row.DeadLetteredAt = null;
+                        failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                        break;
+                    }
                 case MesOutboxAttemptOutcome.DeadLetter:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerDeadLetter, attempt.Error ?? "超过最大重试次数或最大存活时间", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = attempt.Error;
-                    row.FailureKind = attempt.FailureKind;
-                    row.DeadLetteredAt = attempt.AttemptedAt;
-                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: true));
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerDeadLetter, attempt.Error ?? "超过最大重试次数或最大存活时间", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = attempt.Error;
+                        row.FailureKind = attempt.FailureKind;
+                        row.DeadLetteredAt = attempt.AttemptedAt;
+                        failures.Add(BuildFailureEvent(row, attempt, deadLettered: true));
+                        break;
+                    }
                 default:
-                {
-                    var transition = TransitionFromCurrent(
-                        row, MesOutboxTransitions.TriggerFail, attempt.Error ?? "MES 推送失败", attempt.AttemptedAt, evidence);
-                    row.Status = transition.To;
-                    AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
-                    row.LastError = attempt.Error;
-                    row.FailureKind = attempt.FailureKind;
-                    failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
-                    break;
-                }
+                    {
+                        var transition = TransitionFromCurrent(
+                            row, MesOutboxTransitions.TriggerFail, attempt.Error ?? "MES 推送失败", attempt.AttemptedAt, evidence);
+                        row.Status = transition.To;
+                        AppendTransitionAudit(db, transition, row, attempt.AttemptedAt);
+                        row.LastError = attempt.Error;
+                        row.FailureKind = attempt.FailureKind;
+                        failures.Add(BuildFailureEvent(row, attempt, deadLettered: false));
+                        break;
+                    }
             }
         }
 

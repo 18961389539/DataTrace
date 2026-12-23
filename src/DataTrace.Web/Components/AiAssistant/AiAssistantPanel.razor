@@ -235,7 +235,7 @@
         {
             _messages.Add(new AiChatMessage(
                 AiChatMessage.RoleAssistant,
-                $"抱歉，分析失败：{ex.Message}\n\n{AiPermissionPolicy.SafetyShort()}",
+                $"抱歉，分析失败：{ErrorMessages.ToUserMessage(ex)}\n\n{AiPermissionPolicy.SafetyShort()}",
                 DateTime.Now));
         }
         finally

@@ -43,6 +43,9 @@ public static class PersistenceBoundary
         "SystemSettings",
         "ConfigVersions",
         "ConfigurationRevisions",
+        "ConfigurationReviewEntries",
+        "RecipeRecalculationRuns",
+        "CurveBaselineVersions",
         // 运行控制面（跨月共享，不放月库）
         "ActiveSessions",
         "SerialCounters",

@@ -394,54 +394,54 @@ public class ChartUtilTests
         Assert.Equal("mm", series.Unit);
     }
 
-            [Fact]
-            public void ChartBox_computes_plot_area_from_padding()
-            {
-                var box = new ChartBox(200, 100);
-                Assert.Equal(52, box.Left);
-                Assert.Equal(14, box.Right);
-                Assert.Equal(134, box.PlotWidth);
-                Assert.Equal(62, box.PlotHeight);
-            }
+    [Fact]
+    public void ChartBox_computes_plot_area_from_padding()
+    {
+        var box = new ChartBox(200, 100);
+        Assert.Equal(52, box.Left);
+        Assert.Equal(14, box.Right);
+        Assert.Equal(134, box.PlotWidth);
+        Assert.Equal(62, box.PlotHeight);
+    }
 
-            [Fact]
-            public void ChartBox_guards_against_degenerate_sizes()
-            {
-                var box = new ChartBox(40, 20);
-                Assert.Equal(1, box.PlotWidth);
-                Assert.Equal(1, box.PlotHeight);
-            }
+    [Fact]
+    public void ChartBox_guards_against_degenerate_sizes()
+    {
+        var box = new ChartBox(40, 20);
+        Assert.Equal(1, box.PlotWidth);
+        Assert.Equal(1, box.PlotHeight);
+    }
 
-            [Fact]
-            public void ChartBox_maps_first_and_last_index_to_plot_edges()
-            {
-                var box = new ChartBox(200, 100);
-                Assert.Equal(52, box.X(0, 5));
-                Assert.Equal(119, box.X(2, 5));
-                Assert.Equal(186, box.X(4, 5));
-            }
+    [Fact]
+    public void ChartBox_maps_first_and_last_index_to_plot_edges()
+    {
+        var box = new ChartBox(200, 100);
+        Assert.Equal(52, box.X(0, 5));
+        Assert.Equal(119, box.X(2, 5));
+        Assert.Equal(186, box.X(4, 5));
+    }
 
-            [Fact]
-            public void ChartBox_centers_single_point_series()
-                => Assert.Equal(52 + (200 - 52 - 14) / 2.0, new ChartBox(200, 100).X(0, 1));
+    [Fact]
+    public void ChartBox_centers_single_point_series()
+        => Assert.Equal(52 + (200 - 52 - 14) / 2.0, new ChartBox(200, 100).X(0, 1));
 
-            [Fact]
-            public void ChartBox_maps_y_axis_top_to_max_and_bottom_to_min()
-            {
-                var box = new ChartBox(200, 100);
-                Assert.Equal(74, box.Y(0, 0, 10));
-                Assert.Equal(12, box.Y(10, 0, 10));
-                Assert.Equal(43, box.Y(5, 0, 10));
-            }
+    [Fact]
+    public void ChartBox_maps_y_axis_top_to_max_and_bottom_to_min()
+    {
+        var box = new ChartBox(200, 100);
+        Assert.Equal(74, box.Y(0, 0, 10));
+        Assert.Equal(12, box.Y(10, 0, 10));
+        Assert.Equal(43, box.Y(5, 0, 10));
+    }
 
-            [Fact]
-            public void ChartBox_y_axis_tolerates_flat_range()
-            {
-                var box = new ChartBox(200, 100);
-                // 量程为 0 时不能除零，退化为把点画在底部。
-                var y = box.Y(5, 5, 5);
-                Assert.True(double.IsFinite(y));
-            }
+    [Fact]
+    public void ChartBox_y_axis_tolerates_flat_range()
+    {
+        var box = new ChartBox(200, 100);
+        // 量程为 0 时不能除零，退化为把点画在底部。
+        var y = box.Y(5, 5, 5);
+        Assert.True(double.IsFinite(y));
+    }
 
     [Theory]
     [InlineData("config/plc", "PLC 连接")]

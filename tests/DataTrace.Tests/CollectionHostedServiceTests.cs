@@ -1,4 +1,4 @@
-﻿using DataTrace.Application.Configuration;
+using DataTrace.Application.Configuration;
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
@@ -361,9 +361,13 @@ public class CollectionHostedServiceTests
     {
         await using var ctx = await InfrastructureContext.CreateAsync();
         var repo = ctx.Scope.ServiceProvider.GetRequiredService<IConfigRepository>();
-        var last = (await repo.GetStationsAsync()).Single(x => x.IsLastStation);
-        last.Enabled = false;
-        await repo.SaveStationAsync(last);
+        var lastStations = (await repo.GetStationsAsync()).Where(x => x.IsLastStation).ToList();
+        Assert.NotEmpty(lastStations);
+        foreach (var last in lastStations)
+        {
+            last.Enabled = false;
+            await repo.SaveStationAsync(last);
+        }
 
         var service = CreateService(ctx, new CountingDriverFactory());
         await RunUntilAsync(service, () => Logged(ctx, "没有任何启用的末站"));

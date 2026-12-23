@@ -45,25 +45,25 @@ public sealed class ProductDossierSummaryTests
         IReadOnlyList<ProductReworkRecord>? reworks = null,
         IReadOnlyList<MesUploadItem>? mes = null,
         IReadOnlyList<ProductAlarmItem>? alarms = null) => new()
-    {
-        SerialNo = "SN-001",
-        BasicInfo = new ProductBasicInfo(
+        {
+            SerialNo = "SN-001",
+            BasicInfo = new ProductBasicInfo(
             "SN-001", "R01", "标准型号", "WO-01", "A100", ["PLT-01"], T0, T0.AddMinutes(10), 1, 2, "已完成",
             new ProductJudgementSummary(final, final, reworkCount, retestCount, [], "")),
-        StationHistory = history ?? [],
-        Measurements = measurements ?? [],
-        Curves = curves ?? [],
-        Attachments = [],
-        Anomalies = [],
-        Alarms = alarms ?? [],
-        QualityIncidents = [],
-        ReworkRecords = reworks ?? [],
-        MesUploads = mes ?? [],
-        Genealogy = [],
-        ProcessSnapshots = [],
-        Equipment = [],
-        GeneratedAt = T0.AddHours(1)
-    };
+            StationHistory = history ?? [],
+            Measurements = measurements ?? [],
+            Curves = curves ?? [],
+            Attachments = [],
+            Anomalies = [],
+            Alarms = alarms ?? [],
+            QualityIncidents = [],
+            ReworkRecords = reworks ?? [],
+            MesUploads = mes ?? [],
+            Genealogy = [],
+            ProcessSnapshots = [],
+            Equipment = [],
+            GeneratedAt = T0.AddHours(1)
+        };
 
     [Fact]
     public void Summary_matches_the_requested_first_screen_fields()

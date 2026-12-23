@@ -250,7 +250,9 @@ public sealed class CollectionDualStorageP03Tests
         var entries = await store.ListEntriesAsync();
         var entry = Assert.Single(entries);
         Assert.Equal(first.Id, entry.Id);
-        Assert.Equal(recordBytes, store.Describe().UsedBytes);
+        // 时间戳序列化按 ISO 8601 会省略末尾的 0，不同保存时刻的记录长度可能相差 1 字节；
+        // 用本次实际落盘记录计算占用，而不是复用探针那次的长度。
+        Assert.Equal(first.PayloadBytes + 56, store.Describe().UsedBytes);
         Assert.Equal(capacity, store.Describe().CapacityBytes);
         Assert.Equal(first.Sha256, entry.Sha256);
     }

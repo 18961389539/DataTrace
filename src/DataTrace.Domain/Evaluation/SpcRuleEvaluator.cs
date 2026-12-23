@@ -26,9 +26,9 @@ public static class SpcRuleEvaluator
     public const int TwoOfThreeWindowLength = 3;
 
     /// <param name="ruleMask">
-/// 点位上的规则开关（见 <see cref="SpcRuleMask"/>）；null = 全套规则。
-/// 关掉的规则连判异都不跑：既不出判异记录，也不会派生出对应的漂移告警。
-/// </param>
+    /// 点位上的规则开关（见 <see cref="SpcRuleMask"/>）；null = 全套规则。
+    /// 关掉的规则连判异都不跑：既不出判异记录，也不会派生出对应的漂移告警。
+    /// </param>
     public static IReadOnlyList<SpcViolation> Evaluate(IReadOnlyList<double> values, SpcSummary summary, int? ruleMask = null)
     {
         var violations = new List<SpcViolation>();

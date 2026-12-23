@@ -48,21 +48,21 @@ public class StationHealthInspectorTests
         string unit = "kN",
         double? lower = 0,
         double? upper = 100) => new()
-    {
-        Id = id,
-        StationId = 10,
-        Name = name,
-        Address = address,
-        DataType = dataType,
-        Length = length,
-        Source = TagDataSource.Plc,
-        Purpose = purpose,
-        Unit = unit,
-        LowerLimit = lower,
-        UpperLimit = upper,
-        Enabled = true,
-        PositionIndex = 1
-    };
+        {
+            Id = id,
+            StationId = 10,
+            Name = name,
+            Address = address,
+            DataType = dataType,
+            Length = length,
+            Source = TagDataSource.Plc,
+            Purpose = purpose,
+            Unit = unit,
+            LowerLimit = lower,
+            UpperLimit = upper,
+            Enabled = true,
+            PositionIndex = 1
+        };
 
     private static Recipe ActiveRecipe() => new()
     {

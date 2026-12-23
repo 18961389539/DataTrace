@@ -108,19 +108,33 @@ public sealed class FaultKnowledgeServiceTests
 
         await Assert.ThrowsAsync<ArgumentException>(() => harness.Service.SaveAsync(new FaultKnowledgeCaseRequest
         {
-            Symptom = " ", EquipmentName = "设备", RootCause = "原因", Solution = "方案"
+            Symptom = " ",
+            EquipmentName = "设备",
+            RootCause = "原因",
+            Solution = "方案"
         }, "engineer1"));
         await Assert.ThrowsAsync<ArgumentException>(() => harness.Service.SaveAsync(new FaultKnowledgeCaseRequest
         {
-            Symptom = "现象", EquipmentName = "", StationCode = "", RootCause = "原因", Solution = "方案"
+            Symptom = "现象",
+            EquipmentName = "",
+            StationCode = "",
+            RootCause = "原因",
+            Solution = "方案"
         }, "engineer1"));
         await Assert.ThrowsAsync<ArgumentException>(() => harness.Service.SaveAsync(new FaultKnowledgeCaseRequest
         {
-            Symptom = "现象", EquipmentName = "设备", RootCause = "原因", Solution = "方案", HandlingDurationMinutes = -1
+            Symptom = "现象",
+            EquipmentName = "设备",
+            RootCause = "原因",
+            Solution = "方案",
+            HandlingDurationMinutes = -1
         }, "engineer1"));
         await Assert.ThrowsAsync<ArgumentException>(() => harness.Service.SaveAsync(new FaultKnowledgeCaseRequest
         {
-            Symptom = "现象", EquipmentName = "设备", RootCause = "原因", Solution = "方案"
+            Symptom = "现象",
+            EquipmentName = "设备",
+            RootCause = "原因",
+            Solution = "方案"
         }, " "));
 
         var created = await harness.Service.SaveAsync(new FaultKnowledgeCaseRequest

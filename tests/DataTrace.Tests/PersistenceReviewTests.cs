@@ -550,7 +550,7 @@ public sealed class PersistenceTransactionAndLockTests
         {
             if (instrument.Name == "dt.persist.db_lock_wait")
             {
-                lock(lockWaits) lockWaits.Add(value);
+                lock (lockWaits) lockWaits.Add(value);
             }
         });
         listener.SetMeasurementEventCallback<long>((instrument, value, _, _) =>

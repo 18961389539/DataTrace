@@ -226,15 +226,25 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
             {
                 _status.UpsertStation(new StationRuntimeStatus
                 {
-                    StationId = previous.StationId, StationCode = previous.StationCode, StationName = previous.StationName,
-                    Sequence = previous.Sequence, State = StationRuntimeState.Idle,
-                    LastPalletCode = previous.LastPalletCode, LastSerialNo = previous.LastSerialNo,
-                    LastResultCode = previous.LastResultCode, LastJudgement = previous.LastJudgement,
-                    LastCompleteTime = previous.LastCompleteTime, LastPieceGap = previous.LastPieceGap,
-                    LastDurationMs = previous.LastDurationMs, LastError = null, LastMonthKey = previous.LastMonthKey,
-                    LastRecordId = previous.LastRecordId, LastWriteBackAttempts = previous.LastWriteBackAttempts,
+                    StationId = previous.StationId,
+                    StationCode = previous.StationCode,
+                    StationName = previous.StationName,
+                    Sequence = previous.Sequence,
+                    State = StationRuntimeState.Idle,
+                    LastPalletCode = previous.LastPalletCode,
+                    LastSerialNo = previous.LastSerialNo,
+                    LastResultCode = previous.LastResultCode,
+                    LastJudgement = previous.LastJudgement,
+                    LastCompleteTime = previous.LastCompleteTime,
+                    LastPieceGap = previous.LastPieceGap,
+                    LastDurationMs = previous.LastDurationMs,
+                    LastError = null,
+                    LastMonthKey = previous.LastMonthKey,
+                    LastRecordId = previous.LastRecordId,
+                    LastWriteBackAttempts = previous.LastWriteBackAttempts,
                     LastWriteBackOk = mode == PendingConfirmationResolutionMode.SameEventConfirmed,
-                    LastTags = previous.LastTags, LastCurves = previous.LastCurves
+                    LastTags = previous.LastTags,
+                    LastCurves = previous.LastCurves
                 });
             }
         }

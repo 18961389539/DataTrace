@@ -669,16 +669,16 @@ public static class TagExpressionEngine
                     result = Math.Pow(values[0], values[1]);
                     break;
                 case "ROUND":
-                {
-                    var digits = values.Length > 1 ? values[1] : 0;
-                    if (!double.IsFinite(digits) || digits < 0 || digits > 15 || Math.Abs(digits - Math.Round(digits)) > 1e-9)
                     {
-                        throw new ExpressionEvaluationException("ROUND 的小数位数必须是 0~15 的整数");
-                    }
+                        var digits = values.Length > 1 ? values[1] : 0;
+                        if (!double.IsFinite(digits) || digits < 0 || digits > 15 || Math.Abs(digits - Math.Round(digits)) > 1e-9)
+                        {
+                            throw new ExpressionEvaluationException("ROUND 的小数位数必须是 0~15 的整数");
+                        }
 
-                    result = Math.Round(values[0], (int)Math.Round(digits), MidpointRounding.AwayFromZero);
-                    break;
-                }
+                        result = Math.Round(values[0], (int)Math.Round(digits), MidpointRounding.AwayFromZero);
+                        break;
+                    }
                 default:
                     throw new ExpressionEvaluationException($"不允许的函数「{function}」");
             }

@@ -83,6 +83,11 @@ public sealed class ShutdownBudget
                     return _total;
                 }
 
+                if (_cts.IsCancellationRequested)
+                {
+                    return TimeSpan.Zero;
+                }
+
                 var left = _total - (DateTime.UtcNow - _startedAtUtc);
                 return left > TimeSpan.Zero ? left : TimeSpan.Zero;
             }

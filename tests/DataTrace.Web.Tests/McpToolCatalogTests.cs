@@ -40,8 +40,8 @@ public sealed class McpToolCatalogTests
             .Select(method => (Method: method, Attribute: method.GetCustomAttribute<McpServerResourceAttribute>()))
             .Where(x => x.Attribute is not null)
             .ToList();
-        Assert.Equal(3, resources.Count);
-        Assert.Equal(3, resources.Select(r => r.Attribute!.UriTemplate).Distinct().Count());
+        Assert.Equal(5, resources.Count);
+        Assert.Equal(5, resources.Select(r => r.Attribute!.UriTemplate).Distinct().Count());
         Assert.All(resources, r =>
             Assert.Equal(McpPolicies.Read, r.Method.GetCustomAttribute<AuthorizeAttribute>()?.Policy));
 
@@ -51,7 +51,7 @@ public sealed class McpToolCatalogTests
             .Select(method => (Method: method, Attribute: method.GetCustomAttribute<McpServerPromptAttribute>()))
             .Where(x => x.Attribute is not null)
             .ToList();
-        Assert.Equal(3, prompts.Count);
+        Assert.Equal(4, prompts.Count);
         Assert.All(prompts, p =>
             Assert.Equal(McpPolicies.Read, p.Method.GetCustomAttribute<AuthorizeAttribute>()?.Policy));
     }

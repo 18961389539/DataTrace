@@ -44,27 +44,56 @@ public class StationEngineeringUiTests : WebTestBase
         };
         station.Positions.Add(new ProductPositionDefinition
         {
-            Id = 1, StationId = 10, Index = 1, Name = "产品", OccupiedAddress = "D140"
+            Id = 1,
+            StationId = 10,
+            Index = 1,
+            Name = "产品",
+            OccupiedAddress = "D140"
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 1, StationId = 10, Name = "压力", Address = "D120", DataType = PlcDataType.Float,
-            Unit = "kN", LowerLimit = 0, UpperLimit = 50, PositionIndex = 1
+            Id = 1,
+            StationId = 10,
+            Name = "压力",
+            Address = "D120",
+            DataType = PlcDataType.Float,
+            Unit = "kN",
+            LowerLimit = 0,
+            UpperLimit = 50,
+            PositionIndex = 1
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 2, StationId = 10, Name = "位移", Address = "D122", DataType = PlcDataType.Float,
-            Unit = "mm", LowerLimit = 0, UpperLimit = 100, PositionIndex = 1
+            Id = 2,
+            StationId = 10,
+            Name = "位移",
+            Address = "D122",
+            DataType = PlcDataType.Float,
+            Unit = "mm",
+            LowerLimit = 0,
+            UpperLimit = 100,
+            PositionIndex = 1
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 3, StationId = 10, Name = "结果", Address = "D130", DataType = PlcDataType.Int16,
-            Purpose = TagPurpose.DiscreteResult, PositionIndex = 1
+            Id = 3,
+            StationId = 10,
+            Name = "结果",
+            Address = "D130",
+            DataType = PlcDataType.Int16,
+            Purpose = TagPurpose.DiscreteResult,
+            PositionIndex = 1
         });
         station.Alarms.Add(new StationAlarmDefinition
         {
-            Id = 1, StationId = 10, Name = "压力过高", TagDefinitionId = 1,
-            Compare = StationAlarmCompare.Above, Limit = 50, SampleIntervalMs = 2000, Enabled = true
+            Id = 1,
+            StationId = 10,
+            Name = "压力过高",
+            TagDefinitionId = 1,
+            Compare = StationAlarmCompare.Above,
+            Limit = 50,
+            SampleIntervalMs = 2000,
+            Enabled = true
         });
         return station;
     }

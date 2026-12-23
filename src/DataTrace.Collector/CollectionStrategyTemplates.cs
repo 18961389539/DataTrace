@@ -79,7 +79,7 @@ public static class CollectionStrategyCatalog
         StationTimeout: TimeSpan.FromSeconds(20), MaxRetries: 0, QueueCapacity: 32,
         Description: "PLC 字块与设备文件同时采集，曲线/结果来自 PLC 或文件字段，按冻结配置统一判定。");
 }
- 
+
 public static class CollectionStrategyResolver
 {
     public static IReadOnlyList<CollectionStrategyTemplate> All { get; } =

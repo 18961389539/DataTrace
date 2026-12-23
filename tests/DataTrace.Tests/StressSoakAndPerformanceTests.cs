@@ -289,7 +289,10 @@ public class StressAndSoakTests
         {
             db.PalletSessions.Add(new PalletSession
             {
-                SerialNo = "SN-LOCK-1", PalletCode = "P-LOCK", StartTime = DateTime.UtcNow, Status = SessionStatus.Open
+                SerialNo = "SN-LOCK-1",
+                PalletCode = "P-LOCK",
+                StartTime = DateTime.UtcNow,
+                Status = SessionStatus.Open
             });
             await db.SaveChangesAsync();
         }
@@ -308,7 +311,10 @@ public class StressAndSoakTests
             await using var db = factory.Open("202612");
             db.PalletSessions.Add(new PalletSession
             {
-                SerialNo = "SN-LOCK-2", PalletCode = "P-LOCK-2", StartTime = DateTime.UtcNow, Status = SessionStatus.Open
+                SerialNo = "SN-LOCK-2",
+                PalletCode = "P-LOCK-2",
+                StartTime = DateTime.UtcNow,
+                Status = SessionStatus.Open
             });
             await db.SaveChangesAsync();
             return 1;

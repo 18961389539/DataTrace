@@ -161,7 +161,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = ErrorMessages.ToUserMessage(ex);
         }
         finally
         {
@@ -194,7 +194,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Add($"重发失败：{ex.Message}", Severity.Error);
+            Toast.Add($"重发失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
     }
 

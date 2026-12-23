@@ -377,7 +377,11 @@ public class RuntimeStoreTests
             Record = retried.Record,
             MesOutbox = new MesOutboxIntent
             {
-                EventId = "evt-rollback-1", MonthKey = "202609", SerialNo = "S-ROLLBACK", PalletCode = "P-ROLLBACK", CreatedAt = Day1
+                EventId = "evt-rollback-1",
+                MonthKey = "202609",
+                SerialNo = "S-ROLLBACK",
+                PalletCode = "P-ROLLBACK",
+                CreatedAt = Day1
             }
         };
 
@@ -864,7 +868,11 @@ public class RuntimeStoreTests
         {
             var page = await env.Store.QueryAsync(new CollectQueryRequest
             {
-                From = request.From, To = request.To, Take = request.Take, SortDescending = true, AfterCursor = cursor
+                From = request.From,
+                To = request.To,
+                Take = request.Take,
+                SortDescending = true,
+                AfterCursor = cursor
             });
             Assert.Equal(12, page.Total);
             collected.AddRange(page.Items.Select(x => (x.MonthKey, x.Record.Id)));
@@ -894,8 +902,11 @@ public class RuntimeStoreTests
 
         var result = await env.Store.QueryAsync(new CollectQueryRequest
         {
-            From = Day1.AddDays(-1), To = Day1.AddDays(1), Take = 10,
-            SortBy = CollectSortField.RecipeCode, SortDescending = false
+            From = Day1.AddDays(-1),
+            To = Day1.AddDays(1),
+            Take = 10,
+            SortBy = CollectSortField.RecipeCode,
+            SortDescending = false
         });
 
         Assert.Equal(new[] { "a", "\uE000", "\U00010000" }, result.Items.Select(x => x.Record.RecipeCode).ToArray());
@@ -906,42 +917,49 @@ public class RuntimeStoreTests
     {
         await using var env = await RuntimeEnv.CreateAsync();
         foreach (var month in new[] { "202608", "202609", "202610" })
-        for (var i = 0; i < 5; i++)
-        {
-            var save = FirstStation(month, $"P-{month}-{i}", $"S-{month}-{i}", Day1.AddMinutes(i % 2));
-            save.Record.SerialNo = $"SN-{i % 3}-{month}";
-            save.Record.StationCode = $"ST-{i % 2}";
-            save.Record.RecipeCode = new[] { "a", "\uE000", "\U00010000" }[i % 3];
-            save.Record.ResultCode = (short)(i % 2);
-            save.Record.DurationMs = i % 3;
-            save.Record.Judgement = i % 2 == 0 ? Judgement.Ok : Judgement.Ng;
-            await env.Store.SaveAsync(save);
-        }
+            for (var i = 0; i < 5; i++)
+            {
+                var save = FirstStation(month, $"P-{month}-{i}", $"S-{month}-{i}", Day1.AddMinutes(i % 2));
+                save.Record.SerialNo = $"SN-{i % 3}-{month}";
+                save.Record.StationCode = $"ST-{i % 2}";
+                save.Record.RecipeCode = new[] { "a", "\uE000", "\U00010000" }[i % 3];
+                save.Record.ResultCode = (short)(i % 2);
+                save.Record.DurationMs = i % 3;
+                save.Record.Judgement = i % 2 == 0 ? Judgement.Ok : Judgement.Ng;
+                await env.Store.SaveAsync(save);
+            }
 
         foreach (var sortBy in Enum.GetValues<CollectSortField>())
-        foreach (var descending in new[] { false, true })
-        {
-            var baseRequest = new CollectQueryRequest
+            foreach (var descending in new[] { false, true })
             {
-                From = Day1.AddDays(-1), To = Day1.AddDays(1), Take = 100,
-                SortBy = sortBy, SortDescending = descending
-            };
-            var full = await env.Store.QueryAsync(baseRequest);
-            var walked = new List<(string Month, long Id)>();
-            string? cursor = null;
-            do
-            {
-                var page = await env.Store.QueryAsync(new CollectQueryRequest
+                var baseRequest = new CollectQueryRequest
                 {
-                    From = baseRequest.From, To = baseRequest.To, Take = 2,
-                    SortBy = sortBy, SortDescending = descending, AfterCursor = cursor
-                });
-                walked.AddRange(page.Items.Select(item => (item.MonthKey, item.Record.Id)));
-                cursor = page.NextCursor;
-            } while (cursor is not null);
+                    From = Day1.AddDays(-1),
+                    To = Day1.AddDays(1),
+                    Take = 100,
+                    SortBy = sortBy,
+                    SortDescending = descending
+                };
+                var full = await env.Store.QueryAsync(baseRequest);
+                var walked = new List<(string Month, long Id)>();
+                string? cursor = null;
+                do
+                {
+                    var page = await env.Store.QueryAsync(new CollectQueryRequest
+                    {
+                        From = baseRequest.From,
+                        To = baseRequest.To,
+                        Take = 2,
+                        SortBy = sortBy,
+                        SortDescending = descending,
+                        AfterCursor = cursor
+                    });
+                    walked.AddRange(page.Items.Select(item => (item.MonthKey, item.Record.Id)));
+                    cursor = page.NextCursor;
+                } while (cursor is not null);
 
-            Assert.Equal(full.Items.Select(item => (item.MonthKey, item.Record.Id)), walked);
-        }
+                Assert.Equal(full.Items.Select(item => (item.MonthKey, item.Record.Id)), walked);
+            }
     }
 
     [Fact]
@@ -969,8 +987,11 @@ public class RuntimeStoreTests
         }
         var first = await source.Store.QueryAsync(new CollectQueryRequest
         {
-            From = Day1.AddDays(-1), To = Day1.AddDays(1), Take = 2,
-            SortBy = CollectSortField.RecipeCode, SortDescending = false
+            From = Day1.AddDays(-1),
+            To = Day1.AddDays(1),
+            Take = 2,
+            SortBy = CollectSortField.RecipeCode,
+            SortDescending = false
         });
 
         await using var target = await RuntimeEnv.CreateAsync();
@@ -983,13 +1004,23 @@ public class RuntimeStoreTests
 
         var foreign = await target.Store.QueryAsync(new CollectQueryRequest
         {
-            From = Day1.AddDays(-1), To = Day1.AddDays(1), Skip = 2, Take = 2,
-            SortBy = CollectSortField.RecipeCode, SortDescending = false, AfterCursor = first.NextCursor
+            From = Day1.AddDays(-1),
+            To = Day1.AddDays(1),
+            Skip = 2,
+            Take = 2,
+            SortBy = CollectSortField.RecipeCode,
+            SortDescending = false,
+            AfterCursor = first.NextCursor
         });
         var malformed = await target.Store.QueryAsync(new CollectQueryRequest
         {
-            From = Day1.AddDays(-1), To = Day1.AddDays(1), Skip = 2, Take = 2,
-            SortBy = CollectSortField.RecipeCode, SortDescending = false, AfterCursor = "not-a-valid-cursor"
+            From = Day1.AddDays(-1),
+            To = Day1.AddDays(1),
+            Skip = 2,
+            Take = 2,
+            SortBy = CollectSortField.RecipeCode,
+            SortDescending = false,
+            AfterCursor = "not-a-valid-cursor"
         });
 
         Assert.Equal(new[] { "Z2", "Z3" }, foreign.Items.Select(x => x.Record.RecipeCode));

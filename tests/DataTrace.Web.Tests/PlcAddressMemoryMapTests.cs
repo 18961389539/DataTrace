@@ -184,7 +184,13 @@ public class PlcAddressMemoryMapTests
         var connection = Keyence();
         var station = new Station
         {
-            Id = 10, PlcConnectionId = 1, Code = "ST010", Name = "压装工站", Sequence = 10, PositionCount = 1, Enabled = true
+            Id = 10,
+            PlcConnectionId = 1,
+            Code = "ST010",
+            Name = "压装工站",
+            Sequence = 10,
+            PositionCount = 1,
+            Enabled = true
         };
         station.Tags.Add(Tag(1, "压力", "D100", PlcDataType.Float));
         var reservations = new List<PlcAddressReservation> { new("PLC保留", "D102～D109") };
@@ -261,7 +267,13 @@ public class PlcAddressMemoryMapTests
     {
         var beforeStation = new Station
         {
-            Id = 10, PlcConnectionId = 1, Code = "ST010", Name = "压装工站", Sequence = 10, PositionCount = 1, Enabled = true
+            Id = 10,
+            PlcConnectionId = 1,
+            Code = "ST010",
+            Name = "压装工站",
+            Sequence = 10,
+            PositionCount = 1,
+            Enabled = true
         };
         beforeStation.Tags.Add(Tag(1, "压力", "D100", PlcDataType.Float));
         beforeStation.Tags.Add(Tag(2, "位移", "D102", PlcDataType.Float));
@@ -270,7 +282,13 @@ public class PlcAddressMemoryMapTests
 
         var afterStation = new Station
         {
-            Id = 10, PlcConnectionId = 1, Code = "ST010", Name = "压装工站", Sequence = 10, PositionCount = 1, Enabled = true
+            Id = 10,
+            PlcConnectionId = 1,
+            Code = "ST010",
+            Name = "压装工站",
+            Sequence = 10,
+            PositionCount = 1,
+            Enabled = true
         };
         afterStation.Tags.Add(Tag(1, "压力", "D120", PlcDataType.Float));
         afterStation.Tags.Add(Tag(3, "结果", "D104", PlcDataType.Int32));
@@ -318,9 +336,17 @@ public class PlcAddressMemoryMapTests
         var connection = Keyence();
         var station = new Station
         {
-            Id = 10, PlcConnectionId = 1, Code = "ST010", Name = "压装工站", Sequence = 10,
-            TriggerAddress = "D1000", TriggerValue = 1, PalletCodeAddress = "D2000", PalletCodeLength = 16,
-            PositionCount = 1, Enabled = true
+            Id = 10,
+            PlcConnectionId = 1,
+            Code = "ST010",
+            Name = "压装工站",
+            Sequence = 10,
+            TriggerAddress = "D1000",
+            TriggerValue = 1,
+            PalletCodeAddress = "D2000",
+            PalletCodeLength = 16,
+            PositionCount = 1,
+            Enabled = true
         };
         station.Tags.Add(Tag(1, "压力", "D100", PlcDataType.Float));
         station.Tags.Add(Tag(2, "位移", "D104", PlcDataType.Float));

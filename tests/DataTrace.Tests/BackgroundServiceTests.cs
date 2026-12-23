@@ -78,7 +78,8 @@ public class RetentionServiceTests
         Assert.True(factory.Exists(MonthKey(expired)));
         Assert.True(Directory.Exists(curveDir));
 
-        await ctx.RunAsync(CreateService(ctx), () => !factory.Exists(MonthKey(expired)));
+        await ctx.RunAsync(CreateService(ctx),
+            () => !factory.Exists(MonthKey(expired)) && !Directory.Exists(curveDir));
 
         Assert.False(Directory.Exists(curveDir));
     }
@@ -167,14 +168,22 @@ public class RetentionServiceTests
         {
             var session = new PalletSession
             {
-                SerialNo = "SN-CROSS-1", PalletCode = "P-CROSS-1", StartTime = retained,
-                EndTime = retained.AddMinutes(1), Status = SessionStatus.Closed
+                SerialNo = "SN-CROSS-1",
+                PalletCode = "P-CROSS-1",
+                StartTime = retained,
+                EndTime = retained.AddMinutes(1),
+                Status = SessionStatus.Closed
             };
             var record = new CollectRecord
             {
-                SerialNo = session.SerialNo, PalletCode = session.PalletCode, StationId = 1,
-                StationCode = "ST001", TriggerTime = expired, CompleteTime = expired,
-                PalletSession = session, ArchivePath = archivePath
+                SerialNo = session.SerialNo,
+                PalletCode = session.PalletCode,
+                StationId = 1,
+                StationCode = "ST001",
+                TriggerTime = expired,
+                CompleteTime = expired,
+                PalletSession = session,
+                ArchivePath = archivePath
             };
             record.Curves.Add(new CurveRecord { CurveDefinitionId = 1, RelativePath = curvePath });
             db.PalletSessions.Add(session);

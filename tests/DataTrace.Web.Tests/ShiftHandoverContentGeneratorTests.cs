@@ -180,35 +180,59 @@ public sealed class ShiftHandoverContentGeneratorTests : IDisposable
         db.WorkOrders.AddRange(
             new WorkOrder
             {
-                Code = "WO-1", PlannedQuantity = 1200, Status = WorkOrderStatus.InProgress,
-                StartDate = ShiftStart.Date, EndDate = ShiftStart.Date
+                Code = "WO-1",
+                PlannedQuantity = 1200,
+                Status = WorkOrderStatus.InProgress,
+                StartDate = ShiftStart.Date,
+                EndDate = ShiftStart.Date
             },
             new WorkOrder
             {
-                Code = "WO-CANCELLED", PlannedQuantity = 999, Status = WorkOrderStatus.Cancelled,
-                StartDate = ShiftStart.Date, EndDate = ShiftStart.Date
+                Code = "WO-CANCELLED",
+                PlannedQuantity = 999,
+                Status = WorkOrderStatus.Cancelled,
+                StartDate = ShiftStart.Date,
+                EndDate = ShiftStart.Date
             },
             new WorkOrder
             {
-                Code = "WO-OTHER-DAY", PlannedQuantity = 800, Status = WorkOrderStatus.InProgress,
-                StartDate = ShiftStart.Date.AddDays(2), EndDate = ShiftStart.Date.AddDays(2)
+                Code = "WO-OTHER-DAY",
+                PlannedQuantity = 800,
+                Status = WorkOrderStatus.InProgress,
+                StartDate = ShiftStart.Date.AddDays(2),
+                EndDate = ShiftStart.Date.AddDays(2)
             });
         db.AlarmIncidents.AddRange(
             new AlarmIncident
             {
-                Key = "comm:20", StationId = 20, Message = "通信超时", OccurrenceCount = 11,
-                Severity = AlarmSeverity.High, Status = AlarmIncidentState.Raised, RaisedAt = ShiftStart.AddHours(2)
+                Key = "comm:20",
+                StationId = 20,
+                Message = "通信超时",
+                OccurrenceCount = 11,
+                Severity = AlarmSeverity.High,
+                Status = AlarmIncidentState.Raised,
+                RaisedAt = ShiftStart.AddHours(2)
             },
             new AlarmIncident
             {
-                Key = "comm:20", StationId = 20, Message = "通信超时", OccurrenceCount = 1,
-                Severity = AlarmSeverity.High, Status = AlarmIncidentState.Raised, RaisedAt = ShiftStart.AddHours(5)
+                Key = "comm:20",
+                StationId = 20,
+                Message = "通信超时",
+                OccurrenceCount = 1,
+                Severity = AlarmSeverity.High,
+                Status = AlarmIncidentState.Raised,
+                RaisedAt = ShiftStart.AddHours(5)
             },
             new AlarmIncident
             {
-                Key = "cleared:20", StationId = 20, Message = "已恢复报警", OccurrenceCount = 1,
-                Severity = AlarmSeverity.Info, Status = AlarmIncidentState.Recovered,
-                RaisedAt = ShiftStart.AddHours(-2), ClearedAt = ShiftStart.AddMinutes(-50),
+                Key = "cleared:20",
+                StationId = 20,
+                Message = "已恢复报警",
+                OccurrenceCount = 1,
+                Severity = AlarmSeverity.Info,
+                Status = AlarmIncidentState.Recovered,
+                RaisedAt = ShiftStart.AddHours(-2),
+                ClearedAt = ShiftStart.AddMinutes(-50),
                 ClosedAt = ShiftStart.AddMinutes(-30)
             });
         db.MesOutbox.AddRange(
@@ -218,17 +242,34 @@ public sealed class ShiftHandoverContentGeneratorTests : IDisposable
         db.QualityIncidents.AddRange(
             new QualityIncident
             {
-                Id = 7, RequestId = Guid.NewGuid(), IncidentNumber = "QI-2026-001", Title = "批次来料异常",
-                Description = "待处理", Severity = QualityIncidentSeverity.High, Status = QualityIncidentStatus.Open,
-                StationCode = "ST030", RecipeCode = "A01", Owner = "张三",
-                CreatedAt = ShiftStart.AddHours(1), UpdatedAt = ShiftStart.AddHours(4)
+                Id = 7,
+                RequestId = Guid.NewGuid(),
+                IncidentNumber = "QI-2026-001",
+                Title = "批次来料异常",
+                Description = "待处理",
+                Severity = QualityIncidentSeverity.High,
+                Status = QualityIncidentStatus.Open,
+                StationCode = "ST030",
+                RecipeCode = "A01",
+                Owner = "张三",
+                CreatedAt = ShiftStart.AddHours(1),
+                UpdatedAt = ShiftStart.AddHours(4)
             },
             new QualityIncident
             {
-                Id = 8, RequestId = Guid.NewGuid(), IncidentNumber = "QI-2026-OLD", Title = "已关闭异常",
-                Description = "已关闭", Severity = QualityIncidentSeverity.High, Status = QualityIncidentStatus.Closed,
-                StationCode = "ST030", RecipeCode = "A01", Owner = "李四",
-                CreatedAt = ShiftStart.AddDays(-1), UpdatedAt = ShiftStart.AddHours(1), ClosedAt = ShiftStart.AddHours(1)
+                Id = 8,
+                RequestId = Guid.NewGuid(),
+                IncidentNumber = "QI-2026-OLD",
+                Title = "已关闭异常",
+                Description = "已关闭",
+                Severity = QualityIncidentSeverity.High,
+                Status = QualityIncidentStatus.Closed,
+                StationCode = "ST030",
+                RecipeCode = "A01",
+                Owner = "李四",
+                CreatedAt = ShiftStart.AddDays(-1),
+                UpdatedAt = ShiftStart.AddHours(1),
+                ClosedAt = ShiftStart.AddHours(1)
             });
         await db.SaveChangesAsync();
         return factory;

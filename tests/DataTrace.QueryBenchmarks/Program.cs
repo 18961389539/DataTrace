@@ -32,45 +32,45 @@ try
         var seedWatch = Stopwatch.StartNew();
         var globalIndex = 0;
         for (var year = 2024; year <= 2026; year++)
-        for (var month = 1; month <= 12; month++)
-        {
-            var monthKey = $"{year:D4}{month:D2}";
-            await using var db = factory.Open(monthKey);
-            var first = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
-            var session = new PalletSession
+            for (var month = 1; month <= 12; month++)
             {
-                SerialNo = $"BENCH-{monthKey}-SESSION",
-                PalletCode = $"BENCH-{monthKey}",
-                StartTime = first
-            };
-            db.PalletSessions.Add(session);
-            await db.SaveChangesAsync();
-            for (var offset = 0; offset < rowsPerMonth; offset += 1000)
-            {
-                var take = Math.Min(1000, rowsPerMonth - offset);
-                db.CollectRecords.AddRange(Enumerable.Range(offset, take).Select(index =>
+                var monthKey = $"{year:D4}{month:D2}";
+                await using var db = factory.Open(monthKey);
+                var first = new DateTime(year, month, 1, 0, 0, 0, DateTimeKind.Utc);
+                var session = new PalletSession
                 {
-                    var sequence = globalIndex + index;
-                    var trigger = first.AddMinutes(index);
-                    return new CollectRecord
-                    {
-                        PalletSessionId = session.Id,
-                        SerialNo = $"BENCH-{sequence:D9}",
-                        PalletCode = $"P-{sequence:D9}",
-                        StationId = sequence % 8 + 1,
-                        StationCode = $"ST{sequence % 8 + 1:D2}",
-                        TriggerTime = trigger,
-                        CompleteTime = trigger.AddSeconds(1),
-                        DurationMs = sequence,
-                        ResultCode = (short)(sequence % 4),
-                        Judgement = sequence % 2 == 0 ? Judgement.Ok : Judgement.Ng,
-                        RecipeCode = $"R{sequence % 12:D2}"
-                    };
-                }));
+                    SerialNo = $"BENCH-{monthKey}-SESSION",
+                    PalletCode = $"BENCH-{monthKey}",
+                    StartTime = first
+                };
+                db.PalletSessions.Add(session);
                 await db.SaveChangesAsync();
+                for (var offset = 0; offset < rowsPerMonth; offset += 1000)
+                {
+                    var take = Math.Min(1000, rowsPerMonth - offset);
+                    db.CollectRecords.AddRange(Enumerable.Range(offset, take).Select(index =>
+                    {
+                        var sequence = globalIndex + index;
+                        var trigger = first.AddMinutes(index);
+                        return new CollectRecord
+                        {
+                            PalletSessionId = session.Id,
+                            SerialNo = $"BENCH-{sequence:D9}",
+                            PalletCode = $"P-{sequence:D9}",
+                            StationId = sequence % 8 + 1,
+                            StationCode = $"ST{sequence % 8 + 1:D2}",
+                            TriggerTime = trigger,
+                            CompleteTime = trigger.AddSeconds(1),
+                            DurationMs = sequence,
+                            ResultCode = (short)(sequence % 4),
+                            Judgement = sequence % 2 == 0 ? Judgement.Ok : Judgement.Ng,
+                            RecipeCode = $"R{sequence % 12:D2}"
+                        };
+                    }));
+                    await db.SaveChangesAsync();
+                }
+                globalIndex += rowsPerMonth;
             }
-            globalIndex += rowsPerMonth;
-        }
         seedWatch.Stop();
         PrintMemory("after-seed");
 
@@ -78,8 +78,11 @@ try
         var to = new DateTime(2026, 12, 31, 23, 59, 59);
         var timeRequest = new CollectQueryRequest
         {
-            From = from, To = to, Take = pageSize,
-            SortBy = CollectSortField.TriggerTime, SortDescending = true
+            From = from,
+            To = to,
+            Take = pageSize,
+            SortBy = CollectSortField.TriggerTime,
+            SortDescending = true
         };
         var cold = Stopwatch.StartNew();
         var firstTimePage = await store.QueryAsync(timeRequest);
@@ -92,8 +95,12 @@ try
         var timeOffsetWatch = Stopwatch.StartNew();
         var timeOffsetPage = await store.QueryAsync(new CollectQueryRequest
         {
-            From = from, To = to, Skip = deepSkip, Take = pageSize,
-            SortBy = CollectSortField.TriggerTime, SortDescending = true
+            From = from,
+            To = to,
+            Skip = deepSkip,
+            Take = pageSize,
+            SortBy = CollectSortField.TriggerTime,
+            SortDescending = true
         });
         timeOffsetWatch.Stop();
         AssertSameRows(timeOffsetPage, timeCursorPage, "TriggerTime");
@@ -101,8 +108,11 @@ try
 
         var durationRequest = new CollectQueryRequest
         {
-            From = from, To = to, Take = pageSize,
-            SortBy = CollectSortField.DurationMs, SortDescending = true
+            From = from,
+            To = to,
+            Take = pageSize,
+            SortBy = CollectSortField.DurationMs,
+            SortDescending = true
         };
         var durationFirst = await store.QueryAsync(durationRequest);
         var durationCursorWatch = Stopwatch.StartNew();
@@ -111,8 +121,12 @@ try
         var durationOffsetWatch = Stopwatch.StartNew();
         var durationOffsetPage = await store.QueryAsync(new CollectQueryRequest
         {
-            From = from, To = to, Skip = deepSkip, Take = pageSize,
-            SortBy = CollectSortField.DurationMs, SortDescending = true
+            From = from,
+            To = to,
+            Skip = deepSkip,
+            Take = pageSize,
+            SortBy = CollectSortField.DurationMs,
+            SortDescending = true
         });
         durationOffsetWatch.Stop();
         AssertSameRows(durationOffsetPage, durationCursorPage, "DurationMs");
@@ -149,8 +163,13 @@ static async Task<CollectQueryResult> PageAtOffsetAsync(ICollectQuery store, Col
     {
         var page = await store.QueryAsync(new CollectQueryRequest
         {
-            From = request.From, To = request.To, Take = request.Take, SortBy = request.SortBy,
-            SortDescending = request.SortDescending, AfterCursor = cursor, Skip = passed
+            From = request.From,
+            To = request.To,
+            Take = request.Take,
+            SortBy = request.SortBy,
+            SortDescending = request.SortDescending,
+            AfterCursor = cursor,
+            Skip = passed
         });
         if (page.Items.Count == 0 || page.NextCursor is null) throw new InvalidOperationException("Cursor ended before requested deep page");
         passed += page.Items.Count;
@@ -159,8 +178,13 @@ static async Task<CollectQueryResult> PageAtOffsetAsync(ICollectQuery store, Col
 
     return await store.QueryAsync(new CollectQueryRequest
     {
-        From = request.From, To = request.To, Take = request.Take, SortBy = request.SortBy,
-        SortDescending = request.SortDescending, AfterCursor = cursor, Skip = passed
+        From = request.From,
+        To = request.To,
+        Take = request.Take,
+        SortBy = request.SortBy,
+        SortDescending = request.SortDescending,
+        AfterCursor = cursor,
+        Skip = passed
     });
 }
 

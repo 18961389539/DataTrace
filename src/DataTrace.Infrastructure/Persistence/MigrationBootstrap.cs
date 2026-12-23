@@ -34,6 +34,49 @@ internal static class MigrationBootstrap
         "20270104000001_AddSessionRouteSnapshot"
     ];
 
+    // 配置库历史接管的结构覆盖由 ConfigSchemaReconciliation 保证；
+    // 新增配置库迁移时必须先确认接管路径能补齐对应结构，再更新这份白名单。
+    private static readonly string[] ReviewedConfigMigrations =
+    [
+        "20261008141824_InitialConfigSchema",
+        "20261010042940_AddMesOutboxDeliveryState",
+        "20261011090000_AddRecipeSnapshot",
+        "20261011180000_AddConfigurationRevisions",
+        "20261012023326_AddConditionalEventConfirmation",
+        "20261012120908_AddTagPurpose",
+        "20261028050550_AddWorkOrders",
+        "20261028053021_AddProductModel",
+        "20261028054643_AddWorkOrderCurrent",
+        "20261028061644_AddWorkOrderCurrentSince",
+        "20261028124231_AddStationAlarmDefinitions",
+        "20261106032844_AddMcpAccessToken",
+        "20261218090100_AddConfigQueryIndexes",
+        "20261219000000_AddMcpTokenLastUsedIp",
+        "20261220000000_AddConfigurationVersionLifecycle",
+        "20261221000000_AddAlarmLifecycleAndDeduplication",
+        "20261222000000_AddIdentityAccountLifecycle",
+        "20261223000000_AddQualityWorkflowSteps",
+        "20261224000000_AddIdentityPermissionVersionAndMcpTokenUseCount",
+        "20261225000000_AddMesOutboxLifecycle",
+        "20261226000000_AddMesOutboxIdempotencyUniqueIndex",
+        "20261227000000_AddQualityIncidentSnapshot",
+        "20261229000000_AddConfigurationReviewEntries",
+        "20261230000001_AddRecipeRecalculationRuns",
+        "20261231000000_AddWorkOrderBindingMode",
+        "20261231000001_AddQualityIncidentWorkOrderSnapshot",
+        "20261231000002_AddCurveBaselineVersions",
+        "20261231000003_AddBusinessTimeZone",
+        "20261231000004_AddMesReceiptAndDeliveryTracking",
+        "20270101000000_AddTagEvaluationMode",
+        "20270101000001_AddMesOutboxInterfaceConfigSnapshot",
+        "20270102000000_AddTagEngineeringConfig",
+        "20270102000001_AddStationAcquisitionStrategy",
+        "20270103000000_AddProductTraceability",
+        "20270104000000_AddTraceRouteAndReworkTiming",
+        "20270105000000_AddShiftHandoverReports",
+        "20270106000000_AddFaultKnowledgeCases"
+    ];
+
     public static bool NeedsLegacyBootstrap(DbContext db)
     {
         var baseline = GetBaselineMigration(db);
@@ -106,13 +149,26 @@ internal static class MigrationBootstrap
 
     public static void MarkReviewedRuntimeMigrationsApplied(DbContext db)
     {
+        MarkReviewedMigrationsApplied(db, ReviewedRuntimeMigrations, "RuntimeSchema");
+    }
+
+    public static void MarkReviewedConfigMigrationsApplied(DbContext db)
+    {
+        MarkReviewedMigrationsApplied(db, ReviewedConfigMigrations, "ConfigSchemaReconciliation");
+    }
+
+    private static void MarkReviewedMigrationsApplied(
+        DbContext db,
+        IReadOnlyList<string> reviewedMigrations,
+        string authority)
+    {
         var migrations = db.Database.GetMigrations().ToHashSet(StringComparer.Ordinal);
-        var unknown = migrations.Except(ReviewedRuntimeMigrations, StringComparer.Ordinal).ToArray();
-        var missing = ReviewedRuntimeMigrations.Except(migrations, StringComparer.Ordinal).ToArray();
+        var unknown = migrations.Except(reviewedMigrations, StringComparer.Ordinal).ToArray();
+        var missing = reviewedMigrations.Except(migrations, StringComparer.Ordinal).ToArray();
         if (unknown.Length > 0 || missing.Length > 0)
         {
             throw new InvalidOperationException(
-                $"RuntimeSchema legacy bootstrap migration allowlist is stale. Unknown: [{string.Join(", ", unknown)}]; missing: [{string.Join(", ", missing)}]. Review schema coverage before updating the allowlist.");
+                $"{authority} legacy bootstrap migration allowlist is stale. Unknown: [{string.Join(", ", unknown)}]; missing: [{string.Join(", ", missing)}]. Review schema coverage before updating the allowlist.");
         }
 
         var history = db.GetService<IHistoryRepository>();
@@ -122,7 +178,7 @@ internal static class MigrationBootstrap
             .GetCustomAttribute<AssemblyInformationalVersionAttribute>()?.InformationalVersion?
             .Split('+', 2)[0]
             ?? throw new InvalidOperationException("无法读取 EF Core 产品版本");
-        foreach (var migration in ReviewedRuntimeMigrations)
+        foreach (var migration in reviewedMigrations)
         {
             if (!applied.Contains(migration))
                 db.Database.ExecuteSqlRaw(history.GetInsertScript(new HistoryRow(migration, productVersion)));

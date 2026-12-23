@@ -411,8 +411,8 @@ public class QualityIncidentPageTests : WebTestBase
                 TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0)
             });
 
-            NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
-            var cut = Context.Render<QualityIncidentNew>();
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var cut = Context.Render<QualityIncidentNew>();
 
         Assert.Contains("只有查看权限", cut.Markup);
         Assert.DoesNotContain("创建异常单", cut.Markup);

@@ -277,7 +277,8 @@ public partial class TagEditDialogTests : WebTestBase
         Assert.Equal("预警上限（18 kN）", provider.Find(".dt-tag-editor-ignored-list li").TextContent.Trim());
         ClickDialogButton(provider, "保存并下发");
         AssertStillOpen(reference);
-        Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup);
+        provider.WaitForAssertion(() =>
+            Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup));
 
         provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
         ClickDialogButton(provider, "保存并下发");
@@ -442,7 +443,8 @@ public partial class TagEditDialogTests : WebTestBase
 
         ClickDialogButton(provider, "保存并下发");
         AssertStillOpen(reference);
-        Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup);
+        provider.WaitForAssertion(() =>
+            Assert.Contains("请先勾选确认以上配置不再参与计算后再保存。", provider.Markup));
 
         // 勾选确认后切换用途：确认作废，必须按新用途重新确认。
         provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);

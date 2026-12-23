@@ -28,7 +28,7 @@ public class ProductReworkRecord
     /// <remarks>
     /// 与 <see cref="RegisteredAt"/> 分开：补录一条早上的返工时，
     /// 发生时间是 08:00，登记时间是下午 15:00。两者混用会把补录排到所有真实记录之后，
-  /// 从而改写产品的最终判定。
+    /// 从而改写产品的最终判定。
     /// </remarks>
     public DateTime OccurredAt { get; set; } = DateTime.Now;
 

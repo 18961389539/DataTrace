@@ -81,24 +81,24 @@ public static class ToleranceCalculator
         switch (mode)
         {
             case ToleranceMode.Symmetric:
-            {
-                var deviation = upperDeviation!.Value;
-                if (deviation < 0)
                 {
-                    return new ToleranceComputation(
-                        true, null, null, "对称公差的偏差不能为负数（上下偏差互为相反数）");
-                }
+                    var deviation = upperDeviation!.Value;
+                    if (deviation < 0)
+                    {
+                        return new ToleranceComputation(
+                            true, null, null, "对称公差的偏差不能为负数（上下偏差互为相反数）");
+                    }
 
-                if (deviation == 0)
-                {
-                    return new ToleranceComputation(
-                        true, null, null, "对称公差的偏差必须大于 0（规格上限需要大于规格下限）");
-                }
+                    if (deviation == 0)
+                    {
+                        return new ToleranceComputation(
+                            true, null, null, "对称公差的偏差必须大于 0（规格上限需要大于规格下限）");
+                    }
 
-                lower = nominal.Value - deviation;
-                upper = nominal.Value + deviation;
-                break;
-            }
+                    lower = nominal.Value - deviation;
+                    upper = nominal.Value + deviation;
+                    break;
+                }
             case ToleranceMode.Asymmetric:
                 lower = nominal.Value + lowerDeviation!.Value;
                 upper = nominal.Value + upperDeviation!.Value;

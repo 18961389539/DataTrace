@@ -564,8 +564,13 @@ public class CollectionIdempotencyTests
         var month = RuntimeDbFactory.MonthKey(DateTime.Now);
         await store.SaveAsync(new PendingWriteBack
         {
-            MonthKey = month, SerialNo = "SN-MANUAL-1", PalletCode = "P-MANUAL-1", StationId = 91,
-            StationCode = "ST091", ResultCode = ResultCodes.Success, CreatedAt = DateTime.Now,
+            MonthKey = month,
+            SerialNo = "SN-MANUAL-1",
+            PalletCode = "P-MANUAL-1",
+            StationId = 91,
+            StationCode = "ST091",
+            ResultCode = ResultCodes.Success,
+            CreatedAt = DateTime.Now,
             NextAttemptAt = DateTime.Now
         });
         var saved = await store.FindOldestUnconfirmedAsync(91);
@@ -930,16 +935,28 @@ public class CollectionIdempotencyTests
         var oldEvent = new PendingWriteBack
         {
             CollectRecordId = 77,
-            PalletCode = "P0300", SerialNo = "SN-OLD", StationId = 1, StationCode = "ST010",
-            MonthKey = "202609", PalletSessionId = 1, ResultCode = ResultCodes.Success,
-            CreatedAt = DateTime.Now.AddDays(-35), NextAttemptAt = DateTime.Now
+            PalletCode = "P0300",
+            SerialNo = "SN-OLD",
+            StationId = 1,
+            StationCode = "ST010",
+            MonthKey = "202609",
+            PalletSessionId = 1,
+            ResultCode = ResultCodes.Success,
+            CreatedAt = DateTime.Now.AddDays(-35),
+            NextAttemptAt = DateTime.Now
         };
         var newEvent = new PendingWriteBack
         {
             CollectRecordId = 77,
-            PalletCode = "P0301", SerialNo = "SN-NEW", StationId = 2, StationCode = "ST020",
-            MonthKey = "202610", PalletSessionId = 1, ResultCode = ResultCodes.QualityRejected,
-            CreatedAt = DateTime.Now, NextAttemptAt = DateTime.Now
+            PalletCode = "P0301",
+            SerialNo = "SN-NEW",
+            StationId = 2,
+            StationCode = "ST020",
+            MonthKey = "202610",
+            PalletSessionId = 1,
+            ResultCode = ResultCodes.QualityRejected,
+            CreatedAt = DateTime.Now,
+            NextAttemptAt = DateTime.Now
         };
         await store.SaveAsync(oldEvent);
         await store.SaveAsync(newEvent);

@@ -258,7 +258,8 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
             data = ApplyInvalidData(data);
 
-            return data;        }
+            return data;
+        }
         finally
         {
             _gate.Release();

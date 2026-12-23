@@ -58,7 +58,16 @@ public sealed class QueryTools(IRuntimeStore runtime, McpCallContext call, ToolA
         var items = result.Items.Select(x => ToDto(x.MonthKey, x.Record, includeChildren: false)).ToList();
         await audit.RecordAsync("query_records", "Success", items.Count, new
         {
-            fromLocal, toLocal, stationId, palletCode, serialNo, judgement, resultCode, onlyOutOfLimit, recipeCode, take = pageSize
+            fromLocal,
+            toLocal,
+            stationId,
+            palletCode,
+            serialNo,
+            judgement,
+            resultCode,
+            onlyOutOfLimit,
+            recipeCode,
+            take = pageSize
         }, cancellationToken).ConfigureAwait(false);
         return McpResults.Ok(
             call,
@@ -157,7 +166,14 @@ public sealed class QueryTools(IRuntimeStore runtime, McpCallContext call, ToolA
 
         await audit.RecordAsync("query_sessions", "Success", items.Count, new
         {
-            fromLocal, toLocal, palletCode, serialNo, status, recipeCode, take = pageSize, skip = skipValue
+            fromLocal,
+            toLocal,
+            palletCode,
+            serialNo,
+            status,
+            recipeCode,
+            take = pageSize,
+            skip = skipValue
         }, cancellationToken).ConfigureAwait(false);
         var nextCursor = McpCursor.NextSkipCursor(skipValue, items.Count, result.Total);
         return McpResults.Ok(

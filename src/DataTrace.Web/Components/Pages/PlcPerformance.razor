@@ -662,7 +662,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"加载 PLC 通信性能数据失败：{ex.Message}";
+            _error = $"加载 PLC 通信性能数据失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -696,8 +696,9 @@
         }
         catch (Exception ex)
         {
-            _trialErrors[row.Station.Id] = $"批量测试失败：{ex.Message}";
-            Toast.Add($"工站 {row.Station.Code} 批量测试失败：{ex.Message}", Severity.Error);
+            var friendlyError = ErrorMessages.ToUserMessage(ex);
+            _trialErrors[row.Station.Id] = $"批量测试失败：{friendlyError}";
+            Toast.Add($"工站 {row.Station.Code} 批量测试失败：{friendlyError}", Severity.Error);
         }
         finally
         {

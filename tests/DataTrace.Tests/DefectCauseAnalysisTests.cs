@@ -527,13 +527,22 @@ public sealed class DefectCauseAnalysisTests
         defect.ShiftCode = "20270110-0800";
         defect.TagValues.Add(new TagValue
         {
-            TagName = "压力", NumericValue = 12.5, LowerLimit = 0, UpperLimit = 10,
-            IsOutOfLimit = true, Quality = DataQuality.Normal
+            TagName = "压力",
+            NumericValue = 12.5,
+            LowerLimit = 0,
+            UpperLimit = 10,
+            IsOutOfLimit = true,
+            Quality = DataQuality.Normal
         });
         defect.TagValues.Add(new TagValue
         {
-            TagName = "保压时间", NumericValue = 7.5, LowerLimit = 1, UpperLimit = 8,
-            IsOutOfLimit = false, IsWarning = false, Quality = DataQuality.Normal
+            TagName = "保压时间",
+            NumericValue = 7.5,
+            LowerLimit = 1,
+            UpperLimit = 8,
+            IsOutOfLimit = false,
+            IsWarning = false,
+            Quality = DataQuality.Normal
         });
         defect.Curves.Add(Curve("PRESS", 15, CurveTemplateVerdict.Abnormal));
 
@@ -588,8 +597,12 @@ public sealed class DefectCauseAnalysisTests
     private static TagValue Measurement(string name, double value, double lower, double upper)
         => new()
         {
-            TagName = name, NumericValue = value, LowerLimit = lower, UpperLimit = upper,
-            IsOutOfLimit = value < lower || value > upper, Quality = DataQuality.Normal
+            TagName = name,
+            NumericValue = value,
+            LowerLimit = lower,
+            UpperLimit = upper,
+            IsOutOfLimit = value < lower || value > upper,
+            Quality = DataQuality.Normal
         };
 
     private static CurveRecord Curve(string code, double peak, CurveTemplateVerdict verdict)

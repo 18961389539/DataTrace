@@ -182,25 +182,25 @@ public static class TagCalibration
         switch (config.Mode)
         {
             case TagCalibrationMode.LinearFit:
-            {
-                if (!TrySolvePolynomial(config.Points, 1, out var values, out error))
                 {
-                    return false;
-                }
+                    if (!TrySolvePolynomial(config.Points, 1, out var values, out error))
+                    {
+                        return false;
+                    }
 
-                coefficients = new TagCalibrationCoefficients(config.Mode, values);
-                return true;
-            }
+                    coefficients = new TagCalibrationCoefficients(config.Mode, values);
+                    return true;
+                }
             case TagCalibrationMode.QuadraticFit:
-            {
-                if (!TrySolvePolynomial(config.Points, 2, out var values, out error))
                 {
-                    return false;
-                }
+                    if (!TrySolvePolynomial(config.Points, 2, out var values, out error))
+                    {
+                        return false;
+                    }
 
-                coefficients = new TagCalibrationCoefficients(config.Mode, values);
-                return true;
-            }
+                    coefficients = new TagCalibrationCoefficients(config.Mode, values);
+                    return true;
+                }
             default:
                 return true;
         }

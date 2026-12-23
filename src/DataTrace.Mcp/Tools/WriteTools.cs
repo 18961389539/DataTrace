@@ -268,8 +268,14 @@ public sealed class WriteTools(
             await audit.RecordAsync("create_quality_incident", "Success", 1,
                     new
                     {
-                        requestId, expectedVersion, confirm, id, monthKey, recordId,
-                        title = trimmedTitle, severity = parsedSeverity.ToString()
+                        requestId,
+                        expectedVersion,
+                        confirm,
+                        id,
+                        monthKey,
+                        recordId,
+                        title = trimmedTitle,
+                        severity = parsedSeverity.ToString()
                     },
                     cancellationToken)
                 .ConfigureAwait(false);

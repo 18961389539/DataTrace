@@ -404,8 +404,10 @@ public class TagTrialReaderTests
         var evaluation = TrialTagDecoder.EvaluateLimits(tag, 25, recipe: null);
 
         Assert.Equal(LimitStatus.None, evaluation.Status);
-        Assert.Equal(10d, evaluation.Limits.Lower);
-        Assert.Equal(20d, evaluation.Limits.Upper);
+        Assert.Contains("不参与限值判定", evaluation.Message);
+        Assert.False(evaluation.Limits.HasAny);
+        Assert.Null(evaluation.Limits.Lower);
+        Assert.Null(evaluation.Limits.Upper);
     }
 
     // ---------- 替身 ----------
@@ -465,7 +467,8 @@ public class TagTrialReaderTests
             LastAddress = address?.Trim();
             LastDataType = dataType;
             return Task.FromResult(Result ?? new PlcProbeResult(
-                DateTime.Now, 1, address?.Trim() ?? "", dataType, "0001", "1", true, null) { Words = [1] });
+                DateTime.Now, 1, address?.Trim() ?? "", dataType, "0001", "1", true, null)
+            { Words = [1] });
         }
 
         public Task<PlcConnectTestResult> TestConnectionAsync(

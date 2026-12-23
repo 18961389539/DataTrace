@@ -18,7 +18,7 @@ public class ContractsModuleTests
         Assert.Equal(100, page.Skip);
         Assert.Equal(100, page.SafePageSize);
 
-        var result = new PagedResult<ChartSample>( [new ChartSample("t1", 1.5, DateTimeOffset.Parse("2026-12-19T08:00:00+08:00"))], 2, 50, 120, NextCursor: "abc");
+        var result = new PagedResult<ChartSample>([new ChartSample("t1", 1.5, DateTimeOffset.Parse("2026-12-19T08:00:00+08:00"))], 2, 50, 120, NextCursor: "abc");
         Assert.Equal(3, result.TotalPages);
         Assert.True(result.HasNext);
         var response = VersionedResponse<PagedResult<ChartSample>>.Ok(result, "8F31A120");

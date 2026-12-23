@@ -76,7 +76,11 @@ public class RecipesPageTests : WebTestBase
     {
         Config.WorkOrders.Add(new WorkOrder
         {
-            Id = 1, Code = "WO-1", IsCurrent = true, RecipeId = 9, Model = "M9"
+            Id = 1,
+            Code = "WO-1",
+            IsCurrent = true,
+            RecipeId = 9,
+            Model = "M9"
         });
 
         var cut = Render(new Recipe { Id = 7, Code = "A100", Name = "演示型号", Model = "M7" }, active: true);

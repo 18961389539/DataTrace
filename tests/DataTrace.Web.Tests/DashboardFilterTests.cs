@@ -62,15 +62,15 @@ public class DashboardFilterTests : WebTestBase
         StationRuntimeState state,
         Judgement judgement = Judgement.None,
         IReadOnlyList<StationLiveTag>? tags = null) => new()
-    {
-        StationId = id,
-        StationCode = $"ST{id:000}",
-        StationName = $"工站 {id}",
-        Sequence = id,
-        State = state,
-        LastJudgement = judgement,
-        LastTags = tags ?? []
-    };
+        {
+            StationId = id,
+            StationCode = $"ST{id:000}",
+            StationName = $"工站 {id}",
+            Sequence = id,
+            State = state,
+            LastJudgement = judgement,
+            LastTags = tags ?? []
+        };
 
     [Fact]
     public void FiltersStationsByAttentionAndCurrentRuntimeState()
@@ -285,9 +285,13 @@ public class DashboardFilterTests : WebTestBase
         var since = DateTime.Now.AddHours(-2);
         Config.WorkOrders.Add(new WorkOrder
         {
-            Id = 2, Code = "WO-CUR", Status = WorkOrderStatus.InProgress, IsCurrent = true,
+            Id = 2,
+            Code = "WO-CUR",
+            Status = WorkOrderStatus.InProgress,
+            IsCurrent = true,
             CurrentSince = since,
-            RecipeId = 8, Recipe = new Recipe { Id = 8, Code = "B200", Name = "型号B", Model = "MB" },
+            RecipeId = 8,
+            Recipe = new Recipe { Id = 8, Code = "B200", Name = "型号B", Model = "MB" },
             PlannedQuantity = 800
         });
         var cut = Render(activeRecipeCode: "B200", configureReports: reports =>
@@ -331,9 +335,14 @@ public class DashboardFilterTests : WebTestBase
     {
         Config.WorkOrders.Add(new WorkOrder
         {
-            Id = 2, Code = "WO-NEW", Status = WorkOrderStatus.InProgress, IsCurrent = true,
-            RecipeId = 8, Recipe = new Recipe { Id = 8, Code = "B200", Name = "型号B", Model = "MB" },
-            PlannedQuantity = 800, CreatedAt = new DateTime(2026, 10, 28)
+            Id = 2,
+            Code = "WO-NEW",
+            Status = WorkOrderStatus.InProgress,
+            IsCurrent = true,
+            RecipeId = 8,
+            Recipe = new Recipe { Id = 8, Code = "B200", Name = "型号B", Model = "MB" },
+            PlannedQuantity = 800,
+            CreatedAt = new DateTime(2026, 10, 28)
         });
         var cut = Render(activeRecipeCode: "B200");
 

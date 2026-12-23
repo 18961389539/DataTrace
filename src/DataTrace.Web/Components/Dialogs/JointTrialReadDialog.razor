@@ -164,7 +164,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"联合试读失败：{ex.Message}";
+            _error = $"联合试读失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

@@ -215,7 +215,11 @@ public class DatabaseUpgradeAndRepairEnhancementTests
         {
             db.PalletSessions.Add(new PalletSession
             {
-                Id = 1, SerialNo = "SN-1", PalletCode = "P-1", StartTime = DateTime.UtcNow, Status = SessionStatus.Open
+                Id = 1,
+                SerialNo = "SN-1",
+                PalletCode = "P-1",
+                StartTime = DateTime.UtcNow,
+                Status = SessionStatus.Open
             });
             db.SaveChanges();
 

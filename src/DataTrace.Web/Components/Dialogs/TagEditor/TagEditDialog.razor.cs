@@ -296,6 +296,7 @@ public partial class TagEditDialog
     {
         if (!PrepareForSubmit())
         {
+            StateHasChanged();
             return;
         }
 
@@ -308,6 +309,7 @@ public partial class TagEditDialog
     {
         if (!PrepareForSubmit())
         {
+            StateHasChanged();
             return;
         }
 

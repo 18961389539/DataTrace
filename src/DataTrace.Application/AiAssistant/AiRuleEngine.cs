@@ -181,7 +181,7 @@ public static class AiRuleEngine
                 if (data.TagQualityActionableCount > 0)
                 {
                     sb.AppendLine($"智能点位诊断有 {data.TagQualityActionableCount} 条待处置" +
-                                  (data.TagQualityTopFinding is { } top ? $"，例如：{top}" : "。") );
+                                  (data.TagQualityTopFinding is { } top ? $"，例如：{top}" : "。"));
                 }
                 else
                 {

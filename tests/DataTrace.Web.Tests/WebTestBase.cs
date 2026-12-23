@@ -299,19 +299,19 @@ public abstract class WebTestBase : IAsyncLifetime
 
     public virtual async Task DisposeAsync() => await Context.DisposeAsync();
 
-/// <summary>测试用内存查询方案存储。</summary>
-internal sealed class MemoryQueryPresetStore : IQueryPresetStore
-{
-    private readonly Dictionary<string, IReadOnlyList<QueryPreset>> _store = new(StringComparer.Ordinal);
-
-    public Task<IReadOnlyList<QueryPreset>> ListAsync(string account, CancellationToken cancellationToken = default)
-        => Task.FromResult(_store.TryGetValue(account, out var list) ? list : Array.Empty<QueryPreset>());
-
-    public Task SaveAllAsync(string account, IReadOnlyList<QueryPreset> presets, CancellationToken cancellationToken = default)
+    /// <summary>测试用内存查询方案存储。</summary>
+    internal sealed class MemoryQueryPresetStore : IQueryPresetStore
     {
-        _store[account] = presets.ToList();
-        return Task.CompletedTask;
+        private readonly Dictionary<string, IReadOnlyList<QueryPreset>> _store = new(StringComparer.Ordinal);
+
+        public Task<IReadOnlyList<QueryPreset>> ListAsync(string account, CancellationToken cancellationToken = default)
+            => Task.FromResult(_store.TryGetValue(account, out var list) ? list : Array.Empty<QueryPreset>());
+
+        public Task SaveAllAsync(string account, IReadOnlyList<QueryPreset> presets, CancellationToken cancellationToken = default)
+        {
+            _store[account] = presets.ToList();
+            return Task.CompletedTask;
+        }
     }
-}
 
 }

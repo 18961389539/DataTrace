@@ -41,8 +41,12 @@ public sealed class PlcPollingIsolationTests
         await using var harness = await CollectHarness.CreateAsync();
         var fastConnection = new PlcConnection
         {
-            Name = "Independent healthy PLC", Brand = PlcBrand.Simulator, Enabled = true,
-            Host = "127.0.0.1", Port = 5001, TimeoutMs = 1000
+            Name = "Independent healthy PLC",
+            Brand = PlcBrand.Simulator,
+            Enabled = true,
+            Host = "127.0.0.1",
+            Port = 5001,
+            TimeoutMs = 1000
         };
         await harness.ConfigRepository.SavePlcConnectionAsync(fastConnection);
         using (var scope = harness.Provider.CreateScope())

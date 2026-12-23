@@ -146,8 +146,13 @@ public class StationsTagEditorFlowTests : WebTestBase
         var station = Station();
         station.Tags.Add(new TagDefinition
         {
-            Id = 1, StationId = 10, Name = "旧压力", Address = "D100",
-            DataType = PlcDataType.Float, Enabled = true, PositionIndex = 1
+            Id = 1,
+            StationId = 10,
+            Name = "旧压力",
+            Address = "D100",
+            DataType = PlcDataType.Float,
+            Enabled = true,
+            PositionIndex = 1
         });
         var cut = Render(station);
         cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
@@ -167,13 +172,23 @@ public class StationsTagEditorFlowTests : WebTestBase
         var station = Station();
         station.Tags.Add(new TagDefinition
         {
-            Id = 7, StationId = 10, Name = "旧压力", Address = "D100",
-            DataType = PlcDataType.Float, Enabled = true, PositionIndex = 1
+            Id = 7,
+            StationId = 10,
+            Name = "旧压力",
+            Address = "D100",
+            DataType = PlcDataType.Float,
+            Enabled = true,
+            PositionIndex = 1
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 8, StationId = 10, Name = "旧位移", Address = "D104",
-            DataType = PlcDataType.Float, Enabled = true, PositionIndex = 1
+            Id = 8,
+            StationId = 10,
+            Name = "旧位移",
+            Address = "D104",
+            DataType = PlcDataType.Float,
+            Enabled = true,
+            PositionIndex = 1
         });
         Config.Snapshot = new AppConfigurationSnapshot
         {

@@ -245,7 +245,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"加载工站列表失败：{ex.Message}";
+            _error = $"加载工站列表失败：{ErrorMessages.ToUserMessage(ex)}";
         }
 
         // 先展示缓存（后台服务可能已经算过），再异步补一轮最新结果。
@@ -268,7 +268,7 @@ else
         }
         catch (Exception ex)
         {
-            _error = $"分析失败：{ex.Message}";
+            _error = $"分析失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

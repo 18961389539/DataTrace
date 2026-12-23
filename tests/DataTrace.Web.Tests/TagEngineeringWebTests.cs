@@ -99,15 +99,21 @@ public class TagEngineeringWebTests
         Assert.NotEmpty(TagBatchEditService.Plan([tag], new TagBatchEditRequest { TagIds = [1] }).Issues);
         Assert.NotEmpty(TagBatchEditService.Plan([tag], new TagBatchEditRequest
         {
-            TagIds = [1], ApplyDisplayPrecision = true, DisplayPrecision = 20
+            TagIds = [1],
+            ApplyDisplayPrecision = true,
+            DisplayPrecision = 20
         }).Issues);
         Assert.NotEmpty(TagBatchEditService.Plan([tag], new TagBatchEditRequest
         {
-            TagIds = [1], ApplyInvalidValues = true, InvalidValues = "10~1"
+            TagIds = [1],
+            ApplyInvalidValues = true,
+            InvalidValues = "10~1"
         }).Issues);
         var unchanged = TagBatchEditService.Plan([tag], new TagBatchEditRequest
         {
-            TagIds = [1], ApplyUnit = true, Unit = "mm"
+            TagIds = [1],
+            ApplyUnit = true,
+            Unit = "mm"
         });
         Assert.False(unchanged.Rows.Single().Valid);
         Assert.Empty(unchanged.UpdatedTags);

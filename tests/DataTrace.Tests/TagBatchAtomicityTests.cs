@@ -1,4 +1,4 @@
-﻿using DataTrace.Application.Configuration;
+using DataTrace.Application.Configuration;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Infrastructure.Persistence;

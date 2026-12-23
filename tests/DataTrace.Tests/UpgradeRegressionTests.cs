@@ -4,6 +4,7 @@ using DataTrace.Domain.Enums;
 using DataTrace.Infrastructure;
 using DataTrace.Infrastructure.Backup;
 using DataTrace.Infrastructure.Persistence;
+using DataTrace.Infrastructure.Seeding;
 using DataTrace.Infrastructure.Storage;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -142,6 +143,79 @@ public class UpgradeRegressionTests
             Assert.Equal(321, setting.ScanIntervalMs);
             await upgraded.Database.ExecuteSqlRawAsync("""UPDATE "SystemSettings" SET "ScanIntervalMs" = 456 WHERE "Id" = 1""");
             await upgraded.SaveChangesAsync();
+        }
+    }
+
+    [Fact]
+    public async Task Historyless_config_databases_from_multiple_versions_are_taken_over_with_migration_defaults()
+    {
+        using var workspace = new TempWorkspace();
+        var migrations = GetConfigMigrations();
+        Assert.True(migrations.Count >= 3, "配置库至少应有多个历史迁移点");
+        var targets = new[]
+        {
+            migrations[0],
+            migrations[migrations.Count / 2],
+            migrations[^2],
+            migrations[^1]
+        };
+
+        foreach (var target in targets)
+        {
+            var caseRoot = Path.Combine(workspace.Root, "takeover-" + target);
+            Directory.CreateDirectory(caseRoot);
+            var configPath = Path.Combine(caseRoot, "config.db");
+            var options = TestDatabase.ConfigOptions(configPath);
+            await using (var legacy = new ConfigDbContext(options))
+            {
+                await legacy.GetService<IMigrator>().MigrateAsync(target);
+                await legacy.Database.ExecuteSqlRawAsync(
+                    """INSERT INTO "SystemSettings" ("Id","ScanIntervalMs","WriteRetryCount","WriteRetryDelayMs","RetentionYears","AuditRetentionYears","CurveRootPath","SpoolPath","RuntimeDbPath","CollectEnabled","MesEnabled","MesTimeoutSeconds","SimulatorAutoRun","SimulatorIntervalMs","SimulatorNgPercent","SimulatorPalletPool","ShiftStartHour","ShiftLengthHours") VALUES (1,321,3,50,3,0,'data/curves','data/spool','data/runtime',1,0,10,1,2500,8,20,8,12)""");
+                // 模拟现场丢失迁移历史的库：结构停留在某个历史版本，启动时必须走接管路径。
+                await legacy.Database.ExecuteSqlRawAsync("""DROP TABLE "__EFMigrationsHistory" """);
+                await legacy.Database.ExecuteSqlRawAsync("PRAGMA wal_checkpoint(TRUNCATE);");
+            }
+
+            SqliteConnection.ClearAllPools();
+
+            var services = new ServiceCollection();
+            services.AddLogging();
+            services.AddDataTraceInfrastructure(caseRoot);
+            await using (var provider = services.BuildServiceProvider())
+            {
+                using (var scope = provider.CreateScope())
+                {
+                    await scope.ServiceProvider.GetRequiredService<DatabaseSeeder>()
+                        .SeedAsync(seedDemoLine: false);
+                }
+            }
+
+            SqliteConnection.ClearAllPools();
+
+            await using (var upgraded = new ConfigDbContext(options))
+            {
+                Assert.Empty(await upgraded.Database.GetPendingMigrationsAsync());
+                var setting = await upgraded.SystemSettings.AsNoTracking().SingleAsync();
+                Assert.Equal(321, setting.ScanIntervalMs);
+                // 新列必须拿到迁移声明的默认值，而不是 CLR 的 0，否则配置修订校验会拒绝启动。
+                Assert.Equal(30, setting.MesAcceptedTimeoutMinutes);
+                Assert.Equal(MesReceiptMode.LegacyHttp2xx, setting.MesReceiptMode);
+                Assert.Equal("success", setting.MesSuccessField);
+                Assert.Equal("", setting.BusinessTimeZoneId);
+                var tables = await upgraded.Database
+                    .SqlQueryRaw<string>("""SELECT "name" AS "Value" FROM sqlite_master WHERE "type" = 'table'""")
+                    .ToListAsync();
+                foreach (var table in new[]
+                         {
+                             "ConfigurationReviewEntries",
+                             "RecipeRecalculationRuns",
+                             "CurveBaselineVersions",
+                             "FaultKnowledgeCases"
+                         })
+                {
+                    Assert.Contains(table, tables);
+                }
+            }
         }
     }
 

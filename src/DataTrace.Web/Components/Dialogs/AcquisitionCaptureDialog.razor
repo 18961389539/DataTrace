@@ -238,7 +238,7 @@
         }
         catch (Exception ex)
         {
-            _message = $"读取采集记录失败：{ex.Message}";
+            _message = $"读取采集记录失败：{ErrorMessages.ToUserMessage(ex)}";
             _messageIsError = true;
         }
         finally
@@ -281,7 +281,7 @@
         }
         catch (Exception ex)
         {
-            _message = $"触发事件记录失败：{ex.Message}";
+            _message = $"触发事件记录失败：{ErrorMessages.ToUserMessage(ex)}";
             _messageIsError = true;
         }
         finally

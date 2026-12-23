@@ -261,11 +261,14 @@ public class AlarmsPageTests : WebTestBase
     [Fact]
     public void Restored_alarm_duration_stops_at_clear_time_not_acknowledgement()
     {
-        var incidents = new FakeAlarmIncidents { Attention = [new AlarmIncidentDraft
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention = [new AlarmIncidentDraft
         {
             Id = 1, Key = "ng:23", Kind = LineAlarmKind.ConsecutiveNg, Message = "恢复等待接手",
             RaisedAt = new DateTime(2026, 9, 28, 20, 0, 0), ClearedAt = new DateTime(2026, 9, 28, 22, 35, 0)
-        }] };
+        }]
+        };
         Context.Services.AddSingleton<IAlarmIncidents>(incidents);
         Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
         var cut = RenderAlarms();
@@ -755,7 +758,7 @@ public class AlarmsPageTests : WebTestBase
         cut.WaitForAssertion(() => Assert.Contains("dpage=2", Context.Services.GetRequiredService<NavigationManager>().Uri));
     }
 
-        private sealed class FakeAlarmIncidents : IAlarmIncidents
+    private sealed class FakeAlarmIncidents : IAlarmIncidents
     {
         public List<AlarmIncidentDraft> Attention { get; set; } = [];
 

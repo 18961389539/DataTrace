@@ -50,18 +50,37 @@ public class StationEngineeringTests
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 1, StationId = 10, Name = "压力", Address = "D120", DataType = PlcDataType.Float,
-            Unit = "kN", LowerLimit = 0, UpperLimit = 50, PositionIndex = 1
+            Id = 1,
+            StationId = 10,
+            Name = "压力",
+            Address = "D120",
+            DataType = PlcDataType.Float,
+            Unit = "kN",
+            LowerLimit = 0,
+            UpperLimit = 50,
+            PositionIndex = 1
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 2, StationId = 10, Name = "位移", Address = "D122", DataType = PlcDataType.Float,
-            Unit = "mm", LowerLimit = 0, UpperLimit = 100, PositionIndex = 1
+            Id = 2,
+            StationId = 10,
+            Name = "位移",
+            Address = "D122",
+            DataType = PlcDataType.Float,
+            Unit = "mm",
+            LowerLimit = 0,
+            UpperLimit = 100,
+            PositionIndex = 1
         });
         station.Tags.Add(new TagDefinition
         {
-            Id = 3, StationId = 10, Name = "结果", Address = "D130", DataType = PlcDataType.Int16,
-            Purpose = TagPurpose.DiscreteResult, PositionIndex = 1
+            Id = 3,
+            StationId = 10,
+            Name = "结果",
+            Address = "D130",
+            DataType = PlcDataType.Int16,
+            Purpose = TagPurpose.DiscreteResult,
+            PositionIndex = 1
         });
         station.Alarms.Add(new StationAlarmDefinition
         {
@@ -123,21 +142,43 @@ public class StationEngineeringTests
         source.IsLastStation = true;
         var curve = new CurveDefinition
         {
-            Id = 5, StationId = 10, Code = "PRESS", Name = "压装曲线", PointCount = 50, PositionIndex = 1
+            Id = 5,
+            StationId = 10,
+            Code = "PRESS",
+            Name = "压装曲线",
+            PointCount = 50,
+            PositionIndex = 1
         };
         curve.Series.Add(new CurveSeries
         {
-            Id = 1, CurveDefinitionId = 5, Name = "压力", Role = SeriesRole.Y,
-            StartAddress = "D400", DataType = PlcDataType.Float, StrideWords = 2, Scale = 1
+            Id = 1,
+            CurveDefinitionId = 5,
+            Name = "压力",
+            Role = SeriesRole.Y,
+            StartAddress = "D400",
+            DataType = PlcDataType.Float,
+            StrideWords = 2,
+            Scale = 1
         });
         curve.Series.Add(new CurveSeries
         {
-            Id = 2, CurveDefinitionId = 5, Name = "位移", Role = SeriesRole.X,
-            StartAddress = "D600", DataType = PlcDataType.Float, StrideWords = 2, Scale = 1
+            Id = 2,
+            CurveDefinitionId = 5,
+            Name = "位移",
+            Role = SeriesRole.X,
+            StartAddress = "D600",
+            DataType = PlcDataType.Float,
+            StrideWords = 2,
+            Scale = 1
         });
         curve.Criteria.Add(new CurveCriterion
         {
-            Id = 1, CurveDefinitionId = 5, SeriesName = "压力", Enabled = true, PeakMin = 10, PeakMax = 20
+            Id = 1,
+            CurveDefinitionId = 5,
+            SeriesName = "压力",
+            Enabled = true,
+            PeakMin = 10,
+            PeakMax = 20
         });
         source.Curves.Add(curve);
 
@@ -330,7 +371,10 @@ public class StationEngineeringTests
         copy.Tags.Remove(copy.Tags.Single(tag => tag.Name == "位移"));
         copy.Tags.Add(new TagDefinition
         {
-            Name = "温度", Address = "D260", DataType = PlcDataType.Float, PositionIndex = 1
+            Name = "温度",
+            Address = "D260",
+            DataType = PlcDataType.Float,
+            PositionIndex = 1
         });
 
         var changes = StationConfigComparer.Compare(source, copy, id => id == plc.Id ? plc.Name : $"#{id}");
@@ -389,7 +433,11 @@ public class StationEngineeringTests
         var plc = SamplePlc();
         plc.Heartbeat = new HeartbeatSettings
         {
-            Id = 1, PlcConnectionId = plc.Id, Address = "D140", Enabled = true, IntervalMs = 1000
+            Id = 1,
+            PlcConnectionId = plc.Id,
+            Address = "D140",
+            Enabled = true,
+            IntervalMs = 1000
         };
         var station = SampleOp10();
         station.TriggerAddress = "D140";

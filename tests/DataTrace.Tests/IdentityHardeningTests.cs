@@ -352,16 +352,18 @@ public class UserAdministrationHardeningTests
         await SeedUsersAsync(context, ("admin", AppRoles.Administrator), ("operator", AppRoles.Operator));
 
         var identityOptions = context.Provider.GetRequiredService<IOptions<IdentityOptions>>().Value;
-        var (operatorId, operatorName, operatorStamp) = await WithServiceAsync(context, async sp =>
+        var (operatorId, operatorName, operatorStamp, permissionVersion) = await WithServiceAsync(context, async sp =>
         {
             var user = await sp.GetRequiredService<UserManager<ApplicationUser>>().FindByNameAsync("operator");
-            return (user!.Id, user.UserName!, user.SecurityStamp!);
+            return (user!.Id, user.UserName!, user.SecurityStamp!, user.PermissionVersion);
         });
         var principal = new ClaimsPrincipal(new ClaimsIdentity(
         [
             new Claim(identityOptions.ClaimsIdentity.UserIdClaimType, operatorId),
             new Claim(identityOptions.ClaimsIdentity.UserNameClaimType, operatorName),
             new Claim(identityOptions.ClaimsIdentity.SecurityStampClaimType, operatorStamp),
+            new Claim(IdentityClaimTypes.PermissionVersion,
+                permissionVersion.ToString(System.Globalization.CultureInfo.InvariantCulture)),
             new Claim(identityOptions.ClaimsIdentity.RoleClaimType, AppRoles.Operator)
         ], "TestAuth"));
         var authorizer = new ConfigurationAuthorizer(

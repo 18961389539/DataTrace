@@ -104,7 +104,11 @@ public sealed class PlcWriteHandshakeAcceptanceTests
         // 真实连接默认记录模式：记录本应拒绝但不拦截；显式 enforce 才拦截。
         var realConnection = new PlcConnection
         {
-            Id = 2, Name = "PLC2", Brand = PlcBrand.MitsubishiMc3E, Host = "192.168.1.10", Port = 5000
+            Id = 2,
+            Name = "PLC2",
+            Brand = PlcBrand.MitsubishiMc3E,
+            Host = "192.168.1.10",
+            Port = 5000
         };
         var realFingerprint = ConfirmationTargetFingerprint.Of(realConnection);
         var realGuard = registry.GetOrCreate(realConnection, station, PlcWritePurpose.ResultConfirmation, realFingerprint);
@@ -122,7 +126,11 @@ public sealed class PlcWriteHandshakeAcceptanceTests
 
         var enforcedConnection = new PlcConnection
         {
-            Id = 2, Name = "PLC2", Brand = PlcBrand.MitsubishiMc3E, Host = "192.168.1.10", Port = 5000,
+            Id = 2,
+            Name = "PLC2",
+            Brand = PlcBrand.MitsubishiMc3E,
+            Host = "192.168.1.10",
+            Port = 5000,
             Extra = """{"writeMode":"enforce"}"""
         };
         var enforcedGuard = registry.GetOrCreate(enforcedConnection, station, PlcWritePurpose.ResultConfirmation,

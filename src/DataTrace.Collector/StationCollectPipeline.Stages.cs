@@ -305,170 +305,170 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                         : $"响应码回写失败：{ex.Cause.Message}");
             }
         }
-            // DurationMs 不在这里赋值：之前在 finally 里改内存对象、库早已写完，等于从没落库。
-            // 现在它在 CollectAndSaveAsync 的记录构造时就取好了，这里直接把同一个值报给看板 ——
-            // 看板节拍与明细/查询列表显示的是同一个数。
-            // 通讯失败、文件读不到、归档失败、回写失败都要人去处理，标成故障。
-            // 托盘码非法和判废是业务结果，工站本身没问题。
-            var fault = resultCode is ResultCodes.PlcReadFailed or ResultCodes.InternalError or ResultCodes.DatabaseWriteFailed
-                or ResultCodes.FileSourceFailed or ResultCodes.ArchiveFailed
-                || !writeBack.Ok;
-            var statusError = error;
-            if (!writeBack.Ok)
+        // DurationMs 不在这里赋值：之前在 finally 里改内存对象、库早已写完，等于从没落库。
+        // 现在它在 CollectAndSaveAsync 的记录构造时就取好了，这里直接把同一个值报给看板 ——
+        // 看板节拍与明细/查询列表显示的是同一个数。
+        // 通讯失败、文件读不到、归档失败、回写失败都要人去处理，标成故障。
+        // 托盘码非法和判废是业务结果，工站本身没问题。
+        var fault = resultCode is ResultCodes.PlcReadFailed or ResultCodes.InternalError or ResultCodes.DatabaseWriteFailed
+            or ResultCodes.FileSourceFailed or ResultCodes.ArchiveFailed
+            || !writeBack.Ok;
+        var statusError = error;
+        if (!writeBack.Ok)
+        {
+            // 尝试 0 次说明连地址都没解析出来（位地址/解析失败），说"尝试 0 次"只会让人以为没重试够。
+            var detail = suppressWriteBack
+                ? (suppressReason is not null
+                    ? $"{suppressReason}；触发位保持且禁止响应码写回"
+                    : storageHeld ? "双持久化失败，触发位保持且禁止响应码写回" : "采集取消，触发位保持且禁止响应码写回")
+                : (writeBack.Attempts == 0
+                    ? $"响应码写回失败：{writeBack.Error}"
+                    : $"响应码写回/核对失败（单次写入，尝试 {writeBack.Attempts} 次）：{writeBack.Error}");
+            statusError = string.IsNullOrWhiteSpace(error) ? detail : $"{error}；{detail}";
+        }
+
+        SetStatus(
+            station,
+            fault ? StationRuntimeState.Fault : StationRuntimeState.Idle,
+            saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode,
+            saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo,
+            resultCode,
+            saved?.Judgement ?? Judgement.None,
+            statusError,
+            saved?.DurationMs,
+            outcome?.Tags,
+            outcome?.Curves,
+            outcome?.MonthKey,
+            saved?.Id ?? (unpersistedRequest?.Record.Id > 0 ? unpersistedRequest.Record.Id : null),
+            writeBack.Attempts,
+            writeBack.Ok);
+        if (saved is not null && outcome?.Duplicate is null)
+        {
+            // 阶段 13：发布实时事件。广播失败只记告警，不影响留证销账/人工核对，也不阻塞后续采集。
+            try
             {
-                // 尝试 0 次说明连地址都没解析出来（位地址/解析失败），说"尝试 0 次"只会让人以为没重试够。
-                var detail = suppressWriteBack
-                    ? (suppressReason is not null
-                        ? $"{suppressReason}；触发位保持且禁止响应码写回"
-                        : storageHeld ? "双持久化失败，触发位保持且禁止响应码写回" : "采集取消，触发位保持且禁止响应码写回")
-                    : (writeBack.Attempts == 0
-                        ? $"响应码写回失败：{writeBack.Error}"
-                        : $"响应码写回/核对失败（单次写入，尝试 {writeBack.Attempts} 次）：{writeBack.Error}");
-                statusError = string.IsNullOrWhiteSpace(error) ? detail : $"{error}；{detail}";
+                await _stages.RunAsync(CollectStage.RealtimePublish, _ =>
+                {
+                    _events.Publish(saved);
+                    return Task.FromResult(true);
+                }, cancellationToken, trace, station.Code).ConfigureAwait(false);
+            }
+            catch (CollectStageFailedException ex)
+            {
+                _logger.LogWarning(ex, "工站 {Station} 实时事件发布失败（流水 {Serial}），已落库记录不受影响", station.Code, saved.SerialNo);
             }
 
-            SetStatus(
-                station,
-                fault ? StationRuntimeState.Fault : StationRuntimeState.Idle,
-                saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode,
-                saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo,
-                resultCode,
-                saved?.Judgement ?? Judgement.None,
-                statusError,
-                saved?.DurationMs,
-                outcome?.Tags,
-                outcome?.Curves,
-                outcome?.MonthKey,
-                saved?.Id ?? (unpersistedRequest?.Record.Id > 0 ? unpersistedRequest.Record.Id : null),
-                writeBack.Attempts,
-                writeBack.Ok);
-            if (saved is not null && outcome?.Duplicate is null)
+            // "待确认"留证在落库事务里就已登记（见 RuntimeStore.SaveAsync，F04）：
+            // 精确回读成功才按实际月库销账；任何失败都把留证转为人工核对，禁止自动重写。
+            // 之前"finally 里才留证"的写法，提交后到留证前的断电仍会让同一件被重新采集。
+            if (writeBack.Ok)
             {
-                // 阶段 13：发布实时事件。广播失败只记告警，不影响留证销账/人工核对，也不阻塞后续采集。
-                try
+                if (saved.Id > 0 && !string.IsNullOrWhiteSpace(outcome?.MonthKey))
                 {
-                    await _stages.RunAsync(CollectStage.RealtimePublish, _ =>
+                    await _pending.DeleteByRecordIdAsync(outcome.MonthKey, saved.Id, CancellationToken.None)
+                        .ConfigureAwait(false);
+                    try
                     {
-                        _events.Publish(saved);
-                        return Task.FromResult(true);
-                    }, cancellationToken, trace, station.Code).ConfigureAwait(false);
-                }
-                catch (CollectStageFailedException ex)
-                {
-                    _logger.LogWarning(ex, "工站 {Station} 实时事件发布失败（流水 {Serial}），已落库记录不受影响", station.Code, saved.SerialNo);
-                }
-
-                // "待确认"留证在落库事务里就已登记（见 RuntimeStore.SaveAsync，F04）：
-                // 精确回读成功才按实际月库销账；任何失败都把留证转为人工核对，禁止自动重写。
-                // 之前"finally 里才留证"的写法，提交后到留证前的断电仍会让同一件被重新采集。
-                if (writeBack.Ok)
-                {
-                    if (saved.Id > 0 && !string.IsNullOrWhiteSpace(outcome?.MonthKey))
-                    {
-                        await _pending.DeleteByRecordIdAsync(outcome.MonthKey, saved.Id, CancellationToken.None)
-                            .ConfigureAwait(false);
-                        try
+                        await using var confirmationScope = _scopeFactory.CreateAsyncScope();
+                        var writer = confirmationScope.ServiceProvider.GetService<ICollectWriter>();
+                        if (writer is not null && saved.PalletSessionId > 0)
                         {
-                            await using var confirmationScope = _scopeFactory.CreateAsyncScope();
-                            var writer = confirmationScope.ServiceProvider.GetService<ICollectWriter>();
-                            if (writer is not null && saved.PalletSessionId > 0)
-                            {
-                                await writer.RecordSessionConfirmationAsync(
-                                    outcome.MonthKey,
-                                    saved.PalletSessionId,
-                                    outcome.ConfirmationResultCode ?? saved.ResultCode,
-                                    DateTime.Now,
-                                    CancellationToken.None).ConfigureAwait(false);
-                            }
-                        }
-                        catch (Exception ex) when (ex is not OperationCanceledException)
-                        {
-                            _logger.LogWarning(ex, "工站 {Station} 会话确认时间回填失败（流水 {Serial}），不影响已入账记录", station.Code, saved.SerialNo);
-                        }
-                    }
-                }
-                else
-                {
-                    var needsManualReview = saved.Id > 0 && outcome is not null && !string.IsNullOrWhiteSpace(outcome.MonthKey)
-                        && (deviceEventId is null
-                            || outcome.Duplicate?.Conflict == true
-                            || writeBack.DeviceResultUnknown
-                            || writeBack.Rejected
-                            || writeBack.ConfirmationKind is DeviceConfirmationOutcomeKind.EventChanged
-                            || writeBack.DeviceStateConflict);
-                    if (needsManualReview)
-                    {
-                        try
-                        {
-                            var reason = BuildManualReviewReason(writeBack, deviceEventId);
-                            await _pending.RequireManualReviewByRecordIdAsync(
-                                outcome!.MonthKey,
-                                saved.Id,
-                                reason,
+                            await writer.RecordSessionConfirmationAsync(
+                                outcome.MonthKey,
+                                saved.PalletSessionId,
+                                outcome.ConfirmationResultCode ?? saved.ResultCode,
+                                DateTime.Now,
                                 CancellationToken.None).ConfigureAwait(false);
                         }
-                        catch (Exception ex)
-                        {
-                            _logger.LogCritical(ex, "工站 {Station} 回写不确定且未能持久标记人工核对；原待确认保护保留", station.Code);
-                        }
                     }
-                    _logger.LogWarning(
-                        "工站 {Station} 回写未确认，留证保持人工核对阻塞：流水 {Serial} 结果 {Result}",
-                        station.Code,
-                        saved.SerialNo,
-                        ResultCodes.Describe(resultCode));
+                    catch (Exception ex) when (ex is not OperationCanceledException)
+                    {
+                        _logger.LogWarning(ex, "工站 {Station} 会话确认时间回填失败（流水 {Serial}），不影响已入账记录", station.Code, saved.SerialNo);
+                    }
                 }
             }
             else
             {
-                _stages.Skip(CollectStage.RealtimePublish, trace, station.Code, "无已落库记录可广播");
+                var needsManualReview = saved.Id > 0 && outcome is not null && !string.IsNullOrWhiteSpace(outcome.MonthKey)
+                    && (deviceEventId is null
+                        || outcome.Duplicate?.Conflict == true
+                        || writeBack.DeviceResultUnknown
+                        || writeBack.Rejected
+                        || writeBack.ConfirmationKind is DeviceConfirmationOutcomeKind.EventChanged
+                        || writeBack.DeviceStateConflict);
+                if (needsManualReview)
+                {
+                    try
+                    {
+                        var reason = BuildManualReviewReason(writeBack, deviceEventId);
+                        await _pending.RequireManualReviewByRecordIdAsync(
+                            outcome!.MonthKey,
+                            saved.Id,
+                            reason,
+                            CancellationToken.None).ConfigureAwait(false);
+                    }
+                    catch (Exception ex)
+                    {
+                        _logger.LogCritical(ex, "工站 {Station} 回写不确定且未能持久标记人工核对；原待确认保护保留", station.Code);
+                    }
+                }
+                _logger.LogWarning(
+                    "工站 {Station} 回写未确认，留证保持人工核对阻塞：流水 {Serial} 结果 {Result}",
+                    station.Code,
+                    saved.SerialNo,
+                    ResultCodes.Describe(resultCode));
             }
+        }
+        else
+        {
+            _stages.Skip(CollectStage.RealtimePublish, trace, station.Code, "无已落库记录可广播");
+        }
 
-            // 这一行是整条链路的锚点：现场报"某件丢了 / 某件慢了"时，先用流水号搜到它，
-            // 再顺着同一个作用域看它前后那些行（读取、落库、补传、回写）。
-            // 正常件也要记：只记异常的话，来查一件正常件时会发现根本没有锚点可搜。
-            // 代价是每件一行 —— 而这一轮顺带消掉了每轮好几条 EF Core SQL 行，净日志量是下降的。
-            // 这一行的耗时与 dt.collect.e2e_duration 直方图同源（同一个 sw）：
-            // 日志给单件的锚点，直方图给监控端聚合 P95/P99。
-            CollectMetrics.RecordE2E(sw.Elapsed.TotalMilliseconds, station.Code, resultCode);
-            _logger.LogInformation(
-                "采集完成 {Serial} 结果 {Result} 判定 {Judgement} 耗时 {DurationMs}ms 回写 {WriteBack}",
-                string.IsNullOrWhiteSpace(saved?.SerialNo) ? "（未落库）" : saved.SerialNo,
-                ResultCodes.Describe(resultCode),
-                saved?.Judgement ?? Judgement.None,
-                sw.ElapsedMilliseconds,
-                writeBack.Ok ? "单次写入并核对成功" : suppressWriteBack ? "未写 PLC（采集/存储阻塞）" : $"单次写入/核对失败 {writeBack.Attempts}");
+        // 这一行是整条链路的锚点：现场报"某件丢了 / 某件慢了"时，先用流水号搜到它，
+        // 再顺着同一个作用域看它前后那些行（读取、落库、补传、回写）。
+        // 正常件也要记：只记异常的话，来查一件正常件时会发现根本没有锚点可搜。
+        // 代价是每件一行 —— 而这一轮顺带消掉了每轮好几条 EF Core SQL 行，净日志量是下降的。
+        // 这一行的耗时与 dt.collect.e2e_duration 直方图同源（同一个 sw）：
+        // 日志给单件的锚点，直方图给监控端聚合 P95/P99。
+        CollectMetrics.RecordE2E(sw.Elapsed.TotalMilliseconds, station.Code, resultCode);
+        _logger.LogInformation(
+            "采集完成 {Serial} 结果 {Result} 判定 {Judgement} 耗时 {DurationMs}ms 回写 {WriteBack}",
+            string.IsNullOrWhiteSpace(saved?.SerialNo) ? "（未落库）" : saved.SerialNo,
+            ResultCodes.Describe(resultCode),
+            saved?.Judgement ?? Judgement.None,
+            sw.ElapsedMilliseconds,
+            writeBack.Ok ? "单次写入并核对成功" : suppressWriteBack ? "未写 PLC（采集/存储阻塞）" : $"单次写入/核对失败 {writeBack.Attempts}");
 
-            // 统一采集失败留证：失败时一次性快照十项要件，写入审计日志 + 内存环形缓冲。
-            if (fault)
+        // 统一采集失败留证：失败时一次性快照十项要件，写入审计日志 + 内存环形缓冲。
+        if (fault)
+        {
+            var failedStage = trace.Failures.LastOrDefault();
+            var evidence = CollectFailureEvidence.Create(
+                station, connection, config, triggerTime,
+                resultCode, statusError,
+                failureStage: failedStage?.Stage,
+                errorCategory: failedStage?.ErrorCategory,
+                retryCount: failedStage?.Attempts ?? 0,
+                enteredSpool: evidenceCapture.EnteredSpool,
+                enteredMemoryHold: evidenceCapture.EnteredMemoryHold,
+                plcConfirmed: writeBack.Ok,
+                plcConfirmAttempts: writeBack.Attempts,
+                rawBuffers: evidenceCapture.PlcBuffers,
+                fileArchivePath: evidenceCapture.FileArchivePath,
+                fileArchiveSize: evidenceCapture.FileArchiveSize,
+                fileArchiveCrc: evidenceCapture.FileArchiveCrc,
+                deviceEventId: deviceEventId,
+                serialNo: saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo,
+                palletCode: saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode ?? evidenceCapture.PalletCode,
+                stageTrace: trace.Entries);
+            try
             {
-                var failedStage = trace.Failures.LastOrDefault();
-                var evidence = CollectFailureEvidence.Create(
-                    station, connection, config, triggerTime,
-                    resultCode, statusError,
-                    failureStage: failedStage?.Stage,
-                    errorCategory: failedStage?.ErrorCategory,
-                    retryCount: failedStage?.Attempts ?? 0,
-                    enteredSpool: evidenceCapture.EnteredSpool,
-                    enteredMemoryHold: evidenceCapture.EnteredMemoryHold,
-                    plcConfirmed: writeBack.Ok,
-                    plcConfirmAttempts: writeBack.Attempts,
-                    rawBuffers: evidenceCapture.PlcBuffers,
-                    fileArchivePath: evidenceCapture.FileArchivePath,
-                    fileArchiveSize: evidenceCapture.FileArchiveSize,
-                    fileArchiveCrc: evidenceCapture.FileArchiveCrc,
-                    deviceEventId: deviceEventId,
-                    serialNo: saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo,
-                    palletCode: saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode ?? evidenceCapture.PalletCode,
-                    stageTrace: trace.Entries);
-                try
-                {
-                    await _evidence.SaveAsync(evidence, CancellationToken.None).ConfigureAwait(false);
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogError(ex, "工站 {Station} 失败留证写入异常（证据已构建）", station.Code);
-                }
+                await _evidence.SaveAsync(evidence, CancellationToken.None).ConfigureAwait(false);
             }
+            catch (Exception ex)
+            {
+                _logger.LogError(ex, "工站 {Station} 失败留证写入异常（证据已构建）", station.Code);
+            }
+        }
     }
 }

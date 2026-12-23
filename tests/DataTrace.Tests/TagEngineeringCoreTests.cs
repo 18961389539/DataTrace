@@ -164,8 +164,12 @@ public class TagEngineeringCoreTests
     {
         var variables = new Dictionary<string, double?>
         {
-            ["T1"] = 20, ["T2"] = 22, ["T3"] = 24, ["T4"] = 26,
-            ["入口压力"] = 12, ["出口压力"] = 5
+            ["T1"] = 20,
+            ["T2"] = 22,
+            ["T3"] = 24,
+            ["T4"] = 26,
+            ["入口压力"] = 12,
+            ["出口压力"] = 5
         };
         Assert.Equal(7, Evaluate("入口压力 - 出口压力", variables));
         Assert.Equal(23, Evaluate("AVG(T1, T2, T3, T4)", variables));
@@ -264,11 +268,19 @@ public class TagEngineeringCoreTests
 
         var values = new Dictionary<string, double?>
         {
-            ["入口压力"] = 12, ["出口压力"] = 5,
-            ["T1"] = 20, ["T2"] = 22, ["T3"] = 24, ["T4"] = 26,
-            ["H1"] = 12.5, ["H2"] = 12.1, ["H3"] = 12.3,
-            ["输出功率"] = 80, ["输入功率"] = 100,
-            ["压力变化量"] = 15, ["位移变化量"] = 0.5
+            ["入口压力"] = 12,
+            ["出口压力"] = 5,
+            ["T1"] = 20,
+            ["T2"] = 22,
+            ["T3"] = 24,
+            ["T4"] = 26,
+            ["H1"] = 12.5,
+            ["H2"] = 12.1,
+            ["H3"] = 12.3,
+            ["输出功率"] = 80,
+            ["输入功率"] = 100,
+            ["压力变化量"] = 15,
+            ["位移变化量"] = 0.5
         };
         var results = CalculatedTagGraph.EvaluateAll(tags, values);
         Assert.Equal(7, results[3].Value!.Value, 9);
@@ -367,8 +379,13 @@ public class TagEngineeringCoreTests
     {
         var tag = new TagDefinition
         {
-            Id = 1, Name = "压差", DataType = PlcDataType.Double, Source = TagDataSource.Computed,
-            Expression = "入口压力 - 出口压力", Unit = "bar", DisplayPrecision = 2
+            Id = 1,
+            Name = "压差",
+            DataType = PlcDataType.Double,
+            Source = TagDataSource.Computed,
+            Expression = "入口压力 - 出口压力",
+            Unit = "bar",
+            DisplayPrecision = 2
         };
         var ok = TrialTagDecoder.DecodeComputed(tag, new ComputedTagValue(true, 3.14159, null), null);
         Assert.Equal(DataQuality.Normal, ok.Quality);
@@ -385,20 +402,41 @@ public class TagEngineeringCoreTests
     {
         var baseTag = new TagDefinition
         {
-            Id = 1, StationId = 1, Name = "压力", Address = "D100", DataType = PlcDataType.Int16,
-            Source = TagDataSource.Plc, PositionIndex = 1, Enabled = true, IsRequired = true,
-            LowerLimit = 0, UpperLimit = 10
+            Id = 1,
+            StationId = 1,
+            Name = "压力",
+            Address = "D100",
+            DataType = PlcDataType.Int16,
+            Source = TagDataSource.Plc,
+            PositionIndex = 1,
+            Enabled = true,
+            IsRequired = true,
+            LowerLimit = 0,
+            UpperLimit = 10
         };
         var conditionalTag = new TagDefinition
         {
-            Id = 2, StationId = 1, Name = "位移", Address = "D102", DataType = PlcDataType.Int16,
-            Source = TagDataSource.Plc, PositionIndex = 1, Enabled = true, IsRequired = true,
+            Id = 2,
+            StationId = 1,
+            Name = "位移",
+            Address = "D102",
+            DataType = PlcDataType.Int16,
+            Source = TagDataSource.Plc,
+            PositionIndex = 1,
+            Enabled = true,
+            IsRequired = true,
             ConditionExpression = "压力 > 5"
         };
         var computedTag = new TagDefinition
         {
-            Id = 3, StationId = 1, Name = "差值", DataType = PlcDataType.Double,
-            Source = TagDataSource.Computed, Expression = "压力 - 位移", PositionIndex = 1, Enabled = true
+            Id = 3,
+            StationId = 1,
+            Name = "差值",
+            DataType = PlcDataType.Double,
+            Source = TagDataSource.Computed,
+            Expression = "压力 - 位移",
+            PositionIndex = 1,
+            Enabled = true
         };
         var station = new Station { Id = 1, Code = "OP10", Name = "测试工站", PositionCount = 1, Tags = [baseTag, conditionalTag, computedTag] };
 

@@ -370,11 +370,11 @@ public partial class TagEditDialog
             switch (_toleranceMode)
             {
                 case ToleranceMode.Symmetric:
-                {
-                    var deviation = _toleranceUpperDeviation!.Value;
-                    return $"规格上限 = 标称值 + 偏差 = {FormatNumber(nominal)} + {FormatNumber(deviation)} = {FormatNumber(result.UpperLimit!.Value)}；"
-                        + $"规格下限 = 标称值 - 偏差 = {FormatNumber(nominal)} - {FormatNumber(deviation)} = {FormatNumber(result.LowerLimit!.Value)}";
-                }
+                    {
+                        var deviation = _toleranceUpperDeviation!.Value;
+                        return $"规格上限 = 标称值 + 偏差 = {FormatNumber(nominal)} + {FormatNumber(deviation)} = {FormatNumber(result.UpperLimit!.Value)}；"
+                            + $"规格下限 = 标称值 - 偏差 = {FormatNumber(nominal)} - {FormatNumber(deviation)} = {FormatNumber(result.LowerLimit!.Value)}";
+                    }
                 case ToleranceMode.Asymmetric:
                     return $"规格上限 = 标称值 + 上偏差 = {FormatAdd(nominal, _toleranceUpperDeviation!.Value)} = {FormatNumber(result.UpperLimit!.Value)}；"
                         + $"规格下限 = 标称值 + 下偏差 = {FormatAdd(nominal, _toleranceLowerDeviation!.Value)} = {FormatNumber(result.LowerLimit!.Value)}";

@@ -379,6 +379,7 @@ public class JsonSourceTests
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "AuditLogs" DROP COLUMN "Outcome" """);
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "AuditLogs" DROP COLUMN "Source" """);
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "AuditLogs" DROP COLUMN "SourceIp" """);
+        await db.Database.ExecuteSqlRawAsync("""DROP INDEX IF EXISTS "IX_AuditLogs_CorrelationId" """);
         await db.Database.ExecuteSqlRawAsync("""ALTER TABLE "AuditLogs" DROP COLUMN "CorrelationId" """);
 
         await services.GetRequiredService<DatabaseSeeder>().SeedAsync();

@@ -276,6 +276,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IFaultAlarmReader, FaultAlarmReader>();
         services.AddScoped<IFaultEvidenceCollector, FaultEvidenceCollector>();
         services.AddScoped<IFaultAnalysisService, FaultAnalysisService>();
+        // 独立装配基础设施（如后台任务、诊断范围）时也要能解析故障证据采集器；
+        // 正式采集器注册真实实现时会覆盖这份无操作默认实现。
+        services.TryAddSingleton<ICollectorDiagnostics, NullCollectorDiagnostics>();
+        services.TryAddSingleton<ICollectFailureEvidenceSource, NullCollectFailureEvidenceSource>();
         // 在制索引意图对账：启动对账 + 周期兜底（见 SessionIndexReconciler）。
         // 必须是 Scoped：它依赖 Scoped 的 IActiveSessionStore（持 ConfigDbContext），
         // 注册成 Singleton 会在 Development 的 ValidateScopes 下直接让 builder.Build() 失败。

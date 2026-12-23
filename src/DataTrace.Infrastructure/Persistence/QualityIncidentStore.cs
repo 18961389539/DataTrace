@@ -178,9 +178,9 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         }, cancellationToken).ConfigureAwait(false);
     }
 
-public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinksByRecordKeysAsync(
-        IReadOnlyList<(string MonthKey, long RecordId)> keys,
-        CancellationToken cancellationToken = default)
+    public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinksByRecordKeysAsync(
+            IReadOnlyList<(string MonthKey, long RecordId)> keys,
+            CancellationToken cancellationToken = default)
     {
         if (keys.Count == 0)
         {
@@ -892,153 +892,153 @@ public async Task<IReadOnlyDictionary<string, QualityIncidentLinkRef>> FindLinks
         switch (current)
         {
             case QualityWorkflowStep.Discovered:
-            {
-                if (!string.IsNullOrWhiteSpace(command.Title))
                 {
-                    incident.Title = QualityIncidentWorkflow.RequireText(command.Title, "异常标题", 120);
-                }
+                    if (!string.IsNullOrWhiteSpace(command.Title))
+                    {
+                        incident.Title = QualityIncidentWorkflow.RequireText(command.Title, "异常标题", 120);
+                    }
 
-                if (!string.IsNullOrWhiteSpace(command.Description))
-                {
-                    incident.Description = QualityIncidentWorkflow.RequireText(command.Description, "异常描述");
-                }
+                    if (!string.IsNullOrWhiteSpace(command.Description))
+                    {
+                        incident.Description = QualityIncidentWorkflow.RequireText(command.Description, "异常描述");
+                    }
 
-                if (command.Severity is { } severity)
-                {
-                    incident.Severity = severity;
-                }
+                    if (command.Severity is { } severity)
+                    {
+                        incident.Severity = severity;
+                    }
 
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.EvidenceSelected, now);
-                activity = Activity(incident, QualityIncidentActivityKind.ActionRecorded, actor, now, fromStatus, incident.Status,
-                    comment: "确认发现异常信息");
-                break;
-            }
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.EvidenceSelected, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.ActionRecorded, actor, now, fromStatus, incident.Status,
+                        comment: "确认发现异常信息");
+                    break;
+                }
             case QualityWorkflowStep.EvidenceSelected:
-            {
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.Taken, now);
-                activity = Activity(incident, QualityIncidentActivityKind.EvidenceLinked, actor, now, fromStatus, incident.Status,
-                    comment: "确认证据清单");
-                break;
-            }
+                {
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.Taken, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.EvidenceLinked, actor, now, fromStatus, incident.Status,
+                        comment: "确认证据清单");
+                    break;
+                }
             case QualityWorkflowStep.Taken:
-            {
-                var targetOwner = string.IsNullOrWhiteSpace(command.Owner)
-                    ? (string.IsNullOrWhiteSpace(incident.Owner) ? actorName : incident.Owner!)
-                    : command.Owner.Trim();
-                if (!string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) && !CanManage(actor))
                 {
-                    throw new QualityIncidentOperationException("只有工程师或管理员可以把异常单指派给其他负责人。");
-                }
+                    var targetOwner = string.IsNullOrWhiteSpace(command.Owner)
+                        ? (string.IsNullOrWhiteSpace(incident.Owner) ? actorName : incident.Owner!)
+                        : command.Owner.Trim();
+                    if (!string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) && !CanManage(actor))
+                    {
+                        throw new QualityIncidentOperationException("只有工程师或管理员可以把异常单指派给其他负责人。");
+                    }
 
-                if (incident.Status == QualityIncidentStatus.Open)
-                {
-                    ApplyTransition(incident, QualityIncidentTransitions.TriggerTake, actor, now, reason: "接手处理");
-                }
+                    if (incident.Status == QualityIncidentStatus.Open)
+                    {
+                        ApplyTransition(incident, QualityIncidentTransitions.TriggerTake, actor, now, reason: "接手处理");
+                    }
 
-                incident.Owner = targetOwner;
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.TemporaryMeasures, now);
-                activity = Activity(incident, QualityIncidentActivityKind.Assigned, actor, now, fromStatus, incident.Status,
-                    comment: string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) ? "接手处理" : $"指派给 {targetOwner}");
-                break;
-            }
+                    incident.Owner = targetOwner;
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.TemporaryMeasures, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.Assigned, actor, now, fromStatus, incident.Status,
+                        comment: string.Equals(targetOwner, actorName, StringComparison.OrdinalIgnoreCase) ? "接手处理" : $"指派给 {targetOwner}");
+                    break;
+                }
             case QualityWorkflowStep.TemporaryMeasures:
-            {
-                var text = QualityIncidentWorkflow.RequireText(command.TemporaryMeasures, "临时措施");
-                incident.TemporaryMeasures = text;
-                incident.TemporaryMeasuresAt = now;
-                incident.TemporaryMeasuresBy = actorName;
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.RootCauseAnalysis, now);
-                activity = Activity(incident, QualityIncidentActivityKind.TemporaryMeasuresRecorded, actor, now, fromStatus, incident.Status,
-                    action: text, comment: QualityIncidentWorkflow.OptionalText(command.Reason, "补充说明"));
-                break;
-            }
+                {
+                    var text = QualityIncidentWorkflow.RequireText(command.TemporaryMeasures, "临时措施");
+                    incident.TemporaryMeasures = text;
+                    incident.TemporaryMeasuresAt = now;
+                    incident.TemporaryMeasuresBy = actorName;
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.RootCauseAnalysis, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.TemporaryMeasuresRecorded, actor, now, fromStatus, incident.Status,
+                        action: text, comment: QualityIncidentWorkflow.OptionalText(command.Reason, "补充说明"));
+                    break;
+                }
             case QualityWorkflowStep.RootCauseAnalysis:
-            {
-                var category = QualityIncidentWorkflow.RequireText(command.RootCauseCategory, "原因分类", 100);
-                var analysis = QualityIncidentWorkflow.RequireText(command.RootCauseAnalysis, "根因分析", 4000);
-                incident.RootCauseCategory = category;
-                incident.RootCauseAnalysis = analysis;
-                incident.RootCauseAnalyzedAt = now;
-                incident.RootCauseAnalyzedBy = actorName;
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.CorrectiveActions, now);
-                activity = Activity(incident, QualityIncidentActivityKind.RootCauseAnalyzed, actor, now, fromStatus, incident.Status,
-                    cause: category, comment: analysis);
-                break;
-            }
+                {
+                    var category = QualityIncidentWorkflow.RequireText(command.RootCauseCategory, "原因分类", 100);
+                    var analysis = QualityIncidentWorkflow.RequireText(command.RootCauseAnalysis, "根因分析", 4000);
+                    incident.RootCauseCategory = category;
+                    incident.RootCauseAnalysis = analysis;
+                    incident.RootCauseAnalyzedAt = now;
+                    incident.RootCauseAnalyzedBy = actorName;
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.CorrectiveActions, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.RootCauseAnalyzed, actor, now, fromStatus, incident.Status,
+                        cause: category, comment: analysis);
+                    break;
+                }
             case QualityWorkflowStep.CorrectiveActions:
-            {
-                var actions = QualityIncidentWorkflow.RequireText(command.CorrectiveActions, "纠正措施", 4000);
-                var due = command.CorrectiveActionDueAt ?? incident.CorrectiveActionDueAt!.Value;
-                incident.CorrectiveActions = actions;
-                incident.CorrectiveActionDueAt = due;
-                incident.CorrectiveActionsAt = now;
-                incident.CorrectiveActionsBy = actorName;
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.EffectivenessVerification, now);
-                activity = Activity(incident, QualityIncidentActivityKind.CorrectiveActionsDefined, actor, now, fromStatus, incident.Status,
-                    action: actions, comment: $"计划完成：{due:yyyy-MM-dd HH:mm}");
-                break;
-            }
+                {
+                    var actions = QualityIncidentWorkflow.RequireText(command.CorrectiveActions, "纠正措施", 4000);
+                    var due = command.CorrectiveActionDueAt ?? incident.CorrectiveActionDueAt!.Value;
+                    incident.CorrectiveActions = actions;
+                    incident.CorrectiveActionDueAt = due;
+                    incident.CorrectiveActionsAt = now;
+                    incident.CorrectiveActionsBy = actorName;
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.EffectivenessVerification, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.CorrectiveActionsDefined, actor, now, fromStatus, incident.Status,
+                        action: actions, comment: $"计划完成：{due:yyyy-MM-dd HH:mm}");
+                    break;
+                }
             case QualityWorkflowStep.EffectivenessVerification:
-            {
-                var verification = QualityIncidentWorkflow.RequireText(command.VerificationResult, "验证结论");
-                incident.VerificationResult = verification;
-                incident.VerifiedAt = now;
-                incident.VerifiedBy = actorName;
-                if (verificationRecord is not null)
                 {
-                    var verifyMonthKey = command.VerificationMonthKey!.Trim();
-                    var verifyRecordId = command.VerificationRecordId!.Value;
-                    db.QualityIncidentEvidence.Add(ToEvidence(id, verifyMonthKey, verificationRecord, QualityEvidencePurpose.Verification));
-                }
-
-                var evidenceMonth = command.VerificationMonthKey?.Trim()
-                                    ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.MonthKey
-                                    ?? "";
-                var evidenceRecord = command.VerificationRecordId
-                                     ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.RecordId
-                                     ?? 0;
-                var evidenceKey = $"{evidenceMonth}:{evidenceRecord}";
-                ApplyTransition(incident, QualityIncidentTransitions.TriggerSubmitForReview, actor, now,
-                    reason: incident.RootCauseCategory ?? "效果验证完成",
-                    evidence: evidenceKey,
-                    monthKey: evidenceMonth,
-                    recordId: evidenceRecord);
-                AdvanceStepAtLeast(incident, QualityWorkflowStep.Review, now);
-                activity = Activity(incident, QualityIncidentActivityKind.EffectivenessVerified, actor, now, fromStatus, incident.Status,
-                    verification: verification, comment: command.Reason);
-                break;
-            }
-            case QualityWorkflowStep.Review:
-            {
-                var approved = command.ReviewApproved == true;
-                var comment = QualityIncidentWorkflow.RequireText(command.ReviewComment, approved ? "复核结论" : "退回原因");
-                var verification = command.VerificationResult ?? incident.VerificationResult;
-                ApplyTransition(incident,
-                    approved ? QualityIncidentTransitions.TriggerApprove : QualityIncidentTransitions.TriggerReject,
-                    actor, now, reason: comment);
-                incident.ReviewedAt = now;
-                incident.ReviewedBy = actorName;
-                if (approved)
-                {
+                    var verification = QualityIncidentWorkflow.RequireText(command.VerificationResult, "验证结论");
                     incident.VerificationResult = verification;
-                    incident.ClosedAt = now;
-                    incident.ClosedBy = actorName;
-                    incident.CloseReason = comment;
-                    AdvanceStepAtLeast(incident, QualityWorkflowStep.Closed, now);
-                }
-                else
-                {
-                    incident.WorkflowStep = QualityWorkflowStep.CorrectiveActions;
-                    incident.ClosedAt = null;
-                    incident.ClosedBy = null;
-                    incident.CloseReason = null;
-                }
+                    incident.VerifiedAt = now;
+                    incident.VerifiedBy = actorName;
+                    if (verificationRecord is not null)
+                    {
+                        var verifyMonthKey = command.VerificationMonthKey!.Trim();
+                        var verifyRecordId = command.VerificationRecordId!.Value;
+                        db.QualityIncidentEvidence.Add(ToEvidence(id, verifyMonthKey, verificationRecord, QualityEvidencePurpose.Verification));
+                    }
 
-                activity = Activity(incident,
-                    approved ? QualityIncidentActivityKind.Closed : QualityIncidentActivityKind.ReviewRejected,
-                    actor, now, fromStatus, incident.Status, verification: verification, comment: comment);
-                break;
-            }
+                    var evidenceMonth = command.VerificationMonthKey?.Trim()
+                                        ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.MonthKey
+                                        ?? "";
+                    var evidenceRecord = command.VerificationRecordId
+                                         ?? incident.Evidence.FirstOrDefault(item => item.Purpose == QualityEvidencePurpose.Verification)?.RecordId
+                                         ?? 0;
+                    var evidenceKey = $"{evidenceMonth}:{evidenceRecord}";
+                    ApplyTransition(incident, QualityIncidentTransitions.TriggerSubmitForReview, actor, now,
+                        reason: incident.RootCauseCategory ?? "效果验证完成",
+                        evidence: evidenceKey,
+                        monthKey: evidenceMonth,
+                        recordId: evidenceRecord);
+                    AdvanceStepAtLeast(incident, QualityWorkflowStep.Review, now);
+                    activity = Activity(incident, QualityIncidentActivityKind.EffectivenessVerified, actor, now, fromStatus, incident.Status,
+                        verification: verification, comment: command.Reason);
+                    break;
+                }
+            case QualityWorkflowStep.Review:
+                {
+                    var approved = command.ReviewApproved == true;
+                    var comment = QualityIncidentWorkflow.RequireText(command.ReviewComment, approved ? "复核结论" : "退回原因");
+                    var verification = command.VerificationResult ?? incident.VerificationResult;
+                    ApplyTransition(incident,
+                        approved ? QualityIncidentTransitions.TriggerApprove : QualityIncidentTransitions.TriggerReject,
+                        actor, now, reason: comment);
+                    incident.ReviewedAt = now;
+                    incident.ReviewedBy = actorName;
+                    if (approved)
+                    {
+                        incident.VerificationResult = verification;
+                        incident.ClosedAt = now;
+                        incident.ClosedBy = actorName;
+                        incident.CloseReason = comment;
+                        AdvanceStepAtLeast(incident, QualityWorkflowStep.Closed, now);
+                    }
+                    else
+                    {
+                        incident.WorkflowStep = QualityWorkflowStep.CorrectiveActions;
+                        incident.ClosedAt = null;
+                        incident.ClosedBy = null;
+                        incident.CloseReason = null;
+                    }
+
+                    activity = Activity(incident,
+                        approved ? QualityIncidentActivityKind.Closed : QualityIncidentActivityKind.ReviewRejected,
+                        actor, now, fromStatus, incident.Status, verification: verification, comment: comment);
+                    break;
+                }
             default:
                 throw new QualityIncidentOperationException("当前步骤不支持此操作。");
         }

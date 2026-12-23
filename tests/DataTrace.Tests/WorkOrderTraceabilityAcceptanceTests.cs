@@ -319,7 +319,9 @@ public class WorkOrderTraceabilityAcceptanceTests
         };
         var boundOnly = await store.QueryAsync(new CollectQueryRequest
         {
-            From = requestBase.From, To = requestBase.To, Take = 100,
+            From = requestBase.From,
+            To = requestBase.To,
+            Take = 100,
             WorkOrderMatchMode = WorkOrderMatchMode.Bound
         });
         Assert.Equal(1, boundOnly.Total);
@@ -327,7 +329,9 @@ public class WorkOrderTraceabilityAcceptanceTests
 
         var unboundOnly = await store.QueryAsync(new CollectQueryRequest
         {
-            From = requestBase.From, To = requestBase.To, Take = 100,
+            From = requestBase.From,
+            To = requestBase.To,
+            Take = 100,
             WorkOrderMatchMode = WorkOrderMatchMode.Unbound
         });
         Assert.Equal(1, unboundOnly.Total);
@@ -335,7 +339,9 @@ public class WorkOrderTraceabilityAcceptanceTests
 
         var inferred = await store.QueryAsync(new CollectQueryRequest
         {
-            From = requestBase.From, To = requestBase.To, Take = 100,
+            From = requestBase.From,
+            To = requestBase.To,
+            Take = 100,
             WorkOrderMatchMode = WorkOrderMatchMode.Inferred,
             InferredWorkOrderRecipeCode = recipe.Code,
             InferredWorkOrderFrom = new DateTime(2026, 12, 20, 9, 30, 0),
@@ -351,7 +357,9 @@ public class WorkOrderTraceabilityAcceptanceTests
         Assert.Equal(1, result.UpdatedRecords);
         var after = await store.QueryAsync(new CollectQueryRequest
         {
-            From = requestBase.From, To = requestBase.To, Take = 100,
+            From = requestBase.From,
+            To = requestBase.To,
+            Take = 100,
             WorkOrderId = orderB.Id,
             WorkOrderMatchMode = WorkOrderMatchMode.Bound
         });

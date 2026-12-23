@@ -36,8 +36,10 @@ public static class RecordListNavigation
         var stationIds = ParseStationIds(query);
         return new CollectQueryRequest
         {
-            From = from, To = DateRangeFilter.QueryEnd(to),
-            PalletCode = Value("pallet")?.Trim(), SerialNo = Value("serial")?.Trim(),
+            From = from,
+            To = DateRangeFilter.QueryEnd(to),
+            PalletCode = Value("pallet")?.Trim(),
+            SerialNo = Value("serial")?.Trim(),
             StationIds = stationIds is { Count: > 1 } ? stationIds : null,
             StationId = stationIds is { Count: 1 } ? stationIds[0] : null,
             Judgement = Enum.TryParse<Judgement>(Value("judge"), true, out var judge) ? judge : null,
@@ -48,9 +50,12 @@ public static class RecordListNavigation
             OutOfLimitTagName = string.IsNullOrWhiteSpace(Value("oolTag")) ? null : Value("oolTag")!.Trim(),
             OnlyWarning = Value("warn") == "1" || !string.IsNullOrWhiteSpace(Value("warnTag")),
             WarningTagName = string.IsNullOrWhiteSpace(Value("warnTag")) ? null : Value("warnTag")!.Trim(),
-            RecipeCode = recipes is null ? recipe : null, RecipeCodes = recipes,
-            SortBy = ParseSortField(Value("sort")), SortDescending = Value("dir") != "asc",
-            Skip = skip, Take = take
+            RecipeCode = recipes is null ? recipe : null,
+            RecipeCodes = recipes,
+            SortBy = ParseSortField(Value("sort")),
+            SortDescending = Value("dir") != "asc",
+            Skip = skip,
+            Take = take
         };
     }
 

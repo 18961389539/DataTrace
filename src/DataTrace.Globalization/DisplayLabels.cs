@@ -233,7 +233,7 @@ public static class DisplayLabels
         _ => status.ToString()
     };
 
-        public static string JudgementText(Judgement judgement) => judgement switch
+    public static string JudgementText(Judgement judgement) => judgement switch
     {
         Judgement.Ok => "OK",
         Judgement.Ng => "NG",

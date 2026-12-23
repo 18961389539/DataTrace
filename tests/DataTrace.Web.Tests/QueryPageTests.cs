@@ -583,7 +583,8 @@ public class QueryPageTests : WebTestBase
     {
         var records = Enumerable.Range(21, 3).Select(id => new CollectRecordListItem
         {
-            MonthKey = "202610", Record = new CollectRecord { Id = id, PalletCode = "P" + id }
+            MonthKey = "202610",
+            Record = new CollectRecord { Id = id, PalletCode = "P" + id }
         }).ToList();
         _store.Setup(store => store.GetRecordAsync("202610", 22, It.IsAny<CancellationToken>())).ReturnsAsync(records[1].Record);
         _store.Setup(store => store.QueryAsync(It.IsAny<CollectQueryRequest>(), It.IsAny<CancellationToken>()))

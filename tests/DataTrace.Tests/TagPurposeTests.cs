@@ -69,19 +69,31 @@ public sealed class TagPurposeTests
         const string priorMigration = "20261012023326_AddConditionalEventConfirmation";
         await db.GetService<IMigrator>().MigrateAsync(priorMigration);
 
-        var station = new Station
-        {
-            Code = "LEGACY",
-            Name = "Legacy station",
-            TriggerAddress = "D10",
-            PalletCodeAddress = "D20"
-        };
-        db.PlcConnections.Add(new PlcConnection
-        {
-            Name = "legacy-plc",
-            Stations = [station]
-        });
-        await db.SaveChangesAsync();
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO "PlcConnections"
+                ("Name", "Brand", "Host", "Port", "TimeoutMs", "FloatWordOrder",
+                 "StringHighByteFirst", "MergeGapWords", "Enabled", "Extra")
+            VALUES ('legacy-plc', 0, '127.0.0.1', 502, 1000, 0, 1, 0, 1, NULL)
+            """);
+        var plcId = await db.Database
+            .SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "PlcConnections" WHERE "Name" = 'legacy-plc'""")
+            .SingleAsync();
+        await db.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO "Stations"
+                ("PlcConnectionId", "Code", "Name", "Sequence", "IsFirstStation", "IsLastStation",
+                 "TriggerAddress", "TriggerValue", "EventIdAddress", "ConfirmationRequestAddress",
+                 "ConfirmationAckAddress", "PalletCodeAddress", "PalletCodeLength",
+                 "PalletCodeDataType", "PositionCount", "Enabled", "DataFilePath", "DataFileFormat")
+            VALUES ({0}, 'LEGACY', 'Legacy station', 10, 1, 1,
+                    'D10', 1, '', '', '',
+                    'D20', 16, 0, 1, 1, '', 0)
+            """,
+            plcId);
+        var stationId = await db.Database
+            .SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Stations" WHERE "Code" = 'LEGACY'""")
+            .SingleAsync();
         await db.Database.ExecuteSqlRawAsync(
             """
             INSERT INTO "Tags"
@@ -89,7 +101,7 @@ public sealed class TagPurposeTests
                  "IsRequired", "PositionIndex", "Enabled", "Source")
             VALUES ({0}, 'LegacyTag', 'D100', 3, 1, 1, 0, 1, 1, 1, 0)
             """,
-            station.Id);
+            stationId);
 
         await db.Database.MigrateAsync();
 

@@ -183,17 +183,27 @@ public class RuntimeSessionRecoveryTests
 
         var movedTrigger = new Station
         {
-            Id = 10, Code = "ST010", PlcConnectionId = 1,
-            TriggerAddress = "D102", TriggerValue = 1,
-            EventIdAddress = "D300", ConfirmationRequestAddress = "D310", ConfirmationAckAddress = "D320"
+            Id = 10,
+            Code = "ST010",
+            PlcConnectionId = 1,
+            TriggerAddress = "D102",
+            TriggerValue = 1,
+            EventIdAddress = "D300",
+            ConfirmationRequestAddress = "D310",
+            ConfirmationAckAddress = "D320"
         };
         Assert.NotEqual(baseline, DeviceTargetFingerprint.Of(connection, movedTrigger));
 
         var changedEventAddress = new Station
         {
-            Id = 10, Code = "ST010", PlcConnectionId = 1,
-            TriggerAddress = "D100", TriggerValue = 1,
-            EventIdAddress = "D304", ConfirmationRequestAddress = "D310", ConfirmationAckAddress = "D320"
+            Id = 10,
+            Code = "ST010",
+            PlcConnectionId = 1,
+            TriggerAddress = "D100",
+            TriggerValue = 1,
+            EventIdAddress = "D304",
+            ConfirmationRequestAddress = "D310",
+            ConfirmationAckAddress = "D320"
         };
         Assert.NotEqual(baseline, DeviceTargetFingerprint.Of(connection, changedEventAddress));
     }
@@ -604,13 +614,27 @@ public class RuntimeSessionRecoveryTests
             configDb.PlcConnections.Add(new PlcConnection { Id = 1, Name = "PLC-1", Brand = PlcBrand.SiemensS7, Host = "127.0.0.1", Port = 6000, Enabled = true });
             configDb.Stations.Add(new Station
             {
-                Id = 10, Code = "ST010", Name = "首站", Sequence = 1, IsFirstStation = true, Enabled = true,
-                PlcConnectionId = 1, TriggerAddress = "D100", TriggerValue = 1
+                Id = 10,
+                Code = "ST010",
+                Name = "首站",
+                Sequence = 1,
+                IsFirstStation = true,
+                Enabled = true,
+                PlcConnectionId = 1,
+                TriggerAddress = "D100",
+                TriggerValue = 1
             });
             configDb.Stations.Add(new Station
             {
-                Id = 60, Code = "ST060", Name = "末站", Sequence = 6, IsLastStation = true, Enabled = true,
-                PlcConnectionId = 1, TriggerAddress = "D200", TriggerValue = 1
+                Id = 60,
+                Code = "ST060",
+                Name = "末站",
+                Sequence = 6,
+                IsLastStation = true,
+                Enabled = true,
+                PlcConnectionId = 1,
+                TriggerAddress = "D200",
+                TriggerValue = 1
             });
             await configDb.SaveChangesAsync();
             configDb.ChangeTracker.Clear();

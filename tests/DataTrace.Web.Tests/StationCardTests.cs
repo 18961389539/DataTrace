@@ -640,8 +640,12 @@ public class StationCardTests
 
         var noData = new StationRuntimeStatus
         {
-            StationId = 11, StationCode = "OP11", StationName = "空工站",
-            State = StationRuntimeState.Idle, LastJudgement = Judgement.None, LastTags = []
+            StationId = 11,
+            StationCode = "OP11",
+            StationName = "空工站",
+            State = StationRuntimeState.Idle,
+            LastJudgement = Judgement.None,
+            LastTags = []
         };
         var noDataCut = ctx.Render<StationCard>(p => p.Add(x => x.Station, noData));
         Assert.Equal("无数据", noDataCut.Find(".dt-data-state").TextContent.Trim());

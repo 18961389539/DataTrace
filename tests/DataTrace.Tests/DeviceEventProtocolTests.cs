@@ -20,8 +20,11 @@ public class DeviceEventProtocolTests
 {
     private static Station ProtocolStation() => new()
     {
-        Code = "ST1", TriggerAddress = "D10", EventIdAddress = "D9000",
-        ConfirmationRequestAddress = "D9010", ConfirmationAckAddress = "D9020"
+        Code = "ST1",
+        TriggerAddress = "D10",
+        EventIdAddress = "D9000",
+        ConfirmationRequestAddress = "D9010",
+        ConfirmationAckAddress = "D9020"
     };
 
     [Fact]

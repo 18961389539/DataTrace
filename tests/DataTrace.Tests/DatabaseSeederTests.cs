@@ -506,11 +506,17 @@ public class DatabaseSeederTests
             firstStation.Tags.Clear();
             firstStation.Tags.Add(new TagDefinition
             {
-                Name = "工站温度", Address = "D1110", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "工站温度",
+                Address = "D1110",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             firstStation.Tags.Add(new TagDefinition
             {
-                Name = "压力", Address = "D1100", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "压力",
+                Address = "D1100",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             db.Curves.RemoveRange(firstStation.Curves);
             firstStation.Curves.Clear();
@@ -542,11 +548,17 @@ public class DatabaseSeederTests
             secondStation.Tags.Clear();
             secondStation.Tags.Add(new TagDefinition
             {
-                Name = "工站温度", Address = "D1310", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "工站温度",
+                Address = "D1310",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             secondStation.Tags.Add(new TagDefinition
             {
-                Name = "压力", Address = "D1300", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "压力",
+                Address = "D1300",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             db.Curves.RemoveRange(secondStation.Curves);
             secondStation.Curves.Clear();
@@ -579,11 +591,17 @@ public class DatabaseSeederTests
             thirdStation.Tags.Clear();
             thirdStation.Tags.Add(new TagDefinition
             {
-                Name = "工站温度", Address = "D1510", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "工站温度",
+                Address = "D1510",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             thirdStation.Tags.Add(new TagDefinition
             {
-                Name = "压力", Address = "D1500", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "压力",
+                Address = "D1500",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             db.Curves.RemoveRange(thirdStation.Curves);
             thirdStation.Curves.Clear();
@@ -615,11 +633,17 @@ public class DatabaseSeederTests
             fifthStation.Tags.Clear();
             fifthStation.Tags.Add(new TagDefinition
             {
-                Name = "工站温度", Address = "D1910", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "工站温度",
+                Address = "D1910",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             fifthStation.Tags.Add(new TagDefinition
             {
-                Name = "压力", Address = "D1900", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "压力",
+                Address = "D1900",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             db.Curves.RemoveRange(fifthStation.Curves);
             fifthStation.Curves.Clear();
@@ -651,11 +675,17 @@ public class DatabaseSeederTests
             sixthStation.Tags.Clear();
             sixthStation.Tags.Add(new TagDefinition
             {
-                Name = "工站温度", Address = "D2110", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "工站温度",
+                Address = "D2110",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             sixthStation.Tags.Add(new TagDefinition
             {
-                Name = "压力", Address = "D2100", DataType = PlcDataType.Float, PositionIndex = 1
+                Name = "压力",
+                Address = "D2100",
+                DataType = PlcDataType.Float,
+                PositionIndex = 1
             });
             db.Curves.RemoveRange(sixthStation.Curves);
             sixthStation.Curves.Clear();

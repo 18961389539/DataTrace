@@ -47,11 +47,16 @@ public sealed partial class DatabaseSeeder
     /// 生产必须显式传 <see cref="SeedUserOptions.Production"/>。
     /// </param>
     /// <param name="simulatorAutoRunSeed">新建库时写入的"启动即开仿真"初值。</param>
+    /// <param name="seedDemoLine">
+    /// 是否写入演示产线（模拟 PLC、演示工站与演示型号）。测试用固定产线时应显式关闭，
+    /// 避免演示产线的后续扩张反过来破坏测试夹具与质量判定断言。
+    /// </param>
     public async Task SeedAsync(
         SeedUserOptions? users = null,
         bool simulatorAutoRunSeed = true,
         CancellationToken cancellationToken = default,
-        bool isProduction = false)
+        bool isProduction = false,
+        bool seedDemoLine = true)
     {
         users ??= new SeedUserOptions();
         // 生产环境兜底：即使调用方误传 DemoUsers=true，也绝不把源码里的公开口令账号种进现场。
@@ -180,15 +185,23 @@ public sealed partial class DatabaseSeeder
             await SqliteSchema.AddColumnIfMissingAsync(_db, "AspNetUsers", "MustChangePassword",
                 """ALTER TABLE "AspNetUsers" ADD COLUMN "MustChangePassword" INTEGER NOT NULL DEFAULT 0""", cancellationToken).ConfigureAwait(false);
 
+            // 补齐手工补列清单之外的当前模型结构（新增表、列、索引），
+            // 让没有迁移历史的老库也能在接管后直接落到当前 EF 模型。
+            var reconciliation = await ConfigSchemaReconciliation.ReconcileAsync(_db, cancellationToken).ConfigureAwait(false);
+            if (reconciliation.Tables > 0 || reconciliation.Columns > 0 || reconciliation.Indexes > 0)
+            {
+                _logger.LogInformation(
+                    "历史配置库结构接管完成：补建 {Tables} 张表、{Columns} 列、{Indexes} 个索引。",
+                    reconciliation.Tables, reconciliation.Columns, reconciliation.Indexes);
+            }
+
             await RemoveTagCodesAsync(cancellationToken).ConfigureAwait(false);
 
             await CleanupOrphanRecipeLimitsAsync(cancellationToken).ConfigureAwait(false);
             MigrationBootstrap.MarkBaseline(_db);
-            MigrationBootstrap.MarkMigrationApplied(_db, "20261012120908_AddTagPurpose");
-            // 上面已按补列方式加过判定模式四列，标记迁移已应用，避免 MigrateAsync 重复加列。
-            MigrationBootstrap.MarkMigrationApplied(_db, "20270101000000_AddTagEvaluationMode");
-            MigrationBootstrap.MarkMigrationApplied(_db, "20270102000000_AddTagEngineeringConfig");
-            MigrationBootstrap.MarkMigrationApplied(_db, "20270102000001_AddStationAcquisitionStrategy");
+            // 人工审核过的配置库迁移链已在上面完成结构补齐；标记全部已应用，
+            // 避免在已有表/列的历史库上重放非幂等迁移。
+            MigrationBootstrap.MarkReviewedConfigMigrationsApplied(_db);
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
@@ -267,11 +280,11 @@ public sealed partial class DatabaseSeeder
             _db.ConfigVersions.Add(new ConfigVersion { Version = 1 });
         }
 
-        if (!await _db.PlcConnections.AnyAsync(cancellationToken).ConfigureAwait(false))
+        if (seedDemoLine && !await _db.PlcConnections.AnyAsync(cancellationToken).ConfigureAwait(false))
         {
             SeedDemoLine();
         }
-        else
+        else if (seedDemoLine)
         {
             await EnsureDemoStationsAsync(cancellationToken).ConfigureAwait(false);
         }
@@ -279,9 +292,12 @@ public sealed partial class DatabaseSeeder
         await PauseLegacyMultiPositionStationsAsync(cancellationToken).ConfigureAwait(false);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
-        // 演示型号必须在点位落库拿到主键之后才能建（限值覆盖行要引用 TagId）。
-        await SeedDemoRecipeAsync(cancellationToken).ConfigureAwait(false);
-        await EnsureDemoStationAlarmsAsync(cancellationToken).ConfigureAwait(false);
+        if (seedDemoLine)
+        {
+            // 演示型号必须在点位落库拿到主键之后才能建（限值覆盖行要引用 TagId）。
+            await SeedDemoRecipeAsync(cancellationToken).ConfigureAwait(false);
+            await EnsureDemoStationAlarmsAsync(cancellationToken).ConfigureAwait(false);
+        }
         if (!await _db.ConfigurationRevisions.AnyAsync(cancellationToken).ConfigureAwait(false))
         {
             await _configuration.InTransactionAsync(async token =>
