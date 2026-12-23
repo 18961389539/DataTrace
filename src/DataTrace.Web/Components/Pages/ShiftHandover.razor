@@ -1,0 +1,348 @@
+@page "/quality/shift-handover"
+@attribute [Authorize]
+@using System.Globalization
+@using DataTrace.Application.Quality
+@using DataTrace.Domain.Enums
+@using DataTrace.Globalization
+
+@* 智能交接班报告：每个班次结束后自动生成草稿，可人工补充、维护交接事项、下一班确认接收；
+   未完成事项自动延续到下一班草稿；支持导出 PDF 与点击追溯原始数据/页面。 *@
+
+<PageHeader Title="@PageTitles.ShiftHandover" Description="@PageDescriptions.ShiftHandover"
+            HelpRoute="quality/shift-handover" Busy="@_busy">
+    <ChildContent>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="handover-status-chip"
+                     Color="@(_report.IsAcknowledged ? Color.Success : Color.Warning)">
+                @_report.Status.Name()
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="handover-anomaly-chip">
+                重点异常 @_report.Anomalies.Count
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="handover-open-chip"
+                     Color="@(_report.OpenItemCount > 0 ? Color.Warning : Color.Default)">
+                未完成事项 @_report.OpenItemCount
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.QueryStats"
+                   Href="/quality/trend-prediction">趋势预测</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@(_busy || _report is null || !_canEdit || !_report.CanEdit)" OnClick="RefreshDraftAsync">
+            刷新草稿
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@(_exporting ? Icons.Material.Filled.Sync : Icons.Material.Filled.PictureAsPdf)"
+                   Disabled="@(_exporting || _report is null)" OnClick="ExportPdfAsync">
+            @(_exporting ? "生成中…" : "导出 PDF")
+        </MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3"
+          data-testid="handover-notice">
+    <div class="d-flex align-center flex-wrap gap-2">
+        <MudText Typo="Typo.body2">
+            班次结束后由后台任务自动生成报告草稿；可<strong>人工补充</strong>、添加交接事项并标记完成；下一班确认接收后报告锁定；
+            <strong>未完成事项自动延续</strong>到下一班草稿。报告只读引用产量、报警、趋势、不良特征与质量异常数据，不改采集记录与判定。
+        </MudText>
+        <InfoHint Topic="HelpTexts.ShiftWindow" />
+        <InfoHint Topic="HelpTexts.IncidentReview" />
+    </div>
+</MudAlert>
+
+<div class="dt-handover-toolbar" aria-label="交接班报告筛选">
+    <MudSelect T="string" @bind-Value="_selectedCode" Label="班次" Dense="true"
+               Style="min-width:270px" aria-label="选择班次">
+        @foreach (var option in _shifts)
+        {
+            <MudSelectItem T="string" Value="@option.ShiftCode">@ShiftOptionLabel(option)</MudSelectItem>
+        }
+    </MudSelect>
+    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
+               Disabled="@(_busy || string.IsNullOrWhiteSpace(_selectedCode))" OnClick="LoadSelectedAsync">
+        加载 / 生成草稿
+    </MudButton>
+    <MudSpacer />
+    @if (_report is not null)
+    {
+        <MudLink Href="@ReportTraceUrl" Typo="Typo.caption" data-testid="handover-trace-link">
+            查看本班报表数据
+        </MudLink>
+        <MudLink Href="/alarms" Typo="Typo.caption">报警中心</MudLink>
+        <MudLink Href="/mes-reconciliation" Typo="Typo.caption">MES 对账</MudLink>
+    }
+</div>
+
+@if (_busy && _report is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3" data-testid="handover-error">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled"
+                       OnClick="LoadSelectedAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+@if (_report is null)
+{
+    <MudPaper Class="pa-6" data-testid="handover-empty">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.SwapHoriz" Color="Color.Primary" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">当前班次尚无交接班报告</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                @(_canEdit
+                    ? "点击「加载 / 生成草稿」为所选班次生成草稿；班次结束后后台也会自动生成上一班草稿。"
+                    : "班次结束后系统会自动生成草稿；当前账号为只读视图，可等待报告生成后查看与导出。")
+            </MudText>
+        </MudStack>
+    </MudPaper>
+}
+else
+{
+    var canEditNow = _canEdit && _report.CanEdit;
+    <MudPaper Class="pa-4 mb-3" Elevation="0" data-testid="handover-report">
+        <div class="dt-handover-head">
+            <div>
+                <MudText Typo="Typo.h5" data-testid="handover-shift-label">@_report.ShiftLabel</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    @_report.ShiftStart.ToString("yyyy-MM-dd HH:mm") ～ @_report.ShiftEnd.ToString("yyyy-MM-dd HH:mm")
+                    · 生成于 @_report.GeneratedAt.ToString("yyyy-MM-dd HH:mm")（@_report.GeneratedBy）
+                </MudText>
+            </div>
+            <MudSpacer />
+            <div class="d-flex align-center flex-wrap gap-2">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                         Color="@(_report.IsAcknowledged ? Color.Success : Color.Warning)" data-testid="handover-status">
+                    @(_report.IsAcknowledged ? "已确认接收" : "草稿")
+                </MudChip>
+                @if (_report.CarriedOverItemCount > 0)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info"
+                             data-testid="handover-carried-chip">
+                        延续未完成事项 @_report.CarriedOverItemCount 项
+                    </MudChip>
+                }
+            </div>
+        </div>
+
+        <MudText Typo="Typo.body1" Class="dt-handover-summary" data-testid="handover-summary">
+            @_report.AutoSummary
+        </MudText>
+
+        <div class="dt-handover-metrics" data-testid="handover-metrics">
+            <div class="dt-handover-metric" data-testid="metric-planned">
+                <span>计划产量</span>
+                <strong>@_report.Metrics.PlannedQuantity.ToString("N0", CultureInfo.InvariantCulture)</strong>
+                <small>覆盖本班的未取消工单计划合计</small>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-actual">
+                <span>实际产量</span>
+                <strong>@_report.Metrics.ActualQuantity.ToString("N0", CultureInfo.InvariantCulture)</strong>
+                <small>OK + NG 的已判定件</small>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-good">
+                <span>合格数量</span>
+                <strong>@_report.Metrics.GoodQuantity.ToString("N0", CultureInfo.InvariantCulture)</strong>
+                <small>任一站 NG 即整件不合格</small>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-defect">
+                <span>不良数量</span>
+                <strong class="@(_report.Metrics.DefectQuantity > 0 ? "dt-handover-bad" : "")">
+                    @_report.Metrics.DefectQuantity.ToString("N0", CultureInfo.InvariantCulture)
+                </strong>
+                <small>本班完成件的质量不合格数</small>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-pass-rate">
+                <span>合格率</span>
+                <strong>@FormatPassRate(_report.Metrics.PassRate)</strong>
+                <small>合格数量 / 实际产量</small>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-unresolved-alarms">
+                <span>未解除报警</span>
+                <strong class="@(_report.Metrics.UnresolvedAlarmCount > 0 ? "dt-handover-bad" : "")">
+                    @_report.Metrics.UnresolvedAlarmCount
+                </strong>
+                <MudLink Href="/alarms" Typo="Typo.caption">查看报警记录</MudLink>
+            </div>
+            <div class="dt-handover-metric" data-testid="metric-pending-mes">
+                <span>待上传 MES</span>
+                <strong class="@(_report.Metrics.PendingMesCount > 0 ? "dt-handover-warn" : "")">
+                    @_report.Metrics.PendingMesCount
+                </strong>
+                <MudLink Href="/mes-reconciliation" Typo="Typo.caption">查看 MES 对账</MudLink>
+            </div>
+        </div>
+    </MudPaper>
+
+    <div class="dt-handover-grid">
+        <MudPaper Class="pa-3" Elevation="0" data-testid="handover-anomalies">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">重点异常</MudText>
+            @if (_report.Anomalies.Count == 0)
+            {
+                <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" data-testid="handover-no-anomalies">
+                    本班未发现需要重点交接的异常。
+                </MudAlert>
+            }
+            else
+            {
+                <div class="dt-handover-anomaly-list">
+                    @foreach (var anomaly in _report.Anomalies)
+                    {
+                        <div class="dt-handover-anomaly" data-testid="handover-anomaly" data-kind="@anomaly.Kind">
+                            <div class="dt-handover-anomaly-head">
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                                    @anomaly.Kind.Name()
+                                </MudChip>
+                                <strong data-testid="anomaly-title">@anomaly.Title</strong>
+                            </div>
+                            <div class="dt-handover-anomaly-detail">@anomaly.Detail</div>
+                            @if (!string.IsNullOrWhiteSpace(anomaly.LinkUrl))
+                            {
+                                <MudLink Href="@anomaly.LinkUrl" Typo="Typo.caption" data-testid="anomaly-link">
+                                    @(string.IsNullOrWhiteSpace(anomaly.LinkLabel) ? "查看依据" : anomaly.LinkLabel)
+                                </MudLink>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+        </MudPaper>
+
+        <MudPaper Class="pa-3" Elevation="0" data-testid="handover-ack">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">下一班确认接收</MudText>
+            @if (_report.IsAcknowledged)
+            {
+                <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" data-testid="handover-ack-info">
+                    <div>
+                        已由 <strong>@_report.AcknowledgedBy</strong> 于
+                        @(_report.AcknowledgedAt?.ToString("yyyy-MM-dd HH:mm") ?? "—") 确认接收。
+                    </div>
+                    @if (!string.IsNullOrWhiteSpace(_report.AcknowledgeNote))
+                    {
+                        <div>接收备注：@_report.AcknowledgeNote</div>
+                    }
+                </MudAlert>
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mt-2">
+                    报告已锁定；本班未完成事项将在下一班草稿生成时自动延续。
+                </MudText>
+            }
+            else if (canEditNow)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted mb-2">
+                    下一班次核对指标、重点异常与交接事项后点击确认接收；确认后本报告锁定，未完成事项自动延续到下一班草稿。
+                </MudText>
+                <MudTextField T="string" Label="接收备注（可选）" @bind-Value="_ackNote"
+                              Variant="Variant.Outlined" Lines="2" Class="mb-2" />
+                <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Check"
+                           Disabled="@_busy" OnClick="AcknowledgeAsync" data-testid="handover-ack-button">
+                    确认接收
+                </MudButton>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" data-testid="handover-ack-pending">
+                    下一班次尚未确认接收（当前为只读视图）。
+                </MudAlert>
+            }
+        </MudPaper>
+    </div>
+
+    <MudPaper Class="pa-3 mt-3" Elevation="0" data-testid="handover-supplement">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1">人工补充</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                @(canEditNow ? "可补充本班未自动归集的现场情况、临时措施或交接说明。" : "已确认接收，仅可查看。")
+            </MudText>
+        </div>
+        <MudTextField T="string" Label="人工补充" @bind-Value="_manualSupplement" Variant="Variant.Outlined"
+                      Lines="3" Disabled="@(!canEditNow)" data-testid="handover-supplement-input" />
+        @if (canEditNow)
+        {
+            <div class="mt-2">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save"
+                           Disabled="@_busy" OnClick="SaveSupplementAsync">保存人工补充</MudButton>
+            </div>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3 mt-3" Elevation="0" data-testid="handover-items">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1">下班交接事项</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="handover-item-counts">
+                未完成 @_report.OpenItemCount · 已完成 @_report.CompletedItemCount
+            </MudChip>
+            @if (_report.CarriedOverItemCount > 0)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">「延续」表示由上一班未完成事项自动带入。</MudText>
+            }
+        </div>
+        @if (canEditNow)
+        {
+            <div class="dt-handover-add-row">
+                <MudTextField T="string" Label="新增交接事项" @bind-Value="_newItemText"
+                              Variant="Variant.Outlined" Class="dt-handover-add-input" />
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                           Disabled="@_busy" OnClick="AddItemAsync">添加事项</MudButton>
+            </div>
+        }
+        @if (_report.Items.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted" data-testid="handover-no-items">暂无交接事项，可在上方人工添加。</MudText>
+        }
+        else
+        {
+            <div class="dt-handover-item-list">
+                @foreach (var item in _report.Items)
+                {
+                    <div class="dt-handover-item @(item.IsOpen ? "is-open" : "is-done")"
+                         data-testid="handover-item" data-item-id="@item.Id"
+                         data-origin="@item.Origin" data-status="@item.Status">
+                        <div class="dt-handover-item-main">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                     Color="@(item.IsOpen ? Color.Warning : Color.Success)" data-testid="item-status">
+                                @item.Status.Name()
+                            </MudChip>
+                            <span class="dt-handover-origin" data-testid="item-origin">@OriginText(item)</span>
+                            <span class="dt-handover-item-text" data-testid="item-text">@item.Text</span>
+                            @if (!string.IsNullOrWhiteSpace(item.LinkUrl))
+                            {
+                                <MudLink Href="@item.LinkUrl" Typo="Typo.caption" data-testid="item-link">
+                                    @(string.IsNullOrWhiteSpace(item.LinkLabel) ? "追溯" : item.LinkLabel)
+                                </MudLink>
+                            }
+                        </div>
+                        @if (!item.IsOpen && !string.IsNullOrWhiteSpace(item.CompletedBy))
+                        {
+                            <div class="dt-handover-item-meta">
+                                @item.CompletedBy 于 @(item.CompletedAt?.ToString("MM-dd HH:mm") ?? "—") 标记完成
+                            </div>
+                        }
+                        @if (canEditNow)
+                        {
+                            <div class="dt-handover-item-actions">
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined"
+                                           Color="@(item.IsOpen ? Color.Success : Color.Default)"
+                                           Disabled="@_busy" OnClick="@(() => ToggleItemAsync(item))">
+                                    @(item.IsOpen ? "标记完成" : "重新打开")
+                                </MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                           Disabled="@_busy" OnClick="@(() => DeleteItemAsync(item))">
+                                    删除
+                                </MudButton>
+                            </div>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </MudPaper>
+}

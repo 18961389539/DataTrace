@@ -9521,3 +9521,174 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     color: var(--mud-palette-text-secondary);
     font-size: 0.72rem;
 }
+
+/* 智能交接班报告：指标、重点异常、事项与确认接收 */
+.dt-handover-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.dt-handover-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    gap: 10px;
+}
+
+.dt-handover-summary {
+    margin-top: 10px;
+    padding: 10px 12px;
+    border-left: 3px solid var(--mud-palette-primary);
+    border-radius: 6px;
+    background: var(--mud-palette-background);
+    line-height: 1.7;
+}
+
+.dt-handover-metrics {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    margin-top: 12px;
+}
+
+.dt-handover-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 9px 11px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-handover-metric span {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.76rem;
+}
+
+.dt-handover-metric strong {
+    font-size: 1.22rem;
+    line-height: 1.35;
+}
+
+.dt-handover-metric small {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.4;
+}
+
+.dt-handover-bad {
+    color: var(--mud-palette-error);
+}
+
+.dt-handover-warn {
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
+.dt-handover-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.5fr) minmax(260px, 1fr);
+    gap: 12px;
+    align-items: start;
+}
+
+.dt-handover-anomaly-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dt-handover-anomaly {
+    padding: 9px 11px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-handover-anomaly-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dt-handover-anomaly-detail {
+    margin: 6px 0 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.84rem;
+    line-height: 1.6;
+}
+
+.dt-handover-add-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+}
+
+.dt-handover-add-input {
+    flex: 1 1 280px;
+}
+
+.dt-handover-item-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dt-handover-item {
+    padding: 9px 11px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-left: 3px solid var(--mud-palette-warning);
+    border-radius: 6px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-handover-item.is-done {
+    border-left-color: var(--mud-palette-success);
+    opacity: 0.88;
+}
+
+.dt-handover-item-main {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    line-height: 1.6;
+}
+
+.dt-handover-origin {
+    padding: 1px 7px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.74rem;
+    white-space: nowrap;
+}
+
+.dt-handover-item-text {
+    font-size: 0.9rem;
+}
+
+.dt-handover-item-meta {
+    margin-top: 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.76rem;
+}
+
+.dt-handover-item-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 6px;
+}
+
+@media (max-width: 900px) {
+    .dt-handover-grid {
+        grid-template-columns: 1fr;
+    }
+}

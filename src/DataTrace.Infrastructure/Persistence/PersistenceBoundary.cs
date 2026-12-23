@@ -59,7 +59,11 @@ public static class PersistenceBoundary
         // 产品追溯：零部件绑定、返工复测、测试设备校准
         "ProductGenealogyBindings",
         "ProductReworkRecords",
-        "TestEquipments"
+        "TestEquipments",
+        // 智能交接班：报告草稿、重点异常与交接事项
+        "ShiftHandoverReports",
+        "ShiftHandoverAnomalies",
+        "ShiftHandoverItems"
     };
 
     /// <summary>运行库（每个月度库）拥有的表。</summary>

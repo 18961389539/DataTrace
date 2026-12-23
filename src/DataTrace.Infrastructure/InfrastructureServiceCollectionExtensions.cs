@@ -356,6 +356,15 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetRequiredService<IRuntimeAnalytics>(),
             sp.GetRequiredService<TrendPredictionOptions>()));
+        // 智能交接班：自动草稿由后台任务在班次结束后生成，页面可补充、确认接收并导出 PDF。
+        services.AddScoped<IShiftHandoverContentGenerator, ShiftHandoverContentGenerator>();
+        services.AddScoped<IShiftHandoverService>(sp => new ShiftHandoverService(
+            sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
+            sp.GetRequiredService<IShiftHandoverContentGenerator>(),
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetRequiredService<IAuditLogger>(),
+            sp.GetService<TimeProvider>()));
+        services.AddHostedService<ShiftHandoverAutoDraftService>();
         services.AddScoped<ITraceRouteService, ConfigTraceRouteService>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         services.AddScoped<IUniversalLookupService, UniversalLookupService>();

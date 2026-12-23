@@ -43,6 +43,9 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<ProductGenealogyBinding> ProductGenealogyBindings => Set<ProductGenealogyBinding>();
     public DbSet<ProductReworkRecord> ProductReworkRecords => Set<ProductReworkRecord>();
     public DbSet<TestEquipment> TestEquipments => Set<TestEquipment>();
+    public DbSet<ShiftHandoverReport> ShiftHandoverReports => Set<ShiftHandoverReport>();
+    public DbSet<ShiftHandoverAnomaly> ShiftHandoverAnomalies => Set<ShiftHandoverAnomaly>();
+    public DbSet<ShiftHandoverItem> ShiftHandoverItems => Set<ShiftHandoverItem>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -134,6 +137,37 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.ApprovedBy).HasMaxLength(64);
             e.HasIndex(x => new { x.CurveDefinitionId, x.SeriesName, x.RecipeCode, x.Version });
             e.HasIndex(x => new { x.RecipeCode, x.IsActive });
+        });
+
+        builder.Entity<ShiftHandoverReport>(e =>
+        {
+            e.HasIndex(x => x.ShiftCode).IsUnique();
+            e.HasIndex(x => x.ShiftStart);
+            e.Property(x => x.ShiftCode).HasMaxLength(32).IsRequired();
+            e.Property(x => x.ShiftLabel).HasMaxLength(80).IsRequired();
+            e.Property(x => x.ShiftName).HasMaxLength(20).IsRequired();
+            e.Property(x => x.GeneratedBy).HasMaxLength(128).IsRequired();
+            e.Property(x => x.AcknowledgedBy).HasMaxLength(128);
+        });
+
+        builder.Entity<ShiftHandoverAnomaly>(e =>
+        {
+            e.HasIndex(x => new { x.ReportId, x.SortOrder });
+            e.Property(x => x.Title).HasMaxLength(300).IsRequired();
+            e.HasOne(x => x.Report)
+                .WithMany(x => x.Anomalies)
+                .HasForeignKey(x => x.ReportId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<ShiftHandoverItem>(e =>
+        {
+            e.HasIndex(x => new { x.ReportId, x.Status });
+            e.Property(x => x.Text).HasMaxLength(1000).IsRequired();
+            e.HasOne(x => x.Report)
+                .WithMany(x => x.Items)
+                .HasForeignKey(x => x.ReportId)
+                .OnDelete(DeleteBehavior.Cascade);
         });
 
         builder.Entity<QualityIncident>(e =>

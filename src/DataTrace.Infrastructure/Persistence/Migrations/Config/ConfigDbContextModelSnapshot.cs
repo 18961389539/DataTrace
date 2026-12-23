@@ -1575,6 +1575,185 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.ToTable("SerialCounters");
                 });
 
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverAnomaly", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Detail")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("LinkLabel")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LinkUrl")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long>("ReportId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("SortOrder")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Title")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReportId", "SortOrder");
+
+                    b.ToTable("ShiftHandoverAnomalies");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverItem", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("CarriedOverFromReportId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CarriedOverFromShiftLabel")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CompletedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CompletedBy")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LinkLabel")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LinkUrl")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Origin")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("ReportId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SourceKey")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Text")
+                        .IsRequired()
+                        .HasMaxLength(1000)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ReportId", "Status");
+
+                    b.ToTable("ShiftHandoverItems");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverReport", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AcknowledgeNote")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("AcknowledgedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("AcknowledgedBy")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ActualQuantity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AutoSummary")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("DefectQuantity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("GeneratedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("GeneratedBy")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("GoodQuantity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ManualSupplement")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("PendingMesCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("PlannedQuantity")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ShiftCode")
+                        .IsRequired()
+                        .HasMaxLength(32)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ShiftEnd")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ShiftLabel")
+                        .IsRequired()
+                        .HasMaxLength(80)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ShiftName")
+                        .IsRequired()
+                        .HasMaxLength(20)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("ShiftStart")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("UnresolvedAlarmCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ShiftCode")
+                        .IsUnique();
+
+                    b.HasIndex("ShiftStart");
+
+                    b.ToTable("ShiftHandoverReports");
+                });
+
             modelBuilder.Entity("DataTrace.Domain.Entities.Station", b =>
                 {
                     b.Property<int>("Id")
@@ -2469,6 +2648,28 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Navigation("Recipe");
                 });
 
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverAnomaly", b =>
+                {
+                    b.HasOne("DataTrace.Domain.Entities.ShiftHandoverReport", "Report")
+                        .WithMany("Anomalies")
+                        .HasForeignKey("ReportId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Report");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverItem", b =>
+                {
+                    b.HasOne("DataTrace.Domain.Entities.ShiftHandoverReport", "Report")
+                        .WithMany("Items")
+                        .HasForeignKey("ReportId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired();
+
+                    b.Navigation("Report");
+                });
+
             modelBuilder.Entity("DataTrace.Domain.Entities.Station", b =>
                 {
                     b.HasOne("DataTrace.Domain.Entities.PlcConnection", "PlcConnection")
@@ -2594,6 +2795,13 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
             modelBuilder.Entity("DataTrace.Domain.Entities.Recipe", b =>
                 {
                     b.Navigation("Limits");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.ShiftHandoverReport", b =>
+                {
+                    b.Navigation("Anomalies");
+
+                    b.Navigation("Items");
                 });
 
             modelBuilder.Entity("DataTrace.Domain.Entities.Station", b =>
