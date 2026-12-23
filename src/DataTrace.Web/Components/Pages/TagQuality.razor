@@ -1,0 +1,314 @@
+@page "/diagnostics/tag-quality"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Diagnostics
+@using DataTrace.Application.Runtime
+@using DataTrace.Globalization
+@using DataTrace.Web.Services
+@inject ITagQualityDiagnosisService Diagnosis
+@inject ITagQualityDiagnosisCache Cache
+@inject IConfigRepository Config
+@inject NavigationManager Nav
+@inject IDialogService Dialogs
+@inject DtToast Toast
+@inject IJSRuntime Js
+
+@* 智能点位诊断：PLC 通信正常也可能采到错数据。这里只做只读建议，
+   倍率/类型/字序的参数修改一律由工程师在点位配置里确认，本页不落库。 *@
+
+<PageHeader Title="@PageTitles.TagQuality" Description="@PageDescriptions.TagQuality" HelpRoute="diagnostics/tag-quality" Busy="@_busy">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(ActionableCount > 0 ? Color.Warning : Color.Default)">
+            待处置 @ActionableCount
+        </MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">
+            扫描 @_report.ScannedTagCount 点位 / @_report.ScannedSampleCount 样本
+        </MudChip>
+        @if (_report.GeneratedAt > DateTime.MinValue)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">
+                @_report.GeneratedAt.ToString("yyyy-MM-dd HH:mm")
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.History"
+                   Href="/diagnostics">运行诊断</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@_busy" OnClick="RefreshAsync">立即分析</MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+    <MudText Typo="Typo.body2">
+        所有诊断建议默认<strong>只读</strong>。倍率试算只给出候选换算结果，不改配置；
+        参数修改（倍率、类型、字序、地址）请打开点位配置，由工程师确认后保存。
+        停机、固定状态码与样本不足的情况已自动抑制，不会当成故障。
+    </MudText>
+</MudAlert>
+
+@if (_busy)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled"
+                       OnClick="RefreshAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+<div class="dt-tagq-toolbar" aria-label="诊断筛选">
+    <MudSelect T="int?" @bind-Value="_stationFilter" Label="工站" Clearable="true" Dense="true"
+               Style="min-width:180px" aria-label="按工站筛选">
+        @foreach (var station in _stations)
+        {
+            <MudSelectItem T="int?" Value="@station.Id">@station.Code @station.Name</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="TagAnomalyKind?" @bind-Value="_kindFilter" Label="异常类型" Clearable="true" Dense="true"
+               Style="min-width:180px" aria-label="按异常类型筛选">
+        @foreach (var kind in Enum.GetValues<TagAnomalyKind>())
+        {
+            <MudSelectItem T="TagAnomalyKind?" Value="@kind">@kind.DisplayName()</MudSelectItem>
+        }
+    </MudSelect>
+    <MudCheckBox T="bool" @bind-Value="_onlyActionable" Label="只看待处置" Dense="true" Color="Color.Primary" />
+    <MudSpacer />
+    <MudText Typo="Typo.caption" Class="dt-muted">@_report.Summary</MudText>
+</div>
+
+@if (Filtered.Count == 0)
+{
+    <MudPaper Class="pa-6">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.CheckCircle" Color="Color.Success" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">当前筛选条件下没有诊断结论</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                @(_report.ScannedTagCount == 0
+                    ? "尚未扫描到启用点位，请先在工站配置中启用点位并等待生产数据。"
+                    : "PLC 通信正常时也可能有数据问题；本页会持续在后台分析最近 7 天样本。")
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="RefreshAsync"
+                       StartIcon="@Icons.Material.Filled.Refresh">重新分析</MudButton>
+        </MudStack>
+    </MudPaper>
+}
+else
+{
+    <div class="dt-tagq-list" role="list" aria-label="点位诊断结论">
+        @foreach (var finding in Filtered)
+        {
+            <MudPaper Class="@CardClass(finding)" role="listitem" aria-label="@finding.DisplayTitle">
+                <div class="dt-tagq-card-head">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@KindColor(finding.Kind)">
+                        @finding.Kind.DisplayName()
+                    </MudChip>
+                    <MudText Typo="Typo.subtitle1" Class="dt-tagq-title">@finding.DisplayTitle</MudText>
+                    @if (finding.IsSuppressed)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">已抑制</MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                                 title="@($"置信度 {finding.Confidence:P0}")">
+                            置信 @finding.Confidence.ToString("P0")
+                        </MudChip>
+                    }
+                    <MudSpacer />
+                    <MudText Typo="Typo.caption" Class="dt-muted">@finding.DetectedAt.ToString("MM-dd HH:mm")</MudText>
+                </div>
+
+                <div class="dt-tagq-card-body">
+                    <dl class="dt-tagq-grid">
+                        <div><dt>工站</dt><dd>@finding.StationCode @finding.StationName</dd></div>
+                        <div><dt>点位</dt><dd>@finding.TagName</dd></div>
+                        @if (finding.CurrentValue is { } current)
+                        {
+                            <div>
+                                <dt>当前工程值</dt>
+                                <dd>@current.ToString("0.####")@UnitSuffix(finding.Unit)</dd>
+                            </div>
+                        }
+                        @if (finding.HistoricalMin is { } hMin && finding.HistoricalMax is { } hMax)
+                        {
+                            <div>
+                                <dt>历史正常范围</dt>
+                                <dd>@hMin.ToString("0.####")～@hMax.ToString("0.####")@UnitSuffix(finding.Unit)</dd>
+                            </div>
+                        }
+                        @if (finding.CurrentScale is { } scale)
+                        {
+                            <div><dt>当前倍率</dt><dd>@scale.ToString("0.####")</dd></div>
+                        }
+                        @if (finding.CandidateScale is { } candScale)
+                        {
+                            <div><dt>候选倍率</dt><dd class="dt-tagq-candidate">@candScale.ToString("0.####")</dd></div>
+                        }
+                        @if (finding.CandidateValue is { } candValue)
+                        {
+                            <div>
+                                <dt>候选换算结果</dt>
+                                <dd class="dt-tagq-candidate">@candValue.ToString("0.####")@UnitSuffix(finding.Unit)</dd>
+                            </div>
+                        }
+                    </dl>
+
+                    <MudText Typo="Typo.body2" Class="mt-2">
+                        <strong>证据：</strong>@finding.Evidence
+                    </MudText>
+                    <MudText Typo="Typo.body2" Class="mt-1">
+                        <strong>建议：</strong>@finding.Hint
+                    </MudText>
+                    @if (finding.IsSuppressed && !string.IsNullOrWhiteSpace(finding.SuppressReason))
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted mt-1">抑制原因：@finding.SuppressReason</MudText>
+                    }
+                    @if (finding.ScaleCandidates is { Count: > 0 } candidates)
+                    {
+                        <div class="dt-tagq-scale-row">
+                            <MudText Typo="Typo.caption" Class="dt-muted">倍率候选（只读试算）：</MudText>
+                            @foreach (var candidate in ScalePreview(finding))
+                            {
+                                <MudChip T="string" Size="Size.Small"
+                                         Variant="@(candidate.LandsInHistoricalRange ? Variant.Filled : Variant.Outlined)"
+                                         Color="@(candidate.LandsInHistoricalRange ? Color.Success : Color.Default)"
+                                         title="@candidate.Reason">
+                                    @candidate.Display
+                                </MudChip>
+                            }
+                        </div>
+                    }
+                </div>
+
+                <div class="dt-tagq-card-actions">
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.ShowChart"
+                               Href="@HistoryLink(finding)">查看历史趋势</MudButton>
+                    @if (finding.Kind == TagAnomalyKind.ScaleJump || finding.CurrentScale is not null)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.Calculate"
+                                   OnClick="@(() => OpenScaleTrialAsync(finding))">试算倍率</MudButton>
+                    }
+                    <MudButton Size="Size.Small" Variant="Variant.Text"
+                               StartIcon="@Icons.Material.Filled.Settings"
+                               Href="@ConfigLink(finding)">打开点位配置</MudButton>
+                    @if (finding.Kind == TagAnomalyKind.FloatWordOrder || finding.Kind == TagAnomalyKind.TypeMismatch)
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                   StartIcon="@Icons.Material.Filled.Memory"
+                                   Href="@ConfigLink(finding)"
+                                   title="到点位配置里试读并对照 Int/Float 与字序，本页不改类型">去试读对照</MudButton>
+                    }
+                </div>
+            </MudPaper>
+        }
+    </div>
+}
+
+@code {
+    private TagQualityDiagnosisReport _report = TagQualityDiagnosisReport.Empty;
+    private IReadOnlyList<(int Id, string Code, string Name)> _stations = [];
+    private bool _busy;
+    private string? _error;
+    private int? _stationFilter;
+    private TagAnomalyKind? _kindFilter;
+    private bool _onlyActionable = true;
+
+    private int ActionableCount => _report.ActionableCount;
+
+    private IReadOnlyList<TagQualityFinding> Filtered
+        => _report.Findings
+            .Where(f => _stationFilter is null || f.StationId == _stationFilter)
+            .Where(f => _kindFilter is null || f.Kind == _kindFilter)
+            .Where(f => !_onlyActionable || f.IsActionable)
+            .ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var stations = await Config.GetStationsAsync();
+            _stations = stations
+                .OrderBy(s => s.Sequence)
+                .Select(s => (s.Id, s.Code, s.Name))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = $"加载工站列表失败：{ex.Message}";
+        }
+
+        // 先展示缓存（后台服务可能已经算过），再异步补一轮最新结果。
+        _report = Cache.Current;
+        _ = RefreshAsync();
+    }
+
+    private async Task RefreshAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            _report = await Diagnosis.AnalyzeAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = $"分析失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string CardClass(TagQualityFinding finding)
+        => finding.IsActionable ? "dt-tagq-card dt-tagq-card--actionable" : "dt-tagq-card";
+
+    private static Color KindColor(TagAnomalyKind kind) => kind switch
+    {
+        TagAnomalyKind.ScaleJump or TagAnomalyKind.TypeMismatch or TagAnomalyKind.FloatWordOrder => Color.Error,
+        TagAnomalyKind.StuckValue or TagAnomalyKind.FileStale or TagAnomalyKind.FrequentInvalid => Color.Warning,
+        TagAnomalyKind.PeriodicLoss or TagAnomalyKind.ValueJump or TagAnomalyKind.NearLimit => Color.Warning,
+        TagAnomalyKind.DuplicateTag => Color.Info,
+        _ => Color.Default
+    };
+
+    private static string UnitSuffix(string? unit)
+        => string.IsNullOrWhiteSpace(unit) ? "" : $" {unit}";
+
+    private static string HistoryLink(TagQualityFinding finding)
+        => $"/query?stationId={finding.StationId}&tagId={finding.TagId}";
+
+    private static string ConfigLink(TagQualityFinding finding)
+        => $"/config/stations?stationId={finding.StationId}&tagId={finding.TagId}";
+
+    private static IReadOnlyList<ScaleCandidate> ScalePreview(TagQualityFinding finding)
+        => (finding.ScaleCandidates ?? []).Take(3).ToList();
+
+    private async Task OpenScaleTrialAsync(TagQualityFinding finding)
+    {
+        // 试算对话框只展示候选换算，不提供"应用"按钮 —— 改倍率必须工程师在配置里确认。
+        var parameters = new DialogParameters<ScaleTrialDialog>
+        {
+            { x => x.Finding, finding }
+        };
+        await Dialogs.ShowAsync<ScaleTrialDialog>("倍率试算（只读）", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+    }
+}

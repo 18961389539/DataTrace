@@ -1,0 +1,107 @@
+@using DataTrace.Application.Diagnostics
+@using DataTrace.Web.Services
+@inject ITagQualityDiagnosisService Diagnosis
+
+@* 倍率试算：只读展示候选换算，不提供"应用"按钮。
+   改倍率必须工程师打开点位配置确认后保存 —— 诊断页不代替人做决定。 *@
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">倍率试算（只读）</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+            以下换算仅供对照，<strong>不会修改任何配置</strong>。确认无误后请到点位配置中由工程师修改倍率。
+        </MudAlert>
+
+        <dl class="dt-tagq-grid">
+            <div><dt>工站</dt><dd>@Finding.StationCode</dd></div>
+            <div><dt>点位</dt><dd>@Finding.TagName</dd></div>
+            <div>
+                <dt>当前工程值</dt>
+                <dd>@Format(Finding.CurrentValue)@Unit</dd>
+            </div>
+            @if (Finding.HistoricalMin is { } min && Finding.HistoricalMax is { } max)
+            {
+                <div>
+                    <dt>历史正常范围</dt>
+                    <dd>@Format(min)～@Format(max)@Unit</dd>
+                </div>
+            }
+            <div><dt>当前倍率</dt><dd>@Format(Finding.CurrentScale)</dd></div>
+        </dl>
+
+        <MudText Typo="Typo.subtitle2" Class="mt-4 mb-2">候选倍率与换算结果</MudText>
+        <MudSimpleTable Dense="true" Hover="true" Bordered="true" Style="width:100%">
+            <thead>
+                <tr>
+                    <th>候选倍率</th>
+                    <th>换算结果</th>
+                    <th>是否落入历史范围</th>
+                    <th>说明</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var candidate in Candidates)
+                {
+                    <tr class="@(candidate.LandsInHistoricalRange ? "dt-tagq-tr-hit" : null)">
+                        <td>@Format(candidate.Scale)</td>
+                        <td>@Format(candidate.ConvertedValue)@candidate.Unit</td>
+                        <td>@(candidate.LandsInHistoricalRange ? "是" : "否")</td>
+                        <td>@candidate.Reason</td>
+                    </tr>
+                }
+            </tbody>
+        </MudSimpleTable>
+
+        @if (Candidates.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted mt-3">
+                当前值或历史范围不足以生成候选倍率。请先积累生产样本，或到点位配置中人工核对倍率与单位。
+            </MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">关闭</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Outlined"
+                   Href="@ConfigLink" OnClick="Close">
+            打开点位配置
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public TagQualityFinding Finding { get; set; } = default!;
+
+    private string Unit => string.IsNullOrWhiteSpace(Finding.Unit) ? "" : $" {Finding.Unit}";
+
+    private string ConfigLink => $"/config/stations?stationId={Finding.StationId}&tagId={Finding.TagId}";
+
+    private IReadOnlyList<ScaleCandidate> Candidates
+    {
+        get
+        {
+            if (Finding.ScaleCandidates is { Count: > 0 } cached)
+            {
+                return cached;
+            }
+
+            if (Finding.CurrentScale is { } scale
+                && Finding.CurrentValue is { } value
+                && Finding.HistoricalMin is { } min
+                && Finding.HistoricalMax is { } max)
+            {
+                return Diagnosis.TrialScale(scale, value, min, max, Finding.Unit);
+            }
+
+            return [];
+        }
+    }
+
+    private static string Format(double? value)
+        => value is { } v ? v.ToString("0.####") : "—";
+
+    private void Close() => MudDialog?.Close();
+}

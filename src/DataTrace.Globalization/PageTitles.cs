@@ -27,6 +27,7 @@ public static class PageTitles
     public const string Logs = "审计日志";
     public const string McpTokens = "MCP 令牌";
     public const string Diagnostics = "运行诊断";
+    public const string TagQuality = "智能点位诊断";
     public const string PlcPerformance = "PLC 通信性能";
     public const string Databases = "数据库清单";
     public const string RecordDetail = "记录明细";
@@ -82,6 +83,7 @@ public static class PageTitles
             "logs" => Logs,
             "alarms" => "报警",
             "diagnostics" => Diagnostics,
+            "diagnostics/tag-quality" => TagQuality,
             "plc-performance" => PlcPerformance,
             "databases" => Databases,
             "record" => RecordDetail,
@@ -105,6 +107,7 @@ public static class PageDescriptions
     public const string CurveBaseline = "用较早的 OK 波形建基线，最近样本独立评估";
     public const string CurveAnalysis = "多产品曲线叠加、OK/NG 对比与标准曲线自动生成，支持可拖动判定窗口、任意位置测量、局部放大、异常区段、特征自动计算、DTW/FFT/聚类与批量重新判定。";
     public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
+    public const string TagQuality = "自动分析采集到的数据本身是否可信：长期不变、倍率跳变、类型/字序异常、周期丢失、重复配置、跳变、无效值、贴限与文件未更新。诊断建议默认只读，参数修改由工程师确认。";
     public const string PlcPerformance = "按 PLC 汇总通信耗时、分位值、超时率、断线与重连，给出质量评分、读取优化建议，并支持一键批量测试整个工站地址。";
     public const string Databases = "只读检查配置库与各月库的结构版本、文件大小、WAL、最早/最晚实际触发时间与待升级状态；检查不会修改数据库。";
     public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";

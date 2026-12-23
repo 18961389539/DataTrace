@@ -73,6 +73,10 @@ public static class CollectorServiceCollectionExtensions
             sp.GetRequiredService<DataTrace.Application.Evaluation.ICurveBaselineCache>(),
             sp.GetRequiredService<Microsoft.Extensions.Logging.ILogger<CurveBaselineRefresher>>(),
             requireApproval: true));
+        // 智能点位诊断：缓存单例（页面读），分析服务按作用域拿配置/月库，后台定期刷新。
+        services.AddSingleton<DataTrace.Application.Diagnostics.ITagQualityDiagnosisCache, DataTrace.Application.Diagnostics.TagQualityDiagnosisCache>();
+        services.AddScoped<DataTrace.Application.Diagnostics.ITagQualityDiagnosisService, DataTrace.Application.Diagnostics.TagQualityDiagnosisService>();
+        services.AddHostedService<TagQualityDiagnosisHostedService>();
         // 采集调度与故障注入：容器与采集服务注入同一实例，诊断页/策略配置看到的隔离状态必须与采集器一致。
         services.TryAddSingleton<CollectionScheduler>();
         services.TryAddSingleton<StationIsolationGovernor>();

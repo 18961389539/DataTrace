@@ -7623,3 +7623,89 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 .curve-measure-layer {
     cursor: crosshair;
 }
+
+/* ===== 智能点位诊断 ===== */
+.dt-tagq-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.dt-tagq-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.dt-tagq-card {
+    border-left: 4px solid var(--mud-palette-lines-default);
+    padding: 12px 16px;
+}
+
+.dt-tagq-card--actionable {
+    border-left-color: var(--mud-palette-warning);
+}
+
+.dt-tagq-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.dt-tagq-title {
+    font-weight: 600;
+}
+
+.dt-tagq-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+    gap: 8px 16px;
+    margin: 0;
+}
+
+.dt-tagq-grid > div {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dt-tagq-grid dt {
+    font-size: 0.75rem;
+    color: var(--mud-palette-text-secondary);
+    margin: 0;
+}
+
+.dt-tagq-grid dd {
+    margin: 0;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-tagq-candidate {
+    color: var(--mud-palette-primary);
+    font-weight: 600;
+}
+
+.dt-tagq-scale-row {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.dt-tagq-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-tagq-tr-hit td {
+    background: color-mix(in srgb, var(--mud-palette-success) 12%, transparent);
+}

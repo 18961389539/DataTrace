@@ -1,4 +1,5 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Entities;
@@ -19,6 +20,59 @@ partial class RuntimeStore
                 .Include(x => x.TagValues)
                 .ToListAsync(ct),
             cancellationToken).ConfigureAwait(false);
+        return aggregation.Items;
+    }
+
+    public async Task<IReadOnlyList<ConfigurationBacktestRecordRow>> QueryForConfigBacktestAsync(
+        ConfigurationBacktestQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        var maxRecords = query.MaxRecords <= 0 ? 20000 : query.MaxRecords;
+        var fromMonth = query.From.ToString("yyyy-MM");
+        var toMonth = query.To.ToString("yyyy-MM");
+        var aggregation = await _queries.AggregateAsync<ConfigurationBacktestRecordRow>(
+            "config.backtest.records",
+            async (db, month, ct) =>
+            {
+                var records = db.CollectRecords.AsNoTracking()
+                    .Where(x => x.TriggerTime >= query.From && x.TriggerTime <= query.To);
+                if (query.StationId is { } stationId)
+                {
+                    records = records.Where(x => x.StationId == stationId);
+                }
+                else if (!string.IsNullOrWhiteSpace(query.StationCode))
+                {
+                    var stationCode = query.StationCode.Trim();
+                    records = records.Where(x => x.StationCode == stationCode);
+                }
+
+                records = ApplyRecipeFilter(records, query.RecipeCode);
+                if (query.WorkOrderId is { } workOrderId)
+                {
+                    records = records.Where(x => x.WorkOrderId == workOrderId);
+                }
+                else if (!string.IsNullOrWhiteSpace(query.WorkOrderCode))
+                {
+                    var workOrderCode = query.WorkOrderCode.Trim();
+                    records = records.Where(x => x.WorkOrderCodeSnapshot == workOrderCode);
+                }
+
+                var rows = await records
+                    .AsSplitQuery()
+                    .Include(x => x.Products)
+                    .Include(x => x.TagValues)
+                    .Include(x => x.Curves)
+                    .ThenInclude(x => x.Features)
+                    .OrderByDescending(x => x.TriggerTime)
+                    .ThenByDescending(x => x.Id)
+                    .Take(maxRecords + 1)
+                    .ToListAsync(ct)
+                    .ConfigureAwait(false);
+                return rows.Select(row => new ConfigurationBacktestRecordRow(month, row)).ToList();
+            },
+            cancellationToken,
+            fromMonth,
+            toMonth).ConfigureAwait(false);
         return aggregation.Items;
     }
 
@@ -615,6 +669,98 @@ partial class RuntimeStore
             .Take(take)
             .OrderBy(p => p.Time)
             .ToList();
+    }
+
+    /// <summary>
+    /// 智能点位诊断样本：质量标记/原始值/倍率/归档 CRC 都要，否则无效值比例、
+    /// 类型对照、文件未更新三类没有判据。口径与 <see cref="QueryTagTrendAsync"/> 对齐，
+    /// 但不过滤 null 数值 —— 无效样本往往就是没有工程值的那些行。
+    /// </summary>
+    public async Task<IReadOnlyList<TagQualitySample>> QueryTagQualitySamplesAsync(
+        int tagId,
+        DateTime from,
+        DateTime to,
+        int take = 200,
+        string? recipeCode = null,
+        CancellationToken cancellationToken = default)
+    {
+        var aggregation = await _queries.AggregateAsync<TagQualitySample>(
+            "report.tag-quality-samples",
+            async (db, _, ct) =>
+            {
+                var query = db.TagValues
+                    .AsNoTracking()
+                    .Join(
+                        db.CollectRecords.AsNoTracking(),
+                        tag => tag.CollectRecordId,
+                        record => record.Id,
+                        (tag, record) => new { tag, record })
+                    .Where(x => x.tag.TagId == tagId
+                                && x.record.TriggerTime >= from
+                                && x.record.TriggerTime <= to);
+
+                if (recipeCode is not null)
+                {
+                    query = query.Where(x => x.record.RecipeCode == recipeCode);
+                }
+
+                var ordered = take > 0
+                    ? query.OrderByDescending(x => x.record.TriggerTime).Take(take)
+                    : query.OrderBy(x => x.record.TriggerTime);
+
+                return await ordered
+                    .Select(x => new TagQualitySample
+                    {
+                        Time = x.record.TriggerTime,
+                        NumericValue = x.tag.NumericValue,
+                        RawValue = x.tag.RawValue,
+                        Scale = x.tag.Scale,
+                        Quality = x.tag.Quality,
+                        QualityReason = x.tag.QualityReason,
+                        RecipeCode = x.record.RecipeCode ?? "",
+                        PalletCode = x.record.PalletCode,
+                        IsOutOfLimit = x.tag.IsOutOfLimit,
+                        LowerLimit = x.tag.LowerLimit,
+                        UpperLimit = x.tag.UpperLimit,
+                        ArchiveCrc32 = x.record.ArchiveCrc32 == 0 ? null : x.record.ArchiveCrc32
+                    })
+                    .ToListAsync(ct)
+                    .ConfigureAwait(false);
+            },
+            cancellationToken).ConfigureAwait(false);
+
+        var samples = aggregation.Items;
+        return take <= 0
+            ? samples.OrderBy(s => s.Time).ToList()
+            : samples
+                .OrderByDescending(s => s.Time)
+                .Take(take)
+                .OrderBy(s => s.Time)
+                .ToList();
+    }
+
+    /// <summary>区间内采集记录数；null 工站表示全部。停机抑制与"周期性丢失"共用。</summary>
+    public async Task<int> CountCollectRecordsAsync(
+        DateTime from,
+        DateTime to,
+        int? stationId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var aggregation = await _queries.AggregateAsync<int>(
+            "report.count.collect-records",
+            async (db, _, ct) =>
+            {
+                var query = db.CollectRecords.AsNoTracking()
+                    .Where(x => x.TriggerTime >= from && x.TriggerTime <= to);
+                if (stationId is { } sid)
+                {
+                    query = query.Where(x => x.StationId == sid);
+                }
+
+                return new[] { await query.CountAsync(ct).ConfigureAwait(false) };
+            },
+            cancellationToken).ConfigureAwait(false);
+        return aggregation.Items.Sum();
     }
 
     public async Task<IReadOnlyList<CurveFeaturePoint>> QueryCurveFeaturesAsync(

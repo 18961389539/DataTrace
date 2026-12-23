@@ -1,4 +1,5 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Reporting;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -604,9 +605,31 @@ public interface ICollectQuery
 }
 
 /// <summary>报表与基线用的窄投影。调用方看不到写入和删库。</summary>
+/// <summary>配置历史回测查询条件：按月库聚合读取带点位值/曲线特征的原始记录（只读）。</summary>
+public sealed record ConfigurationBacktestQuery(
+    DateTime From,
+    DateTime To,
+    int? StationId = null,
+    string? StationCode = null,
+    string? RecipeCode = null,
+    int? WorkOrderId = null,
+    string? WorkOrderCode = null,
+    int MaxRecords = 20000);
+
+public sealed record ConfigurationBacktestRecordRow(string MonthKey, CollectRecord Record);
+
 public interface IRuntimeAnalytics
 {
     Task<IReadOnlyList<CollectRecord>> QueryForReportAsync(DateTime from, DateTime to, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 配置修改历史回测用：跨月库读取区间内最近 MaxRecords+1 条匹配记录（含点位值、产品位占用、曲线特征）。
+    /// 只读 AsNoTracking，不修改任何历史生产数据。
+    /// </summary>
+    Task<IReadOnlyList<ConfigurationBacktestRecordRow>> QueryForConfigBacktestAsync(
+        ConfigurationBacktestQuery query,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ConfigurationBacktestRecordRow>>([]);
 
     /// <summary>
     /// 产量统计：按 日 × 型号 × 判定 在服务端聚合好的计数。
@@ -669,6 +692,28 @@ public interface IRuntimeAnalytics
     /// <param name="recipeCode">型号过滤：null = 不限；"" = 仅「未选型号」；其它 = 精确匹配。</param>
     /// <param name="take">最多取区间内<b>最新</b>的多少点（升序返回）；0 表示不限。</param>
     Task<IReadOnlyList<TagTrendPoint>> QueryTagTrendAsync(DateTime from, DateTime to, int tagId, string? recipeCode = null, int take = 0, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 智能点位诊断用的样本窄投影：比 <see cref="TagTrendPoint"/> 多带质量标记、原始值、倍率与归档 CRC。
+    /// 没有质量/原值就判不了"频繁无效值"和"类型对照"。
+    /// </summary>
+    /// <param name="take">最多取区间内<b>最新</b>的多少点（升序返回）；0 表示不限。</param>
+    Task<IReadOnlyList<TagQualitySample>> QueryTagQualitySamplesAsync(
+        int tagId,
+        DateTime from,
+        DateTime to,
+        int take = 200,
+        string? recipeCode = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<TagQualitySample>>([]);
+
+    /// <summary>区间内采集记录数（生产周期数），用于"周期性丢失"与停机抑制。</summary>
+    Task<int> CountCollectRecordsAsync(
+        DateTime from,
+        DateTime to,
+        int? stationId = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
 
     /// <summary>
     /// 波形特征的窄投影查询：取某条曲线某个序列在区间内<b>最新的 take 条</b>。
