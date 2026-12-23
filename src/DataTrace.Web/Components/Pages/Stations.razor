@@ -1735,15 +1735,23 @@
                 return;
             }
 
+            var batchChanges = new List<TagBatchChange>();
             foreach (var tag in edited)
             {
                 var oldTag = station.Tags.FirstOrDefault(t => t.Id == tag.Id);
                 tag.StationId = station.Id;
-                await Changes.SaveTagAsync(tag, await AuditOf(
+                var audit = await AuditOf(
                     "Save", "TagDefinition", $"{station.Code}/{tag.Name}",
                     oldTag is null ? null : $"{oldTag.Address}; {oldTag.DataType}; {oldTag.Unit}",
-                    $"batch; source={tag.Source}; {tag.Address}; {tag.DataType}; {tag.Unit}; limits={DisplayLabels.LimitRange(tag.LowerLimit, tag.UpperLimit)}"));
+                    $"batch; source={tag.Source}; {tag.Address}; {tag.DataType}; {tag.Unit}; limits={DisplayLabels.LimitRange(tag.LowerLimit, tag.UpperLimit)}");
+                batchChanges.Add(TagBatchChange.Save(tag, audit));
             }
+
+            var batchAudit = await AuditOf(
+                "BatchSaveTags", "TagDefinition", station.Code,
+                $"before={station.Tags.Count}",
+                $"mode=batch-edit; upserts={batchChanges.Count}");
+            await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
 
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);
@@ -1808,6 +1816,7 @@
                 return;
             }
 
+            var batchChanges = new List<TagBatchChange>();
             foreach (var (row, tag) in upserts)
             {
                 tag.StationId = station.Id;
@@ -1816,17 +1825,25 @@
                     tag.Id = 0;
                 }
 
-                await Changes.SaveTagAsync(tag, await AuditOf(
+                var audit = await AuditOf(
                     row.Action == TagImportAction.Add ? "Create" : "Save", "TagDefinition", $"{station.Code}/{tag.Name}",
                     row.Action == TagImportAction.Modify ? station.Tags.FirstOrDefault(t => t.Id == tag.Id)?.Address : null,
-                    $"import; {string.Join("；", row.Changes)}"));
+                    $"import; {string.Join("；", row.Changes)}");
+                batchChanges.Add(TagBatchChange.Save(tag, audit));
             }
 
             foreach (var tag in deletes)
             {
-                await Changes.DeleteTagAsync(tag.Id, await AuditOf(
-                    "Delete", "TagDefinition", $"{station.Code}/{tag.Name}", tag.Address, "import delete"));
+                var audit = await AuditOf(
+                    "Delete", "TagDefinition", $"{station.Code}/{tag.Name}", tag.Address, "import delete");
+                batchChanges.Add(TagBatchChange.Delete(tag.Id, audit));
             }
+
+            var batchAudit = await AuditOf(
+                "BatchImportTags", "TagDefinition", station.Code,
+                $"before={station.Tags.Count}",
+                $"mode=import; upserts={upserts.Count}; deletes={deletes.Count}");
+            await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
 
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);

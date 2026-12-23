@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 20;
+    public const int CurrentVersion = 21;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -270,6 +270,14 @@ public static class RuntimeSchema
             SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "QualityReason",
                 "ALTER TABLE \"TagValues\" ADD COLUMN \"QualityReason\" TEXT NULL");
             WriteVersion(ctx, 20);
+        }
+
+        if (version < 21)
+        {
+            // 会话开始时固化的工艺路线快照（与正式迁移 20270104000001_AddSessionRouteSnapshot 同一列）。
+            SqliteSchema.AddColumnIfMissing(ctx, "PalletSessions", "RouteSnapshot",
+                "ALTER TABLE \"PalletSessions\" ADD COLUMN \"RouteSnapshot\" TEXT NULL");
+            WriteVersion(ctx, 21);
         }
     }
 

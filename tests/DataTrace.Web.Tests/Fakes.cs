@@ -50,6 +50,11 @@ public sealed class FakeConfigRepository : IConfigRepository
 
     public List<TagDefinition> SavedTags { get; } = [];
 
+    public List<int> DeletedTagIds { get; } = [];
+
+    /// <summary>测试钩子：按批次内序号（从 0 开始）模拟保存失败；单批只在全部成功后才提交到内存记录。</summary>
+    public Func<int, Exception?>? BatchTagSaveFailureAt { get; set; }
+
     public List<CurveDefinition> SavedCurves { get; } = [];
 
     public List<ConfigurationRevisionSummary> RevisionHistory { get; } = [];
@@ -271,6 +276,45 @@ public sealed class FakeConfigRepository : IConfigRepository
 
     public Task DeleteTagAsync(int id, CancellationToken cancellationToken = default)
         => Recorded(nameof(DeleteTagAsync));
+
+    public Task<IReadOnlyList<int>> SaveTagsBatchAsync(
+        IReadOnlyList<TagBatchChange> changes,
+        CancellationToken cancellationToken = default)
+    {
+        var stagedTags = new List<TagDefinition>();
+        var stagedDeletes = new List<int>();
+        var nextId = Math.Max(1, Snapshot.Stations.SelectMany(station => station.Tags).Select(tag => tag.Id).DefaultIfEmpty(0).Max() + 1);
+        for (var index = 0; index < changes.Count; index++)
+        {
+            if (BatchTagSaveFailureAt?.Invoke(index) is { } failure)
+            {
+                throw failure;
+            }
+
+            var change = changes[index];
+            if (change.Tag is { } incoming)
+            {
+                var copy = incoming.Clone();
+                copy.Name = (copy.Name ?? "").Trim();
+                copy.PositionIndex = 1;
+                if (copy.Id <= 0)
+                {
+                    copy.Id = nextId++;
+                }
+
+                stagedTags.Add(copy);
+            }
+            else if (change.DeleteId is > 0)
+            {
+                stagedDeletes.Add(change.DeleteId.Value);
+            }
+        }
+
+        SavedTags.AddRange(stagedTags);
+        DeletedTagIds.AddRange(stagedDeletes);
+        Calls.Add(nameof(SaveTagsBatchAsync));
+        return Task.FromResult<IReadOnlyList<int>>(stagedTags.Select(tag => tag.Id).ToList());
+    }
 
     public Task<int> SaveCurveAsync(SaveCurveCommand curve, CancellationToken cancellationToken = default)
     {

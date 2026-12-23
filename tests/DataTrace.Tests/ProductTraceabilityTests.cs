@@ -124,7 +124,14 @@ public sealed class ProductTraceabilityTests : IDisposable
             EndTime = T0.AddMinutes(4),
             Status = SessionStatus.Closed,
             Judgement = Judgement.Ng,
-            RecipeSnapshot = """{"Model":"A100","Limits":{"压力":12}}"""
+            RecipeSnapshot = """{"Model":"A100","Limits":{"压力":12}}""",
+            RouteSnapshot = TraceRouteSnapshotJson.Serialize(
+            [
+                new TraceRouteStation(10, "OP10", "压装工站", 10),
+                new TraceRouteStation(20, "OP20", "拧紧工站", 20),
+                new TraceRouteStation(30, "OP30", "测试工站", 30),
+                new TraceRouteStation(40, "OP40", "包装工站", 40)
+            ])
         };
 
         var record10 = new CollectRecord
@@ -434,7 +441,9 @@ public sealed class ProductTraceabilityTests : IDisposable
             await seed.SaveChangesAsync();
         }
 
-        var queries = new FakeCollectQuery(serial => serial == "P-001" ? [BuildTrace()] : []);
+        var queries = new FakeCollectQuery(
+            serial => serial == "P-001" ? [BuildTrace()] : [],
+            (_, recordId) => BuildTrace().Records.FirstOrDefault(record => record.Id == recordId));
         var audit = new RecordingAuditLogger();
         var service = new ProductTraceabilityService(factory, queries, audit);
 
@@ -455,7 +464,8 @@ public sealed class ProductTraceabilityTests : IDisposable
 
         await service.AddReworkAsync(new AddProductReworkRequest(
             "P-001", ProductReworkKind.Rework, "OP10", "压装尺寸超差", "admin",
-            T0.AddMinutes(20), ProductReworkResult.Ok, "202701", 1001, "返工后复测合格"));
+            T0.AddMinutes(20), ProductReworkResult.Ok, "202701", 1001, "返工后复测合格",
+            ConfirmJudgementChange: true));
 
         var dossier = await service.GetDossierAsync("P-001");
 
@@ -554,7 +564,8 @@ public sealed class ProductTraceabilityTests : IDisposable
         await service.AddReworkAsync(new AddProductReworkRequest(
             "P-102", ProductReworkKind.Rework, "OP10", "待复测", "admin", T0.AddMinutes(1), ProductReworkResult.Pending));
         await service.AddReworkAsync(new AddProductReworkRequest(
-            "P-103", ProductReworkKind.Rework, "OP10", "已合格", "admin", T0.AddMinutes(2), ProductReworkResult.Ok));
+            "P-103", ProductReworkKind.Rework, "OP10", "已合格", "admin", T0.AddMinutes(2), ProductReworkResult.Ok,
+            ConfirmJudgementChange: true));
 
         var pending = await service.ListPendingRetestAsync();
         Assert.Equal(["P-102", "P-101"], pending.Select(x => x.ProductSerialNo).ToArray());
@@ -612,7 +623,9 @@ public sealed class ProductTraceabilityTests : IDisposable
         }
     }
 
-    private sealed class FakeCollectQuery(Func<string, IReadOnlyList<CollectSessionTrace>> resolver) : ICollectQuery
+    private sealed class FakeCollectQuery(
+        Func<string, IReadOnlyList<CollectSessionTrace>> resolver,
+        Func<string, long, CollectRecord?>? recordResolver = null) : ICollectQuery
     {
         public Task<IReadOnlyList<CollectSessionTrace>> FindSessionTracesBySerialNoAsync(
             string serialNo,
@@ -631,7 +644,7 @@ public sealed class ProductTraceabilityTests : IDisposable
             => throw new NotImplementedException();
 
         public Task<CollectRecord?> GetRecordAsync(string monthKey, long recordId, CancellationToken cancellationToken = default)
-            => Task.FromResult<CollectRecord?>(null);
+            => Task.FromResult(recordResolver?.Invoke(monthKey, recordId));
 
         public Task<bool> ExistsBySerialAsync(string monthKey, string serialNo, CancellationToken cancellationToken = default)
             => Task.FromResult(false);

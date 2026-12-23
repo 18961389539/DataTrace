@@ -145,6 +145,28 @@ public class ProductTracePageTests : WebTestBase
                     EquipmentCalibrationStatus.ExpiringSoon,
                     10)
             ],
+            SessionRoutes =
+            [
+                new ProductSessionRoute(
+                    "202701",
+                    101,
+                    "按采集时配置修订 #7 还原工艺路线",
+                    true,
+                    [
+                        new ProductStationRouteItem(10, "OP10", "压装工站", 10, TraceStationStatus.Visited, 1, "已过站：OP10 压装工站"),
+                        new ProductStationRouteItem(20, "OP20", "拧紧工站", 20, TraceStationStatus.Skipped, 0, "跳站：OP20 拧紧工站 无记录，但后续工站已有生产记录")
+                    ],
+                    [])
+            ],
+            JudgementHistory =
+            [
+                new ProductJudgementHistoryItem(
+                    T0, T0.AddMinutes(4), "生产判定", Judgement.None, Judgement.Ng,
+                    "首次生产判定 NG", "", "OP10", 101, "202701", 1001, null),
+                new ProductJudgementHistoryItem(
+                    T0.AddMinutes(20), T0.AddMinutes(21), "返工补录", Judgement.Ng, Judgement.Ok,
+                    "返工 · OK · 压装尺寸超差", "admin", "OP10", 101, "202701", 1001, 1)
+            ],
             GeneratedAt = T0.AddHours(1)
         };
     }
@@ -251,6 +273,117 @@ public class ProductTracePageTests : WebTestBase
         Assert.Equal("查看异常曲线", cut.Find("[data-testid=summary-action]").TextContent.Trim());
         Assert.Equal("#dossier-curves", cut.Find("[data-testid=summary-action]").GetAttribute("href"));
         Assert.Equal(9, cut.FindAll("[data-summary-field]").Count);
+    }
+
+    [Fact]
+    public async Task Dossier_shows_route_statuses_and_judgement_change_history()
+    {
+        var (cut, html) = await RenderWithDossierAsync();
+
+        var routeBlock = cut.Find("[data-testid=dossier-routes]");
+        Assert.Contains("路线已确认", routeBlock.TextContent);
+        Assert.Contains("已过站", routeBlock.TextContent);
+        Assert.Contains("跳站", routeBlock.TextContent);
+        Assert.Contains("按采集时配置修订 #7 还原", routeBlock.TextContent);
+        var history = cut.Find("[data-testid=judgement-history]");
+        Assert.Contains("生产判定", history.TextContent);
+        Assert.Contains("返工补录", history.TextContent);
+        Assert.Contains("NG → OK", history.TextContent);
+        Assert.Contains("admin", history.TextContent);
+        Assert.Contains("发生时间", html);
+        Assert.Contains("登记时间", html);
+    }
+
+    [Fact]
+    public async Task Dossier_warns_route_unconfirmed_without_fabricating_missing_stations()
+    {
+        RegisterService();
+        var sample = SampleDossier();
+        var unconfirmed = new ProductDigitalDossier
+        {
+            SerialNo = sample.SerialNo,
+            BasicInfo = sample.BasicInfo,
+            StationHistory = sample.StationHistory,
+            Measurements = sample.Measurements,
+            Curves = sample.Curves,
+            Attachments = sample.Attachments,
+            Anomalies = [],
+            Alarms = sample.Alarms,
+            QualityIncidents = sample.QualityIncidents,
+            ReworkRecords = sample.ReworkRecords,
+            MesUploads = sample.MesUploads,
+            Genealogy = sample.Genealogy,
+            ProcessSnapshots = sample.ProcessSnapshots,
+            Equipment = sample.Equipment,
+            SessionRoutes =
+            [
+                new ProductSessionRoute(
+                    "202701", 101, "历史工艺路线无法还原，无法确认是否存在跳站/漏站", false,
+                    [
+                        new ProductStationRouteItem(10, "OP10", "压装工站", 10, TraceStationStatus.Visited, 1, "已过站"),
+                        new ProductStationRouteItem(20, "OP20", "拧紧工站", 20, TraceStationStatus.Unconfirmed, 0, "无法确认：OP20 拧紧工站")
+                    ],
+                    [])
+            ],
+            GeneratedAt = T0.AddHours(1)
+        };
+        _service.Setup(s => s.GetDossierAsync("P-001", It.IsAny<CancellationToken>())).ReturnsAsync(unconfirmed);
+        RenderPopoverHost();
+        var cut = Context.Render<ProductTrace>();
+        TypeInto(cut, "产品 SN", "P-001");
+        ClickButton(cut, "查询档案");
+        cut.WaitForAssertion(() => Assert.Contains("工站路线判定", cut.Markup));
+
+        Assert.Contains("路线无法确认", cut.Find("[data-testid=dossier-routes]").TextContent);
+        Assert.Contains("历史工艺路线无法还原", cut.Find("[data-testid=route-unconfirmed]").TextContent);
+        Assert.Contains("无法确认", cut.Find("[data-testid=dossier-routes]").TextContent);
+        Assert.DoesNotContain("漏站：", cut.Find("[data-testid=dossier-routes]").TextContent);
+        Assert.DoesNotContain("跳站：", cut.Find("[data-testid=dossier-routes]").TextContent);
+    }
+
+    [Fact]
+    public async Task Rework_requiring_judgement_change_confirmation_can_be_confirmed_and_submitted()
+    {
+        var (cut, _) = await RenderWithDossierAsync();
+        var requests = new List<AddProductReworkRequest>();
+        _service.Setup(s => s.AddReworkAsync(It.IsAny<AddProductReworkRequest>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((AddProductReworkRequest request, CancellationToken _) =>
+            {
+                requests.Add(request);
+                if (!request.ConfirmJudgementChange)
+                {
+                    throw new ReworkJudgementChangeConfirmationRequiredException(
+                        request.ProductSerialNo, Judgement.Ok, Judgement.Ng, "该返工记录为补录，登记后将把最终判定由 OK 改为 NG。");
+                }
+
+                return new ProductReworkRecord
+                {
+                    Id = 99,
+                    ProductSerialNo = request.ProductSerialNo,
+                    Kind = request.Kind,
+                    StationCode = request.StationCode,
+                    Reason = request.Reason,
+                    Operator = request.Operator,
+                    OccurredAt = request.OccurredAt,
+                    RegisteredAt = DateTime.Now,
+                    SessionId = request.SessionId,
+                    Result = request.Result,
+                    CollectMonthKey = request.CollectMonthKey,
+                    CollectRecordId = request.CollectRecordId
+                };
+            });
+
+        InputForLabel(cut, "返工/复测原因").Change("补录早班返工");
+        ClickButton(cut, "登记返工/复测");
+        cut.WaitForAssertion(() => Assert.NotNull(cut.Find("[data-testid=rework-confirm-warning]")));
+        Assert.Single(requests);
+        Assert.False(requests[0].ConfirmJudgementChange);
+        Assert.Contains("确认", cut.Find("[data-testid=rework-confirm-warning]").TextContent);
+
+        ClickButton(cut, "确认并登记");
+        cut.WaitForAssertion(() => Assert.Equal(2, requests.Count));
+        Assert.True(requests[1].ConfirmJudgementChange);
+        cut.WaitForAssertion(() => Assert.Empty(cut.FindAll("[data-testid=rework-confirm-warning]")));
     }
 
     [Fact]

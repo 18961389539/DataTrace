@@ -108,7 +108,8 @@ public static class PalletSessionStateMachine
         string palletCode,
         DateTime startedAt,
         string? recipeSnapshot = null,
-        string? palletIdentity = null)
+        string? palletIdentity = null,
+        string? routeSnapshot = null)
     {
         var normalized = string.IsNullOrWhiteSpace(palletCode) ? "" : palletCode.Trim();
         return new PalletSession
@@ -118,6 +119,7 @@ public static class PalletSessionStateMachine
             StartTime = startedAt,
             Status = SessionStatus.Open,
             RecipeSnapshot = recipeSnapshot,
+            RouteSnapshot = routeSnapshot,
             PalletIdentity = palletIdentity ?? CollectEventIdentity.NormalizePallet(normalized)
         };
     }

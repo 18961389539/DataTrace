@@ -149,14 +149,30 @@ public static class ProductTraceAnalyzer
                      .GroupBy(x => x.StationId))
         {
             var first = group.OrderBy(x => x.TriggerTime).ThenBy(x => x.Id).First();
-            assessments.Add(new TraceStationAssessment(
-                first.StationId,
-                first.StationCode,
-                first.StationCode,
-                int.MaxValue,
-                TraceStationStatus.OutsideRoute,
-                group.Count(),
-                $"路线外工站：{first.StationCode}（生产当时的工艺路线里没有它）"));
+            if (!route.CanJudgeCoverage)
+            {
+                // 路线无法还原时当前配置不能代表生产当时的路线，不能把不在当前配置里的工站判成“路线外”。
+                assessments.Add(new TraceStationAssessment(
+                    first.StationId,
+                    first.StationCode,
+                    first.StationCode,
+                    int.MaxValue,
+                    TraceStationStatus.Unconfirmed,
+                    group.Count(),
+                    $"无法确认：{first.StationCode}（{route.Description}）"));
+            }
+            else
+            {
+                assessments.Add(new TraceStationAssessment(
+                    first.StationId,
+                    first.StationCode,
+                    first.StationCode,
+                    int.MaxValue,
+                    TraceStationStatus.OutsideRoute,
+                    group.Count(),
+                    $"路线外工站：{first.StationCode}（生产当时的工艺路线里没有它）"));
+            }
+
             if (group.Count() > 1)
             {
                 anomalies.Add(new TraceAnomaly(
@@ -242,6 +258,75 @@ public static class ProductTraceAnalyzer
 
         var explanation = BuildJudgementExplanation(firstPass, final, reworkCount, retestCount, reasons);
         return new ProductJudgementSummary(firstPass, final, reworkCount, retestCount, reasons, explanation);
+    }
+
+    /// <summary>
+    /// 构建完整判定变化历史：生产首次判定 + 每次返工/复测登记（按实际发生时间排序）。
+    /// 登记时间与发生时间分开记录，补录不会因为登记得更晚而改写判定顺序。
+    /// </summary>
+    public static IReadOnlyList<ProductJudgementHistoryItem> BuildJudgementHistory(
+        IReadOnlyList<CollectSessionTrace> traces,
+        IReadOnlyList<ProductReworkRecord> reworkRecords)
+    {
+        var items = new List<ProductJudgementHistoryItem>();
+        var orderedTraces = traces
+            .OrderBy(x => x.Session?.StartTime ?? x.Records.Min(r => r.TriggerTime))
+            .ThenBy(x => x.SessionId ?? 0)
+            .ToList();
+        if (orderedTraces.Count > 0)
+        {
+            var first = orderedTraces[0];
+            var firstJudgement = ResolveSessionJudgement(first.Session, first.Records);
+            var firstTime = first.Session?.StartTime
+                            ?? first.Records.Min(r => r.TriggerTime);
+            var firstEnd = first.Session?.EndTime
+                           ?? first.Records.Max(r => r.CompleteTime == default ? r.TriggerTime : r.CompleteTime);
+            items.Add(new ProductJudgementHistoryItem(
+                firstTime,
+                firstEnd,
+                "生产判定",
+                Judgement.None,
+                firstJudgement,
+                $"首次生产判定 {DisplayJudgement(firstJudgement)}",
+                "",
+                first.Records.FirstOrDefault()?.StationCode ?? "",
+                first.SessionId,
+                first.MonthKey,
+                first.Records.FirstOrDefault()?.Id,
+                null));
+        }
+
+        var orderedReworks = reworkRecords
+            .OrderBy(x => x.OccurredAt)
+            .ThenBy(x => x.Id)
+            .ToList();
+        for (var index = 0; index < orderedReworks.Count; index++)
+        {
+            var record = orderedReworks[index];
+            var before = SummarizeJudgement(orderedTraces, orderedReworks.Take(index).ToList()).Final;
+            var after = SummarizeJudgement(orderedTraces, orderedReworks.Take(index + 1).ToList()).Final;
+            var kindText = record.Kind == ProductReworkKind.Retest ? "复测补录" : "返工补录";
+            items.Add(new ProductJudgementHistoryItem(
+                record.OccurredAt,
+                record.RegisteredAt,
+                kindText,
+                before,
+                after,
+                string.IsNullOrWhiteSpace(record.Reason)
+                    ? $"{ReworkKindText(record.Kind)} · {ReworkResultText(record.Result)}"
+                    : $"{ReworkKindText(record.Kind)} · {ReworkResultText(record.Result)} · {record.Reason}",
+                record.Operator,
+                string.IsNullOrWhiteSpace(record.StationCode) ? null : record.StationCode,
+                record.SessionId,
+                record.CollectMonthKey,
+                record.CollectRecordId,
+                record.Id));
+        }
+
+        return items
+            .OrderBy(item => item.OccurredAt)
+            .ThenBy(item => item.ReworkRecordId ?? 0)
+            .ToList();
     }
 
     /// <summary>单次会话判定：流程异常/任意 NG 记录判 NG，否则优先会话判定，再取最后一条有判定的记录。</summary>
@@ -337,5 +422,14 @@ public static class ProductTraceAnalyzer
         Judgement.Ok => "OK",
         Judgement.Ng => "NG",
         _ => "未判定"
+    };
+
+    private static string ReworkKindText(ProductReworkKind kind) => kind == ProductReworkKind.Retest ? "复测" : "返工";
+
+    private static string ReworkResultText(ProductReworkResult result) => result switch
+    {
+        ProductReworkResult.Ok => "OK",
+        ProductReworkResult.Ng => "NG",
+        _ => "待复测"
     };
 }

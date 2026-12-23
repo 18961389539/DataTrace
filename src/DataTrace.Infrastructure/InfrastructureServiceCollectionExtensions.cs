@@ -344,6 +344,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
+        services.AddScoped<ITraceRouteService, ConfigTraceRouteService>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         services.AddScoped<IUniversalLookupService, UniversalLookupService>();
         // 应用服务模块增强：配置仿真/双人审核、报警风暴与屏蔽、采集回放、恢复操作台、MES 适配器。

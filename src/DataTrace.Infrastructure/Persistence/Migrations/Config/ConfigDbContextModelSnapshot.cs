@@ -1136,11 +1136,17 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasMaxLength(300)
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("RegisteredAt")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Remark")
                         .HasMaxLength(300)
                         .HasColumnType("TEXT");
 
                     b.Property<int>("Result")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("SessionId")
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("StationCode")

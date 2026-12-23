@@ -49,6 +49,12 @@ public interface IConfigurationChanges
     Task DeleteStationAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default);
     Task SaveTagAsync(TagDefinition tag, ConfigAudit audit, CancellationToken cancellationToken = default);
     Task DeleteTagAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 整批点位保存/删除：统一校验、单一数据库事务、统一配置版本、单次发布与逐项审计；
+    /// 任意一项失败时整批回滚，不会加载部分配置到采集器。
+    /// </summary>
+    Task SaveTagsBatchAsync(IReadOnlyList<TagBatchChange> changes, ConfigAudit audit, CancellationToken cancellationToken = default);
     Task SaveStationAlarmAsync(StationAlarmDefinition alarm, ConfigAudit audit, CancellationToken cancellationToken = default);
     Task DeleteStationAlarmAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default);
     Task SaveCurveAsync(CurveDefinition curve, ConfigAudit audit, CancellationToken cancellationToken = default);

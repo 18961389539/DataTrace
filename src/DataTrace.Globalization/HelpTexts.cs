@@ -289,8 +289,8 @@ public static class HelpTexts
 
     public static readonly HelpTopic PlcPerformance = new(
         "PLC 性能分析",
-        "按每台 PLC 汇总平均/P95/P99 耗时、超时率、断线与重连，并折算 0–100 质量评分；自动生成多种候选读取计划，比较合并间隙与分块大小，评估空闲地址额外读取成本，并给出品牌通信限制与建议。",
-        "平均与最大耗时累计自启动；P95/P99 取最近 512 次样本；建议效果需在受控调试窗口做只读实测验证：受预算限制、低优先级、不写入 PLC，生产采集优先。实测后可记录性能基线并监控退化。");
+        "汇总每台 PLC 耗时、P95/P99、超时断线评分，生成只读优化建议。",
+        "P95/P99 取最近 512 次；实测须在受控调试窗口只读进行，不写 PLC，生产采集优先。");
 
     public static readonly HelpTopic MergeGap = new(
         "合并间隙",

@@ -361,6 +361,46 @@ else if (_dossier is { } dossier)
             }
         </MudPaper>
 
+        @* 工艺路线判定：按当时配置修订/会话快照恢复历史路线，区分待过站、跳站、漏站、正常返工与无法确认 *@
+        @if (dossier.SessionRoutes.Count > 0)
+        {
+            <MudPaper Class="pa-3 mb-3" Elevation="0" data-testid="dossier-routes">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                    <MudText Typo="Typo.subtitle1">工站路线判定</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">按采集时点的配置修订或会话开始时固化的路线快照还原，不用当前路线回溯历史产品</MudText>
+                </MudStack>
+                @foreach (var sessionRoute in dossier.SessionRoutes)
+                {
+                    <div class="dt-route-session mb-2" data-route-confirmed="@sessionRoute.RouteConfirmed" data-testid="dossier-route-@sessionRoute.MonthKey-@sessionRoute.SessionId">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                     Color="@(sessionRoute.RouteConfirmed ? Color.Info : Color.Warning)">
+                                @(sessionRoute.RouteConfirmed ? "路线已确认" : "路线无法确认")
+                            </MudChip>
+                            <MudText Typo="Typo.body2">@sessionRoute.RouteSourceText</MudText>
+                        </MudStack>
+                        @if (!sessionRoute.RouteConfirmed)
+                        {
+                            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="my-2" data-testid="route-unconfirmed">
+                                历史工艺路线无法还原，无法确认是否存在跳站/漏站；未确认工站统一标记为“无法确认”。
+                            </MudAlert>
+                        }
+                        <div class="dt-route-stations">
+                            @foreach (var station in sessionRoute.Stations)
+                            {
+                                <span class="dt-route-station @RouteStatusClass(station.Status)"
+                                      data-route-status="@station.Status"
+                                      title="@station.Description">
+                                    <strong>@station.Code @station.Name</strong>
+                                    <span> · @RouteStatusText(station.Status)@(station.VisitCount > 1 ? $"（{station.VisitCount} 次）" : "")</span>
+                                </span>
+                            }
+                        </div>
+                    </div>
+                }
+            </MudPaper>
+        }
+
         @* 跳站/漏站/重复过站 *@
         @if (dossier.Anomalies.Count > 0)
         {
@@ -558,6 +598,20 @@ else if (_dossier is { } dossier)
                         <MudItem xs="12" sm="6" md="3">
                             <MudDatePicker @bind-Date="_reworkDate" Label="发生日期" Margin="Margin.Dense" Disabled="_working" />
                         </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudTimePicker @bind-Time="_reworkTime" Label="发生时间" Margin="Margin.Dense" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="6">
+                            <MudSelect T="string" @bind-Value="_reworkRecordKey" Label="关联采集记录（可选）" Margin="Margin.Dense" Disabled="_working">
+                                <MudSelectItem T="string" Value="@("")">不关联</MudSelectItem>
+                                @foreach (var historyItem in _dossier.StationHistory.OrderBy(item => item.TriggerTime))
+                                {
+                                    <MudSelectItem T="string" Value="@ReworkRecordKey(historyItem)">
+                                        @($"{historyItem.TriggerTime:yyyy-MM-dd HH:mm:ss} · {historyItem.StationCode} {historyItem.StationName} · {historyItem.ResultText}")
+                                    </MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
                         <MudItem xs="12" sm="6" md="4">
                             <MudTextField T="string" @bind-Value="_reworkReason" Label="返工/复测原因" Margin="Margin.Dense" Disabled="_working" />
                         </MudItem>
@@ -566,9 +620,24 @@ else if (_dossier is { } dossier)
                         </MudItem>
                         <MudItem xs="12" md="4" Class="d-flex align-center">
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_working"
-                                       StartIcon="@Icons.Material.Filled.AddTask" OnClick="SubmitReworkAsync">登记返工/复测</MudButton>
+                                       StartIcon="@Icons.Material.Filled.AddTask" OnClick="@(() => SubmitReworkAsync(false))">登记返工/复测</MudButton>
                         </MudItem>
                     </MudGrid>
+                    <MudText Typo="Typo.caption" Class="dt-muted d-block mt-1">
+                        发生时间用于判定先后顺序；登记时间由系统自动记录，两者分开保存。历史补录若会改变最终判定，将要求二次确认。
+                    </MudText>
+                    @if (_reworkConfirmation is not null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-2" data-testid="rework-confirm-warning">
+                            <div>@_reworkConfirmation.Message</div>
+                            <div class="d-flex align-center flex-wrap gap-2 mt-2">
+                                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning"
+                                           Disabled="_working" OnClick="@(() => SubmitReworkAsync(true))">确认并登记</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text"
+                                           Disabled="_working" OnClick="CancelReworkConfirmation">取消确认</MudButton>
+                            </div>
+                        </MudAlert>
+                    }
                 </MudPaper>
             }
             @if (dossier.ReworkRecords.Count == 0)
@@ -579,12 +648,13 @@ else if (_dossier is { } dossier)
             {
                 <MudTable T="ProductReworkRecord" Items="dossier.ReworkRecords" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
                     <HeaderContent>
-                        <MudTh>类型</MudTh><MudTh>工站</MudTh><MudTh>发生时间</MudTh><MudTh>原因</MudTh><MudTh>结论</MudTh><MudTh>登记人</MudTh><MudTh>备注</MudTh>
+                        <MudTh>类型</MudTh><MudTh>工站</MudTh><MudTh>发生时间</MudTh><MudTh>登记时间</MudTh><MudTh>原因</MudTh><MudTh>结论</MudTh><MudTh>登记人</MudTh><MudTh>关联记录</MudTh><MudTh>备注</MudTh>
                     </HeaderContent>
                     <RowTemplate>
                         <MudTd DataLabel="类型">@DisplayLabels.ProductReworkKindText(context.Kind)</MudTd>
                         <MudTd DataLabel="工站">@(string.IsNullOrWhiteSpace(context.StationCode) ? "整机" : context.StationCode)</MudTd>
                         <MudTd DataLabel="发生时间">@context.OccurredAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="登记时间">@FormatTime(context.RegisteredAt)</MudTd>
                         <MudTd DataLabel="原因">@context.Reason</MudTd>
                         <MudTd DataLabel="结论">
                             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
@@ -593,9 +663,43 @@ else if (_dossier is { } dossier)
                             </MudChip>
                         </MudTd>
                         <MudTd DataLabel="登记人">@context.Operator</MudTd>
+                        <MudTd DataLabel="关联记录">@(string.IsNullOrWhiteSpace(context.CollectMonthKey) && context.CollectRecordId is null ? "—" : $"{context.CollectMonthKey}/{context.CollectRecordId}")</MudTd>
                         <MudTd DataLabel="备注">@ValueOrDash(context.Remark)</MudTd>
                     </RowTemplate>
                 </MudTable>
+            }
+            @if (dossier.JudgementHistory.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">判定变化历史</MudText>
+                <div class="dt-table-wrap">
+                    <table class="dt-opt-table" data-testid="judgement-history" aria-label="判定变化历史" style="width:100%;border-collapse:collapse;font-size:0.84rem">
+                        <thead>
+                            <tr>
+                                <th>发生时间</th>
+                                <th>登记时间</th>
+                                <th>事件</th>
+                                <th>判定变化</th>
+                                <th>操作人</th>
+                                <th>说明</th>
+                                <th>关联</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var historyItem in dossier.JudgementHistory)
+                            {
+                                <tr>
+                                    <td>@historyItem.OccurredAt.ToString("yyyy-MM-dd HH:mm:ss")</td>
+                                    <td>@FormatTime(historyItem.RegisteredAt)</td>
+                                    <td>@historyItem.EventType</td>
+                                    <td>@DisplayLabels.JudgementText(historyItem.PreviousFinal) → @DisplayLabels.JudgementText(historyItem.NewFinal)</td>
+                                    <td>@ValueOrDash(historyItem.Operator)</td>
+                                    <td>@historyItem.Description</td>
+                                    <td>@(string.IsNullOrWhiteSpace(historyItem.CollectMonthKey) && historyItem.CollectRecordId is null ? "—" : $"{historyItem.CollectMonthKey}/{historyItem.CollectRecordId}")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                </div>
             }
         </MudPaper>
 

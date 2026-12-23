@@ -2,6 +2,7 @@ using System.Security.Claims;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Traceability;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain;
 using DataTrace.Domain.Entities;
@@ -726,7 +727,9 @@ public class QueryPageTests : WebTestBase
                 StartTime = start,
                 EndTime = start.AddMinutes(1),
                 Status = SessionStatus.Closed,
-                Judgement = finalJudgement
+                Judgement = finalJudgement,
+                RouteSnapshot = TraceRouteSnapshotJson.Serialize(stations.Select(item =>
+                    new TraceRouteStation(item.Id, item.Code, item.Name, item.Sequence)))
             },
             Records = records
         };
@@ -756,7 +759,16 @@ public class QueryPageTests : WebTestBase
         {
             MonthKey = "202609",
             SessionId = 7,
-            Session = new PalletSession { Id = 7, SerialNo = serial, Judgement = Judgement.Ng },
+            Session = new PalletSession
+            {
+                Id = 7,
+                SerialNo = serial,
+                Judgement = Judgement.Ng,
+                RouteSnapshot = TraceRouteSnapshotJson.Serialize(Config.Snapshot.Stations
+                    .Where(item => item.Enabled)
+                    .OrderBy(item => item.Sequence)
+                    .Select(item => new TraceRouteStation(item.Id, item.Code, item.Name, item.Sequence)))
+            },
             Records =
             [
                 new CollectRecord
@@ -861,6 +873,169 @@ public class QueryPageTests : WebTestBase
         var cut = RenderTrace(Trace("20260919-000001", Judgement.Ng), "20260919-000001");
         Assert.Contains("打印履历", cut.Markup);
         Assert.Contains("导出履历", cut.Markup);
+    }
+
+    [Fact]
+    public void Trace_uses_record_configuration_revision_route_instead_of_current_missing_station()
+    {
+        const string serial = "20270105-000001";
+        Config.Snapshot = new AppConfigurationSnapshot
+        {
+            Stations =
+            [
+                new Station { Id = 10, Code = "ST010", Name = "压装", Sequence = 1, Enabled = true },
+                new Station { Id = 20, Code = "ST020", Name = "拧紧", Sequence = 2, Enabled = true },
+                new Station { Id = 30, Code = "ST030", Name = "新增加工站", Sequence = 3, Enabled = true }
+            ]
+        };
+        Config.RevisionDetails[7] = new ConfigurationRevision
+        {
+            Id = 7,
+            SnapshotJson = """
+                {"stations":[{"id":10,"code":"ST010","name":"压装","sequence":1,"enabled":true},{"id":20,"code":"ST020","name":"拧紧","sequence":2,"enabled":true}]}
+                """
+        };
+        var start = new DateTime(2027, 1, 5, 10, 0, 0);
+        var trace = new CollectSessionTrace
+        {
+            MonthKey = "202701",
+            SessionId = 7,
+            Session = new PalletSession
+            {
+                Id = 7,
+                SerialNo = serial,
+                StartTime = start,
+                EndTime = start.AddMinutes(2),
+                Status = SessionStatus.Closed,
+                Judgement = Judgement.Ok
+            },
+            Records = new[] { "ST010", "ST020" }.Select((code, index) => new CollectRecord
+            {
+                Id = 20 + index,
+                PalletSessionId = 7,
+                SerialNo = serial,
+                StationId = index == 0 ? 10 : 20,
+                StationCode = code,
+                TriggerTime = start.AddSeconds(index * 10),
+                CompleteTime = start.AddSeconds(index * 10 + 1),
+                ResultCode = ResultCodes.Success,
+                Judgement = Judgement.Ok,
+                ConfigurationRevisionId = 7
+            }).ToList()
+        };
+
+        var cut = RenderTrace(trace, serial);
+
+        Assert.Contains("路线已确认", cut.Find("[data-testid=query-route-basis]").TextContent);
+        Assert.Contains("按采集时配置修订 #7 还原工艺路线", cut.Find("[data-testid=query-route-basis]").TextContent);
+        Assert.Contains("路线/采集覆盖 2/2 站", cut.Markup);
+        Assert.Empty(cut.FindAll("[data-testid=query-route-unconfirmed]"));
+        Assert.DoesNotContain("漏站：", cut.Markup);
+        Assert.DoesNotContain("缺记录 1 站", cut.Markup);
+    }
+
+    [Fact]
+    public void Trace_open_session_marks_unvisited_route_stations_pending_not_missing()
+    {
+        const string serial = "20270105-000002";
+        var stations = new[]
+        {
+            new Station { Id = 10, Code = "ST010", Name = "压装", Sequence = 1, Enabled = true },
+            new Station { Id = 20, Code = "ST020", Name = "拧紧", Sequence = 2, Enabled = true },
+            new Station { Id = 30, Code = "ST030", Name = "检测", Sequence = 3, Enabled = true }
+        };
+        Config.Snapshot = new AppConfigurationSnapshot { Stations = stations.ToList() };
+        var start = new DateTime(2027, 1, 5, 10, 0, 0);
+        var trace = new CollectSessionTrace
+        {
+            MonthKey = "202701",
+            SessionId = 8,
+            Session = new PalletSession
+            {
+                Id = 8,
+                SerialNo = serial,
+                StartTime = start,
+                Status = SessionStatus.Open,
+                Judgement = Judgement.None,
+                RouteSnapshot = TraceRouteSnapshotJson.Serialize(stations.Select(s => new TraceRouteStation(s.Id, s.Code, s.Name, s.Sequence)))
+            },
+            Records =
+            [
+                new CollectRecord
+                {
+                    Id = 31,
+                    PalletSessionId = 8,
+                    SerialNo = serial,
+                    StationId = 10,
+                    StationCode = "ST010",
+                    TriggerTime = start,
+                    CompleteTime = start.AddSeconds(1),
+                    ResultCode = ResultCodes.Success,
+                    Judgement = Judgement.Ok
+                }
+            ]
+        };
+
+        var cut = RenderTrace(trace, serial);
+
+        Assert.Contains("路线已确认", cut.Find("[data-testid=query-route-basis]").TextContent);
+        Assert.Contains("路线/采集覆盖 1/3 站", cut.Markup);
+        Assert.Contains("待过站", cut.Markup);
+        Assert.DoesNotContain("漏站：", cut.Markup);
+        Assert.Empty(cut.FindAll("[data-testid=query-route-unconfirmed]"));
+    }
+
+    [Fact]
+    public void Trace_without_session_snapshot_or_revision_is_unconfirmed_and_not_missing()
+    {
+        const string serial = "20270105-000003";
+        Config.Snapshot = new AppConfigurationSnapshot
+        {
+            Stations =
+            [
+                new Station { Id = 10, Code = "ST010", Name = "压装", Sequence = 1, Enabled = true },
+                new Station { Id = 20, Code = "ST020", Name = "拧紧", Sequence = 2, Enabled = true }
+            ]
+        };
+        var start = new DateTime(2027, 1, 5, 10, 0, 0);
+        var trace = new CollectSessionTrace
+        {
+            MonthKey = "202701",
+            SessionId = 9,
+            Session = new PalletSession
+            {
+                Id = 9,
+                SerialNo = serial,
+                StartTime = start,
+                EndTime = start.AddMinutes(2),
+                Status = SessionStatus.Closed,
+                Judgement = Judgement.Ok
+            },
+            Records =
+            [
+                new CollectRecord
+                {
+                    Id = 41,
+                    PalletSessionId = 9,
+                    SerialNo = serial,
+                    StationId = 10,
+                    StationCode = "ST010",
+                    TriggerTime = start,
+                    CompleteTime = start.AddSeconds(1),
+                    ResultCode = ResultCodes.Success,
+                    Judgement = Judgement.Ok
+                }
+            ]
+        };
+
+        var cut = RenderTrace(trace, serial);
+
+        Assert.Contains("路线无法确认", cut.Find("[data-testid=query-route-basis]").TextContent);
+        Assert.NotEmpty(cut.FindAll("[data-testid=query-route-unconfirmed]"));
+        Assert.Contains("无法确认", cut.Markup);
+        Assert.Contains("历史工艺路线无法还原", cut.Markup);
+        Assert.DoesNotContain("漏站：", cut.Markup);
+        Assert.DoesNotContain("缺记录 1 站", cut.Markup);
     }
 
     private IRenderedComponent<ProductTraceabilityPanel> RenderTrace(CollectSessionTrace trace, string serial)

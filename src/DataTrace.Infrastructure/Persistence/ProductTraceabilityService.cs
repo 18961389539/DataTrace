@@ -66,13 +66,6 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
         var stationById = allStations.ToDictionary(
             x => x.Id,
             x => new StationInfo(x.Id, x.Code, x.Name, x.Sequence));
-        var route = allStations
-            .Where(x => x.Enabled)
-            .OrderBy(x => x.Sequence)
-            .ThenBy(x => x.Id)
-            .Select(x => new TraceRouteStation(x.Id, x.Code, x.Name, x.Sequence))
-            .ToList();
-
         var recipeNames = await db.Recipes.AsNoTracking()
             .Select(x => new { x.Code, x.Name })
             .ToListAsync(cancellationToken).ConfigureAwait(false);
@@ -85,11 +78,40 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
         var measurements = BuildMeasurements(traces, stationById);
         var curves = BuildCurves(traces, stationById);
         var attachments = BuildAttachments(traces, stationById);
-        var anomalies = traces
-            .SelectMany(trace => ProductTraceAnalyzer.DetectStationAnomalies(
-                trace.Records, route, trace.MonthKey, trace.SessionId))
-            .ToList();
+        var sessionRoutes = new List<ProductSessionRoute>();
+        foreach (var trace in traces)
+        {
+            var routeResolution = await _routes.ResolveAsync(trace.Records, trace.Session, cancellationToken)
+                .ConfigureAwait(false);
+            var reworkCodes = ResolveReworkStationCodes(trace, reworkRecords);
+            var routeAssessment = ProductTraceAnalyzer.AnalyzeRoute(
+                trace.Records,
+                routeResolution,
+                trace.Session?.Status == SessionStatus.Open,
+                reworkCodes,
+                trace.MonthKey,
+                trace.SessionId);
+            sessionRoutes.Add(new ProductSessionRoute(
+                trace.MonthKey,
+                trace.SessionId,
+                routeResolution.Description,
+                routeResolution.CanJudgeCoverage,
+                routeAssessment.Stations
+                    .Select(item => new ProductStationRouteItem(
+                        item.StationId,
+                        item.Code,
+                        item.Name,
+                        item.Sequence,
+                        item.Status,
+                        item.VisitCount,
+                        item.Description))
+                    .ToList(),
+                routeAssessment.Anomalies));
+        }
+
+        var anomalies = sessionRoutes.SelectMany(route => route.Anomalies).ToList();
         var judgement = ProductTraceAnalyzer.SummarizeJudgement(traces, reworkRecords);
+        var judgementHistory = ProductTraceAnalyzer.BuildJudgementHistory(traces, reworkRecords);
 
         var recordPairs = traces
             .SelectMany(trace => trace.Records.Select(record => (trace.MonthKey, record.Id)))
@@ -249,6 +271,8 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             Genealogy = bindings,
             ProcessSnapshots = processSnapshots,
             Equipment = equipment,
+            SessionRoutes = sessionRoutes,
+            JudgementHistory = judgementHistory,
             GeneratedAt = now
         };
     }
@@ -407,6 +431,43 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
         }
 
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var now = DateTime.Now;
+        var occurredAt = request.OccurredAt == default ? now : request.OccurredAt;
+        var monthKey = string.IsNullOrWhiteSpace(request.CollectMonthKey) ? null : request.CollectMonthKey.Trim();
+        long? sessionId = request.SessionId;
+        if (request.CollectRecordId is > 0 && monthKey is null)
+        {
+            throw new ArgumentException("关联采集记录时必须同时提供采集月份", nameof(request));
+        }
+
+        if (monthKey is not null && request.CollectRecordId is > 0)
+        {
+            var linkedRecord = await _runtime.GetRecordAsync(monthKey, request.CollectRecordId.Value, cancellationToken)
+                .ConfigureAwait(false)
+                ?? throw new ArgumentException("关联的采集记录不存在，无法建立追溯关联", nameof(request));
+            if (!string.IsNullOrWhiteSpace(linkedRecord.SerialNo)
+                && !string.Equals(linkedRecord.SerialNo.Trim(), serial, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new ArgumentException("关联的采集记录不属于该产品序列号", nameof(request));
+            }
+
+            if (request.SessionId is > 0 && linkedRecord.PalletSessionId is > 0
+                && request.SessionId != linkedRecord.PalletSessionId)
+            {
+                throw new ArgumentException("关联采集记录与会话不匹配", nameof(request));
+            }
+
+            sessionId ??= linkedRecord.PalletSessionId;
+        }
+
+        var existingRecords = await db.ProductReworkRecords.AsNoTracking()
+            .Where(x => x.ProductSerialNo == serial)
+            .OrderBy(x => x.OccurredAt)
+            .ThenBy(x => x.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var traces = await _runtime.FindSessionTracesBySerialNoAsync(serial, cancellationToken).ConfigureAwait(false);
+        var beforeSummary = ProductTraceAnalyzer.SummarizeJudgement(traces, existingRecords);
         var record = new ProductReworkRecord
         {
             ProductSerialNo = serial,
@@ -414,18 +475,62 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             StationCode = request.StationCode?.Trim() ?? "",
             Reason = request.Reason.Trim(),
             Operator = request.Operator.Trim(),
-            OccurredAt = request.OccurredAt == default ? DateTime.Now : request.OccurredAt,
+            OccurredAt = occurredAt,
+            RegisteredAt = now,
+            SessionId = sessionId,
             Result = request.Result,
-            CollectMonthKey = string.IsNullOrWhiteSpace(request.CollectMonthKey) ? null : request.CollectMonthKey.Trim(),
+            CollectMonthKey = monthKey,
             CollectRecordId = request.CollectRecordId,
             Remark = string.IsNullOrWhiteSpace(request.Remark) ? null : request.Remark.Trim()
         };
+        var afterSummary = ProductTraceAnalyzer.SummarizeJudgement(
+            traces,
+            existingRecords.Append(record).OrderBy(x => x.OccurredAt).ThenBy(x => x.Id).ToList());
+        var latestProductionAt = traces
+            .Select(trace => trace.Session?.EndTime
+                             ?? trace.Session?.StartTime
+                             ?? (trace.Records.Count == 0
+                                 ? (DateTime?)null
+                                 : trace.Records.Max(r => r.CompleteTime == default ? r.TriggerTime : r.CompleteTime)))
+            .Where(time => time is not null)
+            .Select(time => time!.Value)
+            .DefaultIfEmpty(DateTime.MinValue)
+            .Max();
+        var latestReworkAt = existingRecords.Count == 0
+            ? DateTime.MinValue
+            : existingRecords.Max(x => x.OccurredAt);
+        var latestExistingEventAt = latestProductionAt >= latestReworkAt ? latestProductionAt : latestReworkAt;
+        var isBackfill = latestExistingEventAt > DateTime.MinValue && occurredAt < latestExistingEventAt;
+        var judgementChanged = beforeSummary.Final != afterSummary.Final;
+        if (judgementChanged && !request.ConfirmJudgementChange)
+        {
+            var backfillText = isBackfill
+                ? $"该记录发生于已有更晚生产/返工记录（{latestExistingEventAt:yyyy-MM-dd HH:mm:ss}）之前，属于历史补录。"
+                : "";
+            throw new ReworkJudgementChangeConfirmationRequiredException(
+                serial,
+                beforeSummary.Final,
+                afterSummary.Final,
+                $"登记发生于 {occurredAt:yyyy-MM-dd HH:mm:ss} 的返工/复测会把最终判定由 {beforeSummary.Final} 改为 {afterSummary.Final}。{backfillText}"
+                + "请确认发生时间与结论无误后再保存。");
+        }
+
         db.ProductReworkRecords.Add(record);
         await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
 
         await AuditAsync(record.Operator, "TraceAddRework", "ProductRework", serial, null,
-            $"kind={record.Kind};station={record.StationCode};reason={record.Reason};result={record.Result}",
+            $"kind={record.Kind};station={record.StationCode};reason={record.Reason};result={record.Result}"
+            + $";occurredAt={record.OccurredAt:O};registeredAt={record.RegisteredAt:O};sessionId={record.SessionId}"
+            + $";record={record.CollectMonthKey}/{record.CollectRecordId};final={beforeSummary.Final}->{afterSummary.Final};judgementChanged={judgementChanged}",
             cancellationToken).ConfigureAwait(false);
+        if (judgementChanged)
+        {
+            await AuditAsync(record.Operator, "TraceJudgementChanged", "ProductJudgement", serial,
+                $"final={beforeSummary.Final};registeredAt={record.RegisteredAt:O}",
+                $"final={afterSummary.Final};reworkId={record.Id};occurredAt={record.OccurredAt:O};registeredAt={record.RegisteredAt:O};backfill={isBackfill}",
+                cancellationToken).ConfigureAwait(false);
+        }
+
         return record;
     }
 
@@ -865,6 +970,49 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
         => stationById.TryGetValue(stationId, out var station) && !string.IsNullOrWhiteSpace(station.Code)
             ? station.Code
             : fallback;
+
+    private static IReadOnlyCollection<string> ResolveReworkStationCodes(
+        CollectSessionTrace trace,
+        IReadOnlyList<ProductReworkRecord> reworkRecords)
+    {
+        if (trace.Records.Count == 0 && trace.Session is null)
+        {
+            return [];
+        }
+
+        var start = trace.Session?.StartTime
+                    ?? trace.Records.Min(record => record.TriggerTime);
+        var end = trace.Session?.EndTime
+                  ?? (trace.Records.Count == 0
+                      ? (DateTime?)null
+                      : trace.Records.Max(record => record.CompleteTime == default ? record.TriggerTime : record.CompleteTime));
+        var codes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var record in reworkRecords)
+        {
+            if (string.IsNullOrWhiteSpace(record.StationCode))
+            {
+                continue;
+            }
+
+            if (record.SessionId is { } recordSessionId)
+            {
+                if (trace.SessionId == recordSessionId)
+                {
+                    codes.Add(record.StationCode.Trim());
+                }
+
+                continue;
+            }
+
+            // 兼容历史未关联会话的返工登记：只有在本次会话时间窗内才视为正常返工。
+            if (record.OccurredAt >= start && (end is null || record.OccurredAt <= end.Value))
+            {
+                codes.Add(record.StationCode.Trim());
+            }
+        }
+
+        return codes;
+    }
 
     private static string ResolveStatusText(IReadOnlyList<CollectSessionTrace> traces, IReadOnlyList<TraceAnomaly> anomalies)
     {

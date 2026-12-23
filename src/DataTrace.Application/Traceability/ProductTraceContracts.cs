@@ -265,6 +265,13 @@ public sealed class ProductDigitalDossier
     public required IReadOnlyList<ProductGenealogyBinding> Genealogy { get; init; }
     public required IReadOnlyList<ProductProcessSnapshotItem> ProcessSnapshots { get; init; }
     public required IReadOnlyList<EquipmentCalibrationItem> Equipment { get; init; }
+
+    /// <summary>每次生产会话按当时工艺路线还原出的路线来源、逐站状态与异常。</summary>
+    public IReadOnlyList<ProductSessionRoute> SessionRoutes { get; init; } = [];
+
+    /// <summary>按发生时间排列的完整判定变化历史（生产判定 + 每次返工/复测补录）。</summary>
+    public IReadOnlyList<ProductJudgementHistoryItem> JudgementHistory { get; init; } = [];
+
     public DateTime GeneratedAt { get; init; } = DateTime.Now;
 
     public IReadOnlyList<ProductGenealogyBinding> ActiveGenealogy
@@ -320,7 +327,47 @@ public sealed record AddProductReworkRequest(
     ProductReworkResult Result = ProductReworkResult.Pending,
     string? CollectMonthKey = null,
     long? CollectRecordId = null,
-    string? Remark = null);
+    string? Remark = null,
+    long? SessionId = null,
+    bool ConfirmJudgementChange = false);
+
+/// <summary>一次返工/复测登记对应的判定变化记录。</summary>
+public sealed record ProductJudgementHistoryItem(
+    DateTime OccurredAt,
+    DateTime? RegisteredAt,
+    string EventType,
+    Judgement PreviousFinal,
+    Judgement NewFinal,
+    string Description,
+    string Operator,
+    string? StationCode,
+    long? SessionId,
+    string? CollectMonthKey,
+    long? CollectRecordId,
+    long? ReworkRecordId)
+{
+    public bool Changed => PreviousFinal != NewFinal;
+}
+
+/// <summary>补录返工/复测会改变最终判定时需要登记人明确确认。</summary>
+public sealed class ReworkJudgementChangeConfirmationRequiredException : InvalidOperationException
+{
+    public ReworkJudgementChangeConfirmationRequiredException(
+        string productSerialNo,
+        Judgement previousFinal,
+        Judgement newFinal,
+        string message)
+        : base(message)
+    {
+        ProductSerialNo = productSerialNo;
+        PreviousFinal = previousFinal;
+        NewFinal = newFinal;
+    }
+
+    public string ProductSerialNo { get; }
+    public Judgement PreviousFinal { get; }
+    public Judgement NewFinal { get; }
+}
 
 public sealed record SaveTestEquipmentRequest(
     int Id,

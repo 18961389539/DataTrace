@@ -77,6 +77,9 @@ public partial class ProductTrace
     private string _reworkReason = "";
     private string _reworkRemark = "";
     private DateTime? _reworkDate = DateTime.Today;
+    private TimeSpan? _reworkTime = DateTime.Now.TimeOfDay;
+    private string _reworkRecordKey = "";
+    private ReworkJudgementChangeConfirmationRequiredException? _reworkConfirmation;
 
     // 测试设备表单
     private bool _showEquipmentForm;
@@ -451,14 +454,41 @@ public partial class ProductTrace
 
     // ---------- 返工/复测 ----------
 
-    private async Task SubmitReworkAsync()
+    private void CancelReworkConfirmation()
+    {
+        _reworkConfirmation = null;
+    }
+
+    private static string ReworkRecordKey(ProductStationHistoryItem item)
+        => $"{item.MonthKey}:{item.RecordId}";
+
+    private ProductStationHistoryItem? ResolveLinkedReworkRecord()
+    {
+        if (_dossier is null || string.IsNullOrWhiteSpace(_reworkRecordKey))
+        {
+            return null;
+        }
+
+        var parts = _reworkRecordKey.Split(':', 2);
+        if (parts.Length == 2 && long.TryParse(parts[1], out var recordId))
+        {
+            return _dossier.StationHistory.FirstOrDefault(item =>
+                string.Equals(item.MonthKey, parts[0], StringComparison.Ordinal) && item.RecordId == recordId);
+        }
+
+        return null;
+    }
+
+    private async Task SubmitReworkAsync(bool confirmJudgementChange = false)
     {
         if (_dossier is null || _working) return;
         _working = true;
         try
         {
-            var occurredAt = (_reworkDate ?? DateTime.Today).Date + DateTime.Now.TimeOfDay;
-            await Service.AddReworkAsync(new AddProductReworkRequest(
+            var occurredAt = (_reworkDate ?? DateTime.Today).Date
+                            + (_reworkTime ?? DateTime.Now.TimeOfDay);
+            var linkedRecord = ResolveLinkedReworkRecord();
+            var request = new AddProductReworkRequest(
                 _dossier.SerialNo,
                 _reworkKind,
                 _reworkStationCode?.Trim() ?? "",
@@ -466,15 +496,27 @@ public partial class ProductTrace
                 _userName,
                 occurredAt,
                 _reworkResult,
-                null,
-                null,
-                string.IsNullOrWhiteSpace(_reworkRemark) ? null : _reworkRemark.Trim()));
+                linkedRecord?.MonthKey,
+                linkedRecord?.RecordId,
+                string.IsNullOrWhiteSpace(_reworkRemark) ? null : _reworkRemark.Trim(),
+                linkedRecord?.SessionId,
+                confirmJudgementChange);
+            await Service.AddReworkAsync(request);
+            _reworkConfirmation = null;
             Toast.Add($"已登记{DisplayLabels.ProductReworkKindText(_reworkKind)}记录", Severity.Success);
             _reworkReason = "";
             _reworkRemark = "";
             _reworkStationCode = "";
             _reworkResult = ProductReworkResult.Pending;
+            _reworkRecordKey = "";
+            _reworkDate = DateTime.Today;
+            _reworkTime = DateTime.Now.TimeOfDay;
             await ReloadDossierAsync();
+        }
+        catch (ReworkJudgementChangeConfirmationRequiredException ex)
+        {
+            _reworkConfirmation = ex;
+            Toast.Add("补录会改变最终判定，请确认后再登记", Severity.Warning);
         }
         catch (Exception ex)
         {
@@ -588,6 +630,30 @@ public partial class ProductTrace
 
     private static string AnomalyColorText(TraceAnomalyKind kind)
         => DisplayLabels.TraceAnomalyKindText(kind);
+
+    private static string RouteStatusText(TraceStationStatus status) => status switch
+    {
+        TraceStationStatus.Visited => "已过站",
+        TraceStationStatus.Pending => "待过站",
+        TraceStationStatus.Skipped => "跳站",
+        TraceStationStatus.Missing => "漏站",
+        TraceStationStatus.Rework => "正常返工",
+        TraceStationStatus.OutsideRoute => "路线外工站",
+        TraceStationStatus.Unconfirmed => "无法确认",
+        _ => status.ToString()
+    };
+
+    private static string RouteStatusClass(TraceStationStatus status) => status switch
+    {
+        TraceStationStatus.Visited => "is-visited",
+        TraceStationStatus.Pending => "is-pending",
+        TraceStationStatus.Skipped => "is-skipped",
+        TraceStationStatus.Missing => "is-missing",
+        TraceStationStatus.Rework => "is-rework",
+        TraceStationStatus.OutsideRoute => "is-outside",
+        TraceStationStatus.Unconfirmed => "is-unconfirmed",
+        _ => ""
+    };
 
     private string CurrentPrompt => _mode switch
     {

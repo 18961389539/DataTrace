@@ -155,6 +155,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("StationId", "CompleteTime");
 
+                    b.HasIndex("StationId", "DeviceEventId")
+                        .IsUnique()
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+
                     b.HasIndex("StationId", "TriggerTime");
 
                     b.HasIndex("TriggerTime", "Id");
@@ -165,19 +169,15 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsUnique()
                         .HasFilter("\"EventIdentity\" IS NOT NULL");
 
-                    b.HasIndex("SiteId", "DeviceId", "StationId", "DeviceBatch");
-
-                    b.HasIndex("StationId", "DeviceEventId")
+                    b.HasIndex("StationId", "PalletCode", "TriggerTime")
                         .IsUnique()
-                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+                        .HasFilter("\"EventIdentity\" IS NOT NULL");
+
+                    b.HasIndex("SiteId", "DeviceId", "StationId", "DeviceBatch");
 
                     b.HasIndex("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId")
                         .IsUnique()
                         .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NOT NULL");
-
-                    b.HasIndex("StationId", "PalletCode", "TriggerTime")
-                        .IsUnique()
-                        .HasFilter("\"EventIdentity\" IS NOT NULL");
 
                     b.ToTable("CollectRecords");
                 });
@@ -415,6 +415,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<string>("RecipeSnapshot")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("RouteSnapshot")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("SerialNo")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -565,11 +568,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.HasIndex("CollectRecordId")
                         .IsUnique();
 
-                    b.HasIndex("StationId", "ConfirmedAt");
-
                     b.HasIndex("ConfirmedAt", "CreatedAt");
 
                     b.HasIndex("ManualReviewRequired", "ConfirmedAt");
+
+                    b.HasIndex("StationId", "ConfirmedAt");
 
                     b.ToTable("PendingWriteBacks");
                 });
@@ -658,37 +661,25 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<string>("ExplanationJson")
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("LimitSource")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("MatchedRule")
-                        .HasColumnType("TEXT");
-
-                    b.Property<double?>("Offset")
-                        .HasColumnType("REAL");
-
-                    b.Property<double?>("RawValue")
-                        .HasColumnType("REAL");
-
-                    b.Property<string>("RuleVersion")
-                        .HasColumnType("TEXT");
-
-                    b.Property<double?>("Scale")
-                        .HasColumnType("REAL");
-
-                    b.Property<string>("StatusColorSnapshot")
-                        .HasColumnType("TEXT");
-
                     b.Property<bool>("IsOutOfLimit")
                         .HasColumnType("INTEGER");
 
                     b.Property<bool>("IsWarning")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("LimitSource")
+                        .HasColumnType("TEXT");
+
                     b.Property<double?>("LowerLimit")
                         .HasColumnType("REAL");
 
+                    b.Property<string>("MatchedRule")
+                        .HasColumnType("TEXT");
+
                     b.Property<double?>("NumericValue")
+                        .HasColumnType("REAL");
+
+                    b.Property<double?>("Offset")
                         .HasColumnType("REAL");
 
                     b.Property<int>("PositionIndex")
@@ -701,6 +692,18 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("QualityReason")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("RawValue")
+                        .HasColumnType("REAL");
+
+                    b.Property<string>("RuleVersion")
+                        .HasColumnType("TEXT");
+
+                    b.Property<double?>("Scale")
+                        .HasColumnType("REAL");
+
+                    b.Property<string>("StatusColorSnapshot")
                         .HasColumnType("TEXT");
 
                     b.Property<int>("TagId")
@@ -716,11 +719,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<string>("UnitSnapshot")
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("VerdictSnapshot")
-                        .HasColumnType("TEXT");
-
                     b.Property<double?>("UpperLimit")
                         .HasColumnType("REAL");
+
+                    b.Property<string>("VerdictSnapshot")
+                        .HasColumnType("TEXT");
 
                     b.Property<double?>("WarningLowerLimit")
                         .HasColumnType("REAL");
@@ -732,11 +735,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("CollectRecordId");
 
-                    b.HasIndex("TagId", "NumericValue");
-
                     b.HasIndex("IsOutOfLimit", "CollectRecordId");
 
                     b.HasIndex("IsWarning", "CollectRecordId");
+
+                    b.HasIndex("TagId", "NumericValue");
 
                     b.HasIndex("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning");
 

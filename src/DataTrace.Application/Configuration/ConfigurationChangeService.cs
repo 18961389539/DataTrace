@@ -87,6 +87,96 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithoutTag(previous, id));
 
+    public Task SaveTagsBatchAsync(
+        IReadOnlyList<TagBatchChange> changes,
+        ConfigAudit audit,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(changes);
+        ArgumentNullException.ThrowIfNull(audit);
+        if (changes.Count == 0)
+        {
+            return Task.CompletedTask;
+        }
+
+        var itemAudits = changes.Select(change => change.Audit).ToList();
+        return ChangeCore(
+            () => _repository.SaveTagsBatchAsync(changes, cancellationToken),
+            audit,
+            cancellationToken,
+            previous => ApplyBatchCandidate(previous, changes),
+            itemAudits);
+    }
+
+    private static AppConfigurationSnapshot ApplyBatchCandidate(
+        AppConfigurationSnapshot previous,
+        IReadOnlyList<TagBatchChange> changes)
+    {
+        var candidate = ConfigurationCandidateFactory.Clone(previous);
+        var stations = candidate.Stations.ToList();
+        foreach (var change in changes)
+        {
+            if (change.Tag is { } incoming)
+            {
+                var stationIndex = stations.FindIndex(station => station.Id == incoming.StationId);
+                if (stationIndex < 0)
+                {
+                    continue;
+                }
+
+                var station = stations[stationIndex];
+                var tags = station.Tags.ToList();
+                foreach (var other in stations)
+                {
+                    if (other.Id != station.Id && incoming.Id > 0)
+                    {
+                        other.Tags = other.Tags.Where(tag => tag.Id != incoming.Id).ToList();
+                    }
+                }
+
+                var copy = incoming.Clone();
+                var index = copy.Id > 0 ? tags.FindIndex(tag => tag.Id == copy.Id) : -1;
+                if (index >= 0)
+                {
+                    tags[index] = copy;
+                }
+                else
+                {
+                    if (copy.Id <= 0)
+                    {
+                        var allIds = stations.SelectMany(item => item.Tags).Select(tag => tag.Id).ToList();
+                        copy.Id = allIds.Count == 0 ? 1 : allIds.Max() + 1;
+                    }
+
+                    tags.Add(copy);
+                }
+
+                station.Tags = tags;
+            }
+            else if (change.DeleteId is > 0)
+            {
+                foreach (var station in stations)
+                {
+                    if (station.Tags.Any(tag => tag.Id == change.DeleteId.Value))
+                    {
+                        station.Tags = station.Tags.Where(tag => tag.Id != change.DeleteId.Value).ToList();
+                    }
+                }
+            }
+        }
+
+        return new AppConfigurationSnapshot
+        {
+            Settings = candidate.Settings,
+            PlcConnections = candidate.PlcConnections,
+            Stations = stations,
+            Recipes = candidate.Recipes,
+            ActiveRecipe = candidate.ActiveRecipe,
+            Version = candidate.Version,
+            ConfigurationRevisionId = candidate.ConfigurationRevisionId
+        };
+    }
+
     public Task SaveStationAlarmAsync(StationAlarmDefinition alarm, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
             async () =>
@@ -301,11 +391,19 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
     /// 审计失败时抛 <see cref="ConfigurationChangeFailedException"/>（事务已回滚），
     /// 调用方的 catch 会按"失败"报告 —— 不会再出现"保存成功提示 + 审计缺失"并存。
     /// </remarks>
-    private async Task Change(
+    private Task Change(
         Func<Task> save,
         ConfigAudit audit,
         CancellationToken cancellationToken,
         Func<AppConfigurationSnapshot, AppConfigurationSnapshot>? candidateFactory = null)
+        => ChangeCore(save, audit, cancellationToken, candidateFactory, itemAudits: null);
+
+    private async Task ChangeCore(
+        Func<Task> save,
+        ConfigAudit audit,
+        CancellationToken cancellationToken,
+        Func<AppConfigurationSnapshot, AppConfigurationSnapshot>? candidateFactory,
+        IReadOnlyList<ConfigAudit>? itemAudits)
     {
         IAsyncDisposable? maintenanceLease = null;
         AppConfigurationSnapshot? previous = null;
@@ -361,6 +459,22 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
                 }
 
                 await save().ConfigureAwait(false);
+                if (itemAudits is { Count: > 0 })
+                {
+                    foreach (var itemAudit in itemAudits)
+                    {
+                        await _audit.WriteAsync(
+                                itemAudit.UserName,
+                                itemAudit.Action,
+                                itemAudit.EntityType,
+                                itemAudit.EntityKey,
+                                itemAudit.OldValue,
+                                itemAudit.NewValue,
+                                token)
+                            .ConfigureAwait(false);
+                    }
+                }
+
                 await _audit.WriteAsync(
                         audit.UserName,
                         audit.Action,

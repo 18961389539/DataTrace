@@ -7,6 +7,7 @@ using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
 using DataTrace.Application.Storage;
+using DataTrace.Application.Traceability;
 using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
@@ -399,7 +400,8 @@ public sealed class CollectSessionCoordinator
                 RecipeSnapshot = SessionRecipe.Snapshot(
                     config,
                     baseline,
-                    triggerStamp.Utc)
+                    triggerStamp.Utc),
+                RouteSnapshot = BuildRouteSnapshot(config)
             };
             active = new ActiveSessionIndex
             {
@@ -436,7 +438,8 @@ public sealed class CollectSessionCoordinator
                     ShiftCode = triggerStamp.ShiftCode,
                     UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
                     DstAdjustmentMinutes = triggerStamp.DstAdjustmentMinutes,
-                    Status = SessionStatus.Abnormal
+                    Status = SessionStatus.Abnormal,
+                    RouteSnapshot = BuildRouteSnapshot(config)
                 };
                 active = new ActiveSessionIndex
                 {
@@ -1534,6 +1537,13 @@ public sealed class CollectSessionCoordinator
             ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : value.TextValue ?? "";
     }
+
+    private static string BuildRouteSnapshot(AppConfigurationSnapshot config)
+        => TraceRouteSnapshotJson.Serialize(config.Stations
+            .Where(station => station.Enabled)
+            .OrderBy(station => station.Sequence)
+            .ThenBy(station => station.Id)
+            .Select(station => new TraceRouteStation(station.Id, station.Code, station.Name, station.Sequence)));
 
     private static string PersistenceMonth(DateTime time) => time.ToString("yyyyMM");
 

@@ -183,6 +183,12 @@ public interface IConfigRepository
 
     Task<int> SaveTagAsync(SaveTagCommand tag, CancellationToken cancellationToken = default);
     Task DeleteTagAsync(int id, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在一个数据库事务内整批校验并保存/删除点位，只递增一次配置版本；
+    /// 任意一项校验或写入失败时整批回滚并返回保存后的点位 Id（按 upserts 顺序）。
+    /// </summary>
+    Task<IReadOnlyList<int>> SaveTagsBatchAsync(IReadOnlyList<TagBatchChange> changes, CancellationToken cancellationToken = default);
     Task<int> SaveStationAlarmAsync(SaveStationAlarmCommand alarm, CancellationToken cancellationToken = default);
     Task DeleteStationAlarmAsync(int id, CancellationToken cancellationToken = default);
     Task<int> SaveCurveAsync(SaveCurveCommand curve, CancellationToken cancellationToken = default);

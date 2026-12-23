@@ -8798,6 +8798,59 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     }
 }
 
+/* 产品档案与查询履历统一的工艺路线判定 */
+.dt-route-session {
+    padding: 10px 12px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-background);
+}
+
+.dt-route-stations {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 8px;
+}
+
+.dt-route-station {
+    display: inline-flex;
+    align-items: center;
+    gap: 2px;
+    padding: 4px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    background: var(--mud-palette-surface);
+    font-size: 0.82rem;
+}
+
+.dt-route-station.is-pending {
+    border-color: var(--mud-palette-warning);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
+.dt-route-station.is-skipped,
+.dt-route-station.is-missing {
+    border-color: var(--mud-palette-error);
+    color: var(--mud-palette-error);
+}
+
+.dt-route-station.is-rework {
+    border-color: var(--mud-palette-info);
+    color: var(--mud-palette-info);
+}
+
+.dt-route-station.is-outside {
+    border-style: dashed;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-route-station.is-unconfirmed {
+    border-style: dashed;
+    border-color: var(--mud-palette-warning);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
 /* 智能 PLC 通信优化：候选读取计划、分块对比、空闲成本、受控只读实测与退化监控 */
 .dt-plc-opt-card {
     padding: 14px;

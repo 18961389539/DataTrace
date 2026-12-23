@@ -2,6 +2,7 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Runtime
 @using DataTrace.Application.Reporting
+@using DataTrace.Application.Traceability
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
@@ -16,6 +17,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime Js
 @inject DtToast Toast
+@inject IServiceProvider Services
 
 <MudPaper Class="dt-filter-card mb-3">
     <form @onsubmit="SubmitSearchAsync" @onsubmit:preventDefault="true">
@@ -118,6 +120,14 @@ else if (_traces.Count > 0 && SelectedTrace is { } trace)
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@TraceStatusColor(trace)">
                 @TraceStatusText(trace)
             </MudChip>
+            @if (RouteAssessment(trace) is { } routeHeader)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                         Color="@(routeHeader.Route.CanJudgeCoverage ? Color.Info : Color.Warning)"
+                         data-testid="query-route-basis">
+                    @(routeHeader.Route.CanJudgeCoverage ? "路线已确认" : "路线无法确认") · @routeHeader.Route.Description
+                </MudChip>
+            }
             <MudSpacer />
             <MudText Typo="Typo.caption" Class="dt-muted">
                 @StationCoverageText(trace)
@@ -167,7 +177,13 @@ else if (_traces.Count > 0 && SelectedTrace is { } trace)
             记录没有有效的会话关联。以下为流水号匹配到的记录，但系统无法保证它们属于同一完整生产过程。
         </MudAlert>
     }
-    @if (_stations.Count == 0)
+    @if (RouteAssessment(trace) is { Route.CanJudgeCoverage: false })
+    {
+        <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-testid="query-route-unconfirmed">
+            历史工艺路线无法还原（缺少会话路线快照且采集记录未关联可用的配置修订），无法确认是否存在跳站/漏站；以下保留已采集记录与当前工站参考，不判定缺站异常。
+        </MudAlert>
+    }
+    else if (RouteAssessment(trace) is null || RouteAssessment(trace)!.Route.Stations.Count == 0)
     {
         <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
             当前没有可用的工站路线配置，无法判断缺站；实际采集记录仍可在下方逐条查看。
@@ -201,14 +217,14 @@ else if (_traces.Count > 0 && SelectedTrace is { } trace)
         </MudStack>
         @* 原来是常驻在结果顶部的 Info alert，一次查询就占三行；口径说明降级成履历里的一行小字。 *@
         <MudText Typo="Typo.caption" Class="dt-muted mb-1">
-            缺站按当前启用工站对照；历史期间工艺路线有调整时提示仅供参考。间隔是本站触发距上一站完成的时间，缺站时它就是跨过缺站的真实时间。
+            路线判定：@(RouteAssessment(trace)?.Route.Description ?? "尚未解析"); 按采集时点的工艺路线区分已过站、待过站、跳站、漏站与正常返工，无法还原历史路线时只显示“无法确认”。间隔是本站触发距上一站完成的时间，缺站时它就是跨过缺站的真实时间。
         </MudText>
         <div class="dt-trace-timeline">
             @foreach (var row in Timeline(trace))
             {
                 var step = row.Step;
                 var stepRecords = row.Records;
-                <div class="@StepClass(step)">
+                <div class="@StepClass(step, trace)">
                     <div class="dt-trace-rail" aria-hidden="true">
                         <span class="dt-trace-marker">
                             @(step.Record is null
@@ -341,6 +357,8 @@ else
     private bool _searched;
     private IReadOnlyList<CollectSessionTrace> _traces = [];
     private IReadOnlyList<Station> _stations = [];
+    private ITraceRouteService? _routeService;
+    private readonly Dictionary<string, TraceRouteAssessment> _routeAssessments = new(StringComparer.Ordinal);
     private Dictionary<string, string> _recipeNames = new(StringComparer.Ordinal);
 
     /// <summary>当前会话的 MES 出站记录；null 表示没有记录（未启用 MES，或还没入队）。</summary>
@@ -382,6 +400,8 @@ else
     {
         var auth = await Auth.GetAuthenticationStateAsync();
         _canExport = auth.User.IsInRole(AppRoles.Administrator) || auth.User.IsInRole(AppRoles.Engineer);
+        _routeService = Services.GetService(typeof(ITraceRouteService)) as ITraceRouteService
+                        ?? new ConfigTraceRouteService(Config);
         var snapshot = await Config.GetSnapshotAsync();
         _stations = snapshot.Stations
             .Where(s => s.Enabled)
@@ -437,6 +457,11 @@ else
                 : _preferredMonthKey is null && _preferredSessionId is null && _traces.Count > 0
                     ? TraceKey(_traces[0])
                     : null;
+            _routeAssessments.Clear();
+            if (SelectedTrace is { } selectedForRoute)
+            {
+                await EnsureRouteAssessmentAsync(selectedForRoute);
+            }
         }
         catch (Exception ex)
         {
@@ -473,6 +498,7 @@ else
         _error = null;
         _mesOutbox = null;
         _mesLoaded = false;
+        _routeAssessments.Clear();
     }
 
     private async Task SelectTraceAsync(string? key)
@@ -482,10 +508,46 @@ else
         {
             _preferredMonthKey = selected.MonthKey;
             _preferredSessionId = selected.SessionId;
+            await EnsureRouteAssessmentAsync(selected);
         }
 
         await LoadMesAsync();
     }
+
+    private async Task EnsureRouteAssessmentAsync(CollectSessionTrace trace)
+    {
+        var key = TraceKey(trace);
+        if (_routeAssessments.ContainsKey(key))
+        {
+            return;
+        }
+
+        TraceRouteResolution route;
+        try
+        {
+            route = _routeService is null
+                ? new TraceRouteResolution([], TraceRouteBasis.Unavailable, null, false, "路线服务不可用，无法确认")
+                : await _routeService.ResolveAsync(trace.Records, trace.Session);
+        }
+        catch (Exception)
+        {
+            route = new TraceRouteResolution([], TraceRouteBasis.Unavailable, null, false, "路线解析失败，无法确认");
+        }
+
+        _routeAssessments[key] = ProductTraceAnalyzer.AnalyzeRoute(
+            trace.Records,
+            route,
+            trace.Session?.Status == SessionStatus.Open,
+            monthKey: trace.MonthKey,
+            sessionId: trace.SessionId);
+    }
+
+    private TraceRouteAssessment? RouteAssessment(CollectSessionTrace trace)
+        => _routeAssessments.GetValueOrDefault(TraceKey(trace));
+
+    private IReadOnlyList<TraceRouteStation> RouteStations(CollectSessionTrace trace)
+        => RouteAssessment(trace)?.Route.Stations
+           ?? _stations.Select(station => new TraceRouteStation(station.Id, station.Code, station.Name, station.Sequence)).ToList();
 
     /// <summary>
     /// 取当前会话的 MES 出站记录。
@@ -542,6 +604,21 @@ else
         var byStation = trace.Records
             .GroupBy(r => r.StationId)
             .ToDictionary(g => g.Key, g => g.OrderBy(r => r.TriggerTime).ThenBy(r => r.Id).Last());
+        var assessment = RouteAssessment(trace);
+        if (assessment is not null)
+        {
+            return assessment.Stations
+                .OrderBy(item => item.Sequence)
+                .ThenBy(item => item.StationId)
+                .Select(item => new TraceStep(
+                    item.StationId,
+                    item.Code,
+                    item.Name,
+                    item.Status != TraceStationStatus.OutsideRoute,
+                    byStation.GetValueOrDefault(item.StationId)))
+                .ToList();
+        }
+
         var steps = _stations
             .Select(s => new TraceStep(s.Id, s.Code, s.Name, true, byStation.GetValueOrDefault(s.Id)))
             .ToList();
@@ -552,7 +629,7 @@ else
             .Select(g =>
             {
                 var record = g.OrderBy(r => r.TriggerTime).ThenBy(r => r.Id).Last();
-                return new TraceStep(record.StationId, record.StationCode, "当前未启用", false, record);
+                return new TraceStep(record.StationId, record.StationCode, "路线外工站", false, record);
             })
             .OrderBy(s => s.Record?.TriggerTime));
         return steps;
@@ -565,31 +642,56 @@ else
             .ThenBy(r => r.Id)
             .ToList();
 
-    private int ExpectedStationCount => _stations.Count;
-
     private string StationCoverageText(CollectSessionTrace trace)
-        => _stations.Count == 0
-            ? $"路线/采集覆盖未知（当前路线未配置）· 记录 {trace.Records.Count} 条"
-            : $"路线/采集覆盖 {PresentStationCount(trace)}/{ExpectedStationCount} 站 · 记录 {trace.Records.Count} 条";
+    {
+        var assessment = RouteAssessment(trace);
+        if (assessment is null || !assessment.Route.CanJudgeCoverage)
+        {
+            return assessment is null
+                ? $"路线/采集覆盖未知（路线尚未解析）· 记录 {trace.Records.Count} 条"
+                : $"路线无法确认（历史工艺路线无法还原）· 记录 {trace.Records.Count} 条";
+        }
+
+        var total = assessment.Route.Stations.Count;
+        var visited = assessment.Stations.Count(item => item.Status is TraceStationStatus.Visited or TraceStationStatus.Rework);
+        return $"路线/采集覆盖 {visited}/{total} 站 · 记录 {trace.Records.Count} 条";
+    }
 
     private int PresentStationCount(CollectSessionTrace trace)
-        => trace.Records.Select(r => r.StationId).Distinct().Count(id => _stations.Any(s => s.Id == id));
+    {
+        var assessment = RouteAssessment(trace);
+        if (assessment is not null)
+        {
+            return assessment.Stations.Count(item => item.Status is TraceStationStatus.Visited or TraceStationStatus.Rework);
+        }
+
+        return trace.Records.Select(r => r.StationId).Distinct().Count(id => _stations.Any(s => s.Id == id));
+    }
 
     private string JudgementCoverageText(CollectSessionTrace trace)
     {
-        if (_stations.Count == 0)
+        var assessment = RouteAssessment(trace);
+        var routeStationIds = assessment?.Route.Stations.Select(station => station.Id).ToList()
+                              ?? _stations.Select(station => station.Id).ToList();
+        if (routeStationIds.Count == 0)
         {
             return "判定覆盖未知（当前路线未配置）";
         }
 
+        if (assessment is { Route.CanJudgeCoverage: false })
+        {
+            return "判定覆盖未知（历史工艺路线无法还原，无法确认缺站）";
+        }
+
+        var routeSet = routeStationIds.ToHashSet();
         var latestByStation = trace.Records
-            .Where(record => _stations.Any(station => station.Id == record.StationId))
+            .Where(record => routeSet.Contains(record.StationId))
             .GroupBy(record => record.StationId)
             .Select(group => group.OrderBy(record => record.TriggerTime).ThenBy(record => record.Id).Last())
             .ToList();
         var applicable = latestByStation.Where(HasApplicableJudgement).ToList();
         var collectionOnly = latestByStation.Count - applicable.Count;
-        var missingRecords = _stations.Count - latestByStation.Count;
+        var missingRecords = routeStationIds.Count - latestByStation.Count;
         var missingData = applicable
             .SelectMany(record => record.TagValues)
             .Count(tag => HasSpecificationSnapshot(tag) && tag.NumericValue is null);
@@ -619,6 +721,12 @@ else
 
     private int MissingStationCount(CollectSessionTrace trace)
     {
+        var assessment = RouteAssessment(trace);
+        if (assessment is not null)
+        {
+            return assessment.Stations.Count(item => item.Status is TraceStationStatus.Skipped or TraceStationStatus.Missing);
+        }
+
         var visited = trace.Records.Select(r => r.StationId).ToHashSet();
         return _stations.Count(s => !visited.Contains(s.Id));
     }
@@ -636,18 +744,34 @@ else
             return "流程异常";
         }
 
+        var assessment = RouteAssessment(trace);
+        var routeConfirmed = assessment?.Route.CanJudgeCoverage == true;
         if (trace.Session.Status == SessionStatus.Open)
         {
-            return $"进行中 · 已采集 {PresentStationCount(trace)}/{ExpectedStationCount}";
+            if (!routeConfirmed)
+            {
+                return assessment is null ? "进行中 · 路线尚未解析" : "进行中 · 路线无法确认";
+            }
+
+            return $"进行中 · 已采集 {PresentStationCount(trace)}/{assessment!.Route.Stations.Count} · 未到工站为待过站";
         }
 
-        if (_stations.Count == 0)
+        if (!routeConfirmed)
         {
-            return "会话已结束 · 路线不可判定";
+            return "会话已结束 · 路线无法确认";
         }
 
-        var missing = MissingStationCount(trace);
-        return missing > 0 ? $"会话已结束 · 当前路线缺 {missing} 站" : "工序完成";
+        var skipped = assessment!.Stations.Count(item => item.Status == TraceStationStatus.Skipped);
+        var missing = assessment.Stations.Count(item => item.Status == TraceStationStatus.Missing);
+        if (skipped > 0 || missing > 0)
+        {
+            var parts = new List<string>();
+            if (skipped > 0) parts.Add($"跳站 {skipped}");
+            if (missing > 0) parts.Add($"漏站 {missing}");
+            return $"会话已结束 · {string.Join(" / ", parts)}";
+        }
+
+        return "工序完成";
     }
 
     private Color TraceStatusColor(CollectSessionTrace trace)
@@ -663,24 +787,54 @@ else
             return Color.Warning;
         }
 
-        return _stations.Count == 0 ? Color.Info : Color.Success;
+        var assessment = RouteAssessment(trace);
+        if (assessment is null || !assessment.Route.CanJudgeCoverage)
+        {
+            return Color.Info;
+        }
+
+        return MissingStationCount(trace) > 0 ? Color.Warning : Color.Success;
     }
 
-    private string StepClass(TraceStep step)
+    private string StepClass(TraceStep step, CollectSessionTrace trace)
     {
-        var state = step.Record is null
-            ? "dt-trace-missing"
-            : step.Record.ResultCode != ResultCodes.Success || step.Record.Judgement == Judgement.Ng
+        string state;
+        if (step.Record is null)
+        {
+            var status = RouteAssessment(trace)?.Stations
+                .FirstOrDefault(item => item.StationId == step.StationId)?.Status;
+            state = status switch
+            {
+                TraceStationStatus.Pending => "dt-trace-unjudged",
+                TraceStationStatus.Unconfirmed => "dt-trace-unjudged",
+                _ => "dt-trace-missing"
+            };
+        }
+        else
+        {
+            state = step.Record.ResultCode != ResultCodes.Success || step.Record.Judgement == Judgement.Ng
                 ? "dt-trace-fault"
                 : step.Record.Judgement == Judgement.Ok ? "dt-trace-ok" : "dt-trace-unjudged";
+        }
+
         return $"dt-trace-timeline-item {state}{(step.IsConfigured ? "" : " dt-trace-unconfigured")}";
     }
 
-    private static string StepStatus(TraceStep step, CollectSessionTrace trace)
+    private string StepStatus(TraceStep step, CollectSessionTrace trace)
     {
         if (step.Record is null)
         {
-            return trace.Session?.Status == SessionStatus.Open ? "待过站" : "缺记录";
+            var status = RouteAssessment(trace)?.Stations
+                .FirstOrDefault(item => item.StationId == step.StationId)?.Status;
+            return status switch
+            {
+                TraceStationStatus.Pending => "待过站",
+                TraceStationStatus.Skipped => "跳站",
+                TraceStationStatus.Missing => "漏站",
+                TraceStationStatus.Unconfirmed => "无法确认",
+                TraceStationStatus.OutsideRoute => "路线外工站",
+                _ => trace.Session?.Status == SessionStatus.Open ? "待过站" : "缺记录"
+            };
         }
 
         if (step.Record.ResultCode != ResultCodes.Success)
