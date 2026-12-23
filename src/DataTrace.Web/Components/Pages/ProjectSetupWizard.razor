@@ -1,0 +1,1276 @@
+@page "/config/wizard"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using System.Text
+@using DataTrace.Application.Acquisition
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Identity
+@using DataTrace.Collector
+@using DataTrace.Domain.Acquisition
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using DataTrace.Plc.Compatibility
+@using DataTrace.Web.Services
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject IConfigurationAuthorizer Authorizer
+@inject IPlcConnectionProbe Probe
+@inject ITagTrialReader TagTrial
+@inject AuthenticationStateProvider Auth
+@inject IConfigDraftStore Drafts
+@inject DtToast Toast
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+
+<PageHeader Title="@PageTitles.ProjectWizard"
+            Description="@PageDescriptions.ProjectWizard"
+            Busy="@_busy">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">
+            第 @(_draft.CurrentStep + 1) / @StepTitles.Length 步 · @StepTitles[_draft.CurrentStep]
+        </MudChip>
+    </ChildContent>
+    <Actions>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Save"
+                   OnClick="SaveDraftAndExit" Disabled="_busy">
+            保存草稿并退出
+        </MudButton>
+        <MudButton Variant="Variant.Text" Size="Size.Small" StartIcon="@Icons.Material.Filled.RestartAlt"
+                   OnClick="ResetWizard" Disabled="_busy">
+            重新开始
+        </MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_pendingDraft is { } pending)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>检测到未完成的项目向导草稿（保存于 @pending.SavedAt.ToString("MM-dd HH:mm")），可继续配置或丢弃重来。</span>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="RestorePendingDraft">
+                继续上次配置
+            </MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="DiscardPendingDraft">
+                丢弃草稿
+            </MudButton>
+        </div>
+    </MudAlert>
+}
+
+<MudPaper Class="pa-3 mb-4" Elevation="0">
+    <div class="d-flex flex-wrap gap-2 align-center" role="navigation" aria-label="向导步骤">
+        @for (var i = 0; i < StepTitles.Length; i++)
+        {
+            var stepIndex = i;
+            var isCurrent = _draft.CurrentStep == stepIndex;
+            var isDone = stepIndex < _draft.CurrentStep || _publishResult is not null;
+            <MudButton Size="Size.Small"
+                       Variant="@(isCurrent ? Variant.Filled : isDone ? Variant.Outlined : Variant.Text)"
+                       Color="@(isCurrent ? Color.Primary : isDone ? Color.Success : Color.Default)"
+                       OnClick="@(() => GoToStep(stepIndex))"
+                       Disabled="@(_busy || _publishResult is not null)">
+                @(stepIndex + 1). @StepTitles[stepIndex]
+            </MudButton>
+        }
+    </div>
+</MudPaper>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="alert">@_error</MudAlert>
+}
+
+<MudPaper Class="pa-4 mb-4" Elevation="0">
+    @switch (_draft.CurrentStep)
+    {
+        case 0:
+            <MudText Typo="Typo.h6" Class="mb-2">第一步：选择设备类型</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                选择待接入的设备或产线类型，系统将自动推荐对应的工站模板、预置点位、过程曲线与采集方式。
+            </MudText>
+            <MudGrid Spacing="2" Class="mb-4">
+                @foreach (var tpl in StationTemplateLibrary.Templates)
+                {
+                    var selected = string.Equals(_draft.TemplateKey, tpl.Key, StringComparison.OrdinalIgnoreCase);
+                    <MudItem xs="12" sm="6" md="4">
+                        <MudPaper Class="@(selected ? "pa-3 mud-border-primary border-2" : "pa-3 border")"
+                                  Elevation="0" Style="cursor:pointer; height:100%;"
+                                  @onclick="@(() => SelectTemplate(tpl.Key))">
+                            <div class="d-flex align-center justify-space-between mb-1">
+                                <MudText Typo="Typo.subtitle1">@tpl.EquipmentDisplayName</MudText>
+                                @if (selected)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled">已选</MudChip>
+                                }
+                                else if (tpl.IsMultiStation)
+                                {
+                                    <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">多工站</MudChip>
+                                }
+                            </div>
+                            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">@tpl.Description</MudText>
+                            <MudText Typo="Typo.caption">点位：@string.Join("、", tpl.TagSummary)</MudText>
+                        </MudPaper>
+                    </MudItem>
+                }
+            </MudGrid>
+
+            <MudGrid Spacing="2">
+                <MudItem xs="12" md="5">
+                    <MudTextField T="string" @bind-Value="_draft.ProjectName" Label="项目 / 产线名称" Immediate="true"
+                                  Placeholder="如：A1 产线拧紧采集项目" />
+                </MudItem>
+                <MudItem xs="12" sm="6" md="4">
+                    <MudTextField T="string" @bind-Value="_draft.CodePrefix" Label="工站编码前缀" Immediate="true"
+                                  HelperText="例如 ST 将生成 ST10、ST20…" />
+                </MudItem>
+                <MudItem xs="12" sm="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_draft.StationCount" Label="工站数量"
+                                     Min="@(SelectedTemplate?.IsMultiStation == true ? 2 : 1)" Max="12" />
+                </MudItem>
+            </MudGrid>
+            break;
+
+        case 1:
+            <MudText Typo="Typo.h6" Class="mb-2">第二步：选择 PLC 品牌</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                选择控制器品牌或复用已有连接，系统将自动填充默认端口、浮点字序、合并间隙与品牌地址格式。
+            </MudText>
+
+            @if (_existingPlcs.Count > 0)
+            {
+                <MudSwitch T="bool" @bind-Value="_draft.UseExistingPlc" @bind-Value:after="OnUseExistingPlcChanged"
+                           Label="复用系统中已有的 PLC 连接" Color="Color.Primary" Class="mb-3" />
+            }
+
+            @if (_draft.UseExistingPlc && _existingPlcs.Count > 0)
+            {
+                <MudSelect T="int?" @bind-Value="_draft.ExistingPlcId" @bind-Value:after="OnExistingPlcSelected"
+                           Label="选择已有 PLC 连接" Class="mb-3">
+                    @foreach (var plc in _existingPlcs)
+                    {
+                        <MudSelectItem T="int?" Value="@plc.Id">@plc.Name（@plc.Brand · @plc.Host:@plc.Port）</MudSelectItem>
+                    }
+                </MudSelect>
+            }
+            else
+            {
+                <MudGrid Spacing="2" Class="mb-3">
+                    @foreach (var brand in Enum.GetValues<PlcBrand>())
+                    {
+                        var defaults = StationTemplateLibrary.DefaultPlcSettings(brand);
+                        var selected = _draft.PlcBrand == brand;
+                        <MudItem xs="12" sm="6" md="4">
+                            <MudPaper Class="@(selected ? "pa-3 mud-border-primary border-2" : "pa-3 border")"
+                                      Elevation="0" Style="cursor:pointer;"
+                                      @onclick="@(() => SelectPlcBrand(brand))">
+                                <div class="d-flex align-center justify-space-between">
+                                    <MudText Typo="Typo.subtitle2">@defaults.DisplayName</MudText>
+                                    @if (selected)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Primary">已选</MudChip>
+                                    }
+                                </div>
+                                <MudText Typo="Typo.caption" Class="dt-muted">
+                                    默认端口 @defaults.DefaultPort · 字序 @DisplayLabels.WordOrder(defaults.DefaultWordOrder) · 超时 @defaults.DefaultTimeoutMs ms
+                                </MudText>
+                            </MudPaper>
+                        </MudItem>
+                    }
+                </MudGrid>
+
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                    已按 <strong>@StationTemplateLibrary.DefaultPlcSettings(_draft.PlcBrand).DisplayName</strong> 填充默认通信参数：
+                    端口 @_draft.PlcPort、字序 @DisplayLabels.WordOrder(_draft.PlcWordOrder)、合并间隙 @_draft.PlcMergeGapWords 字。
+                </MudAlert>
+            }
+            break;
+
+        case 2:
+            <MudText Typo="Typo.h6" Class="mb-2">第三步：输入 IP 地址并测试通信能力</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                输入 PLC 网络地址后可立即测试连接并识别协议通信能力；若现场设备暂未就绪，也可选择离线继续配置。
+            </MudText>
+
+            <MudGrid Spacing="2" Class="mb-3">
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_draft.PlcName" Label="连接名称"
+                                  Disabled="_draft.UseExistingPlc" Immediate="true" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_draft.PlcHost" Label="IP 地址"
+                                  Disabled="_draft.UseExistingPlc" Immediate="true" Placeholder="192.168.1.10" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudNumericField T="int" @bind-Value="_draft.PlcPort" Label="端口"
+                                     Disabled="_draft.UseExistingPlc" Min="1" Max="65535" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudNumericField T="int" @bind-Value="_draft.PlcTimeoutMs" Label="超时(ms)"
+                                     Disabled="_draft.UseExistingPlc" Min="200" Max="30000" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudSelect T="FloatWordOrder" @bind-Value="_draft.PlcWordOrder" Label="Float 字序"
+                               Disabled="_draft.UseExistingPlc">
+                        @foreach (var order in Enum.GetValues<FloatWordOrder>())
+                        {
+                            <MudSelectItem T="FloatWordOrder" Value="order">@DisplayLabels.WordOrder(order)</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_draft.PlcExtra" Label="扩展参数 (站号/机架插槽)"
+                                  Disabled="_draft.UseExistingPlc" Immediate="true" />
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center">
+                    <MudSwitch T="bool" @bind-Value="_draft.PlcEnabled" Label="发布后立即启用连接"
+                               Disabled="_draft.UseExistingPlc" Color="Color.Primary" />
+                </MudItem>
+            </MudGrid>
+
+            <div class="d-flex flex-wrap gap-2 mb-3">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="TestPlcConnectionAsync"
+                           Disabled="_busy" StartIcon="@Icons.Material.Filled.Lan">
+                    测试连接并识别能力
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" OnClick="MarkOfflineContinue" Disabled="_busy">
+                    离线继续配置（暂不连 PLC）
+                </MudButton>
+            </div>
+
+            @if (_draft.ConnectionTested)
+            {
+                <MudAlert Severity="@(_draft.ConnectionTestOk ? Severity.Success : Severity.Warning)"
+                          Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                    @_draft.ConnectionTestMessage
+                </MudAlert>
+            }
+
+            @if (CurrentCapability is { } cap)
+            {
+                <MudPaper Class="pa-3 border" Elevation="0">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">识别到的 PLC 通信能力</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block">型号 / 协议：@cap.Model · @cap.ProtocolVersion（@cap.VerificationStatusText）</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block">支持地址区：@string.Join(" / ", cap.AddressAreas)</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block">支持数据类型：@string.Join(" / ", cap.SupportedDataTypes)</MudText>
+                    <MudText Typo="Typo.caption" Class="d-block">单次最大长度：读 @cap.MaxWordsPerRead 字 / 写 @cap.MaxWordsPerWrite 字 · @cap.ByteOrderText</MudText>
+                </MudPaper>
+            }
+            break;
+
+        case 3:
+            <MudText Typo="Typo.h6" Class="mb-2">第四步：导入 PLC 点表或配置点位</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                支持导入 CSV / Excel (.xlsx) 点表自动识别名称、地址与数据类型，也可一键生成 20 个标准点位或手工微调。
+            </MudText>
+
+            <div class="d-flex flex-wrap gap-2 align-center mb-3">
+                @if (_draft.Stations.Count > 1)
+                {
+                    <MudSelect T="int" @bind-Value="_selectedStationIndex" Label="当前编辑工站" Dense="true" Style="max-width:260px;">
+                        @for (var i = 0; i < _draft.Stations.Count; i++)
+                        {
+                            var idx = i;
+                            <MudSelectItem T="int" Value="idx">@_draft.Stations[idx].Code · @_draft.Stations[idx].Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <InputFile OnChange="OnImportTagFile" accept=".csv,.xlsx" />
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.AutoAwesome"
+                           OnClick="Generate20StandardTags">
+                    生成 20 个标准点位
+                </MudButton>
+                <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="AddTagRow">
+                    新增点位
+                </MudButton>
+            </div>
+
+            @if (_importSummary is not null)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                    @_importSummary
+                </MudAlert>
+            }
+
+            @if (ActiveStation is { } st4)
+            {
+                <MudSimpleTable Dense="true" Hover="true">
+                    <thead>
+                        <tr>
+                            <th>点位名称</th>
+                            <th>PLC 地址</th>
+                            <th>数据类型</th>
+                            <th>单位</th>
+                            <th>用途</th>
+                            <th>启用</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tag in st4.Tags)
+                        {
+                            <tr>
+                                <td><MudTextField T="string" @bind-Value="tag.Name" Margin="Margin.Dense" /></td>
+                                <td><MudTextField T="string" @bind-Value="tag.Address" Margin="Margin.Dense" /></td>
+                                <td>
+                                    <MudSelect T="PlcDataType" @bind-Value="tag.DataType" Dense="true" Margin="Margin.Dense">
+                                        @foreach (var dt in Enum.GetValues<PlcDataType>())
+                                        {
+                                            <MudSelectItem T="PlcDataType" Value="dt">@DisplayLabels.DataType(dt)</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </td>
+                                <td><MudTextField T="string" @bind-Value="tag.Unit" Margin="Margin.Dense" /></td>
+                                <td>
+                                    <MudSelect T="TagPurpose" @bind-Value="tag.Purpose" Dense="true" Margin="Margin.Dense">
+                                        @foreach (var p in Enum.GetValues<TagPurpose>())
+                                        {
+                                            <MudSelectItem T="TagPurpose" Value="p">@p</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </td>
+                                <td><MudSwitch T="bool" @bind-Value="tag.Enabled" Color="Color.Primary" /></td>
+                                <td>
+                                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                                   aria-label="@($"删除点位 {tag.Name}")"
+                                                   OnClick="@(() => st4.Tags.Remove(tag))" />
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            break;
+
+        case 4:
+            <MudText Typo="Typo.h6" Class="mb-2">第五步：设置采集方式与触发握手</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                系统已根据设备类型推荐采集方式与默认触发/托盘码握手地址，可按现场 PLC 协议调整。
+            </MudText>
+
+            <MudGrid Spacing="2" Class="mb-3">
+                <MudItem xs="12" md="6">
+                    <MudSelect T="AcquisitionStrategyKind" @bind-Value="_draft.StrategyKind" Label="采集方式">
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.PlcTriggered">PLC 触发采集（推荐产线握手）</MudSelectItem>
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.FixedPeriod">固定周期采集</MudSelectItem>
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.ChangeDriven">数据变化触发采集</MudSelectItem>
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.FileTriggered">文件触发采集（JSON/CSV）</MudSelectItem>
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.HighSpeedContinuous">高速连续采集</MudSelectItem>
+                        <MudSelectItem T="AcquisitionStrategyKind" Value="AcquisitionStrategyKind.EventPrePost">事件前后录波采集</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudNumericField T="int" @bind-Value="_draft.StrategyIntervalMs" Label="采样/轮询周期(ms)" Min="100" Max="3600000" />
+                </MudItem>
+                <MudItem xs="12" md="3" Class="d-flex align-center">
+                    <MudSwitch T="bool" @bind-Value="_draft.StrategyIncludeCurves" Label="采集曲线" Color="Color.Primary" />
+                </MudItem>
+            </MudGrid>
+
+            @foreach (var st5 in _draft.Stations)
+            {
+                <MudPaper Class="pa-3 border mb-2" Elevation="0">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@st5.Code · @st5.Name</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="6" md="3">
+                            <MudTextField T="string" @bind-Value="st5.TriggerAddress" Label="触发/握手地址" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="6" md="2">
+                            <MudNumericField T="short" @bind-Value="st5.TriggerValue" Label="触发值" />
+                        </MudItem>
+                        <MudItem xs="6" md="3">
+                            <MudTextField T="string" @bind-Value="st5.PalletCodeAddress" Label="托盘码地址" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="6" md="2">
+                            <MudNumericField T="int" @bind-Value="st5.PalletCodeLength" Label="托盘码长度" Min="1" Max="64" />
+                        </MudItem>
+                        <MudItem xs="12" md="2">
+                            <MudTextField T="string" @bind-Value="st5.OccupiedAddress" Label="在位信号地址" Immediate="true" />
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+            break;
+
+        case 5:
+            <MudText Typo="Typo.h6" Class="mb-2">第六步：设置质量标准与报警草稿</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                为测量点位设置规格上下限与预警限值，系统可一键批量生成质量判定规则与超限报警草稿。
+            </MudText>
+
+            <div class="d-flex flex-wrap gap-2 align-center mb-3">
+                @if (_draft.Stations.Count > 1)
+                {
+                    <MudSelect T="int" @bind-Value="_selectedStationIndex" Label="当前工站" Dense="true" Style="max-width:260px;">
+                        @for (var i = 0; i < _draft.Stations.Count; i++)
+                        {
+                            var idx = i;
+                            <MudSelectItem T="int" Value="idx">@_draft.Stations[idx].Code · @_draft.Stations[idx].Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.PlaylistAddCheck"
+                           OnClick="BatchGenerateQualityDrafts">
+                    批量生成判定与报警草稿
+                </MudButton>
+            </div>
+
+            @if (ActiveStation is { } st6)
+            {
+                <MudSimpleTable Dense="true" Hover="true" Class="mb-3">
+                    <thead>
+                        <tr>
+                            <th>点位</th>
+                            <th>单位</th>
+                            <th>规格下限</th>
+                            <th>规格上限</th>
+                            <th>预警下限</th>
+                            <th>预警上限</th>
+                            <th>必采</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tag in st6.Tags)
+                        {
+                            <tr>
+                                <td>@tag.Name</td>
+                                <td>@(tag.Unit ?? "—")</td>
+                                <td><MudNumericField T="double?" @bind-Value="tag.LowerLimit" Margin="Margin.Dense" /></td>
+                                <td><MudNumericField T="double?" @bind-Value="tag.UpperLimit" Margin="Margin.Dense" /></td>
+                                <td><MudNumericField T="double?" @bind-Value="tag.WarningLowerLimit" Margin="Margin.Dense" /></td>
+                                <td><MudNumericField T="double?" @bind-Value="tag.WarningUpperLimit" Margin="Margin.Dense" /></td>
+                                <td><MudSwitch T="bool" @bind-Value="tag.IsRequired" Color="Color.Primary" /></td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+
+                <MudText Typo="Typo.subtitle2" Class="mb-1">关联报警草稿（@st6.Alarms.Count 条）</MudText>
+                @if (st6.Alarms.Count == 0)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">暂无报警草稿，可点击上方「批量生成判定与报警草稿」。</MudText>
+                }
+                else
+                {
+                    <MudSimpleTable Dense="true">
+                        <thead>
+                            <tr>
+                                <th>报警名称</th>
+                                <th>关联点位</th>
+                                <th>条件</th>
+                                <th>阈值</th>
+                                <th>启用</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var alarm in st6.Alarms)
+                            {
+                                <tr>
+                                    <td>@alarm.Name</td>
+                                    <td>@alarm.TagName</td>
+                                    <td>@(alarm.Compare == StationAlarmCompare.Above ? "高于" : "低于")</td>
+                                    <td>@(alarm.Limit?.ToString("0.###") ?? "—")</td>
+                                    <td><MudSwitch T="bool" @bind-Value="alarm.Enabled" Color="Color.Primary" /></td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+            }
+            break;
+
+        case 6:
+            <MudText Typo="Typo.h6" Class="mb-2">第七步：联合试读与地址校验</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                在发布前统一检查地址合法性与冲突，并可对工站点位执行一次只读联合试读，核对数值与数据质量状态。
+            </MudText>
+
+            <div class="d-flex flex-wrap gap-2 mb-3">
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.FactCheck"
+                           OnClick="RunJointTrialReadAsync" Disabled="_busy">
+                    执行联合试读
+                </MudButton>
+            </div>
+
+            @if (!_inspectionIssues.Any(i => i.IsError))
+            {
+                <MudAlert Severity="Severity.Success" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                    静态规则与地址冲突检查通过（0 错误，0 冲突）。
+                </MudAlert>
+            }
+            @if (_inspectionIssues.Count > 0)
+            {
+                <MudAlert Severity="@(_inspectionIssues.Any(i => i.IsError) ? Severity.Error : Severity.Warning)"
+                          Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                    <ul class="ma-0 pl-4">
+                        @foreach (var issue in _inspectionIssues)
+                        {
+                            <li>[@issue.Scope] @issue.Message</li>
+                        }
+                    </ul>
+                </MudAlert>
+            }
+
+            @if (_trialRows.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Hover="true">
+                    <thead>
+                        <tr>
+                            <th>点位</th>
+                            <th>地址</th>
+                            <th>读数</th>
+                            <th>数据质量</th>
+                            <th>判定状态</th>
+                            <th>耗时</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in _trialRows)
+                        {
+                            <tr>
+                                <td>@row.Name</td>
+                                <td>@row.Address</td>
+                                <td>@row.Display</td>
+                                <td>@DataQualityRules.DisplayText(row.Quality)</td>
+                                <td>@(string.IsNullOrWhiteSpace(row.StatusMessage) ? "—" : row.StatusMessage)</td>
+                                <td>@($"{row.ElapsedMs:0.0} ms")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            break;
+
+        case 7:
+            <MudText Typo="Typo.h6" Class="mb-2">第八步：模拟运行验证采集与追溯</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                在不写入正式生产库的前提下，完整预演一遍托盘触发 → 点位采集 → 质量判定 → 报警触发 → 产品追溯档案生成流程。
+            </MudText>
+
+            <MudGrid Spacing="2" Class="mb-3">
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_simPalletCode" Label="模拟托盘码" Immediate="true" />
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center">
+                    <MudSwitch T="bool" @bind-Value="_simInjectNg" Label="注入超限样本（验证 NG 与报警）" Color="Color.Warning" />
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.PlayArrow"
+                               OnClick="RunSimulationPreview" Disabled="_busy">
+                        运行模拟采集与追溯
+                    </MudButton>
+                </MudItem>
+            </MudGrid>
+
+            @if (_simResult is { } sim)
+            {
+                <MudAlert Severity="@(sim.OverallPassed ? Severity.Success : Severity.Warning)"
+                          Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                    模拟托盘 <strong>@sim.PalletCode</strong> 全流程预演完成：综合判定
+                    <strong>@(sim.OverallPassed ? "OK（合格）" : "NG（触发超限/报警）")</strong>
+                </MudAlert>
+
+                @foreach (var stRes in sim.Stations)
+                {
+                    <MudPaper Class="pa-3 border mb-2" Elevation="0">
+                        <div class="d-flex align-center justify-space-between mb-1">
+                            <MudText Typo="Typo.subtitle2">@stRes.StationCode · @stRes.StationName（触发 @stRes.TriggerAddress）</MudText>
+                            <MudChip T="string" Size="Size.Small" Color="@(stRes.Passed ? Color.Success : Color.Error)">
+                                @(stRes.Passed ? "OK" : "NG")
+                            </MudChip>
+                        </div>
+                        <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">@stRes.TraceSummary</MudText>
+                        @if (stRes.TriggeredAlarms.Count > 0)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1">
+                                触发报警：@string.Join("；", stRes.TriggeredAlarms)
+                            </MudText>
+                        }
+                        <div class="d-flex flex-wrap gap-2">
+                            @foreach (var tv in stRes.TagValues)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                         Color="@(tv.Passed ? Color.Default : Color.Error)">
+                                    @tv.Name (@tv.Address): @tv.ValueDisplay [@tv.StatusText]
+                                </MudChip>
+                            }
+                        </div>
+                    </MudPaper>
+                }
+            }
+            break;
+
+        case 8:
+            <MudText Typo="Typo.h6" Class="mb-2">第九步：生成配置报告并按权限发布</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-3">
+                核对下方配置报告，确认无阻断错误后按当前账号权限发布到系统配置库；发布后仍可在「PLC 连接」与「工站配置」页面继续编辑。
+            </MudText>
+
+            @if (_previewReport is { } report)
+            {
+                <MudPaper Class="pa-3 border mb-3" Elevation="0">
+                    <MudText Typo="Typo.subtitle1" Class="mb-2">配置报告预览 · @report.ProjectName</MudText>
+                    <MudGrid Spacing="1" Class="mb-2">
+                        <MudItem xs="12" sm="6">
+                            <MudText Typo="Typo.body2">设备模板：@report.EquipmentTemplate</MudText>
+                            <MudText Typo="Typo.body2">PLC 连接：@report.PlcName（@report.PlcBrand · @report.PlcEndpoint）</MudText>
+                        </MudItem>
+                        <MudItem xs="12" sm="6">
+                            <MudText Typo="Typo.body2">
+                                汇总：工站 @report.Stations.Count 个 · 点位 @report.TotalTags 个 · 曲线 @report.TotalCurves 条 · 报警 @report.TotalAlarms 条
+                            </MudText>
+                            <MudText Typo="Typo.body2">连接状态：@(report.PlcEnabled ? "发布后启用" : "停用/离线占位")</MudText>
+                        </MudItem>
+                    </MudGrid>
+                    <MudSimpleTable Dense="true">
+                        <thead>
+                            <tr>
+                                <th>工站编码</th>
+                                <th>名称</th>
+                                <th>顺序</th>
+                                <th>触发地址</th>
+                                <th>托盘码地址</th>
+                                <th>点位</th>
+                                <th>曲线</th>
+                                <th>报警</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var s in report.Stations)
+                            {
+                                <tr>
+                                    <td>@s.Code</td>
+                                    <td>@s.Name</td>
+                                    <td>@s.Sequence</td>
+                                    <td>@s.TriggerAddress</td>
+                                    <td>@s.PalletCodeAddress</td>
+                                    <td>@s.TagCount</td>
+                                    <td>@s.CurveCount</td>
+                                    <td>@s.AlarmCount</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                    <div class="d-flex flex-wrap gap-2 mt-3">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Download"
+                                   OnClick="DownloadReportAsync">
+                            下载配置报告 (.md)
+                        </MudButton>
+                    </div>
+                </MudPaper>
+            }
+
+            @if (_inspectionIssues.Any(i => i.IsError))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="alert">
+                    存在阻断性配置错误，请返回对应步骤修复后再发布：
+                    @string.Join("；", _inspectionIssues.Where(i => i.IsError).Select(i => i.Message))
+                </MudAlert>
+            }
+
+            @if (_publishResult is { } published)
+            {
+                <MudAlert Severity="@(published.Provision.SubmittedForReview ? Severity.Info : Severity.Success)"
+                          Dense="false" Variant="Variant.Outlined" Class="mb-3" role="status">
+                    <MudText Typo="Typo.subtitle2">@published.Provision.Message</MudText>
+                    <div class="d-flex flex-wrap gap-2 mt-2">
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Href="/config/stations">
+                            前往工站配置继续编辑
+                        </MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/config/plc">
+                            查看 PLC 连接
+                        </MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/simulate">
+                            前往 PLC 仿真
+                        </MudButton>
+                    </div>
+                </MudAlert>
+            }
+            break;
+    }
+</MudPaper>
+
+@if (_publishResult is null)
+{
+    <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ArrowBack"
+                   Disabled="@(_busy || _draft.CurrentStep == 0)" OnClick="PrevStep">
+            上一步
+        </MudButton>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            向导进度会自动暂存本机草稿，可随时退出后继续
+        </MudText>
+        @if (_draft.CurrentStep < StepTitles.Length - 1)
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" EndIcon="@Icons.Material.Filled.ArrowForward"
+                       Disabled="_busy" OnClick="NextStep">
+                下一步
+            </MudButton>
+        }
+        else
+        {
+            <MudButton Variant="Variant.Filled" Color="Color.Success" StartIcon="@Icons.Material.Filled.Publish"
+                       Disabled="_busy" OnClick="PublishProjectAsync">
+                发布配置
+            </MudButton>
+        }
+    </div>
+}
+
+@code {
+    private static readonly string[] StepTitles =
+    [
+        "设备类型",
+        "PLC 品牌",
+        "连接测试",
+        "点表导入",
+        "采集方式",
+        "质量标准",
+        "联合试读",
+        "模拟运行",
+        "发布配置"
+    ];
+
+    private ProjectWizardDraft _draft = new();
+    private ConfigLocalDraft? _pendingDraft;
+    private AppConfigurationSnapshot _snapshot = new();
+    private IReadOnlyList<PlcConnection> _existingPlcs = [];
+    private int _selectedStationIndex;
+    private bool _busy;
+    private string? _error;
+    private string? _importSummary;
+    private List<StationConfigIssue> _inspectionIssues = [];
+    private IReadOnlyList<JointTrialReadRow> _trialRows = [];
+    private string _simPalletCode = "SIM-PALLET-001";
+    private bool _simInjectNg;
+    private WizardSimulationRunResult? _simResult;
+    private ProjectProvisionReport? _previewReport;
+    private ProjectProvisionResult? _publishResult;
+
+    private StationTemplateDefinition? SelectedTemplate => StationTemplateLibrary.Find(_draft.TemplateKey);
+
+    private WizardStationDraft? ActiveStation
+        => _draft.Stations.Count == 0
+            ? null
+            : _draft.Stations[Math.Clamp(_selectedStationIndex, 0, _draft.Stations.Count - 1)];
+
+    private PlcConnectionCapability? CurrentCapability
+        => PlcConnectionCapabilityTable.For(CurrentPlcEntity());
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _existingPlcs = _snapshot.PlcConnections;
+
+        var saved = await Drafts.LoadAsync(ProjectWizardDraftHelper.DraftKey);
+        if (saved is not null)
+        {
+            _pendingDraft = saved;
+        }
+
+        InitializeNewDraft("tightening");
+    }
+
+    private void InitializeNewDraft(string templateKey)
+    {
+        _draft = new ProjectWizardDraft
+        {
+            TemplateKey = templateKey,
+            ProjectName = StationTemplateLibrary.Find(templateKey)?.Name ?? "新建采集项目",
+            CodePrefix = "ST",
+            StationCount = string.Equals(templateKey, "multi_station_line", StringComparison.OrdinalIgnoreCase) ? 4 : 1
+        };
+        ApplyBrandDefaults(_draft.PlcBrand);
+        RebuildStationsFromTemplate();
+    }
+
+    private PlcConnection CurrentPlcEntity()
+        => ProjectWizardDraftHelper.BuildPlcEntity(_draft, _existingPlcs);
+
+    private void SelectTemplate(string key)
+    {
+        _draft.TemplateKey = key;
+        var tpl = StationTemplateLibrary.Find(key);
+        if (tpl is not null)
+        {
+            _draft.ProjectName = tpl.Name;
+            _draft.StationCount = tpl.IsMultiStation ? 4 : 1;
+        }
+        RebuildStationsFromTemplate();
+    }
+
+    private void SelectPlcBrand(PlcBrand brand)
+    {
+        _draft.UseExistingPlc = false;
+        _draft.PlcBrand = brand;
+        ApplyBrandDefaults(brand);
+        RebuildStationsFromTemplate();
+    }
+
+    private void ApplyBrandDefaults(PlcBrand brand)
+    {
+        var defaults = StationTemplateLibrary.DefaultPlcSettings(brand);
+        _draft.PlcName = $"{defaults.DisplayName}-PLC";
+        _draft.PlcHost = defaults.DefaultHost;
+        _draft.PlcPort = defaults.DefaultPort;
+        _draft.PlcTimeoutMs = defaults.DefaultTimeoutMs;
+        _draft.PlcWordOrder = defaults.DefaultWordOrder;
+        _draft.PlcMergeGapWords = defaults.DefaultMergeGapWords;
+        _draft.PlcExtra = defaults.DefaultExtra;
+        _draft.ConnectionTested = false;
+        _draft.ConnectionTestOk = false;
+        _draft.ConnectionTestMessage = null;
+    }
+
+    private void OnUseExistingPlcChanged()
+    {
+        if (_draft.UseExistingPlc && _draft.ExistingPlcId is null && _existingPlcs.Count > 0)
+        {
+            _draft.ExistingPlcId = _existingPlcs[0].Id;
+        }
+        RebuildStationsFromTemplate();
+    }
+
+    private void OnExistingPlcSelected()
+    {
+        RebuildStationsFromTemplate();
+    }
+
+    private void RebuildStationsFromTemplate()
+    {
+        var plc = CurrentPlcEntity();
+        ProjectWizardDraftHelper.PopulateStationsFromTemplate(_draft, plc, _snapshot.Stations);
+        _selectedStationIndex = 0;
+        _trialRows = [];
+        _simResult = null;
+    }
+
+    private async Task TestPlcConnectionAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var plc = CurrentPlcEntity();
+            var result = await Probe.TestConnectionAsync(plc);
+            _draft.ConnectionTested = true;
+            _draft.ConnectionTestOk = result.Ok;
+            _draft.ConnectionTestMessage = result.Ok
+                ? $"连接成功（{plc.Host}:{plc.Port}，耗时 {result.ElapsedMs} ms）"
+                : $"连接未通过：{result.Error}。可修正 IP/端口后重试，或点击「离线继续配置」。";
+        }
+        catch (Exception ex)
+        {
+            _draft.ConnectionTested = true;
+            _draft.ConnectionTestOk = false;
+            _draft.ConnectionTestMessage = $"连接异常：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void MarkOfflineContinue()
+    {
+        _draft.OfflineConfirmed = true;
+        _draft.ConnectionTested = true;
+        _draft.ConnectionTestOk = false;
+        _draft.ConnectionTestMessage = "已选择离线配置模式：将在本地完成所有地址与规则校验，发布时可按停用或离线占位保存。";
+    }
+
+    private async Task OnImportTagFile(InputFileChangeEventArgs e)
+    {
+        _error = null;
+        _importSummary = null;
+        var station = ActiveStation;
+        if (station is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var file = e.File;
+            await using var stream = file.OpenReadStream(maxAllowedSize: 5 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var existing = station.Tags.Select(t => new TagDefinition
+            {
+                Name = t.Name,
+                Address = t.Address,
+                DataType = t.DataType,
+                Unit = t.Unit,
+                Purpose = t.Purpose
+            }).ToList();
+
+            var preview = TagImportService.BuildPreview(existing, file.Name, ms.ToArray());
+            if (preview.ParseError is not null)
+            {
+                _error = $"点表解析失败：{preview.ParseError}";
+                return;
+            }
+
+            var applied = 0;
+            foreach (var row in preview.Rows.Where(r => r.CanApply && r.Tag is not null))
+            {
+                var imported = row.Tag!;
+                var match = station.Tags.FirstOrDefault(t =>
+                    string.Equals(t.Name, imported.Name, StringComparison.OrdinalIgnoreCase));
+                if (row.Action == TagImportAction.Delete)
+                {
+                    if (match is not null)
+                    {
+                        station.Tags.Remove(match);
+                        applied++;
+                    }
+                    continue;
+                }
+
+                if (match is null)
+                {
+                    station.Tags.Add(new WizardTagDraft
+                    {
+                        Name = imported.Name,
+                        Address = imported.Address,
+                        DataType = imported.DataType,
+                        Length = imported.Length,
+                        Scale = imported.Scale,
+                        Offset = imported.Offset,
+                        Unit = imported.Unit,
+                        Purpose = imported.Purpose,
+                        LowerLimit = imported.LowerLimit,
+                        UpperLimit = imported.UpperLimit,
+                        WarningLowerLimit = imported.WarningLowerLimit,
+                        WarningUpperLimit = imported.WarningUpperLimit,
+                        TargetValue = imported.TargetValue,
+                        IsRequired = imported.IsRequired,
+                        Enabled = imported.Enabled,
+                        Source = imported.Source
+                    });
+                }
+                else
+                {
+                    match.Address = imported.Address;
+                    match.DataType = imported.DataType;
+                    match.Unit = imported.Unit;
+                    match.Purpose = imported.Purpose;
+                    match.LowerLimit = imported.LowerLimit;
+                    match.UpperLimit = imported.UpperLimit;
+                }
+                applied++;
+            }
+
+            _importSummary = $"点表「{file.Name}」识别完成：共 {preview.Rows.Count} 行，应用 {applied} 项变更（新增 {preview.AddCount}、修改 {preview.ModifyCount}、冲突 {preview.ConflictCount}）。";
+        }
+        catch (Exception ex)
+        {
+            _error = $"导入点表失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+    }
+
+    private void Generate20StandardTags()
+    {
+        var station = ActiveStation;
+        if (station is null)
+        {
+            return;
+        }
+
+        var plc = CurrentPlcEntity();
+        var baseOffset = StationTemplateLibrary.SuggestBaseOffset(_snapshot.Stations, plc)
+                         + _selectedStationIndex * StationTemplateLibrary.SlotSpan;
+        var generated = StationTemplateLibrary.GenerateStandardTags(_draft.TemplateKey, plc, baseOffset, 20);
+        station.Tags = generated.Select(t => new WizardTagDraft
+        {
+            Name = t.Name,
+            Address = t.Address,
+            DataType = t.DataType,
+            Length = t.Length,
+            Scale = t.Scale,
+            Offset = t.Offset,
+            Unit = t.Unit,
+            Purpose = t.Purpose,
+            LowerLimit = t.LowerLimit,
+            UpperLimit = t.UpperLimit,
+            IsRequired = t.IsRequired,
+            Enabled = t.Enabled,
+            Source = t.Source
+        }).ToList();
+        _importSummary = $"已为工站 {station.Code} 生成 {station.Tags.Count} 个标准点位。";
+    }
+
+    private void AddTagRow()
+    {
+        var station = ActiveStation;
+        if (station is null)
+        {
+            return;
+        }
+
+        var plc = CurrentPlcEntity();
+        var offset = 40 + station.Tags.Count * 2;
+        var addr = StationBlueprintBuilder.RelativeAddress(plc.Brand, 1000, offset, PlcDataType.Float, 0, out _);
+        station.Tags.Add(new WizardTagDraft
+        {
+            Name = $"点位_{station.Tags.Count + 1}",
+            Address = addr,
+            DataType = PlcDataType.Float,
+            Unit = "unit",
+            Purpose = TagPurpose.QualityMeasurement,
+            LowerLimit = 0,
+            UpperLimit = 100,
+            IsRequired = true,
+            Enabled = true
+        });
+    }
+
+    private void BatchGenerateQualityDrafts()
+    {
+        var station = ActiveStation;
+        if (station is null)
+        {
+            return;
+        }
+
+        var alarmCount = 0;
+        foreach (var tag in station.Tags.Where(t => t.Purpose == TagPurpose.QualityMeasurement))
+        {
+            tag.LowerLimit ??= 0;
+            tag.UpperLimit ??= 100;
+            var span = tag.UpperLimit.Value - tag.LowerLimit.Value;
+            if (span > 0)
+            {
+                tag.WarningLowerLimit ??= Math.Round(tag.LowerLimit.Value + span * 0.1, 2);
+                tag.WarningUpperLimit ??= Math.Round(tag.UpperLimit.Value - span * 0.1, 2);
+                tag.TargetValue ??= Math.Round((tag.LowerLimit.Value + tag.UpperLimit.Value) / 2.0, 2);
+            }
+
+            if (!station.Alarms.Any(a => string.Equals(a.TagName, tag.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                station.Alarms.Add(new WizardAlarmDraft
+                {
+                    Name = $"{tag.Name}超限",
+                    TagName = tag.Name,
+                    Compare = StationAlarmCompare.Above,
+                    Limit = tag.UpperLimit,
+                    SampleIntervalMs = 2000,
+                    Enabled = true,
+                    Remark = "向导批量生成的质量判定报警草稿"
+                });
+                alarmCount++;
+            }
+        }
+
+        Toast.Add($"已批量完善测量点位限值，并新增 {alarmCount} 条报警草稿", Severity.Success);
+    }
+
+    private async Task RunJointTrialReadAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var plc = CurrentPlcEntity();
+            var blueprints = BuildCheckedBlueprints(plc);
+            if (blueprints.Count == 0)
+            {
+                return;
+            }
+
+            var target = blueprints[Math.Clamp(_selectedStationIndex, 0, blueprints.Count - 1)].Station;
+            _trialRows = await JointTrialReadService.ReadAsync(
+                TagTrial,
+                new JointTrialReadRequest(
+                    target,
+                    plc,
+                    target.Tags.ToList(),
+                    Recipe: null,
+                    target.DataFilePath,
+                    target.DataFileFormat));
+            _draft.TrialReadExecuted = true;
+        }
+        catch (Exception ex)
+        {
+            _error = $"联合试读失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void RunSimulationPreview()
+    {
+        _simResult = ProjectWizardDraftHelper.RunDryRunSimulation(_draft, _simPalletCode, _simInjectNg);
+        _draft.SimulationExecuted = true;
+    }
+
+    private List<StationBlueprint> BuildCheckedBlueprints(PlcConnection plc)
+    {
+        var blueprints = ProjectWizardDraftHelper.BuildBlueprints(_draft, plc, _snapshot);
+        _inspectionIssues = blueprints
+            .SelectMany(bp => bp.Issues.Concat(bp.Conflicts.Select(c =>
+                new StationConfigIssue(c.Severity, c.Category, c.StationCode, c.Message))))
+            .ToList();
+        return blueprints;
+    }
+
+    private void RefreshReportPreview()
+    {
+        var plc = CurrentPlcEntity();
+        var blueprints = BuildCheckedBlueprints(plc);
+        _previewReport = StationProvisioner.BuildProjectReport(
+            _draft.ProjectName,
+            SelectedTemplate?.Name ?? _draft.TemplateKey,
+            plc,
+            blueprints,
+            actor: "当前工程师",
+            publishOutcome: "待发布");
+    }
+
+    private async Task PublishProjectAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var auth = await Auth.GetAuthenticationStateAsync();
+            var actor = auth.User.Identity?.Name ?? "unknown";
+            await Authorizer.AuthorizeChangeAsync(actor);
+
+            var plc = CurrentPlcEntity();
+            var blueprints = BuildCheckedBlueprints(plc);
+            if (blueprints.Any(bp => bp.HasBlockingIssue))
+            {
+                _error = "存在阻断性配置错误或地址冲突，请先修正后再发布。";
+                return;
+            }
+
+            var result = await StationProvisioner.ProvisionProjectAsync(
+                _draft.ProjectName,
+                SelectedTemplate?.Name ?? _draft.TemplateKey,
+                plc,
+                blueprints,
+                actor,
+                reason: $"新建采集项目向导发布：{_draft.ProjectName}",
+                Config,
+                Changes);
+
+            _publishResult = result;
+            _previewReport = result.Report;
+            await Drafts.RemoveAsync(ProjectWizardDraftHelper.DraftKey);
+            _pendingDraft = null;
+            Toast.Add(result.Provision.Message, result.Provision.SubmittedForReview ? Severity.Info : Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _error = $"发布失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task DownloadReportAsync()
+    {
+        if (_previewReport is null)
+        {
+            return;
+        }
+
+        var markdown = _previewReport.ToMarkdown();
+        var bytes = Encoding.UTF8.GetBytes(markdown);
+        var base64 = Convert.ToBase64String(bytes);
+        var fileName = $"project-config-report-{DateTime.Now:yyyyMMdd-HHmmss}.md";
+        await Js.InvokeVoidAsync("dtDownloadBase64", fileName, "text/markdown;charset=utf-8", base64);
+        Toast.Add("已触发配置报告下载", Severity.Success);
+    }
+
+    private async Task GoToStep(int targetStep)
+    {
+        _error = null;
+        if (_draft.CurrentStep == 0 && targetStep > 0 && _draft.Stations.Count == 0)
+        {
+            RebuildStationsFromTemplate();
+        }
+
+        _draft.CurrentStep = Math.Clamp(targetStep, 0, StepTitles.Length - 1);
+        if (_draft.CurrentStep == 6)
+        {
+            BuildCheckedBlueprints(CurrentPlcEntity());
+        }
+        else if (_draft.CurrentStep == 8)
+        {
+            RefreshReportPreview();
+        }
+
+        await PersistDraftAsync();
+    }
+
+    private Task NextStep() => GoToStep(_draft.CurrentStep + 1);
+
+    private Task PrevStep() => GoToStep(_draft.CurrentStep - 1);
+
+    private async Task PersistDraftAsync()
+    {
+        try
+        {
+            var json = ProjectWizardDraftHelper.Serialize(_draft);
+            await Drafts.SaveAsync(ProjectWizardDraftHelper.DraftKey, json);
+        }
+        catch (Exception)
+        {
+            // 浏览器存储不可用时静默忽略，不阻断向导流转。
+        }
+    }
+
+    private async Task SaveDraftAndExit()
+    {
+        await PersistDraftAsync();
+        Toast.Add("已保存向导草稿，下次可继续配置", Severity.Info);
+        Nav.NavigateTo("/config/stations");
+    }
+
+    private async Task RestorePendingDraft()
+    {
+        if (_pendingDraft is null)
+        {
+            return;
+        }
+
+        var restored = ProjectWizardDraftHelper.Deserialize(_pendingDraft.Json);
+        if (restored is not null)
+        {
+            _draft = restored;
+            _pendingDraft = null;
+            if (_draft.CurrentStep == 8)
+            {
+                RefreshReportPreview();
+            }
+            Toast.Add("已恢复上次向导配置进度", Severity.Success);
+        }
+    }
+
+    private async Task DiscardPendingDraft()
+    {
+        _pendingDraft = null;
+        await Drafts.RemoveAsync(ProjectWizardDraftHelper.DraftKey);
+    }
+
+    private async Task ResetWizard()
+    {
+        _publishResult = null;
+        _previewReport = null;
+        _simResult = null;
+        _trialRows = [];
+        _inspectionIssues = [];
+        _error = null;
+        _importSummary = null;
+        await Drafts.RemoveAsync(ProjectWizardDraftHelper.DraftKey);
+        _pendingDraft = null;
+        InitializeNewDraft("tightening");
+    }
+}

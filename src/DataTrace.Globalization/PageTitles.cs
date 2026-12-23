@@ -19,6 +19,7 @@ public static class PageTitles
     public const string CurveAnalysis = "曲线分析";
     public const string PlcConfig = "PLC 连接";
     public const string Stations = "工站配置";
+    public const string ProjectWizard = "新建采集项目";
     public const string Recipes = "产品型号";
     public const string WorkOrders = "工单管理";
     public const string Settings = "系统设置";
@@ -72,6 +73,7 @@ public static class PageTitles
             "curve-analysis" => CurveAnalysis,
             "config/plc" => PlcConfig,
             "config/stations" => Stations,
+            "config/wizard" => ProjectWizard,
             "config/recipes" => Recipes,
             "config/workorders" => WorkOrders,
             "config/settings" => Settings,
@@ -113,6 +115,7 @@ public static class PageDescriptions
     public const string Recipes = "同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。";
     public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";
     public const string Stations = "先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。";
+    public const string ProjectWizard = "9 步引导完成设备选型、PLC 连接测试、点表导入、握手设置、质量标准、联合试读、模拟运行与配置发布。";
     public const string WorkOrders = "维护生产工单档案：单号、型号、计划数量、状态与计划起止。工单不参与采集判定，也不会下发 PLC。";
     public const string ProductTrace = "输入产品 SN 统一查看基本生产信息、工站履历、关键测量、曲线与检测图片、报警异常、返工复测、MES 上传、物料批次、工艺参数快照与测试设备校准，支持正反向追溯和单件 PDF 质量报告。";
 }

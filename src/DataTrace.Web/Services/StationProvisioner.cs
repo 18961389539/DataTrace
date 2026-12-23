@@ -11,12 +11,140 @@ public sealed record StationProvisionResult(
     IReadOnlyList<string> StationCodes,
     string Message);
 
+public sealed record ProjectStationSummary(
+    string Code,
+    string Name,
+    int Sequence,
+    string TriggerAddress,
+    string PalletCodeAddress,
+    int TagCount,
+    int CurveCount,
+    int AlarmCount);
+
+public sealed record ProjectProvisionReport(
+    string ProjectName,
+    string EquipmentTemplate,
+    string PlcName,
+    PlcBrand PlcBrand,
+    string PlcEndpoint,
+    bool PlcEnabled,
+    IReadOnlyList<ProjectStationSummary> Stations,
+    int TotalTags,
+    int TotalCurves,
+    int TotalAlarms,
+    string Actor,
+    DateTime GeneratedAt,
+    string PublishOutcome)
+{
+    public string ToMarkdown()
+    {
+        var lines = new List<string>
+        {
+            $"# 采集项目配置报告：{ProjectName}",
+            "",
+            $"- 生成时间：{GeneratedAt:yyyy-MM-dd HH:mm:ss}",
+            $"- 操作人：{Actor}",
+            $"- 设备模板：{EquipmentTemplate}",
+            $"- 发布结果：{PublishOutcome}",
+            $"- PLC 连接：{PlcName}（{PlcBrand} · {PlcEndpoint} · {(PlcEnabled ? "启用" : "停用/离线")}）",
+            $"- 合计：工站 {Stations.Count} 个、点位 {TotalTags} 个、曲线 {TotalCurves} 条、报警 {TotalAlarms} 条",
+            "",
+            "## 工站明细",
+            "| 编码 | 名称 | 顺序 | 触发地址 | 托盘码地址 | 点位数 | 曲线数 | 报警数 |",
+            "| --- | --- | ---: | --- | --- | ---: | ---: | ---: |"
+        };
+        foreach (var s in Stations)
+        {
+            lines.Add($"| {s.Code} | {s.Name} | {s.Sequence} | {s.TriggerAddress} | {s.PalletCodeAddress} | {s.TagCount} | {s.CurveCount} | {s.AlarmCount} |");
+        }
+
+        return string.Join(Environment.NewLine, lines);
+    }
+}
+
+public sealed record ProjectProvisionResult(
+    StationProvisionResult Provision,
+    int PlcConnectionId,
+    IReadOnlyList<int> StationIds,
+    ProjectProvisionReport Report);
+
 /// <summary>
 /// 把复制/模板/批量创建的工站候选写入配置。优先直接保存并回填主键供后续子实体使用；
 /// 若系统启用了双审，则一次提交包含全部候选与离线 PLC 的审核草稿，避免半成品。
 /// </summary>
 public static class StationProvisioner
 {
+    public static async Task<ProjectProvisionResult> ProvisionProjectAsync(
+        string projectName,
+        string equipmentTemplateName,
+        PlcConnection plc,
+        IReadOnlyList<StationBlueprint> blueprints,
+        string actor,
+        string reason,
+        IConfigRepository repository,
+        IConfigurationChanges changes,
+        CancellationToken cancellationToken = default)
+    {
+        var plcArg = plc.Id == 0 ? plc : null;
+        var provision = await CreateAsync(
+                blueprints,
+                plcArg,
+                actor,
+                reason,
+                repository,
+                changes,
+                cancellationToken)
+            .ConfigureAwait(false);
+
+        var report = BuildProjectReport(
+            projectName,
+            equipmentTemplateName,
+            plc,
+            blueprints,
+            actor,
+            provision.Message);
+
+        var stationIds = blueprints
+            .Select(bp => bp.Station.Id)
+            .Where(id => id > 0)
+            .ToList();
+
+        return new ProjectProvisionResult(provision, plc.Id, stationIds, report);
+    }
+
+    public static ProjectProvisionReport BuildProjectReport(
+        string projectName,
+        string equipmentTemplateName,
+        PlcConnection plc,
+        IReadOnlyList<StationBlueprint> blueprints,
+        string actor,
+        string publishOutcome)
+    {
+        var summaries = blueprints.Select(bp => new ProjectStationSummary(
+            bp.Station.Code,
+            bp.Station.Name,
+            bp.Station.Sequence,
+            bp.Station.TriggerAddress,
+            bp.Station.PalletCodeAddress,
+            bp.Station.Tags.Count,
+            bp.Station.Curves.Count,
+            bp.Station.Alarms.Count)).ToList();
+
+        return new ProjectProvisionReport(
+            ProjectName: string.IsNullOrWhiteSpace(projectName) ? "新建采集项目" : projectName.Trim(),
+            EquipmentTemplate: equipmentTemplateName,
+            PlcName: string.IsNullOrWhiteSpace(plc.Name) ? "默认 PLC" : plc.Name.Trim(),
+            PlcBrand: plc.Brand,
+            PlcEndpoint: $"{plc.Host}:{plc.Port}",
+            PlcEnabled: plc.Enabled,
+            Stations: summaries,
+            TotalTags: summaries.Sum(s => s.TagCount),
+            TotalCurves: summaries.Sum(s => s.CurveCount),
+            TotalAlarms: summaries.Sum(s => s.AlarmCount),
+            Actor: actor,
+            GeneratedAt: DateTime.Now,
+            PublishOutcome: publishOutcome);
+    }
     public static async Task<StationProvisionResult> CreateAsync(
         IReadOnlyList<StationBlueprint> blueprints,
         PlcConnection? offlinePlc,
@@ -50,9 +178,12 @@ public static class StationProvisioner
             {
                 offlinePlc.Name = string.IsNullOrWhiteSpace(offlinePlc.Name) ? "离线配置 PLC" : offlinePlc.Name.Trim();
                 var version = await repository.GetVersionAsync(cancellationToken).ConfigureAwait(false);
+                var plcNote = offlinePlc.Enabled
+                    ? $"新建 PLC 连接（{offlinePlc.Brand}，{offlinePlc.Host}:{offlinePlc.Port}）"
+                    : $"离线占位 PLC（{offlinePlc.Brand}，停用）";
                 await changes.SavePlcConnectionAsync(
                         offlinePlc,
-                        Audit(actor, "Create", "PlcConnection", offlinePlc.Name, $"离线占位 PLC（{offlinePlc.Brand}，停用）", reason, version),
+                        Audit(actor, "Create", "PlcConnection", offlinePlc.Name, plcNote, reason, version),
                         cancellationToken)
                     .ConfigureAwait(false);
                 committed = true;

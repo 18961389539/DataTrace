@@ -21,6 +21,10 @@
             <MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="刷新 PLC 连接"
                            Disabled="@(_loading || _saving)" OnClick="Reload" />
         </MudTooltip>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/config/wizard"
+                   StartIcon="@Icons.Material.Filled.AutoFixHigh">
+            新建采集项目向导
+        </MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="NewItem" Disabled="_saving"
                    StartIcon="@(_saving ? Icons.Material.Filled.Sync : Icons.Material.Filled.Add)">
             @(_saving ? "处理中…" : "新增连接")

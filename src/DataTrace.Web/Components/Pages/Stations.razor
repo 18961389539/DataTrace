@@ -61,6 +61,10 @@
 
 <section class="dt-station-engineering dt-page-toolbar" aria-label="工站工程工具">
     <MudText Typo="Typo.subtitle2">工程配置</MudText>
+    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Href="/config/wizard"
+               StartIcon="@Icons.Material.Filled.AutoFixHigh">
+        新建采集项目向导
+    </MudButton>
     <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenCopyDialog"
                Disabled="@(_busy || _current is null)"
                StartIcon="@Icons.Material.Filled.ContentCopy">
