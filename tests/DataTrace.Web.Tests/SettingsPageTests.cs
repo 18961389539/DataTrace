@@ -2,6 +2,7 @@ using DataTrace.Application.Backup;
 using DataTrace.Application.Configuration;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Services;
 using DataTrace.Contracts;
@@ -183,6 +184,44 @@ public class SettingsPageTests : WebTestBase
 
         Assert.Equal(endpoint, Assert.Single(Config.SavedSettings).MesEndpoint);
         Assert.Equal(Severity.Success, Toast.LastSeverity);
+    }
+
+    [Fact]
+    public void Mes_interface_change_with_backlog_requires_confirmation_and_reports_impact()
+    {
+        var cut = Render(s =>
+        {
+            s.MesEnabled = true;
+            s.MesEndpoint = "http://old.local/api";
+            s.MesReceiptMode = MesReceiptMode.LegacyHttp2xx;
+        });
+        Config.MesOutboxStatus = new MesOutboxSnapshot
+        {
+            PendingCount = 2,
+            RetryWaitingCount = 1,
+            AcceptedCount = 2,
+            UnboundBacklogCount = 1
+        };
+        Dialogs.MessageBoxResult = false;
+
+        TypeIntoAriaLabel(cut, "MES 地址", "http://new.local/api");
+        ClickButton(cut, "保存");
+
+        var dialog = Assert.Single(Dialogs.MessageBoxes);
+        Assert.Equal("确认修改 MES 接口配置", dialog.Title);
+        Assert.Contains("5 条未完成 MES 消息", dialog.Message);
+        Assert.Contains("4 条已锁定", dialog.Message);
+        Assert.Contains("1 条为旧版本消息", dialog.Message);
+        Assert.Contains("目标地址", dialog.Message);
+        Assert.Contains("新配置仅对之后入队的消息生效", dialog.Message);
+        Assert.Empty(Config.SavedSettings);
+
+        Dialogs.MessageBoxResult = true;
+        Dialogs.MessageBoxes.Clear();
+        ClickButton(cut, "保存");
+
+        Assert.Single(Dialogs.MessageBoxes);
+        Assert.Equal("http://new.local/api", Assert.Single(Config.SavedSettings).MesEndpoint);
     }
 
     [Fact]

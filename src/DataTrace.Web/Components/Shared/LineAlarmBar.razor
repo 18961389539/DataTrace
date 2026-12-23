@@ -181,6 +181,7 @@
     /// <summary>报警横幅按严重程度取最重要的有限条数：采集阻断优先，其次质量与链路异常。</summary>
     private static int SeverityRank(LineAlarmKind kind) => kind switch
     {
+        LineAlarmKind.DualStorageFailure or LineAlarmKind.MemoryHold => 0,
         LineAlarmKind.HeartbeatStale => 0,
         LineAlarmKind.StationFault => 1,
         LineAlarmKind.CollectionOverdue => 2,
@@ -201,7 +202,9 @@
         => alarm.Kind is LineAlarmKind.HeartbeatStale
             or LineAlarmKind.StationFault
             or LineAlarmKind.CollectionOverdue
-            or LineAlarmKind.ConsecutiveProcess;
+            or LineAlarmKind.ConsecutiveProcess
+            or LineAlarmKind.DualStorageFailure
+            or LineAlarmKind.MemoryHold;
 
     private static string DisplayMessage(LineAlarm alarm)
         => IsRecovered(alarm)

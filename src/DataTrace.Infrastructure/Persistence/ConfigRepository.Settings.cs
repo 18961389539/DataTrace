@@ -1,5 +1,6 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Evaluation;
+using DataTrace.Application.Mes;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -135,11 +136,22 @@ partial class ConfigRepository
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false) ?? 30;
         var acceptedCutoff = now.AddMinutes(-Math.Max(1, timeoutMinutes));
-        var acceptedOverdue = await db.MesOutbox.AsNoTracking()
-            .CountAsync(x => x.Status == MesOutboxStatus.Accepted
-                             && x.AcceptedAt != null
-                             && x.AcceptedAt < acceptedCutoff, cancellationToken)
+        var acceptedRows = await db.MesOutbox.AsNoTracking()
+            .Where(x => x.Status == MesOutboxStatus.Accepted && x.AcceptedAt != null)
+            .Select(x => new { x.AcceptedAt, x.InterfaceConfigSnapshotJson })
+            .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+        // 已受理超时按每条消息锁定的快照判断；无快照的旧消息回退当前配置时限。
+        var acceptedOverdue = acceptedRows.Count(x =>
+            MesInterfaceConfigSnapshot.TryParse(x.InterfaceConfigSnapshotJson) is { AcceptedTimeoutMinutes: > 0 } snapshot
+                ? x.AcceptedAt < now.AddMinutes(-Math.Max(1, snapshot.AcceptedTimeoutMinutes))
+                : x.AcceptedAt < acceptedCutoff);
+        var openSnapshotRows = await db.MesOutbox.AsNoTracking()
+            .Where(x => openStatuses.Contains(x.Status))
+            .Select(x => x.InterfaceConfigSnapshotJson)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var unboundBacklog = openSnapshotRows.Count(string.IsNullOrWhiteSpace);
 
         var byStation = await LoadBucketAsync(db, x => x.StationCode ?? "(未标记)", cancellationToken).ConfigureAwait(false);
         var byMessageType = await LoadBucketAsync(db, x => x.MessageType, cancellationToken).ConfigureAwait(false);
@@ -157,6 +169,7 @@ partial class ConfigRepository
             BusinessRejectedCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.BusinessRejected)?.Count ?? 0,
             ManualReviewCount = statusCounts.FirstOrDefault(x => x.Status == MesOutboxStatus.ManualReview)?.Count ?? 0,
             AcceptedOverdueCount = acceptedOverdue,
+            UnboundBacklogCount = unboundBacklog,
             OldestPendingAt = open?.Oldest,
             OldestMessageAge = open?.Oldest is { } oldest ? now - oldest : null,
             LastAttemptAt = lastAttempt?.LastAttemptAt,

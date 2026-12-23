@@ -77,6 +77,14 @@ public sealed class PlcCapabilities
         MaxBatchLength = 128
     };
 
+    public static PlcCapabilities KeyenceKv { get; } = new()
+    {
+        MaxWordsPerRead = 160,
+        MaxWordsPerWrite = 160,
+        Supported = Standard,
+        MaxBatchLength = 64
+    };
+
     public static PlcCapabilities Simulator { get; } = new()
     {
         MaxWordsPerRead = 4096,
@@ -92,6 +100,7 @@ public sealed class PlcCapabilities
         PlcBrand.SiemensS7 => SiemensS7,
         PlcBrand.ModbusTcp => ModbusTcp,
         PlcBrand.OmronFins => OmronFins,
+        PlcBrand.KeyenceKv => KeyenceKv,
         PlcBrand.Simulator => Simulator,
         _ => MitsubishiMc3E
     };

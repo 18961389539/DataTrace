@@ -1,0 +1,400 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Acquisition
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">采集策略 · @Station?.Code</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            选择工站的采集方式并配置触发/采样参数。PLC 触发采集继续沿用现有握手链路；周期、变化、条件、高速、事件前后、
+            文件、多设备联合与手动采集由采集策略引擎执行；保存工站后发布生效。
+        </MudText>
+
+        <MudSelect T="AcquisitionStrategyKind" @bind-Value="_config.Kind" @bind-Value:after="OnKindChanged"
+                   Label="采集策略"  aria-label="采集策略">
+            @foreach (var descriptor in AcquisitionStrategyCatalog.All)
+            {
+                <MudSelectItem T="AcquisitionStrategyKind" Value="descriptor.Kind">
+                    @descriptor.Name（@descriptor.Scenario）
+                </MudSelectItem>
+            }
+        </MudSelect>
+
+        <MudAlert Severity="Severity.Info"  Variant="Variant.Outlined" Class="my-3">
+            <div><strong>@Descriptor.Name</strong> · 适用场景：@Descriptor.Scenario</div>
+            <div class="mt-1">@Descriptor.Description</div>
+        </MudAlert>
+
+        @if (_config.Kind != AcquisitionStrategyKind.Manual && _config.Kind != AcquisitionStrategyKind.PlcTriggered)
+        {
+            <MudNumericField T="int" @bind-Value="_config.IntervalMs" Label="采样/轮询周期 (ms)"
+                             Min="1" Max="3600000"
+                             HelperText="@IntervalHelper" aria-label="采样周期毫秒" />
+        }
+
+        @switch (_config.Kind)
+        {
+            case AcquisitionStrategyKind.PlcTriggered:
+                <MudAlert Severity="Severity.Normal"  Class="mb-3">
+                    设备写入「触发 / 回写地址」的触发值后，读取整件数据并回写结果码；可继续使用事件号协议、文件源点位与现有握手参数。
+                    在下方策略列表选回本项时，不会启用周期/事件策略引擎。
+                </MudAlert>
+                break;
+
+            case AcquisitionStrategyKind.FixedPeriod:
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    按固定周期持续保存采样快照，适合温度、压力、设备状态等缓慢变化量；每次采样生成一条采集记录。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.ChangeDriven:
+                <MudGrid Class="mt-2">
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="double" @bind-Value="_config.ChangeDeadband" Label="变化死区"
+                                         Min="0"  HelperText="数值变化量未超过死区不记录"
+                                         aria-label="变化死区" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="int" @bind-Value="_config.DebounceMs" Label="最小记录间隔 (ms)"
+                                         Min="0" Max="3600000"  HelperText="抑制高频抖动，0 表示每次变化都记录"
+                                         aria-label="最小记录间隔" />
+                    </MudItem>
+                </MudGrid>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    首次采样只建立基线；之后仅当数值变化超过死区，或文本/质量/超限状态发生变化时记录。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.Conditional:
+                <MudTextField T="string" @bind-Value="_config.StartConditionExpression" Label="启动条件表达式"
+                              Immediate="true"
+                              HelperText="如 压力 > 10 && 温度 < 80；达到条件后开始连续记录"
+                              aria-label="启动条件表达式" />
+                <MudTextField T="string" @bind-Value="_config.StopConditionExpression" Label="停止条件表达式（可选）"
+                              Immediate="true"
+                              HelperText="如 压力 < 5；留空表示启动条件不再满足即停止"
+                              aria-label="停止条件表达式" />
+                <MudNumericField T="int" @bind-Value="_config.MaxRecordSeconds" Label="最长记录时长 (秒)"
+                                 Min="1" Max="3600"  HelperText="到时强制收尾并等待条件恢复后再重新启动"
+                                 aria-label="最长记录时长" />
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    可用点位变量：@AvailableTagNames
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.HighSpeedContinuous:
+                <MudAlert Severity="Severity.Warning"  Variant="Variant.Outlined" Class="my-2" role="note">
+                    @AcquisitionStrategyCatalog.HighSpeedAccuracyNote
+                </MudAlert>
+                <MudGrid>
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="int" @bind-Value="_config.HighSpeedDurationMs" Label="单次采集时长 (ms)"
+                                         Min="100" Max="600000"  aria-label="高速单次采集时长" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="int" @bind-Value="_config.HighSpeedMaxSamples" Label="最大采样点数"
+                                         Min="1" Max="200000"  aria-label="高速最大采样点数" />
+                    </MudItem>
+                    <MudItem xs="12">
+                        <MudSwitch T="bool" @bind-Value="_config.HighSpeedUsesDeviceBuffer"
+                                   Label="曲线来自设备侧缓存/专用采集设备" Color="Color.Primary"
+                                   aria-label="使用设备侧缓存或专用采集设备" />
+                    </MudItem>
+                </MudGrid>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    单次时长内按采样周期连续读取点位与已配置曲线点值；达到时长或最大点数后保存一条曲线记录，再进入等待周期。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.EventPrePost:
+                <MudAlert Severity="Severity.Info"  Variant="Variant.Outlined" Class="my-2" role="note">
+                    <div><strong>事件前后数据记录（推荐）</strong></div>
+                    <div class="mt-1">
+                        持续在内存环形缓存保留异常发生前 @_config.PreSeconds 秒数据；判定异常/报警/条件触发后，
+                        继续保留异常发生后 @_config.PostSeconds 秒数据，并一并保存当时的设备状态、PLC 点位值、产品编号与型号、曲线和报警。
+                    </div>
+                </MudAlert>
+                <MudGrid>
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="int" @bind-Value="_config.PreSeconds" Label="异常前保留 (秒)"
+                                         Min="1" Max="300"  aria-label="异常前保留秒数" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudNumericField T="int" @bind-Value="_config.PostSeconds" Label="异常后保留 (秒)"
+                                         Min="0" Max="300"  aria-label="异常后保留秒数" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudSwitch T="bool" @bind-Value="_config.EventOnNg" Label="点位超限（NG）触发"
+                                   Color="Color.Primary" aria-label="NG触发事件记录" />
+                    </MudItem>
+                    <MudItem xs="12" sm="6">
+                        <MudSwitch T="bool" @bind-Value="_config.EventOnAlarm" Label="自定义报警触发"
+                                   Color="Color.Primary" aria-label="报警触发事件记录" />
+                    </MudItem>
+                </MudGrid>
+                <MudTextField T="string" @bind-Value="_config.EventConditionExpression" Label="附加触发条件（可选）"
+                              Immediate="true"
+                              HelperText="如 压力 > 100；满足时同样触发事件前后记录"
+                              aria-label="事件触发条件" />
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    已配置报警：@AlarmNamesText；可用点位变量：@AvailableTagNames。
+                    也可在「数据记录」中手动触发一次事件记录，便于现场验证。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.FileTriggered:
+                <MudAlert Severity="@(string.IsNullOrWhiteSpace(Station?.DataFilePath) ? Severity.Error : Severity.Normal)"
+                           Class="my-2">
+                    数据文件：@(string.IsNullOrWhiteSpace(Station?.DataFilePath) ? "未配置（请先在「点位」页签填写数据文件路径）" : Station.DataFilePath)
+                    <div>稳定窗口：@Station?.DataFileStabilityWindowMs ms；最大文件年龄：@Station?.DataFileMaxAgeMs ms；文件源点位：@FileTagNamesText</div>
+                </MudAlert>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    监视文件最后写入时间与大小：首次观测只建立基线；文件变化并稳定超过稳定窗口后读取文件字段并保存记录。
+                    超过最大文件年龄的旧文件按上一件残留处理，不生成记录。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.MultiDeviceJoint:
+                <MudText Typo="Typo.subtitle2" Class="mt-2">关联设备（同一触发窗口同步读取并合并保存）</MudText>
+                @if (_links.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted my-2">没有其他工站可关联，请先创建扫码枪/测试仪等工站。</MudText>
+                }
+                else
+                {
+                    @foreach (var link in _links)
+                    {
+                        var row = link;
+                        <div class="d-flex align-center gap-2 flex-wrap my-2">
+                            <MudCheckBox T="bool" @bind-Value="row.Selected"
+                                         Label="@row.Label" Color="Color.Primary"
+                                         aria-label="@($"关联设备 {row.Label}")" />
+                            <MudTextField T="string" @bind-Value="row.Role" Label="角色名称"
+                                           Disabled="@(!row.Selected)"
+                                          HelperText="如 扫码枪 / 测试仪 / 视觉"
+                                          aria-label="@($"关联设备角色 {row.Label}")" />
+                        </div>
+                    }
+                }
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    本工站读取后，按顺序读取勾选的关联工站并在同一条记录中标注各设备角色与数据；适合 PLC、扫码枪、测试仪同步追溯。
+                </MudText>
+                break;
+
+            case AcquisitionStrategyKind.Manual:
+                <MudAlert Severity="Severity.Normal"  Class="my-2">
+                    手动采集不自动轮询，也不依赖触发地址。在工站页点击「手动采集」时立即读取一次并归档，适合调试、点检和实验室测试。
+                </MudAlert>
+                break;
+        }
+
+        @if (_config.Kind is AcquisitionStrategyKind.FixedPeriod
+             or AcquisitionStrategyKind.ChangeDriven
+             or AcquisitionStrategyKind.Conditional
+             or AcquisitionStrategyKind.HighSpeedContinuous
+             or AcquisitionStrategyKind.EventPrePost
+             or AcquisitionStrategyKind.FileTriggered
+             or AcquisitionStrategyKind.MultiDeviceJoint)
+        {
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2" Class="mb-1">存档内容</MudText>
+            <MudStack Row="true" Spacing="3" Class="flex-wrap">
+                <MudSwitch T="bool" @bind-Value="_config.IncludeCurves" Label="保存曲线" Color="Color.Primary"
+                           aria-label="存档包含曲线" />
+                <MudSwitch T="bool" @bind-Value="_config.IncludeAlarms" Label="保存报警/超限" Color="Color.Primary"
+                           aria-label="存档包含报警" />
+                <MudSwitch T="bool" @bind-Value="_config.IncludeProductInfo" Label="保存产品编号与型号" Color="Color.Primary"
+                           aria-label="存档包含产品信息" />
+            </MudStack>
+        }
+
+        <MudTextField T="string" @bind-Value="_config.Note" Label="策略备注（可选）" Immediate="true"
+                      Lines="2" MaxLength="500" Class="mt-3" aria-label="采集策略备注" />
+
+        @if (Errors.Count > 0)
+        {
+            <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mt-3" role="alert">
+                <MudText Typo="Typo.subtitle2">采集策略有 @Errors.Count 项需要修正</MudText>
+                <ul class="ma-0 pl-4 mt-1">
+                    @foreach (var error in Errors)
+                    {
+                        <li>@error</li>
+                    }
+                </ul>
+            </MudAlert>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Save" Disabled="@(Station is null || Errors.Count > 0)"
+                   StartIcon="@Icons.Material.Filled.Save">
+            应用并保存工站
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public Station? Station { get; set; }
+    [Parameter] public IReadOnlyList<Station> AllStations { get; set; } = [];
+    [Parameter] public string? StrategyJson { get; set; }
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private sealed class LinkRow
+    {
+        public int StationId { get; set; }
+        public string Label { get; set; } = "";
+        public bool Selected { get; set; }
+        public string Role { get; set; } = "";
+    }
+
+    private AcquisitionStrategyConfig _config = new();
+    private List<LinkRow> _links = [];
+    private bool _initialized;
+
+    private AcquisitionStrategyDescriptor Descriptor => AcquisitionStrategyCatalog.Get(_config.Kind);
+
+    private IReadOnlyList<string> Errors
+        => Station is null ? ["工站信息缺失"] : _config.Validate(Station);
+
+    private string AvailableTagNames
+    {
+        get
+        {
+            var names = (Station?.Tags ?? [])
+                .Where(t => t.Enabled)
+                .Select(t => t.Name)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            return names.Count == 0 ? "（暂无启用点位）" : string.Join("、", names);
+        }
+    }
+
+    private string AlarmNamesText
+    {
+        get
+        {
+            var names = (Station?.Alarms ?? [])
+                .Where(a => a.Enabled)
+                .Select(a => a.Name)
+                .Where(n => !string.IsNullOrWhiteSpace(n))
+                .ToList();
+            return names.Count == 0 ? "无自定义报警" : string.Join("、", names);
+        }
+    }
+
+    private string FileTagNamesText
+    {
+        get
+        {
+            var names = (Station?.Tags ?? [])
+                .Where(t => t.Enabled && t.Source == TagDataSource.JsonFile)
+                .Select(t => t.Name)
+                .ToList();
+            return names.Count == 0 ? "未配置文件源点位" : string.Join("、", names);
+        }
+    }
+
+    private string IntervalHelper => _config.Kind switch
+    {
+        AcquisitionStrategyKind.HighSpeedContinuous => "声明采样间隔；实际精度受 PLC 通信周期限制",
+        AcquisitionStrategyKind.EventPrePost => "事件前后缓存采样周期，过大会丢失细节",
+        _ => "按此周期轮询并判断是否采集"
+    };
+
+    protected override void OnInitialized()
+    {
+        if (AcquisitionStrategyConfig.TryParse(StrategyJson, out var parsed))
+        {
+            _config = parsed.Clone();
+        }
+        else
+        {
+            _config = AcquisitionStrategyCatalog.DefaultConfig(AcquisitionStrategyKind.PlcTriggered);
+        }
+
+        _links = (AllStations ?? [])
+            .Where(s => Station is null || s.Id != Station.Id)
+            .OrderBy(s => s.Sequence)
+            .ThenBy(s => s.Code)
+            .Select(s =>
+            {
+                var existing = _config.LinkedDevices.FirstOrDefault(x => x.StationId == s.Id);
+                return new LinkRow
+                {
+                    StationId = s.Id,
+                    Label = $"{s.Code} {s.Name}".Trim(),
+                    Selected = existing is not null,
+                    Role = existing?.Role ?? ""
+                };
+            })
+            .ToList();
+        _initialized = true;
+    }
+
+    private void OnKindChanged()
+    {
+        if (!_initialized)
+        {
+            return;
+        }
+
+        var descriptor = AcquisitionStrategyCatalog.Get(_config.Kind);
+        // 切换策略时带出该策略的推荐默认值，避免高速采集沿用 1000ms 周期之类的明显不合理配置。
+        if (_config.IntervalMs == 1000 || _config.IntervalMs == 200 || _config.IntervalMs == 500
+            || _config.IntervalMs == 20 || _config.IntervalMs == 0)
+        {
+            _config.IntervalMs = descriptor.DefaultIntervalMs;
+        }
+
+        if (_config.Kind == AcquisitionStrategyKind.HighSpeedContinuous)
+        {
+            if (_config.HighSpeedDurationMs <= 0)
+            {
+                _config.HighSpeedDurationMs = descriptor.DefaultDurationMs;
+            }
+
+            if (_config.HighSpeedMaxSamples <= 0)
+            {
+                _config.HighSpeedMaxSamples = descriptor.DefaultMaxSamples;
+            }
+        }
+
+        if (_config.Kind != AcquisitionStrategyKind.EventPrePost)
+        {
+            if (_config.PreSeconds <= 0) _config.PreSeconds = 10;
+            if (_config.PostSeconds < 0) _config.PostSeconds = 5;
+        }
+    }
+
+    private void Save()
+    {
+        if (Station is null || Errors.Count > 0)
+        {
+            return;
+        }
+
+        _config.LinkedDevices = _links
+            .Where(l => l.Selected)
+            .Select(l => new LinkedAcquisitionDevice
+            {
+                StationId = l.StationId,
+                Role = string.IsNullOrWhiteSpace(l.Role) ? l.Label : l.Role.Trim()
+            })
+            .ToList();
+        _config.Normalize();
+        if (_config.Validate(Station).Count > 0)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(_config));
+    }
+
+    private void Cancel() => MudDialog?.Close();
+}

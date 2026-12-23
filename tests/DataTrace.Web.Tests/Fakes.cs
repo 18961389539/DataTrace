@@ -1,6 +1,8 @@
+using DataTrace.Application.Acquisition;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Collector;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Dialogs;
@@ -161,6 +163,16 @@ public sealed class FakeConfigRepository : IConfigRepository
         MesEnabled = src.MesEnabled,
         MesEndpoint = src.MesEndpoint,
         MesTimeoutSeconds = src.MesTimeoutSeconds,
+        MesReceiptMode = src.MesReceiptMode,
+        MesSuccessField = src.MesSuccessField,
+        MesBusinessCodeField = src.MesBusinessCodeField,
+        MesReceiptNoField = src.MesReceiptNoField,
+        MesErrorMessageField = src.MesErrorMessageField,
+        MesRetryableField = src.MesRetryableField,
+        MesSuccessValues = src.MesSuccessValues,
+        MesAcceptedValues = src.MesAcceptedValues,
+        MesQueryEndpoint = src.MesQueryEndpoint,
+        MesAcceptedTimeoutMinutes = src.MesAcceptedTimeoutMinutes,
         SimulatorAutoRun = src.SimulatorAutoRun,
         SimulatorIntervalMs = src.SimulatorIntervalMs,
         SimulatorNgPercent = src.SimulatorNgPercent,
@@ -667,6 +679,36 @@ public sealed class DialogSpy
                 reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
                 return Task.FromResult(reference.Object);
             });
+
+        StubEngineeringDialog<StationCopyDialog>();
+        StubEngineeringDialog<StationTemplateDialog>();
+        StubEngineeringDialog<StationCompareDialog>();
+        StubEngineeringDialog<StationPublishCheckDialog>();
+        StubEngineeringDialog<StationRevisionDialog>();
+        StubEngineeringDialog<TagBatchEditDialog>();
+        StubEngineeringDialog<TagImportPreviewDialog>();
+        StubEngineeringDialog<JointTrialReadDialog>();
+        StubEngineeringDialog<StationAcquisitionStrategyDialog>();
+        StubEngineeringDialog<AcquisitionCaptureDialog>();
+    }
+
+    private void StubEngineeringDialog<TDialog>() where TDialog : Microsoft.AspNetCore.Components.IComponent
+    {
+        Mock.Setup(d => d.ShowAsync<TDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Shown)
+                {
+                    Shown.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
+                return Task.FromResult(reference.Object);
+            });
     }
 }
 
@@ -721,6 +763,62 @@ public sealed class FakeStationTrialReader : IStationTrialReader
         [],
         [],
         null);
+}
+
+/// <summary>采集策略手动入口替身：记录调用并返回预设结果。</summary>
+public sealed class FakeAcquisitionStrategyOperations : IAcquisitionStrategyOperations
+{
+    public AcquisitionCaptureOutcome ManualResult { get; set; } = new(true, "手动采集完成");
+    public AcquisitionCaptureOutcome EventResult { get; set; } = new(true, "事件前后记录已保存");
+    public int ManualCalls { get; private set; }
+    public int EventCalls { get; private set; }
+
+    public Task<AcquisitionCaptureOutcome> CaptureManualAsync(
+        int stationId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        ManualCalls++;
+        return Task.FromResult(ManualResult);
+    }
+
+    public Task<AcquisitionCaptureOutcome> TriggerManualEventAsync(
+        int stationId,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        EventCalls++;
+        return Task.FromResult(EventResult);
+    }
+}
+
+/// <summary>采集记录存档替身：内存保存，供工站页与数据记录对话框测试。</summary>
+public sealed class FakeAcquisitionCaptureStore : IAcquisitionCaptureStore
+{
+    public List<AcquisitionCaptureRecord> Records { get; } = [];
+
+    public Task SaveAsync(AcquisitionCaptureRecord capture, CancellationToken cancellationToken = default)
+    {
+        Records.RemoveAll(x => x.CaptureId == capture.CaptureId);
+        Records.Add(capture);
+        return Task.CompletedTask;
+    }
+
+    public Task<IReadOnlyList<AcquisitionCaptureRecord>> ListAsync(
+        int? stationId = null,
+        int take = 50,
+        CancellationToken cancellationToken = default)
+    {
+        IReadOnlyList<AcquisitionCaptureRecord> result = Records
+            .Where(x => stationId is null || x.StationId == stationId)
+            .OrderByDescending(x => x.TriggeredAt)
+            .Take(take)
+            .ToList();
+        return Task.FromResult(result);
+    }
+
+    public Task<AcquisitionCaptureRecord?> GetAsync(string captureId, CancellationToken cancellationToken = default)
+        => Task.FromResult(Records.FirstOrDefault(x => x.CaptureId == captureId));
 }
 
 /// <summary>非生产工作闸门替身：默认放行，可设置原因模拟慢工站/积压期间的节流。</summary>

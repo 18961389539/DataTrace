@@ -115,6 +115,17 @@ public static class PlcDriverCompatibilityMatrix
             ["NJ501-1.0", "CJ2M-1.0"],
             ["批量读取上限 999 字"],
             "D100 / W0.0 / CIO10",
+            VerifiedOnHardware: false),
+        new(
+            PlcBrand.KeyenceKv,
+            "KV-8000 / KV-7000 / KV-5000 系列 (上位链路 ASCII)",
+            "Keyence KV Upper Link",
+            "内置 TCP ASCII 驱动",
+            NumericAndString,
+            PlcCapabilities.Standard,
+            ["KV-8000-1.0", "KV-5000-1.0"],
+            ["上位链路只接受字地址采集，位设备需在 PLC 侧转为字", "单次读写上限 160 字", "默认端口 8501，命令以 CR 结束"],
+            "DM100 / EM100 / W100 / D100",
             VerifiedOnHardware: false)
     ];
 

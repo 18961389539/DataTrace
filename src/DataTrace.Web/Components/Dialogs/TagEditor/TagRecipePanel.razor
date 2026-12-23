@@ -1,0 +1,216 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Evaluation
+@using MudBlazor
+
+@* 型号限值预览：点位默认限值只决定未被覆盖的字段；当前生产型号可以逐字段覆盖。
+   直接把「默认 / 覆盖 / 生效」三列摆出来，并在工程师改动被覆盖字段时立即提示，
+   避免"改了默认上限、设备却仍按型号覆盖值判 NG"的误判。 *@
+<section class="dt-tag-editor-card dt-tag-editor-recipe-preview" aria-label="型号限值预览">
+    <div class="dt-tag-editor-recipe-preview-head">
+        <h3 class="dt-tag-editor-card-title">型号限值预览</h3>
+        <span class="dt-tag-editor-recipe-current" role="status">
+            @if (Owner.CurrentProductionRecipe is { } currentRecipe)
+            {
+                <text>当前生产型号：@TagEditDialog.RecipeDisplayName(currentRecipe)</text>
+            }
+            else
+            {
+                <text>当前生产型号：未选择（全部按点位默认限值判定）</text>
+            }
+        </span>
+    </div>
+    <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+        型号可以逐字段覆盖点位默认限值：覆盖行留空的字段沿用默认值。这里只做预览，修改覆盖值请点「跳转型号配置」。
+    </MudText>
+    @if (Owner._tag.Id <= 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">保存点位后，可在「型号」页面为各型号设置限值覆盖。</MudText>
+    }
+    else if (Owner.Recipes.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">当前没有配置任何型号，全部按点位默认限值判定。</MudText>
+    }
+    else
+    {
+        <div class="dt-tag-editor-recipe-preview-toolbar">
+            <MudSelect T="int" Value="@Owner._previewRecipeId" ValueChanged="OnPreviewRecipeChangedAsync"
+                       Label="预览型号" Margin="Margin.Dense" Variant="Variant.Outlined"
+                       Class="dt-tag-editor-recipe-select" aria-label="预览型号">
+                @foreach (var recipe in Owner.RecipeOptions)
+                {
+                    <MudSelectItem T="int" Value="@recipe.Id">@TagEditDialog.RecipeOptionText(recipe)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                       aria-label="查看所有覆盖型号" OnClick="ToggleAllOverridesAsync">@Owner.OverrideListButtonText</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                       aria-label="跳转型号配置" Disabled="@(Owner.PreviewRecipe is null)"
+                       OnClick="JumpToRecipeConfigAsync">跳转型号配置</MudButton>
+        </div>
+        @if (Owner.PreviewRecipe is not null)
+        {
+            @if (!Owner.PreviewingCurrentProduction)
+            {
+                <div class="dt-tag-editor-recipe-note" role="status">
+                    正在预览型号 @Owner.PreviewRecipeName，它不是当前生产型号。
+                </div>
+            }
+            <div class="dt-tag-editor-recipe-table-wrap">
+                <table class="dt-tag-editor-recipe-table" aria-label="型号限值预览表">
+                    <thead>
+                        <tr><th>参数</th><th>点位默认值</th><th>型号覆盖值</th><th>最终生效值</th></tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in Owner.PreviewFields)
+                        {
+                            <tr class="@(Owner.PreviewApplies && row.IsOverridden ? "dt-tag-editor-recipe-row--overridden" : "")">
+                                <td class="dt-tag-editor-recipe-field">@TagEditDialog.LimitFieldText(row.Field)</td>
+                                <td class="dt-tag-editor-recipe-default">@Owner.LimitValueText(row.DefaultValue)</td>
+                                <td class="dt-tag-editor-recipe-override @(row.IsOverridden ? "dt-tag-editor-recipe-override--set" : "")">
+                                    @(row.IsOverridden ? Owner.LimitValueText(row.OverrideValue) : "—")
+                                </td>
+                                <td class="dt-tag-editor-recipe-effective">@Owner.LimitValueText(row.EffectiveValue)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+            @if (!Owner.PreviewApplies)
+            {
+                <div class="dt-tag-editor-recipe-note" role="status">
+                    该型号已停用：覆盖值保留但不参与判定，最终生效值回落到点位默认限值。
+                </div>
+            }
+            else if (!Owner.PreviewHasOverrides)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted d-block">
+                    该型号未覆盖此点位，最终生效值等于点位默认限值。
+                </MudText>
+            }
+            @if (Owner.OverriddenFieldWarnings.Count > 0)
+            {
+                <div class="dt-tag-editor-recipe-warning" role="alert">
+                    @foreach (var warning in Owner.OverriddenFieldWarnings)
+                    {
+                        <div>⚠ @warning</div>
+                    }
+                </div>
+            }
+            @if (Owner.LimitPreviewIssues.Count > 0)
+            {
+                <div class="dt-tag-editor-recipe-invalid" role="alert">
+                    <strong>⚠ 覆盖后限值不合法：</strong>
+                    <ul>
+                        @foreach (var issue in Owner.LimitPreviewIssues)
+                        {
+                            <li>@issue.Message</li>
+                        }
+                    </ul>
+                </div>
+            }
+            @if (Owner.ModifiedDefaultFields.Count > 0)
+            {
+                <div class="dt-tag-editor-recipe-impact" role="status">
+                    @(Owner.OverridingRecipeCount > 0
+                        ? $"有 {Owner.OverridingRecipeCount} 个启用型号覆盖了本次修改的字段"
+                        : "没有启用型号覆盖本次修改的字段")
+                </div>
+            }
+        }
+        @if (Owner._showAllOverrides)
+        {
+            <div class="dt-tag-editor-recipe-overrides" aria-label="所有覆盖型号">
+                @if (Owner.TagOverrides.Count == 0)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">暂无型号覆盖此点位限值。</MudText>
+                }
+                else
+                {
+                    <table class="dt-tag-editor-recipe-overrides-table" aria-label="所有覆盖型号表">
+                        <thead>
+                            <tr><th>型号</th><th>覆盖字段</th><th>生效规格</th><th>检查结果</th><th></th></tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in Owner.TagOverrides)
+                            {
+                                var itemPreview = RecipeLimitPreview.Build(Owner._tag, item.Recipe);
+                                <tr class="@(item.Recipe.Id == Owner._previewRecipeId ? "dt-tag-editor-recipe-row--previewing" : "")">
+                                    <td>
+                                        <strong>@item.Recipe.Code @TagEditDialog.RecipeDisplayName(item.Recipe)</strong>
+                                        @if (item.Recipe.Id == Owner.CurrentProductionRecipe?.Id)
+                                        {
+                                            <span class="dt-muted"> · 当前</span>
+                                        }
+                                        @if (!item.Recipe.Enabled)
+                                        {
+                                            <span class="dt-muted">（已停用）</span>
+                                        }
+                                    </td>
+                                    <td>@TagEditDialog.OverrideLimitText(item.Limit)</td>
+                                    <td>@TagEditDialog.FormatRange(itemPreview.Effective.Lower, itemPreview.Effective.Upper)@Owner.UnitSuffix</td>
+                                    <td>
+                                        @if (!item.Recipe.Enabled)
+                                        {
+                                            <span class="dt-muted">已停用，不参与判定</span>
+                                        }
+                                        else if (itemPreview.HasIssues)
+                                        {
+                                            <span class="dt-tag-editor-recipe-issue">⚠ @string.Join("；", itemPreview.Issues.Select(issue => issue.Message))</span>
+                                        }
+                                        else
+                                        {
+                                            <span class="dt-tag-editor-recipe-ok">✓ 限值合法</span>
+                                        }
+                                    </td>
+                                    <td class="dt-nowrap">
+                                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                   aria-label="@($"预览型号 {TagEditDialog.RecipeDisplayName(item.Recipe)}")"
+                                                   OnClick="@(() => SelectPreviewRecipeAsync(item.Recipe))">预览</MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                   aria-label="@($"配置型号 {TagEditDialog.RecipeDisplayName(item.Recipe)}")"
+                                                   OnClick="@(() => JumpToRecipeConfigAsync(item.Recipe))">配置</MudButton>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </table>
+                }
+            </div>
+        }
+    }
+</section>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private async Task OnPreviewRecipeChangedAsync(int recipeId)
+    {
+        Owner.OnPreviewRecipeChanged(recipeId);
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ToggleAllOverridesAsync()
+    {
+        Owner.ToggleAllOverrides();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task JumpToRecipeConfigAsync()
+    {
+        Owner.JumpToRecipeConfig();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task JumpToRecipeConfigAsync(Recipe recipe)
+    {
+        Owner.JumpToRecipeConfig(recipe);
+        await Owner.RefreshAsync();
+    }
+
+    private async Task SelectPreviewRecipeAsync(Recipe recipe)
+    {
+        Owner.SelectPreviewRecipe(recipe);
+        await Owner.RefreshAsync();
+    }
+}

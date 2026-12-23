@@ -1,4 +1,5 @@
 using System.Security.Claims;
+using DataTrace.Application.Acquisition;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Backup;
 using DataTrace.Application.Configuration;
@@ -53,6 +54,12 @@ public abstract class WebTestBase : IAsyncLifetime
 
     /// <summary>工站试读替身。页面新增依赖后，任何渲染工站配置页的测试都要有它。</summary>
     protected FakeStationTrialReader Trial { get; } = new();
+
+    /// <summary>采集策略手动入口替身：默认返回成功，不访问 PLC。</summary>
+    protected FakeAcquisitionStrategyOperations StrategyOperations { get; } = new();
+
+    /// <summary>采集记录存档替身：保存对话框读取与手动触发写入的记录。</summary>
+    protected FakeAcquisitionCaptureStore CaptureStore { get; } = new();
 
     /// <summary>PLC 连接读取测试替身。对话框渲染时从这里取结果。</summary>
     protected FakePlcConnectionProbe PlcProbe { get; } = new();
@@ -126,6 +133,8 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton(CurveFiles.Object);
         Context.Services.AddSingleton<IConfigDraftStore, BrowserConfigDraftStore>();
         Context.Services.AddSingleton<IStationTrialReader>(Trial);
+        Context.Services.AddSingleton<IAcquisitionStrategyOperations>(StrategyOperations);
+        Context.Services.AddSingleton<IAcquisitionCaptureStore>(CaptureStore);
         Context.Services.AddSingleton<IPlcConnectionProbe>(PlcProbe);
         // 单点试读用真身包住探针替身：解码/判定/闸门都走真实实现，只有底层读寄存器被替身接管。
         Context.Services.AddSingleton<INonProductionWorkGate>(NonProductionGate);

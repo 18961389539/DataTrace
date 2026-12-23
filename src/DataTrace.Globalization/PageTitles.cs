@@ -12,9 +12,11 @@ public static class PageTitles
     public const string Alarms = "报警中心";
     public const string Query = "数据查询";
     public const string QueryDetail = "数据查询 / 记录明细";
+    public const string ProductTrace = "产品数字档案";
     public const string Reports = "报表";
     public const string Simulate = "PLC 仿真";
     public const string CurveBaseline = "波形基线";
+    public const string CurveAnalysis = "曲线分析";
     public const string PlcConfig = "PLC 连接";
     public const string Stations = "工站配置";
     public const string Recipes = "产品型号";
@@ -24,6 +26,7 @@ public static class PageTitles
     public const string Logs = "审计日志";
     public const string McpTokens = "MCP 令牌";
     public const string Diagnostics = "运行诊断";
+    public const string PlcPerformance = "PLC 通信性能";
     public const string Databases = "数据库清单";
     public const string RecordDetail = "记录明细";
     public const string QualityIncidents = "异常处置台";
@@ -62,9 +65,11 @@ public static class PageTitles
 
         return path switch
         {
+            "trace" => ProductTrace,
             "reports" => Reports,
             "simulate" => Simulate,
             "curve-baseline" => CurveBaseline,
+            "curve-analysis" => CurveAnalysis,
             "config/plc" => PlcConfig,
             "config/stations" => Stations,
             "config/recipes" => Recipes,
@@ -75,6 +80,7 @@ public static class PageTitles
             "logs" => Logs,
             "alarms" => "报警",
             "diagnostics" => Diagnostics,
+            "plc-performance" => PlcPerformance,
             "databases" => Databases,
             "record" => RecordDetail,
             "quality/incidents" => QualityIncidents,
@@ -95,7 +101,9 @@ public static class PageDescriptions
 {
     public const string Alarms = "工站配置的设备报警置顶优先处置；系统规则报警在下方。还没人接手的会一直留着并在顶部响铃。静音只关本机声音。";
     public const string CurveBaseline = "用较早的 OK 波形建基线，最近样本独立评估";
+    public const string CurveAnalysis = "多产品曲线叠加、OK/NG 对比与标准曲线自动生成，支持可拖动判定窗口、任意位置测量、局部放大、异常区段、特征自动计算、DTW/FFT/聚类与批量重新判定。";
     public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
+    public const string PlcPerformance = "按 PLC 汇总通信耗时、分位值、超时率、断线与重连，给出质量评分、读取优化建议，并支持一键批量测试整个工站地址。";
     public const string Databases = "只读检查配置库与各月库的结构版本、文件大小、WAL、最早/最晚实际触发时间与待升级状态；检查不会修改数据库。";
     public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";
     public const string NewQualityIncident = "异常单记录调查与处置，不会修改原始采集判定。";
@@ -106,6 +114,7 @@ public static class PageDescriptions
     public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";
     public const string Stations = "先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。";
     public const string WorkOrders = "维护生产工单档案：单号、型号、计划数量、状态与计划起止。工单不参与采集判定，也不会下发 PLC。";
+    public const string ProductTrace = "输入产品 SN 统一查看基本生产信息、工站履历、关键测量、曲线与检测图片、报警异常、返工复测、MES 上传、物料批次、工艺参数快照与测试设备校准，支持正反向追溯和单件 PDF 质量报告。";
 }
 
 /// <summary>导航分组、角标与底部提示文案。</summary>

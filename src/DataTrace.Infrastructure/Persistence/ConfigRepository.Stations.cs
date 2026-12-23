@@ -1,6 +1,7 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Evaluation;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -140,6 +141,37 @@ partial class ConfigRepository
             throw new InvalidOperationException($"工站 {station.Code} 的文件最大年龄须在 0–86400000 毫秒内");
         }
 
+        if (!string.IsNullOrWhiteSpace(station.AcquisitionStrategyJson)
+            && !AcquisitionStrategyConfig.TryParse(station.AcquisitionStrategyJson, out var parsedStrategy))
+        {
+            throw new InvalidOperationException($"工站 {station.Code} 的采集策略 JSON 格式无效，请重新选择采集策略并保存");
+        }
+
+        if (AcquisitionStrategyConfig.TryParse(station.AcquisitionStrategyJson, out var strategy))
+        {
+            var strategyErrors = strategy.Validate(station);
+            if (strategyErrors.Count > 0)
+            {
+                throw new InvalidOperationException($"工站 {station.Code} 的采集策略配置无效：{string.Join("；", strategyErrors)}");
+            }
+
+            if (strategy.Kind == AcquisitionStrategyKind.MultiDeviceJoint && strategy.LinkedDevices.Count > 0)
+            {
+                var linkedIds = strategy.LinkedDevices.Select(x => x.StationId).Distinct().ToList();
+                var existingIds = await _db.Stations.AsNoTracking()
+                    .Where(x => x.Id != station.Id && linkedIds.Contains(x.Id))
+                    .Select(x => x.Id)
+                    .ToListAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                var missing = linkedIds.Except(existingIds).ToList();
+                if (missing.Count > 0)
+                {
+                    throw new InvalidOperationException(
+                        $"工站 {station.Code} 的多设备联合采集引用了不存在的工站：{string.Join(", ", missing)}");
+                }
+            }
+        }
+
         if (await _db.Stations.AnyAsync(
                 x => x.Id != station.Id && x.Code.ToLower() == station.Code.ToLower(),
                 cancellationToken).ConfigureAwait(false))
@@ -229,6 +261,34 @@ partial class ConfigRepository
 
         // 点位一律属于这一件产品。工站级（0）已取消：空位不读，超限记在这一件上。
         tag.PositionIndex = 1;
+        tag.Address = (tag.Address ?? "").Trim();
+        tag.Expression = string.IsNullOrWhiteSpace(tag.Expression) ? null : tag.Expression.Trim();
+        tag.ConditionExpression = string.IsNullOrWhiteSpace(tag.ConditionExpression) ? null : tag.ConditionExpression.Trim();
+        tag.CalibrationJson = string.IsNullOrWhiteSpace(tag.CalibrationJson) ? null : tag.CalibrationJson!.Trim();
+        tag.InvalidValues = string.IsNullOrWhiteSpace(tag.InvalidValues) ? null : tag.InvalidValues!.Trim();
+        tag.RawPrecision = DecimalPrecision.Normalize(tag.RawPrecision);
+        tag.StoragePrecision = DecimalPrecision.Normalize(tag.StoragePrecision);
+        tag.DisplayPrecision = DecimalPrecision.Normalize(tag.DisplayPrecision);
+        if (!DecimalPrecision.IsValid(command.RawPrecision) || !DecimalPrecision.IsValid(command.StoragePrecision)
+            || !DecimalPrecision.IsValid(command.DisplayPrecision))
+        {
+            throw new InvalidOperationException($"点位 {tag.Name} 的小数精度必须在 {DecimalPrecision.MinPlaces}~{DecimalPrecision.MaxPlaces} 位之间");
+        }
+
+        if (InvalidValueRules.ValidateSpec(tag.InvalidValues) is { } invalidError)
+        {
+            throw new InvalidOperationException($"点位 {tag.Name} 的无效值规则非法：{invalidError}");
+        }
+
+        if (TagCalibration.ValidateJson(tag.CalibrationJson) is { } calibrationError)
+        {
+            throw new InvalidOperationException($"点位 {tag.Name} 的多点标定配置非法：{calibrationError}");
+        }
+
+        if (tag.Source == TagDataSource.Computed && string.IsNullOrWhiteSpace(tag.Expression))
+        {
+            throw new InvalidOperationException($"计算点位 {tag.Name} 必须配置数学表达式");
+        }
 
         // 库里 (StationId, Name) 上有唯一索引，重名会抛出 SQLite 的原始错误；
         // 先查出来，用户看到的才是"哪个点位重名"（与型号/PLC 同一套做法）。
@@ -246,6 +306,23 @@ partial class ConfigRepository
             throw new InvalidOperationException($"点位 {tag.Name} 的限值互相矛盾：{error}");
         }
 
+        // 计算点位/条件采集：表达式白名单、未知引用与循环依赖必须在保存前校验。
+        if (tag.Source == TagDataSource.Computed || !string.IsNullOrWhiteSpace(tag.ConditionExpression))
+        {
+            var siblings = await _db.Tags.AsNoTracking()
+                .Where(x => x.StationId == tag.StationId && x.Id != tag.Id)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            siblings.Add(tag);
+            var plan = CalculatedTagGraph.Build(siblings);
+            var ownIssue = plan.Issues.FirstOrDefault(issue =>
+                issue.TagId == tag.Id || string.Equals(issue.TagName, tag.Name, StringComparison.OrdinalIgnoreCase));
+            if (ownIssue is not null)
+            {
+                throw new InvalidOperationException($"点位 {tag.Name} 配置非法：{ownIssue.Message}");
+            }
+        }
+
         // 文件源点位没有可读的路径：这类配置在采集侧表现为"每次触发都失败（结果码 9）"，
         // 与其让现场对着结果码排查，不如在保存点位这一步就说清楚。
         // 只校验非空，不校验存在性：文件由设备写，配置时它完全可以还没出现。
@@ -254,7 +331,16 @@ partial class ConfigRepository
             .Select(x => new { x.Code, x.DataFilePath, x.PlcConnection })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
-        if (tag.Source == TagDataSource.JsonFile)
+        if (tag.Source == TagDataSource.Computed)
+        {
+            if (stationContext is null)
+            {
+                throw new InvalidOperationException($"点位 {tag.Name} 所属的工站不存在，无法保存");
+            }
+
+            tag.Address = "";
+        }
+        else if (tag.Source == TagDataSource.JsonFile)
         {
             if (stationContext is null)
             {
@@ -280,6 +366,7 @@ partial class ConfigRepository
 
         if (tag.Id == 0)
         {
+            tag.ConfigVersion = Math.Max(1, tag.ConfigVersion);
             _db.Tags.Add(tag);
         }
         else
@@ -289,10 +376,15 @@ partial class ConfigRepository
             var existing = await _db.Tags.FirstOrDefaultAsync(x => x.Id == tag.Id, cancellationToken).ConfigureAwait(false);
             if (existing is null)
             {
+                tag.ConfigVersion = Math.Max(1, tag.ConfigVersion);
                 _db.Tags.Add(tag);
             }
             else
             {
+                // 配置版本由仓储统一维护：只有实质配置变化才递增，重复保存不产生空版本。
+                tag.ConfigVersion = HasTagConfigChanged(existing, tag)
+                    ? Math.Max(1, existing.ConfigVersion) + 1
+                    : Math.Max(1, existing.ConfigVersion);
                 _db.Entry(existing).CurrentValues.SetValues(tag);
             }
 
@@ -307,6 +399,43 @@ partial class ConfigRepository
         await BumpVersionAsync(cancellationToken).ConfigureAwait(false);
         return tag.Id;
     }
+
+    private static bool HasTagConfigChanged(TagDefinition existing, TagDefinition next)
+        => existing.StationId != next.StationId
+           || !string.Equals(existing.Name, next.Name, StringComparison.Ordinal)
+           || !string.Equals(existing.Address, next.Address, StringComparison.Ordinal)
+           || existing.DataType != next.DataType
+           || existing.Length != next.Length
+           || !existing.Scale.Equals(next.Scale)
+           || !existing.Offset.Equals(next.Offset)
+           || !string.Equals(existing.Unit, next.Unit, StringComparison.Ordinal)
+           || existing.Purpose != next.Purpose
+           || !Equals(existing.LowerLimit, next.LowerLimit)
+           || !Equals(existing.UpperLimit, next.UpperLimit)
+           || !Equals(existing.WarningLowerLimit, next.WarningLowerLimit)
+           || !Equals(existing.WarningUpperLimit, next.WarningUpperLimit)
+           || !Equals(existing.TargetValue, next.TargetValue)
+           || existing.EvaluationMode != next.EvaluationMode
+           || !string.Equals(existing.MatchValue, next.MatchValue, StringComparison.Ordinal)
+           || !string.Equals(existing.MatchSetJson, next.MatchSetJson, StringComparison.Ordinal)
+           || !string.Equals(existing.StatusCodeMapJson, next.StatusCodeMapJson, StringComparison.Ordinal)
+           || existing.IsRequired != next.IsRequired
+           || existing.Enabled != next.Enabled
+           || existing.Source != next.Source
+           || !string.Equals(existing.Expression, next.Expression, StringComparison.Ordinal)
+           || !string.Equals(existing.ConditionExpression, next.ConditionExpression, StringComparison.Ordinal)
+           || !string.Equals(existing.CalibrationJson, next.CalibrationJson, StringComparison.Ordinal)
+           || !string.Equals(existing.InvalidValues, next.InvalidValues, StringComparison.Ordinal)
+           || existing.RawPrecision != next.RawPrecision
+           || existing.StoragePrecision != next.StoragePrecision
+           || existing.DisplayPrecision != next.DisplayPrecision
+           || existing.SpcRuleMask != next.SpcRuleMask
+           || !Equals(existing.ControlCenterLine, next.ControlCenterLine)
+           || !Equals(existing.ControlUpperLimit, next.ControlUpperLimit)
+           || !Equals(existing.ControlLowerLimit, next.ControlLowerLimit)
+           || existing.ControlSampleCount != next.ControlSampleCount
+           || existing.ControlCapturedAt != next.ControlCapturedAt
+           || !string.Equals(existing.ControlCapturedBy, next.ControlCapturedBy, StringComparison.Ordinal);
 
     public async Task DeleteTagAsync(int id, CancellationToken cancellationToken = default)
     {

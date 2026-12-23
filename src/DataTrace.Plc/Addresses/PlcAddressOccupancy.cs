@@ -180,6 +180,7 @@ public sealed record PlcAddressOccupancy(
         PlcBrand.ModbusTcp => FormatModbus(address.Area, offset),
         PlcBrand.SiemensS7 => FormatSiemens(address, offset),
         PlcBrand.OmronFins => FormatOmron(address.Area, offset),
+        PlcBrand.KeyenceKv => $"{address.Area.ToUpperInvariant()}{offset.ToString(CultureInfo.InvariantCulture)}",
         _ => FormatMitsubishiLike(address.Area, offset)
     };
 

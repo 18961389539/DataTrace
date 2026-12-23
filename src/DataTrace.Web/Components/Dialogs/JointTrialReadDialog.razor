@@ -1,0 +1,202 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Collector
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using DataTrace.Web.Services
+@using MudBlazor
+@inject ITagTrialReader Trial
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">多点联合试读</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+            一次点击按当前配置同时观察多个关联点位：只读不写 PLC、不生成生产记录；自动按依赖顺序计算计算点位、评估条件采集，
+            并按原始/存储/显示精度与数据质量标记（正常、超时、无效、替代、过期）展示。@Station?.Code @Station?.Name
+        </MudText>
+
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAll">全选</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectNone">清空</MudButton>
+            @foreach (var tag in Tags)
+            {
+                var captured = tag;
+                <MudChip T="string" Size="Size.Small"
+                         Color="@(_selectedIds.Contains(captured.Id) ? Color.Primary : Color.Default)"
+                         Variant="@(_selectedIds.Contains(captured.Id) ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => Toggle(captured.Id))"
+                         aria-label="@($"选择联合试读点位 {captured.Name}")">@captured.Name</MudChip>
+            }
+        </div>
+
+        <div class="d-flex align-center gap-2 mb-3">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="RunAsync"
+                       Disabled="@(_busy || _selectedIds.Count == 0)"
+                       StartIcon="@(_busy ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)">
+                @(_busy ? "读取中…" : "联合试读")
+            </MudButton>
+            @if (_lastRun is { } last)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">上次读取：@last.ToString("HH:mm:ss")</MudText>
+            }
+            @if (_error is not null)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" role="alert">@_error</MudText>
+            }
+        </div>
+
+        @if (_rows.Count > 0)
+        {
+            <MudTable Items="_rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="多点联合试读结果">
+                <HeaderContent>
+                    <MudTh>点位</MudTh>
+                    <MudTh>来源 / 地址</MudTh>
+                    <MudTh>原始值</MudTh>
+                    <MudTh>工程值 / 显示</MudTh>
+                    <MudTh>质量</MudTh>
+                    <MudTh>限值判定</MudTh>
+                    <MudTh>说明</MudTh>
+                    <MudTh>耗时</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>@context.Name</MudTd>
+                    <MudTd>
+                        <div>@SourceText(context.Source)</div>
+                        <div class="dt-muted">@context.Address</div>
+                    </MudTd>
+                    <MudTd>@(context.RawValue is { } raw ? raw.ToString("0.######") : "—")</MudTd>
+                    <MudTd>@context.Display</MudTd>
+                    <MudTd>
+                        <MudChip T="string" Size="Size.Small" Color="@QualityColor(context.Quality)">
+                            @DataQualityRules.DisplayText(context.Quality)
+                        </MudChip>
+                        @if (!string.IsNullOrWhiteSpace(context.QualityReason))
+                        {
+                            <div class="dt-muted">@context.QualityReason</div>
+                        }
+                    </MudTd>
+                    <MudTd>@StatusText(context.Status)</MudTd>
+                    <MudTd>
+                        @context.StatusMessage
+                        @if (context.ConditionSkipped)
+                        {
+                            <div class="dt-muted">@context.ConditionNote</div>
+                        }
+                    </MudTd>
+                    <MudTd>@($"{context.ElapsedMs:0.#} ms")</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+        else if (!_busy)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">选择要观察的点位后点击「联合试读」。</MudText>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public Station? Station { get; set; }
+    [Parameter] public PlcConnection? Connection { get; set; }
+    [Parameter] public IReadOnlyList<TagDefinition> Tags { get; set; } = [];
+    [Parameter] public Recipe? ActiveRecipe { get; set; }
+    [Parameter] public IReadOnlyList<Recipe> Recipes { get; set; } = [];
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private readonly HashSet<int> _selectedIds = [];
+    private IReadOnlyList<JointTrialReadRow> _rows = [];
+    private bool _busy;
+    private string? _error;
+    private DateTime? _lastRun;
+
+    protected override void OnInitialized()
+    {
+        foreach (var tag in Tags)
+        {
+            _selectedIds.Add(tag.Id);
+        }
+    }
+
+    private void Toggle(int id)
+    {
+        if (!_selectedIds.Add(id))
+        {
+            _selectedIds.Remove(id);
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var tag in Tags)
+        {
+            _selectedIds.Add(tag.Id);
+        }
+    }
+
+    private void SelectNone() => _selectedIds.Clear();
+
+    private async Task RunAsync()
+    {
+        if (_busy || Station is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var selected = Tags.Where(t => _selectedIds.Contains(t.Id)).ToList();
+            var request = new JointTrialReadRequest(
+                Station,
+                Connection,
+                selected,
+                ActiveRecipe,
+                Station.DataFilePath ?? "",
+                Station.DataFileFormat);
+            _rows = await JointTrialReadService.ReadAsync(Trial, request);
+            _lastRun = DateTime.Now;
+        }
+        catch (Exception ex)
+        {
+            _error = $"联合试读失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string SourceText(TagDataSource source) => source switch
+    {
+        TagDataSource.Plc => "PLC",
+        TagDataSource.JsonFile => "数据文件",
+        TagDataSource.Computed => "计算点位",
+        _ => source.ToString()
+    };
+
+    private static Color QualityColor(DataQuality quality) => quality switch
+    {
+        DataQuality.Normal => Color.Success,
+        DataQuality.Timeout => Color.Warning,
+        DataQuality.Invalid => Color.Error,
+        DataQuality.Substituted => Color.Info,
+        DataQuality.Stale => Color.Default,
+        _ => Color.Default
+    };
+
+    private static string StatusText(LimitStatus status) => status switch
+    {
+        LimitStatus.InSpec => "合格",
+        LimitStatus.Warning => "预警",
+        LimitStatus.OutOfSpec => "超限",
+        _ => "不判定"
+    };
+
+    private void Close() => MudDialog?.Close();
+}

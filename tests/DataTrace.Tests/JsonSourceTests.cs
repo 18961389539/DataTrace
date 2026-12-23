@@ -73,6 +73,110 @@ public class JsonSourceTests
     }
 
     [Fact]
+    public void Pointer_reader_distinguishes_flat_dotted_key_from_nested_object()
+    {
+        var root = Root("""{"Pressure.Value":12.5,"Pressure":{"Value":18.6}}""");
+
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/Pressure.Value", out var flat));
+        Assert.Equal(12.5d, flat, precision: 6);
+
+        // 旧配置原样兼容：点路径仍按对象逐层进入，读到嵌套的 18.6。
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "Pressure.Value", out var nested));
+        Assert.Equal(18.6d, nested, precision: 6);
+    }
+
+    [Fact]
+    public void Pointer_reader_unescapes_special_characters_and_reads_array_indexes()
+    {
+        var root = Root("""
+            {
+              "a/b": 1,
+              "a~b": 2,
+              "a b": 3,
+              "a.b": 4,
+              "0": 5,
+              "items": [{ "force": 5.5 }, { "force": 6.5 }],
+              "matrix": [[7, 8]]
+            }
+            """);
+
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/a~1b", out var slash));
+        Assert.Equal(1d, slash, precision: 6);
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/a~0b", out var tilde));
+        Assert.Equal(2d, tilde, precision: 6);
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/a b", out var space));
+        Assert.Equal(3d, space, precision: 6);
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/a.b", out var dot));
+        Assert.Equal(4d, dot, precision: 6);
+        // 对象属性名为数字时按属性取，不当数组下标。
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/0", out var numericKey));
+        Assert.Equal(5d, numericKey, precision: 6);
+
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/items/0/force", out var item0));
+        Assert.Equal(5.5d, item0, precision: 6);
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/items/1/force", out var item1));
+        Assert.Equal(6.5d, item1, precision: 6);
+        Assert.True(JsonFieldReader.TryReadNumeric(root, "/matrix/0/1", out var nestedArray));
+        Assert.Equal(8d, nestedArray, precision: 6);
+
+        // 非法转义、前导零下标、越界与 '-' 都不接受。
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/a~2b", out _));
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/a~", out _));
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/items/01/force", out _));
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/items/2/force", out _));
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/items/-1/force", out _));
+        Assert.False(JsonFieldReader.TryReadNumeric(root, "/items/x/force", out _));
+    }
+
+    [Fact]
+    public void Duplicate_property_detection_reports_pointer_and_name()
+    {
+        var duplicated = Root("""{"data":{"x":1,"x":2}}""");
+        Assert.True(JsonFieldReader.TryFindDuplicateProperty(duplicated, out var pointer, out var name));
+        Assert.Equal("x", name);
+        Assert.Equal("/data/x", pointer);
+
+        var arrayDuplicated = Root("""{"items":[{"a":1,"b":2,"a":3}]}""");
+        Assert.True(JsonFieldReader.TryFindDuplicateProperty(arrayDuplicated, out var arrayPointer, out var arrayName));
+        Assert.Equal("a", arrayName);
+        Assert.Equal("/items/0/a", arrayPointer);
+
+        Assert.False(JsonFieldReader.TryFindDuplicateProperty(Root("""{"a":1,"b":2}"""), out _, out _));
+    }
+
+    [Fact]
+    public void Formal_parser_rejects_duplicate_json_properties_instead_of_picking_last()
+    {
+        var station = new Station
+        {
+            Id = 1,
+            Code = "ST-DUP",
+            DataFilePath = "device.json",
+            DataFileFormat = DataFileFormat.Json,
+            Tags =
+            [
+                new TagDefinition
+                {
+                    Id = 7,
+                    Name = "压力",
+                    Source = TagDataSource.JsonFile,
+                    Enabled = true,
+                    Address = "force",
+                    DataType = PlcDataType.Double
+                }
+            ]
+        };
+
+        var outcome = FileSourceContentParser.Parse(
+            station,
+            Encoding.UTF8.GetBytes("""{"force":12.5,"force":18.6}"""));
+
+        Assert.Equal(FileSourceReadStatus.FormatError, outcome.Status);
+        Assert.Contains("重复属性名", outcome.Error);
+        Assert.Empty(outcome.Values);
+    }
+
+    [Fact]
     public void Text_reader_keeps_the_raw_representation()
     {
         var root = Root("""{"name": "A100", "count": 12, "flag": true}""");
@@ -109,6 +213,38 @@ public class JsonSourceTests
 
         Assert.NotNull(error);
         Assert.Contains(expectedFragment, error);
+    }
+
+    [Theory]
+    [InlineData("/Pressure.Value")]
+    [InlineData("/items/0/force")]
+    [InlineData("/a~1b")]
+    [InlineData("/a~0b")]
+    [InlineData("/a b")]
+    public void Json_pointer_paths_are_validated_before_saving(string path)
+    {
+        Assert.Null(JsonFieldRules.Error(path));
+    }
+
+    [Theory]
+    [InlineData("/a~2b", "转义")]
+    [InlineData("/a~", "转义")]
+    [InlineData("/a/0/1/2/3/4/5/6/7/8", "最多")]
+    public void Invalid_json_pointer_paths_are_rejected(string path, string expectedFragment)
+    {
+        var error = JsonFieldRules.Error(path);
+        Assert.NotNull(error);
+        Assert.Contains(expectedFragment, error);
+    }
+
+    [Fact]
+    public void Json_pointer_depth_and_length_are_bounded()
+    {
+        var deep = "/" + string.Join('/', Enumerable.Range(1, JsonFieldRules.MaxDepth + 1).Select(i => $"f{i}"));
+        Assert.Contains("最多", JsonFieldRules.Error(deep)!);
+
+        var longPointer = "/" + new string('a', JsonFieldRules.MaxLength);
+        Assert.Contains("不能超过", JsonFieldRules.Error(longPointer)!);
     }
 
     [Fact]
@@ -401,6 +537,41 @@ public class JsonSourceTests
         var archives = harness.Scope.ServiceProvider.GetRequiredService<ICollectArchiveStore>();
         var bytes = await archives.ReadAsync(record.ArchivePath, record.ArchiveCrc32);
         Assert.Contains("12.5", Encoding.UTF8.GetString(bytes));
+    }
+
+    [Fact]
+    public async Task File_source_reads_ambiguous_dotted_key_and_nested_field_by_distinct_paths()
+    {
+        await using var harness = await CollectHarness.CreateAsync();
+        var station = PrepareFileStation(harness);
+        // 配置期选中的顶层带点字段必须读到 12.5；旧版点路径仍读到嵌套的 18.6。
+        station.Tags.Single(t => t.Name == "压力").Address = "/Pressure.Value";
+        station.Tags.Single(t => t.Name == "工站温度").Address = "Pressure.Value";
+        WriteSource(station, """{"Pressure.Value":12.5,"Pressure":{"Value":18.6}}""");
+        Trigger(harness, station, "P0095");
+
+        Assert.Equal(ResultCodes.Success, await harness.RunAsync(station));
+
+        var record = await FullRecordAsync(harness, "P0095");
+        Assert.Equal(12.5d, record.TagValues.Single(v => v.TagName == "压力").NumericValue!.Value, precision: 4);
+        Assert.Equal(18.6d, record.TagValues.Single(v => v.TagName == "工站温度").NumericValue!.Value, precision: 4);
+    }
+
+    [Fact]
+    public async Task File_source_reads_special_character_and_array_pointer_fields()
+    {
+        await using var harness = await CollectHarness.CreateAsync();
+        var station = PrepareFileStation(harness);
+        station.Tags.Single(t => t.Name == "压力").Address = "/items/0/force";
+        station.Tags.Single(t => t.Name == "工站温度").Address = "/a~1b";
+        WriteSource(station, """{"items":[{"force":12.5}],"a/b":40}""");
+        Trigger(harness, station, "P0096");
+
+        Assert.Equal(ResultCodes.Success, await harness.RunAsync(station));
+
+        var record = await FullRecordAsync(harness, "P0096");
+        Assert.Equal(12.5d, record.TagValues.Single(v => v.TagName == "压力").NumericValue!.Value, precision: 4);
+        Assert.Equal(40d, record.TagValues.Single(v => v.TagName == "工站温度").NumericValue!.Value, precision: 4);
     }
 
     [Fact]

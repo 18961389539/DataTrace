@@ -3,6 +3,7 @@
 @using DataTrace.Application.Backup
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Identity
+@using DataTrace.Application.Mes
 @using DataTrace.Collector
 @using DataTrace.Web.Services
 @using DataTrace.Domain.Entities
@@ -1403,6 +1404,10 @@ else
         {
             return;
         }
+        if (needSettings && !await ConfirmMesInterfaceChange())
+        {
+            return;
+        }
 
         _saving = true;
         string? settingsErr = null;
@@ -1438,6 +1443,16 @@ else
                         shown.RetentionYears = snapshot.RetentionYears;
                         shown.AuditRetentionYears = snapshot.AuditRetentionYears;
                         shown.MesTimeoutSeconds = snapshot.MesTimeoutSeconds;
+                        shown.MesReceiptMode = snapshot.MesReceiptMode;
+                        shown.MesSuccessField = snapshot.MesSuccessField;
+                        shown.MesBusinessCodeField = snapshot.MesBusinessCodeField;
+                        shown.MesReceiptNoField = snapshot.MesReceiptNoField;
+                        shown.MesErrorMessageField = snapshot.MesErrorMessageField;
+                        shown.MesRetryableField = snapshot.MesRetryableField;
+                        shown.MesSuccessValues = snapshot.MesSuccessValues;
+                        shown.MesAcceptedValues = snapshot.MesAcceptedValues;
+                        shown.MesQueryEndpoint = snapshot.MesQueryEndpoint;
+                        shown.MesAcceptedTimeoutMinutes = snapshot.MesAcceptedTimeoutMinutes;
                         shown.ShiftStartHour = snapshot.ShiftStartHour;
                         shown.ShiftLengthHours = snapshot.ShiftLengthHours;
                         shown.CollectEnabled = snapshot.CollectEnabled;
@@ -1633,6 +1648,30 @@ else
             + "此设置独立于运行数据保留；审计归档位于 audit-archive 目录。请确认已配置该目录的备份和访问权限。",
             acknowledge: "我了解该策略会影响审计记录的归档与清理",
             yesText: "确认修改", cancelText: "取消");
+        return confirmed == true;
+    }
+
+    private async Task<bool> ConfirmMesInterfaceChange()
+    {
+        if (_settings is null)
+        {
+            return true;
+        }
+
+        var target = SettingsEditRules.Apply(_settings, _edit, _loaded);
+        await RefreshMesOutboxStatusAsync();
+        var impact = MesInterfaceChangeImpact.Evaluate(_settings, target, _mesStatus);
+        if (!impact.Changed)
+        {
+            return true;
+        }
+
+        var confirmed = await DialogService.ConfirmDangerAsync(
+            "确认修改 MES 接口配置",
+            impact.Summary,
+            acknowledge: "我了解积压消息仍按各自入队时锁定的接口配置继续投递与回执确认",
+            yesText: "确认修改",
+            cancelText: "取消");
         return confirmed == true;
     }
 

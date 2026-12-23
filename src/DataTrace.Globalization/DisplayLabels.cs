@@ -38,7 +38,9 @@ public static class DisplayLabels
         "Create", "Update", "Save", "Delete", "Login", "LoginFailed", "Logout", "Toggle", "Switch", "Export",
         "Activate", "Deactivate", "Enable", "Disable", "Copy", "Recode", "SaveLimits",
         "ResetPassword", "Unlock", "Backup", "DeleteRuntimeMonth", "ArchiveAndPurge", "Acknowledge", "AcknowledgeBatch", "Trial",
-        "InvestigateAlarm", "CloseAlarm", "SuppressAlarm", "EscalateAlarm"
+        "InvestigateAlarm", "CloseAlarm", "SuppressAlarm", "EscalateAlarm",
+        "TraceBindComponent", "TraceUnbindComponent", "TraceReplaceComponent", "TraceAddRework",
+        "TraceCreateEquipment", "TraceUpdateEquipment"
     ];
 
     /// <summary>审计对象类型码全集。</summary>
@@ -46,7 +48,8 @@ public static class DisplayLabels
     [
         "PlcConnection", "Station", "TagDefinition", "CurveDefinition", "CurveCriterion",
         "Recipe", "RecipeLimit", "WorkOrder", "SystemSettings", "User", "Backup", "Query", "Record", "Report",
-        "AuditLog", "RuntimeData", "Alarm"
+        "AuditLog", "RuntimeData", "Alarm",
+        "ProductGenealogy", "ProductRework", "TestEquipment", "ProductTrace"
     ];
 
     public static string AuditAction(string? action) => action switch
@@ -80,6 +83,12 @@ public static class DisplayLabels
         "SuppressAlarm" => "抑制报警",
         "EscalateAlarm" => "升级报警",
         "Trial" => "试读",
+        "TraceBindComponent" => "绑定零部件",
+        "TraceUnbindComponent" => "拆解零部件",
+        "TraceReplaceComponent" => "拆解并重新绑定",
+        "TraceAddRework" => "登记返工/复测",
+        "TraceCreateEquipment" => "登记测试设备",
+        "TraceUpdateEquipment" => "更新测试设备校准",
         _ => NullOr(action)
     };
 
@@ -102,6 +111,10 @@ public static class DisplayLabels
         "Record" => "采集记录",
         "Report" => "报表",
         "Alarm" => "报警",
+        "ProductGenealogy" => "产品零部件绑定",
+        "ProductRework" => "产品返工/复测",
+        "TestEquipment" => "测试设备",
+        "ProductTrace" => "产品数字档案",
         _ => NullOr(entityType)
     };
 
@@ -305,6 +318,38 @@ public static class DisplayLabels
         StationRuntimeState.Disabled => "停用",
         StationRuntimeState.Backlog => "积压",
         _ => state.ToString()
+    };
+
+    public static string ProductReworkKindText(ProductReworkKind kind) => kind switch
+    {
+        ProductReworkKind.Rework => "返工",
+        ProductReworkKind.Retest => "复测",
+        _ => kind.ToString()
+    };
+
+    public static string ProductReworkResultText(ProductReworkResult result) => result switch
+    {
+        ProductReworkResult.Pending => "待复测",
+        ProductReworkResult.Ok => "OK",
+        ProductReworkResult.Ng => "NG",
+        _ => result.ToString()
+    };
+
+    public static string TraceAnomalyKindText(TraceAnomalyKind kind) => kind switch
+    {
+        TraceAnomalyKind.SkippedStation => "跳站",
+        TraceAnomalyKind.MissingStation => "漏站",
+        TraceAnomalyKind.DuplicateStation => "重复过站",
+        _ => kind.ToString()
+    };
+
+    public static string EquipmentCalibrationStatusText(EquipmentCalibrationStatus status) => status switch
+    {
+        EquipmentCalibrationStatus.Valid => "校准有效",
+        EquipmentCalibrationStatus.ExpiringSoon => "即将到期",
+        EquipmentCalibrationStatus.Expired => "校准已过期",
+        EquipmentCalibrationStatus.NotCalibrated => "未登记校准",
+        _ => status.ToString()
     };
 
     private static string NullOr(string? value) => string.IsNullOrWhiteSpace(value) ? "-" : value;

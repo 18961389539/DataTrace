@@ -1,0 +1,359 @@
+@page "/plc-performance"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Realtime
+@using DataTrace.Collector
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Globalization
+@using DataTrace.Plc.Abstractions
+@inject IConfigRepository Config
+@inject ICollectorDiagnostics Diag
+@inject IStationTrialReader Trial
+@inject DtToast Toast
+
+<PageHeader Title="@PageTitles.PlcPerformance" HelpRoute="plc-performance" Busy="@_busy"
+            Description="@PageDescriptions.PlcPerformance">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(_rows.Any(row => row.Traffic.QualityScore < 75) ? Color.Warning : Color.Success)">
+            PLC 连接 @_rows.Count
+        </MudChip>
+        @if (_rows.Any(row => row.Summary.CanImprove))
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">
+                可优化 @_rows.Count(row => row.Summary.CanImprove)
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
+                   OnClick="LoadAsync" Disabled="_busy">刷新</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Href="/diagnostics">查看运行诊断</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_error</MudAlert>
+}
+
+<section aria-label="PLC 通信性能汇总">
+    <MudPaper Class="pa-4 mb-3">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+            <MudText Typo="Typo.subtitle2">PLC 通信性能汇总</MudText>
+            <InfoHint Topic="HelpTexts.PlcPerformance" />
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                平均与最大耗时为启动以来累计，P95/P99 取最近 @PlcTrafficLogDurationSampleCapacity 次样本
+            </MudText>
+        </MudStack>
+        @if (_rows.Count == 0 && !_busy)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">还没有 PLC 连接配置，请先到「PLC 连接」页面添加。</MudText>
+        }
+        else
+        {
+            <MudTable T="PlcPerfRow" Items="_rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Md"
+                      Loading="@_busy" Class="dt-list-table" aria-label="PLC 通信性能表">
+                <HeaderContent>
+                    <MudTh>PLC</MudTh>
+                    <MudTh>品牌 / 地址</MudTh>
+                    <MudTh Class="dt-num">点位数</MudTh>
+                    <MudTh Class="dt-num">读取块数</MudTh>
+                    <MudTh Class="dt-num">平均耗时</MudTh>
+                    <MudTh Class="dt-num">P95</MudTh>
+                    <MudTh Class="dt-num">P99</MudTh>
+                    <MudTh Class="dt-num">最大耗时</MudTh>
+                    <MudTh Class="dt-num">超时率</MudTh>
+                    <MudTh Class="dt-num">质量评分</MudTh>
+                    <MudTh>连接</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="PLC">
+                        <MudLink Href="@($"/config/plc")">@context.Connection.Name</MudLink>
+                        <div><MudText Typo="Typo.caption" Class="dt-muted">@context.Connection.Host:@context.Connection.Port</MudText></div>
+                    </MudTd>
+                    <MudTd DataLabel="品牌 / 地址">
+                        <div>@BrandText(context.Connection.Brand)</div>
+                        <MudText Typo="Typo.caption" Class="dt-muted">
+                            最大读取 @PlcCapabilities.For(context.Connection.Brand).MaxWordsPerRead 字 · 合并间隙 @context.Connection.MergeGapWords 字
+                        </MudText>
+                    </MudTd>
+                    <MudTd DataLabel="点位数" Class="dt-num">@context.Summary.PointCount</MudTd>
+                    <MudTd DataLabel="读取块数" Class="dt-num">@context.Summary.BlockCount</MudTd>
+                    <MudTd DataLabel="平均耗时" Class="dt-num dt-nowrap">@DurationText(context.Traffic.TotalCount, context.Traffic.AverageDurationMs)</MudTd>
+                    <MudTd DataLabel="P95" Class="dt-num dt-nowrap">@DurationText(context.Traffic.TotalCount, context.Traffic.P95DurationMs)</MudTd>
+                    <MudTd DataLabel="P99" Class="dt-num dt-nowrap">@DurationText(context.Traffic.TotalCount, context.Traffic.P99DurationMs)</MudTd>
+                    <MudTd DataLabel="最大耗时" Class="dt-num dt-nowrap">@DurationText(context.Traffic.TotalCount, context.Traffic.MaxDurationMs)</MudTd>
+                    <MudTd DataLabel="超时率" Class="dt-num dt-nowrap">@TimeoutRateText(context.Traffic)</MudTd>
+                    <MudTd DataLabel="质量评分">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                 Color="@QualityColor(context.Traffic.QualityScore)"
+                                 title="@context.Traffic.Quality.Summary">
+                            @QualityText(context.Traffic)
+                        </MudChip>
+                        <MudText Typo="Typo.caption" Class="dt-muted">断线 @context.Traffic.DisconnectCount · 重连 @context.Traffic.ReconnectCount</MudText>
+                    </MudTd>
+                    <MudTd DataLabel="连接">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                                 Color="@(context.Connection.Enabled ? Color.Success : Color.Default)">
+                            @(context.Connection.Enabled ? "启用" : "停用")
+                        </MudChip>
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText Typo="Typo.body2" Class="dt-muted">暂无 PLC 性能数据</MudText>
+                </NoRecordsContent>
+            </MudTable>
+        }
+    </MudPaper>
+</section>
+
+<section aria-label="读取成本评估与优化建议">
+    <MudPaper Class="pa-4 mb-3">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+            <MudText Typo="Typo.subtitle2">读取成本评估与优化建议</MudText>
+            <InfoHint Topic="HelpTexts.MergeGap" />
+        </MudStack>
+        @if (_rows.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">配置 PLC 与工站点位后，这里会自动评估读取成本。</MudText>
+        }
+        @foreach (var row in _rows)
+        {
+            <div class="dt-plc-perf-suggestion mb-3" aria-label="@($"PLC 优化建议 {row.Connection.Name}")">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                    <strong>@row.Connection.Name</strong>
+                    @if (row.Summary.CanImprove)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                            预计减少 @(row.Summary.BlockCount - row.Summary.RecommendedBlockCount) 次通信
+                        </MudChip>
+                    }
+                    else
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">当前计划较紧凑</MudChip>
+                    }
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        点数 @row.Summary.PointCount · 块数 @row.Summary.BlockCount · 读取 @row.Summary.TotalWordsRead 字 · 估算成本 @row.Summary.EstimatedCost.ToString("0")
+                    </MudText>
+                </MudStack>
+                <MudText Typo="Typo.body2" Class="mt-1">@row.Summary.Suggestion</MudText>
+                @if (row.Summary.Errors.Count > 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error" Class="mt-1">
+                        部分工站无法评估：@string.Join("；", row.Summary.Errors.Take(3))
+                    </MudText>
+                }
+            </div>
+        }
+    </MudPaper>
+</section>
+
+<section aria-label="工站地址批量测试">
+    <MudPaper Class="pa-4">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+            <MudText Typo="Typo.subtitle2">工站地址批量测试</MudText>
+            <InfoHint Topic="HelpTexts.PlcTraffic" />
+            <MudText Typo="Typo.caption" Class="dt-muted">一键按当前读取计划测试整个工站，只读不回写</MudText>
+        </MudStack>
+        @if (_stationRows.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="dt-muted">还没有关联 PLC 的工站。</MudText>
+        }
+        else
+        {
+            <MudTable T="StationBatchRow" Items="_stationRows" Dense="true" Hover="true"
+                      Breakpoint="Breakpoint.Md" Class="dt-list-table" aria-label="工站地址批量测试表">
+                <HeaderContent>
+                    <MudTh>工站</MudTh>
+                    <MudTh>PLC</MudTh>
+                    <MudTh Class="dt-num">点位数</MudTh>
+                    <MudTh>测试结果</MudTh>
+                    <MudTh>操作</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="工站">
+                        <strong>@context.Station.Code</strong>
+                        <div><MudText Typo="Typo.caption" Class="dt-muted">@context.Station.Name</MudText></div>
+                    </MudTd>
+                    <MudTd DataLabel="PLC">@context.Connection.Name</MudTd>
+                    <MudTd DataLabel="点位数" Class="dt-num">@TagCount(context.Station)</MudTd>
+                    <MudTd DataLabel="测试结果">
+                        @if (_trialErrors.TryGetValue(context.Station.Id, out var trialError) && trialError is not null)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Error">@trialError</MudText>
+                        }
+                        else if (_trialResults.TryGetValue(context.Station.Id, out var result))
+                        {
+                            @if (result.Ok)
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Success">
+                                    通过：点位 @(result.Tags.Count - result.ReadFailedCount)/@result.Tags.Count 可读，曲线 @(result.Curves.Count(curve => curve.ReadOk))/@result.Curves.Count 可读
+                                </MudText>
+                                <MudText Typo="Typo.caption" Class="dt-muted">
+                                    通信 @result.BlockCount 块 / @result.WordCount 字 · 耗时 @result.ElapsedMs ms
+                                    @if (result.ReadFailedCount > 0 || result.OutOfLimitCount > 0 || result.PointVsBlockMismatchCount > 0)
+                                    {
+                                        <span> · 失败 @result.ReadFailedCount · 超限 @result.OutOfLimitCount · 逐点不一致 @result.PointVsBlockMismatchCount</span>
+                                    }
+                                </MudText>
+                                @if (result.Tags.Any(tag => tag.ReadFailed))
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Error">
+                                        失败点位：@string.Join("、", result.Tags.Where(tag => tag.ReadFailed).Select(tag => tag.Name))
+                                    </MudText>
+                                }
+                                @if (result.Curves.Any(curve => !curve.ReadOk))
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Error">
+                                        曲线异常：@string.Join("、", result.Curves.Where(curve => !curve.ReadOk).Select(curve => curve.Name))
+                                    </MudText>
+                                }
+                            }
+                            else
+                            {
+                                <MudText Typo="Typo.body2" Color="Color.Error">失败：@result.Error</MudText>
+                            }
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">尚未测试</MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="操作">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   Disabled="@_trialBusy.Contains(context.Station.Id)"
+                                   aria-label="@($"批量测试整站 {context.Station.Code}")"
+                                   OnClick="@(() => BatchTestStationAsync(context))">
+                            @(_trialBusy.Contains(context.Station.Id) ? "测试中…" : "批量测试整站")
+                        </MudButton>
+                    </MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText Typo="Typo.body2" Class="dt-muted">暂无工站</MudText>
+                </NoRecordsContent>
+            </MudTable>
+        }
+    </MudPaper>
+</section>
+
+@code {
+    private const int PlcTrafficLogDurationSampleCapacity = DataTrace.Plc.Queue.PlcTrafficLog.DurationSampleCapacity;
+
+    private bool _busy;
+    private string? _error;
+    private List<PlcPerfRow> _rows = [];
+    private List<StationBatchRow> _stationRows = [];
+    private readonly Dictionary<int, StationTrialResult> _trialResults = [];
+    private readonly Dictionary<int, string?> _trialErrors = [];
+    private readonly HashSet<int> _trialBusy = [];
+
+    protected override Task OnInitializedAsync() => LoadAsync();
+
+    private async Task LoadAsync()
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var snapshot = await Config.GetSnapshotAsync();
+            var plcs = (snapshot.PlcConnections ?? []).OrderBy(plc => plc.Id).ToList();
+            var stations = (snapshot.Stations ?? []).ToList();
+            var trafficByPlc = Diag.PlcTraffic
+                .GroupBy(item => item.PlcConnectionId)
+                .ToDictionary(group => group.Key, group => group.OrderByDescending(item => item.TotalCount).First());
+            _rows = plcs
+                .Select(plc => new PlcPerfRow(
+                    plc,
+                    PlcReadPlanAnalyzer.Summarize(plc, stations),
+                    trafficByPlc.GetValueOrDefault(plc.Id) ?? PlcTrafficView.Empty(plc.Id, plc.Name)))
+                .ToList();
+            var plcById = plcs.ToDictionary(plc => plc.Id);
+            _stationRows = stations
+                .Where(station => plcById.ContainsKey(station.PlcConnectionId))
+                .OrderBy(station => station.Sequence)
+                .ThenBy(station => station.Id)
+                .Select(station => new StationBatchRow(station, plcById[station.PlcConnectionId]))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = $"加载 PLC 通信性能数据失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task BatchTestStationAsync(StationBatchRow row)
+    {
+        if (!_trialBusy.Add(row.Station.Id))
+        {
+            return;
+        }
+
+        _trialErrors.Remove(row.Station.Id);
+        StateHasChanged();
+        try
+        {
+            var result = await Trial.ReadAsync(row.Station, row.Connection);
+            _trialResults[row.Station.Id] = result;
+            if (result.Ok)
+            {
+                Toast.Add(
+                    $"工站 {row.Station.Code} 批量测试完成：点位 {result.Tags.Count - result.ReadFailedCount}/{result.Tags.Count} 可读",
+                    Severity.Success);
+            }
+            else
+            {
+                Toast.Add($"工站 {row.Station.Code} 批量测试失败：{result.Error}", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            _trialErrors[row.Station.Id] = $"批量测试失败：{ex.Message}";
+            Toast.Add($"工站 {row.Station.Code} 批量测试失败：{ex.Message}", Severity.Error);
+        }
+        finally
+        {
+            _trialBusy.Remove(row.Station.Id);
+            StateHasChanged();
+        }
+    }
+
+    private static int TagCount(Station station) => station.Tags?.Count ?? 0;
+
+    private static string BrandText(PlcBrand brand) => brand switch
+    {
+        PlcBrand.Simulator => "模拟器",
+        PlcBrand.MitsubishiMc3E => "三菱 MC 3E",
+        PlcBrand.SiemensS7 => "西门子 S7",
+        PlcBrand.ModbusTcp => "Modbus TCP",
+        PlcBrand.OmronFins => "欧姆龙 FINS",
+        PlcBrand.KeyenceKv => "基恩士 KV 上位链路",
+        _ => brand.ToString()
+    };
+
+    private static string DurationText(int totalCount, double durationMs)
+        => totalCount == 0 ? "—" : $"{durationMs:0.#} ms";
+
+    private static string TimeoutRateText(PlcTrafficView traffic)
+        => traffic.TotalCount == 0 ? "—" : $"{traffic.TimeoutRate * 100:0.00}%";
+
+    private static string QualityText(PlcTrafficView traffic)
+        => traffic.TotalCount == 0 ? "无样本" : $"{traffic.QualityScore:0.#} · {traffic.QualityGrade}";
+
+    private static Color QualityColor(double score)
+        => score >= 90 ? Color.Success : score >= 75 ? Color.Info : score >= 60 ? Color.Warning : Color.Error;
+
+    private sealed record PlcPerfRow(
+        PlcConnection Connection,
+        PlcReadPlanSummary Summary,
+        PlcTrafficView Traffic);
+
+    private sealed record StationBatchRow(
+        Station Station,
+        PlcConnection Connection);
+}

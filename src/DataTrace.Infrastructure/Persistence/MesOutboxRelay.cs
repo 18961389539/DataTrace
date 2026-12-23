@@ -28,9 +28,11 @@ public sealed class MesOutboxRelay : IMesOutboxRelay
     public async Task<int> RelayPendingAsync(int takePerMonth, CancellationToken cancellationToken = default)
     {
         await using var lease = _maintenance is null ? null : await _maintenance.EnterReadAsync(cancellationToken).ConfigureAwait(false);
-        // 入队时锁定目标配置版本、消息结构版本与目标地址：之后切换目标不影响存量消息的发送对象。
+        // 入队时锁定完整接口配置：目标地址、回执模式与映射、成功状态码、回查地址、协议版本、超时与重试策略。
+        // 之后切换 MES 目标或回执规则，不影响存量消息按各自入队时的协议投递与确认。
         int? targetConfigVersion = null;
         string? targetEndpoint = null;
+        string? interfaceConfigSnapshotJson = null;
         if (_scopeFactory is not null)
         {
             try
@@ -42,11 +44,12 @@ public sealed class MesOutboxRelay : IMesOutboxRelay
                     var snapshot = await repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
                     targetConfigVersion = snapshot.Version;
                     targetEndpoint = snapshot.Settings.MesEndpoint;
+                    interfaceConfigSnapshotJson = MesInterfaceConfigSnapshot.From(snapshot.Settings, snapshot.Version).ToJson();
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
-                // 读取当前配置失败不阻断补传：记录保留空目标版本，由处理器回退到当前配置地址。
+                // 读取当前配置失败不阻断补传：记录保留空快照，由处理器回退到当前配置。
             }
         }
 
@@ -75,7 +78,8 @@ public sealed class MesOutboxRelay : IMesOutboxRelay
                     TargetConfigVersion = targetConfigVersion,
                     MessageSchemaVersion = MesContractVersions.DataSchemaVersion,
                     InterfaceVersion = MesContractVersions.InterfaceVersion,
-                    TargetEndpoint = targetEndpoint
+                    TargetEndpoint = targetEndpoint,
+                    InterfaceConfigSnapshotJson = interfaceConfigSnapshotJson
                 }, cancellationToken).ConfigureAwait(false);
                 intent.PublishedAt = DateTime.Now;
                 relayed++;

@@ -245,12 +245,14 @@
         PlcBrand.SiemensS7 => "西门子 S7",
         PlcBrand.ModbusTcp => "Modbus TCP",
         PlcBrand.OmronFins => "欧姆龙 FINS",
+        PlcBrand.KeyenceKv => "基恩士 KV 上位链路",
         _ => brand.ToString()
     };
 
     private static string PortHint(PlcBrand brand) => brand switch
     {
         PlcBrand.ModbusTcp => "Modbus TCP 常用 502",
+        PlcBrand.KeyenceKv => "基恩士 KV 上位链路默认 8501",
         PlcBrand.Simulator => "模拟器默认 6000",
         _ => "三菱/西门子/欧姆龙常用 5000 段"
     };
@@ -309,6 +311,7 @@
     {
         PlcBrand.ModbusTcp => "Modbus 站号（1–247 的整数，写入 Extra）。留空默认 1",
         PlcBrand.SiemensS7 => "西门子机架/插槽，格式 rack,slot（如 0,1）。留空默认 0,1",
+        PlcBrand.KeyenceKv => "基恩士 KV 上位链路暂不需要扩展参数，可留空",
         _ => "一般可留空；部分协议用于站号等扩展参数"
     };
 

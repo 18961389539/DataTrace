@@ -121,5 +121,23 @@ public sealed class SqliteDialectAdapter : IDatabaseDialectAdapter
     public string ProviderName => "SQLite";
     public bool SupportsConcurrentWriters => false;
     public bool SupportsServerSideBackup => false;
-    public string DescribePragmaOrMaintenancePlan() => "WAL + synchronous=NORMAL + 按月分库 + 定期 VACUUM/备份";
+    public string DescribePragmaOrMaintenancePlan() => "WAL + synchronous=NORMAL + 按月分库 + 定期 wal_checkpoint/PRAGMA optimize/备份";
+}
+
+/// <summary>PostgreSQL 方言适配：可选远端数据库，支持多写入者与服务端备份。</summary>
+public sealed class PostgreSqlDialectAdapter : IDatabaseDialectAdapter
+{
+    public string ProviderName => "PostgreSQL";
+    public bool SupportsConcurrentWriters => true;
+    public bool SupportsServerSideBackup => true;
+    public string DescribePragmaOrMaintenancePlan() => "VACUUM (ANALYZE) + pg_dump/pg_basebackup + WAL 归档；查询使用 keyset 游标分页";
+}
+
+/// <summary>SQL Server 方言适配：可选远端数据库，支持多写入者与服务端备份。</summary>
+public sealed class SqlServerDialectAdapter : IDatabaseDialectAdapter
+{
+    public string ProviderName => "SQL Server";
+    public bool SupportsConcurrentWriters => true;
+    public bool SupportsServerSideBackup => true;
+    public string DescribePragmaOrMaintenancePlan() => "ALTER INDEX ... REORGANIZE/REBUILD + UPDATE STATISTICS + BACKUP DATABASE；查询使用 keyset 游标分页";
 }

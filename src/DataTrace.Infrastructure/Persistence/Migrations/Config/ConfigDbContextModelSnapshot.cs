@@ -208,11 +208,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<string>("CollectRecordMonthKey")
-                        .HasColumnType("TEXT");
-
                     b.Property<long?>("CollectRecordId")
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("CollectRecordMonthKey")
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("DeviceState")
                         .HasColumnType("TEXT");
@@ -281,11 +281,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .IsRequired()
                         .HasColumnType("TEXT");
 
-                    b.Property<int>("OccurrenceIndex")
-                        .HasColumnType("INTEGER");
-
                     b.Property<DateTime>("OccurredAt")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("OccurrenceIndex")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("RawValue")
                         .HasColumnType("TEXT");
@@ -381,11 +381,82 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("INTEGER");
 
                     b.Property<int>("Version")
+                        .IsConcurrencyToken()
                         .HasColumnType("INTEGER");
 
                     b.HasKey("Id");
 
                     b.ToTable("ConfigVersions");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.ConfigurationReviewEntry", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("BaseVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Decision")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long>("DraftId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("DraftSnapshotJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("PublishedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PublishedBy")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("PublishedRevisionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("PublishedVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ReviewComment")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reviewer")
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("RolledBackFromRevisionId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("SecondConfirmed")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SnapshotHash")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("SubmittedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SubmittedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("DraftId");
+
+                    b.HasIndex("SubmittedAt");
+
+                    b.HasIndex("Decision", "SubmittedAt");
+
+                    b.ToTable("ConfigurationReviewEntries");
                 });
 
             modelBuilder.Entity("DataTrace.Domain.Entities.ConfigurationRevision", b =>
@@ -401,11 +472,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int?>("BaseVersion")
                         .HasColumnType("INTEGER");
 
-                    b.Property<int>("ConfigVersion")
-                        .HasColumnType("INTEGER");
-
                     b.Property<string>("ComponentsJson")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("ConfigVersion")
+                        .HasColumnType("INTEGER");
 
                     b.Property<string>("ContentHash")
                         .IsRequired()
@@ -460,136 +531,6 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.HasIndex("ParentRevisionId");
 
                     b.ToTable("ConfigurationRevisions");
-                });
-
-            modelBuilder.Entity("DataTrace.Domain.Entities.ConfigurationReviewEntry", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("BaseVersion")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("Decision")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<long>("DraftId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("DraftSnapshotJson")
-                        .HasColumnType("TEXT");
-
-                    b.Property<bool>("SecondConfirmed")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("PublishedBy")
-                        .HasMaxLength(256)
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("PublishedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<long?>("PublishedRevisionId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int?>("PublishedVersion")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("ReviewComment")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("ReviewedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("Reviewer")
-                        .HasMaxLength(256)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("RolledBackFromRevisionId")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("SnapshotHash")
-                        .HasMaxLength(128)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("SubmittedBy")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("SubmittedAt")
-                        .HasColumnType("TEXT");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("DraftId");
-
-                    b.HasIndex("SubmittedAt");
-
-                    b.HasIndex("Decision", "SubmittedAt");
-
-                    b.ToTable("ConfigurationReviewEntries");
-                });
-
-            modelBuilder.Entity("DataTrace.Domain.Entities.RecipeRecalculationRun", b =>
-                {
-                    b.Property<long>("Id")
-                        .ValueGeneratedOnAdd()
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("AffectedPointsJson")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("BaseVersion")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("CreatedBy")
-                        .IsRequired()
-                        .HasMaxLength(256)
-                        .HasColumnType("TEXT");
-
-                    b.Property<long?>("DraftId")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("NgToOk")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("OkToNg")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<string>("RecipeCode")
-                        .IsRequired()
-                        .HasMaxLength(128)
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ResultsJson")
-                        .IsRequired()
-                        .HasColumnType("TEXT");
-
-                    b.Property<int>("SampleCount")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("Undetermined")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("UnchangedNg")
-                        .HasColumnType("INTEGER");
-
-                    b.Property<int>("UnchangedOk")
-                        .HasColumnType("INTEGER");
-
-                    b.HasKey("Id");
-
-                    b.HasIndex("CreatedAt");
-
-                    b.HasIndex("DraftId");
-
-                    b.ToTable("RecipeRecalculationRuns");
                 });
 
             modelBuilder.Entity("DataTrace.Domain.Entities.CurveBaselineVersion", b =>
@@ -923,6 +864,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<string>("IdempotencyKey")
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("InterfaceConfigSnapshotJson")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("InterfaceVersion")
                         .HasColumnType("TEXT");
 
@@ -1048,6 +992,90 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.ToTable("PlcConnections");
                 });
 
+            modelBuilder.Entity("DataTrace.Domain.Entities.ProductGenealogyBinding", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("BoundAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("BoundBy")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ComponentBatchNo")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ComponentName")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ComponentPartNo")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ComponentSerialNo")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("IsActive")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProductSerialNo")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("StationCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Supplier")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UnbindReason")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("UnboundAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UnboundBy")
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("ComponentBatchNo");
+
+                    b.HasIndex("ComponentPartNo");
+
+                    b.HasIndex("ComponentSerialNo");
+
+                    b.HasIndex("ProductSerialNo");
+
+                    b.HasIndex("ComponentSerialNo", "IsActive");
+
+                    b.HasIndex("ProductSerialNo", "IsActive");
+
+                    b.ToTable("ProductGenealogyBindings");
+                });
+
             modelBuilder.Entity("DataTrace.Domain.Entities.ProductPositionDefinition", b =>
                 {
                     b.Property<int>("Id")
@@ -1074,27 +1102,77 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.ToTable("ProductPositions");
                 });
 
+            modelBuilder.Entity("DataTrace.Domain.Entities.ProductReworkRecord", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CollectMonthKey")
+                        .HasMaxLength(16)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("CollectRecordId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Kind")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("OccurredAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Operator")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ProductSerialNo")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Reason")
+                        .IsRequired()
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("Result")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("StationCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("OccurredAt");
+
+                    b.HasIndex("ProductSerialNo");
+
+                    b.HasIndex("ProductSerialNo", "OccurredAt");
+
+                    b.ToTable("ProductReworkRecords");
+                });
+
             modelBuilder.Entity("DataTrace.Domain.Entities.QualityIncident", b =>
                 {
                     b.Property<long>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("CloseReason")
+                        .HasColumnType("TEXT");
+
                     b.Property<DateTime?>("ClosedAt")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("ClosedBy")
                         .HasColumnType("TEXT");
-
-                    b.Property<string>("CloseReason")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime>("CreatedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("CreatedBy")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
 
                     b.Property<DateTime?>("CorrectiveActionDueAt")
                         .HasColumnType("TEXT");
@@ -1108,22 +1186,35 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<string>("CorrectiveActionsBy")
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("Description")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("IncidentNumber")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Owner")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RecipeCode")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<Guid>("RequestId")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ReviewedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ReviewedBy")
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RootCauseAnalysis")
@@ -1136,12 +1227,6 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("TEXT");
 
                     b.Property<string>("RootCauseCategory")
-                        .HasColumnType("TEXT");
-
-                    b.Property<DateTime?>("ReviewedAt")
-                        .HasColumnType("TEXT");
-
-                    b.Property<string>("ReviewedBy")
                         .HasColumnType("TEXT");
 
                     b.Property<DateTime?>("ScopeFrom")
@@ -1160,8 +1245,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("StationCode")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<int?>("StationId")
                         .HasColumnType("INTEGER");
@@ -1182,8 +1267,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("TEXT");
 
                     b.Property<string>("Title")
-                        .HasColumnType("TEXT")
-                        .IsRequired();
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<DateTime>("UpdatedAt")
                         .HasColumnType("TEXT");
@@ -1198,8 +1283,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("TEXT");
 
                     b.Property<int>("Version")
-                        .HasColumnType("INTEGER")
-                        .IsConcurrencyToken();
+                        .IsConcurrencyToken()
+                        .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("WorkOrderBoundAt")
                         .HasColumnType("TEXT");
@@ -1403,6 +1488,66 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.ToTable("RecipeLimits");
                 });
 
+            modelBuilder.Entity("DataTrace.Domain.Entities.RecipeRecalculationRun", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("AffectedPointsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("BaseVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("CreatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CreatedBy")
+                        .IsRequired()
+                        .HasMaxLength(256)
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("DraftId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("NgToOk")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("OkToNg")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("RecipeCode")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ResultsJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("SampleCount")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("UnchangedNg")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("UnchangedOk")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Undetermined")
+                        .HasColumnType("INTEGER");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("CreatedAt");
+
+                    b.HasIndex("DraftId");
+
+                    b.ToTable("RecipeRecalculationRuns");
+                });
+
             modelBuilder.Entity("DataTrace.Domain.Entities.SerialCounter", b =>
                 {
                     b.Property<int>("Id")
@@ -1429,6 +1574,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int>("Id")
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER");
+
+                    b.Property<string>("AcquisitionStrategyJson")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
 
                     b.Property<string>("Code")
                         .IsRequired()
@@ -1680,6 +1829,15 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<string>("CalibrationJson")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("ConditionExpression")
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("ConfigVersion")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("ControlCapturedAt")
                         .HasColumnType("TEXT");
 
@@ -1701,6 +1859,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int>("DataType")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int?>("DisplayPrecision")
+                        .HasColumnType("INTEGER");
+
                     b.Property<bool>("Enabled")
                         .HasColumnType("INTEGER");
 
@@ -1708,6 +1869,12 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .ValueGeneratedOnAdd()
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(0);
+
+                    b.Property<string>("Expression")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("InvalidValues")
+                        .HasColumnType("TEXT");
 
                     b.Property<bool>("IsRequired")
                         .HasColumnType("INTEGER");
@@ -1739,6 +1906,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("INTEGER")
                         .HasDefaultValue(0);
 
+                    b.Property<int?>("RawPrecision")
+                        .HasColumnType("INTEGER");
+
                     b.Property<double>("Scale")
                         .HasColumnType("REAL");
 
@@ -1748,10 +1918,13 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int?>("SpcRuleMask")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("StationId")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("StatusCodeMapJson")
                         .HasColumnType("TEXT");
 
-                    b.Property<int>("StationId")
+                    b.Property<int?>("StoragePrecision")
                         .HasColumnType("INTEGER");
 
                     b.Property<double?>("TargetValue")
@@ -1775,6 +1948,76 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .IsUnique();
 
                     b.ToTable("Tags");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.TestEquipment", b =>
+                {
+                    b.Property<int>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("CalibrationAgency")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("CalibrationCertificateNo")
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("CalibrationDate")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Code")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<bool>("Enabled")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("Model")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Name")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("NextCalibrationDueAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("Remark")
+                        .HasMaxLength(300)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SerialNumber")
+                        .IsRequired()
+                        .HasMaxLength(128)
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("StationCode")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAt")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("UpdatedBy")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("Code")
+                        .IsUnique();
+
+                    b.HasIndex("StationCode");
+
+                    b.ToTable("TestEquipments");
                 });
 
             modelBuilder.Entity("DataTrace.Domain.Entities.WorkOrder", b =>

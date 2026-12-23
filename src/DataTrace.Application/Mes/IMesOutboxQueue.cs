@@ -23,6 +23,9 @@ public sealed class MesOutboxPending
     public string? MessageSchemaVersion { get; init; }
     public string? InterfaceVersion { get; init; }
     public string? TargetEndpoint { get; init; }
+
+    /// <summary>入队时冻结的完整接口配置快照 JSON；为空时回退当前系统配置（兼容旧数据）。</summary>
+    public string? InterfaceConfigSnapshotJson { get; init; }
     public string? CustomerReceiptNo { get; init; }
     public string? BusinessCode { get; init; }
     public DateTime? AcceptedAt { get; init; }
@@ -58,6 +61,9 @@ public sealed class MesOutboxMessage
 
     /// <summary>入队时锁定的目标地址。</summary>
     public string? TargetEndpoint { get; init; }
+
+    /// <summary>入队时冻结的完整接口配置快照 JSON。</summary>
+    public string? InterfaceConfigSnapshotJson { get; init; }
 }
 
 /// <summary>一次投递尝试/状态核对后的最终去向。</summary>

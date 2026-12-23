@@ -165,6 +165,7 @@ public class HelpTextsTests
     [InlineData("record", 8)]
     [InlineData("alarms", 3)]
     [InlineData("diagnostics", 6)]
+    [InlineData("plc-performance", 3)]
     [InlineData("quality/incidents", 6)]
     [InlineData("config/mcp-tokens", 2)]
     public void Every_page_mapping_lists_topics_that_exist(string route, int expected)

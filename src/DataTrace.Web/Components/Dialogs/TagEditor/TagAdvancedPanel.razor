@@ -1,0 +1,158 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Constants
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using DataTrace.Globalization
+@using MudBlazor
+
+<MudExpansionPanels MultiExpansion="true" Elevation="0" Dense="true" Class="dt-tag-editor-panels">
+    <MudExpansionPanel Text="高级数据转换">
+        <div class="dt-tag-editor-panel-body">
+            @if (Owner.IsFileSource)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">
+                    @(Owner.IsCsv
+                        ? "文件源按表头列名取值：数字按原值解析后参与判定，文本只做必填校验，不做数值换算。"
+                        : "文件源按字段路径取值（支持 data.force 这样的嵌套）：数字按原值解析后参与判定，文本只做必填校验，不做数值换算。")
+                </MudText>
+            }
+            else
+            {
+                <dl class="dt-tag-editor-kv">
+                    <dt>换算公式</dt>
+                    <dd>转换后数值 = 原始值 × 倍率 + 偏移</dd>
+                    <dt>当前参数</dt>
+                    <dd>原始值 × @TagEditDialog.FormatNumber(Owner._tag.Scale) + @TagEditDialog.FormatNumber(Owner._tag.Offset)@Owner.UnitSuffix</dd>
+                    @if (Owner.TagIsString)
+                    {
+                        <dt>字符串长度</dt>
+                        <dd>@Owner._tag.Length 字节</dd>
+                    }
+                    @if (Owner._lastSample is { Ok: true } sample)
+                    {
+                        @if (!string.IsNullOrWhiteSpace(sample.RawWords))
+                        {
+                            <dt>最近原始字</dt>
+                            <dd>@sample.RawWords</dd>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(sample.ByteOrder))
+                        {
+                            <dt>字节序 / 字序</dt>
+                            <dd>@sample.ByteOrder</dd>
+                        }
+                        @if (!string.IsNullOrWhiteSpace(sample.BlockBoundary))
+                        {
+                            <dt>数据块边界</dt>
+                            <dd>@sample.BlockBoundary</dd>
+                        }
+                    }
+                </dl>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    倍率与偏移只影响工程值换算与判定，保存后随点位一起下发采集器。
+                </MudText>
+            }
+        </div>
+    </MudExpansionPanel>
+
+    @if (Owner.ShowSpcRules)
+    {
+        @* 按点位开关判异规则：有些点位天然带周期性，交替/趋势规则会长期误报。
+           以前唯一的出路是停用整个点位，那会把超限这类真问题一起丢掉。 *@
+        <MudExpansionPanel Text="@Owner.SpcPanelText">
+            <div class="dt-tag-editor-panel-body">
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                    只影响趋势与过程能力里的判异，以及由它派生的漂移告警；关掉的规则不再产生判异记录。
+                    全部勾选等于"没特别配置"（新点位默认全部启用）。
+                </MudText>
+                <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                    @foreach (var rule in SpcRuleMask.AllRules)
+                    {
+                        var captured = rule;
+                        <MudCheckBox T="bool" Dense="true" Color="Color.Primary"
+                                     Value="@SpcRuleMask.IsEnabled(Owner._tag.SpcRuleMask, captured)"
+                                     ValueChanged="@(on => ToggleRuleAsync(captured, on))"
+                                     Label="@DisplayLabels.SpcRuleText(captured)"
+                                     aria-label="@($"判异规则 {DisplayLabels.SpcRuleText(captured)}")" />
+                    }
+                </MudStack>
+            </div>
+        </MudExpansionPanel>
+    }
+
+    <MudExpansionPanel Text="@Owner.OverridePanelText">
+        <div class="dt-tag-editor-panel-body">
+            @if (Owner._tag.Id <= 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">保存点位后，可在「型号」页面为各型号设置限值覆盖。</MudText>
+            }
+            else if (Owner.Recipes.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">当前没有配置任何型号，判定使用点位默认限值。</MudText>
+            }
+            else if (Owner.TagOverrides.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">暂无型号覆盖此点位限值，所有型号都使用点位默认限值。</MudText>
+            }
+            else
+            {
+                <ul class="dt-tag-editor-override-list">
+                    @foreach (var item in Owner.TagOverrides)
+                    {
+                        var effective = TagLimits.From(Owner._tag).Override(TagLimits.From(item.Limit));
+                        <li>
+                            <strong>@item.Recipe.Code @item.Recipe.Name</strong>@(item.Recipe.Enabled ? "" : "（已停用）")：
+                            覆盖 @TagEditDialog.OverrideLimitText(item.Limit)
+                            <span class="dt-muted">
+                                · 生效规格 @DisplayLabels.LimitRange(effective.Lower, effective.Upper)@Owner.UnitSuffix
+                            </span>
+                        </li>
+                    }
+                </ul>
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mt-1">
+                    覆盖行留空的字段沿用点位默认限值；此处显示的是按当前编辑中的默认限值合并后的生效值。
+                </MudText>
+            }
+        </div>
+    </MudExpansionPanel>
+
+    <MudExpansionPanel Text="@Owner.ChangePanelText">
+        <div class="dt-tag-editor-panel-body">
+            @if (Owner._creating)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">
+                    @(Owner._copySourceName is null
+                        ? "新增点位：保存后将新增一条点位定义并下发采集器，没有可对比的历史值。"
+                        : $"新增点位（复制自「{Owner._copySourceName}」）：保存后作为独立点位新增，不会修改原点位。")
+                </MudText>
+            }
+            else if (Owner.Changes.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">与打开对话框时相比尚未修改任何字段。</MudText>
+            }
+            else
+            {
+                <ul class="dt-tag-editor-change-list">
+                    @foreach (var change in Owner.Changes)
+                    {
+                        <li class="dt-tag-editor-change">
+                            <span class="dt-tag-editor-change-label">@change.Label</span>
+                            <span class="dt-tag-editor-change-before">@change.Before</span>
+                            <span class="dt-tag-editor-change-arrow" aria-hidden="true">→</span>
+                            <span class="dt-tag-editor-change-after">@change.After</span>
+                        </li>
+                    }
+                </ul>
+            }
+        </div>
+    </MudExpansionPanel>
+</MudExpansionPanels>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private async Task ToggleRuleAsync(SpcRule rule, bool enabled)
+    {
+        Owner.ToggleRule(rule, enabled);
+        await Owner.RefreshAsync();
+    }
+}

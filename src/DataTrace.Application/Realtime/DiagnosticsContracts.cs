@@ -11,7 +11,8 @@ public sealed record PlcExchangeView(
     long DurationMs,
     bool Ok,
     string? Error,
-    IReadOnlyList<ushort> Values);
+    IReadOnlyList<ushort> Values,
+    bool TimedOut = false);
 
 /// <summary>一台 PLC 的通信视图：累计计数 + 最近若干次请求。</summary>
 /// <param name="LastSuccessAt">
@@ -27,8 +28,25 @@ public sealed record PlcTrafficView(
     long MaxDurationMs,
     DateTime? LastSuccessAt,
     IReadOnlyList<PlcExchangeView> Recent,
-    IReadOnlyList<PlcExchangeView> RecentFailures)
+    IReadOnlyList<PlcExchangeView> RecentFailures,
+    double AverageDurationMs = 0,
+    double P95DurationMs = 0,
+    double P99DurationMs = 0,
+    int TimeoutCount = 0,
+    int DisconnectCount = 0,
+    int ReconnectCount = 0)
 {
+    public double TimeoutRate => TotalCount == 0 ? 0 : (double)TimeoutCount / TotalCount;
+
+    public double FailureRate => TotalCount == 0 ? 0 : (double)FailureCount / TotalCount;
+
+    public PlcQualityAssessment Quality
+        => PlcCommunicationQuality.Assess(TotalCount, FailureCount, TimeoutCount, DisconnectCount, ReconnectCount);
+
+    public double QualityScore => Quality.Score;
+
+    public string QualityGrade => Quality.Grade;
+
     public static PlcTrafficView Empty(int plcConnectionId, string name)
         => new(plcConnectionId, name, 0, 0, 0, 0, null, [], []);
 }

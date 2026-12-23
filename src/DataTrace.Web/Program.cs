@@ -131,6 +131,9 @@ builder.Services.Configure<BackupOptions>(builder.Configuration.GetSection(Backu
 builder.Services.AddSingleton<CustomerBrandingStore>();
 
 builder.Services.AddDataTraceInfrastructure(dataRoot, builder.Configuration);
+builder.Services.AddSingleton<IStationPublishPlanStore>(_ =>
+    new FileStationPublishPlanStore(Path.Combine(dataRoot, "config-publish-plans.json")));
+builder.Services.AddHostedService<DataTrace.Web.Services.StationPublishPlanHostedService>();
 // Blazor Server 的 circuit 不会因后续 Cookie 请求自动重新验证；周期检查用户、密码凭据和角色，
 // 删除/锁定/撤权/改密后让已打开页面的旧主体失效。
 builder.Services.AddScoped<Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider,
@@ -243,6 +246,8 @@ builder.Services.AddSingleton<CertificateExpiryMonitor>();
 builder.Services.AddSingleton<ICertificateExpiryMonitor>(sp => sp.GetRequiredService<CertificateExpiryMonitor>());
 builder.Services.AddHostedService(sp => sp.GetRequiredService<CertificateExpiryMonitor>());
 builder.Services.AddScoped<SupportBundleService>();
+// 按月分包后台导出：任务在服务端落 ZIP，页面只负责轮询状态与下载，避免 120 万行/宽表数据挤占 SignalR 消息体。
+builder.Services.AddSingleton<IMonthlyQueryExportService, MonthlyQueryExportService>();
 // /healthz 的判据（配置库、数据盘可写、采集器心跳）。只依赖单例服务。
 builder.Services.AddSingleton<HealthProbe>();
 // 诊断页按接口取探活结果（测试里要能换成假报告）；/healthz 端点继续用具体类型。
@@ -843,6 +848,39 @@ app.MapGet("/audit-export/{id:guid}", (Guid id) =>
         FileOptions.DeleteOnClose);
     return Results.Stream(stream, "text/csv; charset=utf-8", $"datatrace_audit_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
 }).RequireAuthorization("Config");
+
+// 按月分包导出包下载：文件已在服务端生成，只有发起人（或管理员）可下载，支持大文件流式响应。
+app.MapGet("/query-export/{id:guid}", (Guid id, IMonthlyQueryExportService exports, HttpContext http) =>
+{
+    var isAdmin = http.User.IsInRole(AppRoles.Administrator);
+    if (!exports.TryGetDownload(id.ToString("N"), http.User.Identity?.Name, isAdmin, out var path, out var fileName))
+    {
+        return Results.NotFound();
+    }
+
+    var stream = new FileStream(
+        path,
+        FileMode.Open,
+        FileAccess.Read,
+        FileShare.Read | FileShare.Delete,
+        bufferSize: 64 * 1024,
+        FileOptions.Asynchronous | FileOptions.SequentialScan);
+    return Results.Stream(stream, "application/zip", fileName);
+}).RequireAuthorization("Config");
+
+// 待人工确认的数据缺口清单导出：包含内存保护、无法证明设备事件、应急缓存与人工核对项。
+app.MapGet("/diagnostics/data-gaps/export", async (IDataGapReportService gaps, CancellationToken cancellationToken) =>
+{
+    var csv = await gaps.ExportCsvAsync(cancellationToken);
+    var bytes = System.Text.Encoding.UTF8.GetPreamble()
+        .Concat(System.Text.Encoding.UTF8.GetBytes(csv))
+        .ToArray();
+    return Results.File(bytes, "text/csv; charset=utf-8", $"待人工确认数据缺口清单_{DateTime.Now:yyyyMMdd_HHmmss}.csv");
+}).RequireAuthorization("Config");
+
+// 待人工确认的数据缺口清单 JSON：供诊断页/外部运维读取同源结果。
+app.MapGet("/diagnostics/data-gaps", async (IDataGapReportService gaps, CancellationToken cancellationToken) =>
+    Results.Ok(await gaps.BuildAsync(cancellationToken))).RequireAuthorization("Config");
 
 // 非 Windows 浏览器文件选择兜底：上传 JSON 到服务端安全目录（扩展名/大小/JSON Schema 校验 + 审计）。
 app.MapPost("/api/files/json-upload", async (HttpContext http, JsonUploadService uploads, CancellationToken cancellationToken) =>

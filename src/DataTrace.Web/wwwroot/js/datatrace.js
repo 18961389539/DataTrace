@@ -38,6 +38,18 @@ window.dtDownloadUrl = async function (fileName, url) {
     setTimeout(function () { URL.revokeObjectURL(url); }, 1000);
 };
 
+// 大文件（按月分包 ZIP）直接交给浏览器原生下载流式落盘，不经过 Blazor 电路或 fetch 整包载入内存。
+window.dtDownloadFile = function (fileName, url) {
+    var link = document.createElement('a');
+    link.href = url;
+    link.download = fileName;
+    link.rel = 'noopener';
+    link.style.display = 'none';
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+};
+
 // 导航后把焦点移到页标题，读屏与键盘用户才知道页面换了。
 // 标题本身不可聚焦，必须补 tabindex="-1" —— 框架的 FocusOnNavigate 就是这么做的，
 // 少了这一步 el.focus() 是空操作，焦点会留在 body 上。

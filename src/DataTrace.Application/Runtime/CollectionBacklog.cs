@@ -107,7 +107,9 @@ public sealed record MemoryHoldSnapshot(
     DateTime HeldSince,
     string? FailureStage,
     int Attempts,
-    bool RequiresManualReview);
+    bool RequiresManualReview,
+    long? DeviceEventId = null,
+    string? EventIdentity = null);
 
 /// <summary>内存保护队列的可观测来源：诊断、独立报警与启动对账读取同一份快照。</summary>
 public interface IMemoryHoldSource
@@ -134,7 +136,14 @@ public sealed record UnprovenDeviceEvent(
     DateTime? ResolvedAt = null,
     string? ResolvedBy = null,
     string? ResolutionReason = null,
-    string? DeviceStateEvidence = null)
+    string? DeviceStateEvidence = null,
+    string? EventIdentity = null,
+    string? DeviceTargetFingerprint = null,
+    long? ConfigurationRevisionId = null,
+    string? SnapshotSha256 = null,
+    string? EmergencyFileId = null,
+    string? EmergencyTier = null,
+    string? SnapshotJson = null)
 {
     public bool Resolved => ResolvedAt is not null;
 

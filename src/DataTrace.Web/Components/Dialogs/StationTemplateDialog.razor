@@ -1,0 +1,333 @@
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工站模板库</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            选择工艺模板后按品牌规则生成完整工站配置（握手、托盘码、点位、曲线与报警），无 PLC 连接时同样可以完成离线工程配置，创建前自动做地址冲突与限值检查。
+        </MudText>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else
+        {
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudSelect T="string" @bind-Value="_templateKey" @bind-Value:after="OnTemplateChanged"
+                               Label="工艺模板" aria-label="工艺模板"
+                               ToStringFunc="@(key => StationTemplateLibrary.Find(key)?.Name ?? key)">
+                        @foreach (var template in StationTemplateLibrary.Templates)
+                        {
+                            <MudSelectItem T="string" Value="template.Key">@template.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    @if (_plcs.Count > 0)
+                    {
+                        <MudSelect T="int" @bind-Value="_plcId" @bind-Value:after="OnPlcChanged"
+                                   Label="所属 PLC" aria-label="模板所属 PLC"
+                                   ToStringFunc="@(id => _plcs.FirstOrDefault(p => p.Id == id)?.Name ?? "")">
+                            @foreach (var plc in _plcs)
+                            {
+                                <MudSelectItem T="int" Value="plc.Id">
+                                    @plc.Name @(plc.Enabled ? "" : "（停用/离线）")
+                                </MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                            没有 PLC 连接：将自动创建停用的「离线配置 PLC」，仅保存工程配置。
+                        </MudAlert>
+                    }
+                </MudItem>
+            </MudGrid>
+
+            @if (SelectedTemplate is { } template)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-2">
+                    <div><strong>@template.Name：</strong>@template.Description</div>
+                    <div>预置点位：@string.Join("、", template.TagSummary)</div>
+                    @if (template.CurveSummary.Count > 0)
+                    {
+                        <div>预置曲线：@string.Join("；", template.CurveSummary)</div>
+                    }
+                </MudAlert>
+            }
+
+            <MudGrid Class="mt-2">
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_code" @bind-Value:after="BuildPreview" Label="工站编码"
+                                  Immediate="true" aria-label="模板工站编码" />
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_name" @bind-Value:after="BuildPreview" Label="工站名称"
+                                  Immediate="true" aria-label="模板工站名称" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudNumericField T="int" @bind-Value="_sequence" @bind-Value:after="BuildPreview" Label="产线顺序"
+                                     Immediate="true" aria-label="模板产线顺序" />
+                </MudItem>
+                <MudItem xs="6" md="2">
+                    <MudNumericField T="int" @bind-Value="_baseOffset" @bind-Value:after="BuildPreview" Label="基准地址偏移"
+                                     Immediate="true" aria-label="模板基准地址偏移"
+                                     HelperText="字偏移（西门子为字节）" />
+                </MudItem>
+            </MudGrid>
+
+            @if (Blueprint is { } blueprint)
+            {
+                <MudDivider Class="my-3" />
+                @if (blueprint.Issues.Count > 0 || blueprint.Conflicts.Count > 0)
+                {
+                    <MudAlert Severity="@(blueprint.HasBlockingIssue ? Severity.Error : Severity.Warning)"
+                              Dense="true" Variant="Variant.Outlined" Class="mb-2" role="alert">
+                        <ul class="ma-0 pl-4">
+                            @foreach (var issue in blueprint.Issues)
+                            {
+                                <li>@issue.Message</li>
+                            }
+                            @foreach (var conflict in blueprint.Conflicts)
+                            {
+                                <li>@conflict.Message</li>
+                            }
+                        </ul>
+                    </MudAlert>
+                }
+
+                <MudText Typo="Typo.subtitle2">生成的工站配置预览</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    触发 @blueprint.Station.TriggerAddress · 托盘码 @blueprint.Station.PalletCodeAddress（@blueprint.Station.PalletCodeDataType，长度 @blueprint.Station.PalletCodeLength）
+                    · 点位 @blueprint.Station.Tags.Count 个 · 曲线 @blueprint.Station.Curves.Count 条 · 报警 @blueprint.Station.Alarms.Count 条
+                </MudText>
+                <MudSimpleTable Dense="true" Hover="true" Class="mb-2">
+                    <thead>
+                        <tr>
+                            <th>点位</th>
+                            <th>地址</th>
+                            <th>类型</th>
+                            <th>单位</th>
+                            <th>规格下限</th>
+                            <th>规格上限</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tag in blueprint.Station.Tags)
+                        {
+                            <tr>
+                                <td>@tag.Name</td>
+                                <td>@tag.Address</td>
+                                <td>@tag.DataType</td>
+                                <td>@(tag.Unit ?? "—")</td>
+                                <td>@(tag.LowerLimit?.ToString("0.###") ?? "—")</td>
+                                <td>@(tag.UpperLimit?.ToString("0.###") ?? "—")</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+
+                @foreach (var curve in blueprint.Station.Curves)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        曲线 @curve.Code · @curve.Name（@curve.PointCount 点）：
+                        @string.Join("；", curve.Series.Select(series => $"{series.Role} {series.Name} @ {series.StartAddress} ({series.DataType}, {series.Unit})"))
+                    </MudText>
+                }
+                @foreach (var alarm in blueprint.Station.Alarms)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        报警 @alarm.Name：@(alarm.Compare == StationAlarmCompare.Above ? "高于" : "低于") @(alarm.Limit?.ToString("0.###") ?? "—")
+                    </MudText>
+                }
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Create"
+                   Disabled="@(_busy || _loading || !CanSubmit)">
+            @(_busy ? "创建中…" : "按模板创建工站")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int? InitialPlcId { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private AppConfigurationSnapshot _snapshot = new();
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private PlcConnection? _offlinePlc;
+    private string _templateKey = StationTemplateLibrary.Templates[0].Key;
+    private int _plcId;
+    private string _code = "";
+    private string _name = "";
+    private int _sequence = 10;
+    private int _baseOffset = PlcAddressDefaults.HandshakeBase;
+    private StationBlueprint? Blueprint { get; set; }
+
+    private StationTemplateDefinition? SelectedTemplate => StationTemplateLibrary.Find(_templateKey);
+
+    private bool CanSubmit => Blueprint is not null && !Blueprint.HasBlockingIssue
+                             && !string.IsNullOrWhiteSpace(_code) && !string.IsNullOrWhiteSpace(_name);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _stations = _snapshot.Stations;
+        _plcs = _snapshot.PlcConnections;
+        _plcId = InitialPlcId is { } initial && _plcs.Any(plc => plc.Id == initial)
+            ? initial
+            : _plcs.FirstOrDefault()?.Id ?? 0;
+        _sequence = _stations.Select(station => station.Sequence).DefaultIfEmpty(0).Max() + 10;
+        ApplyTemplateDefaults();
+        _loading = false;
+        BuildPreview();
+    }
+
+    private PlcConnection? EffectivePlc()
+    {
+        if (_plcs.Count == 0)
+        {
+            _offlinePlc ??= new PlcConnection
+            {
+                Id = 0,
+                Name = "离线配置 PLC",
+                Brand = PlcBrand.MitsubishiMc3E,
+                Host = "127.0.0.1",
+                Port = 5000,
+                Enabled = false
+            };
+            return _offlinePlc;
+        }
+
+        return _plcs.FirstOrDefault(plc => plc.Id == _plcId) ?? _plcs.FirstOrDefault();
+    }
+
+    private void OnTemplateChanged()
+    {
+        ApplyTemplateDefaults();
+        BuildPreview();
+    }
+
+    private void OnPlcChanged()
+    {
+        if (EffectivePlc() is { } plc)
+        {
+            _baseOffset = StationTemplateLibrary.SuggestBaseOffset(_stations, plc);
+        }
+
+        BuildPreview();
+    }
+
+    private void ApplyTemplateDefaults()
+    {
+        var template = SelectedTemplate;
+        if (template is null)
+        {
+            return;
+        }
+
+        var sequence = _sequence;
+        var code = _stations.Any(station => string.Equals(station.Code, $"ST{sequence:D3}", StringComparison.OrdinalIgnoreCase))
+            ? NextFreeCode(sequence)
+            : $"ST{sequence:D3}";
+        _code = code;
+        var baseName = template.Name.Replace("模板", "") + "工站";
+        _name = _stations.Any(station => string.Equals(station.Name, baseName, StringComparison.OrdinalIgnoreCase))
+            ? $"{baseName}{sequence}"
+            : baseName;
+        if (EffectivePlc() is { } plc)
+        {
+            _baseOffset = StationTemplateLibrary.SuggestBaseOffset(_stations, plc);
+        }
+    }
+
+    private string NextFreeCode(int startSequence)
+    {
+        var sequence = startSequence;
+        while (_stations.Any(station => string.Equals(station.Code, $"ST{sequence:D3}", StringComparison.OrdinalIgnoreCase)))
+        {
+            sequence += 10;
+        }
+
+        return $"ST{sequence:D3}";
+    }
+
+    private void BuildPreview()
+    {
+        var template = SelectedTemplate;
+        var plc = EffectivePlc();
+        if (template is null || plc is null)
+        {
+            Blueprint = null;
+            return;
+        }
+
+        var created = StationTemplateLibrary.Create(
+            _templateKey, plc, _code, _name, _sequence, _baseOffset);
+        var validationPlcs = _plcs.Count == 0 ? new List<PlcConnection> { plc } : _snapshot.PlcConnections;
+        Blueprint = StationConfigInspector.ValidateBlueprint(
+            created,
+            plc,
+            _snapshot.Stations,
+            validationPlcs,
+            _snapshot.Recipes);
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private async Task Create()
+    {
+        if (_busy || !CanSubmit)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var template = SelectedTemplate!;
+            var reason = $"按模板「{template.Name}」创建工站 {_code}（基准偏移 {_baseOffset}）";
+            var result = await StationProvisioner.CreateAsync(
+                [Blueprint!],
+                _plcs.Count == 0 ? EffectivePlc() : null,
+                actor,
+                reason,
+                Config,
+                Changes);
+            MudDialog?.Close(DialogResult.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _error = ErrorMessages.ToUserMessage(ex);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

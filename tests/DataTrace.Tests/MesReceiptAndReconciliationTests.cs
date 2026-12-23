@@ -428,6 +428,273 @@ public sealed class MesReceiptAndReconciliationTests
         Assert.Equal("客户确认可重发", pending.ResendReason);
     }
 
+    [Fact]
+    public async Task Legacy_backlog_keeps_legacy_receipt_mode_while_new_message_uses_structured_custom_mapping()
+    {
+        await using var ctx = await InfrastructureContext.CreateAsync();
+        var repo = ctx.Scope.ServiceProvider.GetRequiredService<IConfigRepository>();
+        var settings = (await repo.GetSnapshotAsync()).Settings;
+        settings.MesEnabled = true;
+        settings.MesEndpoint = "http://mes.local/old-push";
+        settings.MesReceiptMode = MesReceiptMode.LegacyHttp2xx;
+        settings.MesTimeoutSeconds = 12;
+        settings.MesAcceptedTimeoutMinutes = 40;
+        settings.MesQueryEndpoint = null;
+        await repo.SaveSettingsAsync(settings);
+
+        var runtime = ctx.Provider.GetRequiredService<RuntimeDbFactory>();
+        await AddIntentAsync(runtime, "event-old-msg", "SN-OLD-LEGACY", "P-OLD", DateTime.Now.AddMinutes(-2));
+        var relay = ctx.Provider.GetRequiredService<IMesOutboxRelay>();
+        Assert.Equal(1, await relay.RelayPendingAsync(10));
+        var oldRow = await ReadSingleAsync(ctx, "event-old-msg");
+        var oldSnapshot = MesInterfaceConfigSnapshot.TryParse(oldRow.InterfaceConfigSnapshotJson);
+        Assert.NotNull(oldSnapshot);
+        Assert.Equal("http://mes.local/old-push", oldSnapshot!.Endpoint);
+        Assert.Equal(MesReceiptMode.LegacyHttp2xx, oldSnapshot.ReceiptMode);
+        Assert.Null(oldSnapshot.QueryEndpoint);
+        Assert.Equal(12, oldSnapshot.TimeoutSeconds);
+        Assert.Equal(40, oldSnapshot.AcceptedTimeoutMinutes);
+        Assert.Equal(SystemDefaults.MesOutboxMaxAttempts, oldSnapshot.MaxAttempts);
+        Assert.Equal(SystemDefaults.MesOutboxMaxAgeHours, oldSnapshot.MaxMessageAgeHours);
+        Assert.Equal(SystemDefaults.MesOutboxBackoffCapSeconds, oldSnapshot.BackoffCapSeconds);
+        Assert.Equal(MesContractVersions.InterfaceVersion, oldSnapshot.InterfaceVersion);
+        Assert.Equal(MesContractVersions.DataSchemaVersion, oldSnapshot.MessageSchemaVersion);
+        Assert.Equal("success", oldSnapshot.ReceiptMapping.SuccessField);
+
+        // 客户切换 MES：地址、模式、映射、成功值、回查地址、超时全部变化。
+        var changed = (await repo.GetSnapshotAsync()).Settings;
+        changed.MesEndpoint = "http://mes.local/new-push";
+        changed.MesReceiptMode = MesReceiptMode.Structured;
+        changed.MesTimeoutSeconds = 5;
+        changed.MesAcceptedTimeoutMinutes = 3;
+        changed.MesSuccessField = "ok";
+        changed.MesBusinessCodeField = "result";
+        changed.MesReceiptNoField = "receiptNo";
+        changed.MesErrorMessageField = "msg";
+        changed.MesRetryableField = "retry";
+        changed.MesSuccessValues = "OK,0";
+        changed.MesAcceptedValues = "QUEUED";
+        changed.MesQueryEndpoint = "http://mes.local/new-query";
+        await repo.SaveSettingsAsync(changed);
+
+        await AddIntentAsync(runtime, "event-new-msg", "SN-NEW-STRUCTURED", "P-NEW", DateTime.Now.AddMinutes(-1));
+        Assert.Equal(1, await relay.RelayPendingAsync(10));
+        var newRow = await ReadSingleAsync(ctx, "event-new-msg");
+        var newSnapshot = MesInterfaceConfigSnapshot.TryParse(newRow.InterfaceConfigSnapshotJson);
+        Assert.NotNull(newSnapshot);
+        Assert.Equal("http://mes.local/new-push", newSnapshot!.Endpoint);
+        Assert.Equal(MesReceiptMode.Structured, newSnapshot.ReceiptMode);
+        Assert.Equal("ok", newSnapshot.ReceiptMapping.SuccessField);
+        Assert.Equal("OK,0", newSnapshot.ReceiptMapping.SuccessValues);
+        Assert.Equal("http://mes.local/new-query", newSnapshot.QueryEndpoint);
+        Assert.Equal(5, newSnapshot.TimeoutSeconds);
+        Assert.Equal(3, newSnapshot.AcceptedTimeoutMinutes);
+        Assert.True(newRow.TargetConfigVersion > oldRow.TargetConfigVersion);
+
+        var handler = new ScriptedHandler((request, body) =>
+        {
+            if (request.RequestUri!.ToString().StartsWith("http://mes.local/old-push", StringComparison.Ordinal))
+            {
+                // 按旧协议 HTTP 2xx 即成功；若误用新结构化映射，ok=NO/result=E42 会被判业务失败。
+                return Json(HttpStatusCode.OK, """{"ok":"NO","result":"E42","receiptNo":"R-OLD","msg":"legacy body","retry":false}""");
+            }
+
+            if (request.RequestUri!.ToString().StartsWith("http://mes.local/new-push", StringComparison.Ordinal))
+            {
+                // 只有新配置的自定义映射才能把 ok=OK/result=0 判为成功。
+                return Json(HttpStatusCode.OK, """{"ok":"OK","result":"0","receiptNo":"R-NEW","msg":"ok"}""");
+            }
+
+            return Json(HttpStatusCode.NotFound, "{}");
+        });
+
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler)),
+            () => ReadStatus(ctx, oldRow.Id) == MesOutboxStatus.Sent
+                  && ReadStatus(ctx, newRow.Id) == MesOutboxStatus.Booked);
+
+        var oldAfter = ReadItem(ctx, oldRow.Id);
+        Assert.Equal(MesOutboxStatus.Sent, oldAfter.Status);
+        Assert.Null(oldAfter.LastError);
+        var newAfter = ReadItem(ctx, newRow.Id);
+        Assert.Equal(MesOutboxStatus.Booked, newAfter.Status);
+        Assert.Equal("R-NEW", newAfter.CustomerReceiptNo);
+        Assert.Equal("http://mes.local/old-push", oldRow.TargetEndpoint);
+        Assert.Equal("http://mes.local/new-push", newRow.TargetEndpoint);
+        Assert.Contains(handler.Requests, x => x.Uri!.ToString().StartsWith("http://mes.local/old-push", StringComparison.Ordinal)
+                                               && x.Body.Contains("SN-OLD-LEGACY", StringComparison.Ordinal));
+        Assert.Contains(handler.Requests, x => x.Uri!.ToString().StartsWith("http://mes.local/new-push", StringComparison.Ordinal)
+                                               && x.Body.Contains("SN-NEW-STRUCTURED", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public async Task Structured_accepted_backlog_keeps_bound_query_endpoint_mapping_and_timeout_after_switch_to_legacy()
+    {
+        await using var ctx = await InfrastructureContext.CreateAsync();
+        var repo = ctx.Scope.ServiceProvider.GetRequiredService<IConfigRepository>();
+        var settings = (await repo.GetSnapshotAsync()).Settings;
+        settings.MesEnabled = true;
+        settings.MesEndpoint = "http://mes.local/old-push";
+        settings.MesReceiptMode = MesReceiptMode.Structured;
+        settings.MesTimeoutSeconds = 12;
+        settings.MesAcceptedTimeoutMinutes = 45;
+        settings.MesQueryEndpoint = "http://mes.local/old-query";
+        settings.MesSuccessField = "success";
+        settings.MesBusinessCodeField = "code";
+        settings.MesSuccessValues = "true,0";
+        settings.MesAcceptedValues = "202,ACCEPTED,PENDING,PROCESSING";
+        await repo.SaveSettingsAsync(settings);
+
+        var runtime = ctx.Provider.GetRequiredService<RuntimeDbFactory>();
+        await AddIntentAsync(runtime, "event-acc-final", "SN-ACC-FINAL", "P-ACC-1", DateTime.Now.AddMinutes(-10));
+        await AddIntentAsync(runtime, "event-acc-timeout", "SN-ACC-TIMEOUT", "P-ACC-2", DateTime.Now.AddMinutes(-9));
+        var relay = ctx.Provider.GetRequiredService<IMesOutboxRelay>();
+        Assert.Equal(2, await relay.RelayPendingAsync(10));
+        var finalRow = await ReadSingleAsync(ctx, "event-acc-final");
+        var timeoutRow = await ReadSingleAsync(ctx, "event-acc-timeout");
+        Assert.NotNull(finalRow.InterfaceConfigSnapshotJson);
+        Assert.NotNull(timeoutRow.InterfaceConfigSnapshotJson);
+
+        // 模拟两条历史消息已在旧结构化协议下拿到 202 受理。
+        await SetAcceptedAsync(ctx, finalRow.Id, "R-ACC-FINAL", DateTime.Now.AddMinutes(-5));
+        await SetAcceptedAsync(ctx, timeoutRow.Id, "R-ACC-TIMEOUT", DateTime.Now.AddMinutes(-5));
+
+        // 切换到完全不兼容的新系统：旧普通模式、新地址、新回查地址、已受理超时缩短到 1 分钟。
+        var changed = (await repo.GetSnapshotAsync()).Settings;
+        changed.MesEndpoint = "http://mes.local/new-legacy";
+        changed.MesReceiptMode = MesReceiptMode.LegacyHttp2xx;
+        changed.MesTimeoutSeconds = 4;
+        changed.MesAcceptedTimeoutMinutes = 1;
+        changed.MesQueryEndpoint = "http://mes.local/new-query";
+        changed.MesSuccessField = "ok";
+        changed.MesBusinessCodeField = "result";
+        changed.MesSuccessValues = "OK";
+        await repo.SaveSettingsAsync(changed);
+
+        var handler = new ScriptedHandler((request, _) =>
+        {
+            var uri = request.RequestUri!.ToString();
+            if (request.Method == HttpMethod.Get
+                && uri.StartsWith("http://mes.local/old-query", StringComparison.Ordinal))
+            {
+                return uri.Contains("event-acc-final", StringComparison.Ordinal)
+                    ? Json(HttpStatusCode.OK, """{"success":true,"code":"0","receiptNo":"R-ACC-FINAL","message":"done"}""")
+                    : Json(HttpStatusCode.Accepted, """{"success":false,"code":"PENDING","receiptNo":"R-ACC-TIMEOUT","message":"processing"}""");
+            }
+
+            return Json(HttpStatusCode.InternalServerError, "{}");
+        });
+
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler)),
+            () => ReadStatus(ctx, finalRow.Id) == MesOutboxStatus.Booked);
+
+        Assert.Contains(handler.Requests, x => x.Method == HttpMethod.Get
+                                               && x.Uri!.ToString().StartsWith("http://mes.local/old-query", StringComparison.Ordinal)
+                                               && x.Uri.ToString().Contains("event-acc-final", StringComparison.Ordinal));
+        Assert.DoesNotContain(handler.Requests, x => x.Uri!.ToString().StartsWith("http://mes.local/new-", StringComparison.Ordinal));
+        Assert.Equal(MesOutboxStatus.Accepted, ReadStatus(ctx, timeoutRow.Id));
+
+        // 旧消息的已受理超时是 45 分钟：受理 5 分钟的旧消息不应因当前配置改成 1 分钟而被误判逾期。
+        var statusWhileFresh = await repo.GetMesOutboxStatusAsync();
+        Assert.Equal(0, statusWhileFresh.AcceptedOverdueCount);
+
+        await using (var db = await ctx.Provider.GetRequiredService<IDbContextFactory<ConfigDbContext>>().CreateDbContextAsync())
+        {
+            var row = await db.MesOutbox.SingleAsync(x => x.Id == timeoutRow.Id);
+            row.AcceptedAt = DateTime.Now.AddMinutes(-50);
+            await db.SaveChangesAsync();
+        }
+
+        var statusOverdue = await repo.GetMesOutboxStatusAsync();
+        Assert.Equal(1, statusOverdue.AcceptedOverdueCount);
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler)),
+            () => ReadStatus(ctx, timeoutRow.Id) == MesOutboxStatus.ManualReview);
+
+        var escalated = ReadItem(ctx, timeoutRow.Id);
+        Assert.Equal(MesOutboxStatus.ManualReview, escalated.Status);
+        Assert.Contains("已受理逾期", escalated.LastError);
+    }
+
+    [Fact]
+    public void Mes_interface_change_impact_reports_bound_and_unbound_backlog()
+    {
+        var before = new SystemSettings
+        {
+            MesEnabled = true,
+            MesEndpoint = "http://mes.local/a",
+            MesReceiptMode = MesReceiptMode.LegacyHttp2xx,
+            MesTimeoutSeconds = 10,
+            MesAcceptedTimeoutMinutes = 30
+        };
+        var after = before.Clone();
+        after.MesEndpoint = "http://mes.local/b";
+        after.MesReceiptMode = MesReceiptMode.Structured;
+        after.MesSuccessField = "ok";
+        after.MesSuccessValues = "OK";
+        after.MesQueryEndpoint = "http://mes.local/query";
+        after.MesTimeoutSeconds = 5;
+        after.MesAcceptedTimeoutMinutes = 5;
+        var status = new MesOutboxSnapshot
+        {
+            PendingCount = 2,
+            RetryWaitingCount = 1,
+            AcceptedCount = 2,
+            UnboundBacklogCount = 1
+        };
+
+        var impact = MesInterfaceChangeImpact.Evaluate(before, after, status);
+
+        Assert.True(impact.Changed);
+        Assert.Equal(5, impact.OpenBacklogCount);
+        Assert.Equal(4, impact.BoundBacklogCount);
+        Assert.Equal(1, impact.UnboundBacklogCount);
+        Assert.Contains("目标地址", impact.ChangedItems);
+        Assert.Contains("回执解析模式", impact.ChangedItems);
+        Assert.Contains("回执字段映射", impact.ChangedItems);
+        Assert.Contains("成功/受理状态码集合", impact.ChangedItems);
+        Assert.Contains("异步回查地址", impact.ChangedItems);
+        Assert.Contains("请求超时", impact.ChangedItems);
+        Assert.Contains("已受理超时", impact.ChangedItems);
+        Assert.Contains("5 条未完成 MES 消息", impact.Summary);
+        Assert.Contains("4 条已锁定", impact.Summary);
+        Assert.Contains("1 条为旧版本消息", impact.Summary);
+
+        var unchanged = MesInterfaceChangeImpact.Evaluate(before, before.Clone(), status);
+        Assert.False(unchanged.Changed);
+        Assert.Empty(unchanged.ChangedItems);
+        Assert.Equal("", unchanged.Summary);
+    }
+
+    private static async Task AddIntentAsync(RuntimeDbFactory runtime, string eventId, string serial, string pallet, DateTime createdAt)
+    {
+        await using var db = runtime.Open("202610");
+        db.MesOutboxIntents.Add(new MesOutboxIntent
+        {
+            EventId = eventId,
+            MonthKey = "202610",
+            PalletSessionId = 21,
+            SerialNo = serial,
+            PalletCode = pallet,
+            CreatedAt = createdAt,
+            PayloadJson = "{}"
+        });
+        await db.SaveChangesAsync();
+    }
+
+    private static async Task SetAcceptedAsync(InfrastructureContext ctx, long id, string receiptNo, DateTime acceptedAt)
+    {
+        await using var db = await ctx.Provider.GetRequiredService<IDbContextFactory<ConfigDbContext>>().CreateDbContextAsync();
+        var row = await db.MesOutbox.SingleAsync(x => x.Id == id);
+        row.Status = MesOutboxStatus.Accepted;
+        row.CustomerReceiptNo = receiptNo;
+        row.AcceptedAt = acceptedAt;
+        row.AttemptCount = 1;
+        row.LastAttemptAt = acceptedAt.AddMinutes(-1);
+        await db.SaveChangesAsync();
+    }
+
     private static PalletSession NewSession(string serial, string pallet, string workOrder, DateTime start)
         => new()
         {

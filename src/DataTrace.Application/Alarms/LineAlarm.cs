@@ -30,7 +30,10 @@ public enum LineAlarmKind
     DuplicateEventConflict = 14,
 
     /// <summary>月库与本地 spool 同时失败，原始采集请求仅留在内存保护队列（独立报警，不跨掉电）。</summary>
-    MemoryHold = 15
+    MemoryHold = 15,
+
+    /// <summary>月库与本地 spool 同时失败（双重存储故障）：即使应急缓存承接，也必须最高等级报警。</summary>
+    DualStorageFailure = 16
 }
 
 /// <summary>某工站当前处于内存保护状态（原始请求未持久化）。</summary>
@@ -40,6 +43,15 @@ public sealed record StationMemoryHoldNotice(
     string SerialNo,
     DateTime HeldSince,
     int Attempts,
+    string? Detail);
+
+/// <summary>某工站发生月库与本地 spool 同时失败的双重存储故障（应急缓存或内存保护承接）。</summary>
+public sealed record StationDualStorageNotice(
+    int StationId,
+    string StationCode,
+    int EntryCount,
+    string? SerialNo,
+    string? EmergencyTier,
     string? Detail);
 
 /// <summary>同一工站上分开计的两串连续不合格。</summary>

@@ -73,6 +73,7 @@ public static class StationWriteNormalizer
         station.DataFileEventField = (station.DataFileEventField ?? "").Trim();
         station.DataFileStabilityWindowMs = Math.Clamp(station.DataFileStabilityWindowMs, 0, 10_000);
         station.DataFileMaxAgeMs = Math.Clamp(station.DataFileMaxAgeMs, 0, 86_400_000);
+        station.AcquisitionStrategyJson = (station.AcquisitionStrategyJson ?? "").Trim();
         station.EventIdAddress = (station.EventIdAddress ?? "").Trim();
         station.ConfirmationRequestAddress = (station.ConfirmationRequestAddress ?? "").Trim();
         station.ConfirmationAckAddress = (station.ConfirmationAckAddress ?? "").Trim();

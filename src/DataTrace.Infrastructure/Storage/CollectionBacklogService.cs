@@ -1,4 +1,5 @@
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 
 namespace DataTrace.Infrastructure.Storage;
 
@@ -13,19 +14,22 @@ public sealed class CollectionBacklogService : ICollectionBacklogService
     private readonly IMemoryHoldSource? _memoryHold;
     private readonly IUnprovenDeviceEventStore? _unprovenEvents;
     private readonly SpoolQueueMaintenanceService? _spoolMaintenance;
+    private readonly IEmergencyCacheStore? _emergencyCache;
 
     public CollectionBacklogService(
         ISpoolStore spool,
         IPendingWriteBackStore pending,
         IMemoryHoldSource? memoryHold = null,
         IUnprovenDeviceEventStore? unprovenEvents = null,
-        SpoolQueueMaintenanceService? spoolMaintenance = null)
+        SpoolQueueMaintenanceService? spoolMaintenance = null,
+        IEmergencyCacheStore? emergencyCache = null)
     {
         _spool = spool;
         _pending = pending;
         _memoryHold = memoryHold;
         _unprovenEvents = unprovenEvents;
         _spoolMaintenance = spoolMaintenance;
+        _emergencyCache = emergencyCache;
     }
 
     public async Task<CollectionBacklogOverview> BuildAsync(CancellationToken cancellationToken = default)
@@ -51,7 +55,8 @@ public sealed class CollectionBacklogService : ICollectionBacklogService
                         held.SerialNo,
                         "仅内存保护，尚未持久化；掉电会丢失",
                         "月库与本地 spool 均不可用",
-                        DeviceEventId: null));
+                        DeviceEventId: held.DeviceEventId,
+                        EventIdentity: held.EventIdentity));
                 }
             }
             catch
@@ -149,6 +154,39 @@ public sealed class CollectionBacklogService : ICollectionBacklogService
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+
+        if (_emergencyCache is not null && _emergencyCache.IsConfigured)
+        {
+            try
+            {
+                foreach (var entry in await _emergencyCache.ListEntriesAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var request = entry.Request;
+                    var manual = request.RequiresManualReviewOnPersistence;
+                    items.Add(new CollectionBacklogItem(
+                        manual ? CollectionBacklogState.ManualReview : CollectionBacklogState.Spooled,
+                        entry.StationId,
+                        request.Record.StationCode,
+                        entry.SerialNo,
+                        entry.PalletCode,
+                        entry.MonthKey,
+                        request.Record.Id > 0 ? request.Record.Id : null,
+                        request.Record.TriggerTime,
+                        manual ? "emergency_cache_manual_review" : "emergency_cache",
+                        entry.SerialNo,
+                        manual
+                            ? $"已落应急缓存（{entry.Tier}），需人工核对设备事件身份后销账"
+                            : $"已落应急缓存（{entry.Tier}），等待补传",
+                        "月库与本地 spool 同时失败，已转存应急缓存",
+                        entry.Id,
+                        entry.DeviceEventId,
+                        entry.EventIdentity));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or InvalidOperationException)
             {
             }
         }

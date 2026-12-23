@@ -78,6 +78,44 @@ public class TagDefinition
     public TagDataSource Source { get; set; } = TagDataSource.Plc;
 
     /// <summary>
+    /// 计算点位的数学表达式（仅 Source = Computed 时生效）。
+    /// 只允许同工站点位名称与白名单函数，依赖关系由 <see cref="Evaluation.CalculatedTagGraph"/> 校验。
+    /// </summary>
+    public string? Expression { get; set; }
+
+    /// <summary>
+    /// 条件采集表达式：非空时仅在表达式为真时记录该点位；条件不满足时不判必填、不参与判定。
+    /// </summary>
+    public string? ConditionExpression { get; set; }
+
+    /// <summary>
+    /// 多点标定 JSON（模式 + 标定点）；为空时使用线性倍率/偏移。
+    /// 形状见 <see cref="Evaluation.TagCalibration"/>。
+    /// </summary>
+    public string? CalibrationJson { get; set; }
+
+    /// <summary>
+    /// 无效值/传感器故障码规则，如 <c>-9999, 9999, 65000~65535</c>。
+    /// 原始值或换算值命中时标记数据无效，不按产品超限判废。
+    /// </summary>
+    public string? InvalidValues { get; set; }
+
+    /// <summary>原始值小数精度（0~12 位）；null 表示不取整。</summary>
+    public int? RawPrecision { get; set; }
+
+    /// <summary>存储精度：换算/计算后工程值落库前的小数位（0~12 位）；null 表示不取整。</summary>
+    public int? StoragePrecision { get; set; }
+
+    /// <summary>显示精度：界面展示工程值的小数位（0~12 位）；null 表示使用紧凑格式。</summary>
+    public int? DisplayPrecision { get; set; }
+
+    /// <summary>
+    /// 点位配置版本号：每保存一次发生实质变化的配置递增，用于追溯表达式/标定/限值等配置版本。
+    /// 新点位从 1 开始。
+    /// </summary>
+    public int ConfigVersion { get; set; } = 1;
+
+    /// <summary>
     /// 该点位的判异规则开关（按位，见 <see cref="Evaluation.SpcRuleMask"/>）。null = 全套规则。
     /// </summary>
     /// <remarks>

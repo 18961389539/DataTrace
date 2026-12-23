@@ -6,7 +6,8 @@ public enum PlcBrand
     MitsubishiMc3E = 1,
     SiemensS7 = 2,
     ModbusTcp = 3,
-    OmronFins = 4
+    OmronFins = 4,
+    KeyenceKv = 5
 }
 
 public enum PlcDataType
@@ -49,7 +50,55 @@ public enum TagDataSource
     Plc = 0,
 
     /// <summary>点位值取自工站数据文件；路径与格式见工站。</summary>
-    JsonFile = 1
+    JsonFile = 1,
+
+    /// <summary>计算点位：不直接读 PLC/文件，由同工站其他点位按数学表达式计算得到。</summary>
+    Computed = 2
+}
+
+/// <summary>
+/// 数据质量标记：正常、超时、无效、替代、过期。
+/// 采集落库只区分正常/无效，试读与联合试读会同时给出超时、过期等过程质量标记。
+/// </summary>
+public enum DataQuality
+{
+    Normal = 0,
+    Timeout = 1,
+    Invalid = 2,
+    Substituted = 3,
+    Stale = 4
+}
+
+public static class DataQualityRules
+{
+    public static string TokenOf(DataQuality quality) => quality switch
+    {
+        DataQuality.Normal => "Normal",
+        DataQuality.Timeout => "Timeout",
+        DataQuality.Invalid => "Invalid",
+        DataQuality.Substituted => "Substituted",
+        DataQuality.Stale => "Stale",
+        _ => "Normal"
+    };
+
+    public static DataQuality Parse(string? token) => token?.Trim().ToUpperInvariant() switch
+    {
+        "TIMEOUT" or "超时" => DataQuality.Timeout,
+        "INVALID" or "无效" => DataQuality.Invalid,
+        "SUBSTITUTED" or "替代" => DataQuality.Substituted,
+        "STALE" or "过期" => DataQuality.Stale,
+        _ => DataQuality.Normal
+    };
+
+    public static string DisplayText(DataQuality quality) => quality switch
+    {
+        DataQuality.Normal => "正常",
+        DataQuality.Timeout => "超时",
+        DataQuality.Invalid => "无效",
+        DataQuality.Substituted => "替代",
+        DataQuality.Stale => "过期",
+        _ => "正常"
+    };
 }
 
 /// <summary>点位用途决定是否参与规格判定与连续测量 SPC。</summary>

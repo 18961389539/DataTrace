@@ -1,0 +1,343 @@
+@using System.Globalization
+@using System.Net
+@using DataTrace.Application.Evaluation
+@inject IJSRuntime Js
+@implements IAsyncDisposable
+
+@if (Series.Count == 0)
+{
+    <MudText Typo="Typo.body2" Class="dt-muted py-4">暂无可绘制的曲线样本。</MudText>
+}
+else
+{
+    <div class="curve-analysis-chart-wrap">
+        <svg @ref="_svg" class="curve-analysis-svg" viewBox="0 0 1000 430" role="img"
+             aria-label="曲线分析图：多产品曲线叠加、标准曲线与异常区段"
+             data-plot-left="@PlotLeft.ToString(CultureInfo.InvariantCulture)"
+             data-plot-width="@PlotWidth.ToString(CultureInfo.InvariantCulture)">
+            <defs>
+                <clipPath id="@_clipId">
+                    <rect x="@PlotLeft" y="@PlotTop" width="@PlotWidth" height="@PlotHeight" />
+                </clipPath>
+            </defs>
+            <rect x="0" y="0" width="1000" height="430" fill="var(--mud-palette-surface)" />
+            @for (var i = 0; i <= 4; i++)
+            {
+                var y = PlotTop + PlotHeight * i / 4d;
+                var value = _yMax - (_yMax - _yMin) * i / 4d;
+                <line x1="@PlotLeft" y1="@F(y)" x2="@(PlotLeft + PlotWidth)" y2="@F(y)" stroke="var(--mud-palette-lines-default)" stroke-width="0.7" opacity="0.5" />
+                @SvgText(PlotLeft - 8, y + 4, "end", "curve-axis-text", value.ToString("0.###", CultureInfo.InvariantCulture))
+            }
+            @for (var i = 0; i <= 4; i++)
+            {
+                var x = PlotLeft + PlotWidth * i / 4d;
+                var value = _xVisibleMin + (_xVisibleMax - _xVisibleMin) * i / 4d;
+                <line x1="@F(x)" y1="@PlotTop" x2="@F(x)" y2="@(PlotTop + PlotHeight)" stroke="var(--mud-palette-lines-default)" stroke-width="0.7" opacity="0.35" />
+                @SvgText(x, PlotTop + PlotHeight + 18, "middle", "curve-axis-text", value.ToString("0.##", CultureInfo.InvariantCulture))
+            }
+
+            <g clip-path="url(#@_clipId)">
+                @if (Band is not null && Band.X.Length > 1 && Band.Lower.Length == Band.X.Length && Band.Upper.Length == Band.X.Length)
+                {
+                    <polygon points="@BandPolygon(Band)" fill="@Band.Color" opacity="0.12" />
+                }
+                @if (ShowAnomalies && Regions.Count > 0)
+                {
+                    foreach (var region in Regions)
+                    {
+                        var rx1 = MapX(Math.Min(region.XStart, region.XEnd));
+                        var rx2 = MapX(Math.Max(region.XStart, region.XEnd));
+                        var left = Math.Clamp(rx1, PlotLeft, PlotLeft + PlotWidth);
+                        var right = Math.Clamp(rx2, PlotLeft, PlotLeft + PlotWidth);
+                        var width = Math.Max(2, right - left);
+                        <rect x="@F(left)" y="@PlotTop" width="@F(width)" height="@PlotHeight"
+                              fill="@(region.Severity == "High" ? "#d32f2f" : "#ef6c00")" opacity="0.12">
+                            <title>@($"{region.Kind} {region.Label}（{region.Severity}）")</title>
+                        </rect>
+                        <line x1="@F(left)" y1="@PlotTop" x2="@F(left)" y2="@(PlotTop + PlotHeight)" stroke="@(region.Severity == "High" ? "#d32f2f" : "#ef6c00")" stroke-width="1" stroke-dasharray="3 3" opacity="0.7" />
+                    }
+                }
+                @foreach (var series in Series)
+                {
+                    if (series.X.Length < 2 || series.Y.Length != series.X.Length)
+                    {
+                        continue;
+                    }
+
+                    <polyline points="@Polyline(series)" fill="none" stroke="@series.Color"
+                              stroke-width="@series.StrokeWidth.ToString("0.##", CultureInfo.InvariantCulture)"
+                              stroke-dasharray="@(series.IsDashed ? "7 4" : null)"
+                              stroke-linejoin="round" stroke-linecap="round">
+                        <title>@series.Name</title>
+                    </polyline>
+                }
+                @if (MeasureX is { } measureX && measureX >= _xVisibleMin && measureX <= _xVisibleMax)
+                {
+                    var mx = MapX(measureX);
+                    <line x1="@F(mx)" y1="@PlotTop" x2="@F(mx)" y2="@(PlotTop + PlotHeight)" stroke="#6a1b9a" stroke-width="1.4" stroke-dasharray="5 3" />
+                    <circle cx="@F(mx)" cy="@PlotTop" r="4" fill="#6a1b9a" />
+                }
+
+                @* 透明覆盖层：点击任意横向位置进行测量；放在判定窗口下方避免遮挡拖动把手。 *@
+                <rect data-measure="click" class="curve-measure-layer" x="@PlotLeft" y="@PlotTop" width="@PlotWidth" height="@PlotHeight" fill="transparent" />
+                @* 判定窗口：整体拖动移动，两个把手拖动起止；选中区域带 data-window 供 JS 识别。 *@
+                <g class="curve-decision-window">
+                    <rect data-window="move" class="curve-window-body"
+                          x="@F(WindowStartX)" y="@PlotTop" width="@F(Math.Max(2, WindowEndX - WindowStartX))" height="@PlotHeight"
+                          fill="#7b1fa2" opacity="0.08" />
+                    <line x1="@F(WindowStartX)" y1="@PlotTop" x2="@F(WindowStartX)" y2="@(PlotTop + PlotHeight)" stroke="#7b1fa2" stroke-width="2" />
+                    <line x1="@F(WindowEndX)" y1="@PlotTop" x2="@F(WindowEndX)" y2="@(PlotTop + PlotHeight)" stroke="#7b1fa2" stroke-width="2" />
+                    <rect data-handle="start" class="curve-window-handle" x="@F(WindowStartX - 7)" y="@F(PlotTop + PlotHeight / 2 - 18)" width="14" height="36" rx="3" fill="#7b1fa2">
+                        <title>拖动调整判定窗口起点</title>
+                    </rect>
+                    <rect data-handle="end" class="curve-window-handle" x="@F(WindowEndX - 7)" y="@F(PlotTop + PlotHeight / 2 - 18)" width="14" height="36" rx="3" fill="#7b1fa2">
+                        <title>拖动调整判定窗口终点</title>
+                    </rect>
+                </g>
+            </g>
+            @SvgText(PlotLeft + 6, PlotTop - 4, "start", "curve-axis-text", YAxisLabel)
+            @if (MeasureLabel is not null)
+            {
+                @SvgText(PlotLeft + PlotWidth - 6, PlotTop + 14, "end", "curve-axis-text", MeasureLabel, "#6a1b9a")
+            }
+        </svg>
+        <div class="curve-chart-hint">
+            提示：拖动紫色窗口把手调整判定区域；滚轮或“放大/缩小”按钮局部放大；点击曲线任意位置测量最近采样点。
+        </div>
+    </div>
+}
+
+@code {
+    private const double PlotLeft = 62;
+    private const double PlotTop = 16;
+    private const double PlotWidth = 900;
+    private const double PlotHeight = 372;
+
+    [Parameter] public IReadOnlyList<CurveAnalysisChartSeries> Series { get; set; } = [];
+    [Parameter] public IReadOnlyList<CurveAnalysisChartRegion> Regions { get; set; } = [];
+    [Parameter] public CurveAnalysisChartBand? Band { get; set; }
+    [Parameter] public double DecisionStartRatio { get; set; }
+    [Parameter] public double DecisionEndRatio { get; set; } = 1;
+    [Parameter] public double ZoomStartRatio { get; set; }
+    [Parameter] public double ZoomEndRatio { get; set; } = 1;
+    [Parameter] public EventCallback<CurveDecisionWindowChange> OnDecisionChanged { get; set; }
+    [Parameter] public EventCallback<CurveZoomChange> OnZoomChanged { get; set; }
+    [Parameter] public EventCallback<double> OnMeasureRatio { get; set; }
+    [Parameter] public double? MeasureX { get; set; }
+    [Parameter] public string? MeasureLabel { get; set; }
+    [Parameter] public bool ShowAnomalies { get; set; } = true;
+    [Parameter] public string YAxisLabel { get; set; } = "数值";
+
+    private ElementReference _svg;
+    private IJSObjectReference? _module;
+    private DotNetObjectReference<CurveAnalysisChart>? _dotNetRef;
+    private bool _attached;
+    private readonly string _clipId = $"curve-clip-{Guid.NewGuid():N}";
+
+    private double _xMin;
+    private double _xMax;
+    private double _yMin;
+    private double _yMax;
+    private double _xVisibleMin;
+    private double _xVisibleMax;
+
+    private double WindowStartX => PlotLeft + Math.Clamp(DecisionStartRatio, 0, 1) * PlotWidth;
+    private double WindowEndX => PlotLeft + Math.Clamp(DecisionEndRatio, 0, 1) * PlotWidth;
+
+    protected override void OnParametersSet() => Recalculate();
+
+    private void Recalculate()
+    {
+        _xMin = double.MaxValue;
+        _xMax = double.MinValue;
+        _yMin = double.MaxValue;
+        _yMax = double.MinValue;
+        foreach (var series in Series)
+        {
+            var count = Math.Min(series.X.Length, series.Y.Length);
+            for (var i = 0; i < count; i++)
+            {
+                Include(series.X[i], series.Y[i]);
+            }
+        }
+
+        if (Band is not null)
+        {
+            var count = Math.Min(Band.X.Length, Math.Min(Band.Lower.Length, Band.Upper.Length));
+            for (var i = 0; i < count; i++)
+            {
+                Include(Band.X[i], Band.Lower[i]);
+                Include(Band.X[i], Band.Upper[i]);
+            }
+        }
+
+        if (_xMin > _xMax)
+        {
+            _xMin = 0;
+            _xMax = 1;
+            _yMin = 0;
+            _yMax = 1;
+        }
+
+        if (Math.Abs(_xMax - _xMin) < 1e-9)
+        {
+            _xMin -= 1;
+            _xMax += 1;
+        }
+
+        if (Math.Abs(_yMax - _yMin) < 1e-9)
+        {
+            _yMin -= 1;
+            _yMax += 1;
+        }
+        else
+        {
+            var padding = (_yMax - _yMin) * 0.05;
+            _yMin -= padding;
+            _yMax += padding;
+        }
+
+        var z0 = Math.Clamp(Math.Min(ZoomStartRatio, ZoomEndRatio), 0, 0.999);
+        var z1 = Math.Clamp(Math.Max(ZoomStartRatio, ZoomEndRatio), 0.001, 1);
+        if (z1 - z0 < 0.001)
+        {
+            z0 = 0;
+            z1 = 1;
+        }
+
+        var span = _xMax - _xMin;
+        _xVisibleMin = _xMin + span * z0;
+        _xVisibleMax = _xMin + span * z1;
+    }
+
+    private void Include(double x, double y)
+    {
+        if (!double.IsFinite(x) || !double.IsFinite(y))
+        {
+            return;
+        }
+
+        if (x < _xMin) _xMin = x;
+        if (x > _xMax) _xMax = x;
+        if (y < _yMin) _yMin = y;
+        if (y > _yMax) _yMax = y;
+    }
+
+    private double MapX(double x)
+    {
+        var span = Math.Max(1e-12, _xVisibleMax - _xVisibleMin);
+        return PlotLeft + (x - _xVisibleMin) / span * PlotWidth;
+    }
+
+    private double MapY(double y)
+    {
+        var span = Math.Max(1e-12, _yMax - _yMin);
+        return PlotTop + PlotHeight - (y - _yMin) / span * PlotHeight;
+    }
+
+    private static string F(double value) => value.ToString("0.##", CultureInfo.InvariantCulture);
+
+    private static MarkupString SvgText(double x, double y, string anchor, string cssClass, string text, string? fill = null)
+    {
+        var fillAttribute = string.IsNullOrWhiteSpace(fill) ? "" : $" fill=\"{fill}\"";
+        return new MarkupString(
+            $"<text x=\"{F(x)}\" y=\"{F(y)}\" text-anchor=\"{anchor}\" class=\"{cssClass}\"{fillAttribute}>{WebUtility.HtmlEncode(text)}</text>");
+    }
+
+    private string Polyline(CurveAnalysisChartSeries series)
+    {
+        var count = Math.Min(series.X.Length, series.Y.Length);
+        return string.Join(" ", Enumerable.Range(0, count)
+            .Select(i => $"{F(MapX(series.X[i]))},{F(MapY(series.Y[i]))}"));
+    }
+
+    private string BandPolygon(CurveAnalysisChartBand band)
+    {
+        var count = Math.Min(band.X.Length, Math.Min(band.Lower.Length, band.Upper.Length));
+        var upper = Enumerable.Range(0, count)
+            .Select(i => $"{F(MapX(band.X[i]))},{F(MapY(band.Upper[i]))}");
+        var lower = Enumerable.Range(0, count)
+            .Reverse()
+            .Select(i => $"{F(MapX(band.X[i]))},{F(MapY(band.Lower[i]))}");
+        return string.Join(" ", upper.Concat(lower));
+    }
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender || _attached || Series.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            _module ??= await Js.InvokeAsync<IJSObjectReference>("import", "./js/curve-analysis-chart.js?v=20261222");
+            if (_module is null)
+            {
+                return;
+            }
+
+            _dotNetRef ??= DotNetObjectReference.Create(this);
+            await _module.InvokeVoidAsync("attach", _svg, _dotNetRef);
+            _attached = true;
+        }
+        catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException or OperationCanceledException)
+        {
+            // JS 不可用时（例如 bUnit 松散模式或预渲染）仍保留 SVG 静态图与页面输入框作为回退。
+        }
+    }
+
+    [JSInvokable]
+    public async Task HandleJsWindowChanged(double start, double end)
+    {
+        var s = Math.Clamp(start, 0, 1);
+        var e = Math.Clamp(end, 0, 1);
+        if (Math.Abs(s - DecisionStartRatio) < 1e-4 && Math.Abs(e - DecisionEndRatio) < 1e-4)
+        {
+            return;
+        }
+
+        await OnDecisionChanged.InvokeAsync(new CurveDecisionWindowChange(s, e));
+    }
+
+    [JSInvokable]
+    public async Task HandleJsMeasure(double ratio)
+    {
+        await OnMeasureRatio.InvokeAsync(Math.Clamp(ratio, 0, 1));
+    }
+
+    [JSInvokable]
+    public async Task HandleJsWheelZoom(double ratio, double factor)
+    {
+        var start = Math.Clamp(ZoomStartRatio, 0, 1);
+        var end = Math.Clamp(ZoomEndRatio, 0, 1);
+        if (end <= start)
+        {
+            start = 0;
+            end = 1;
+        }
+
+        var span = Math.Max(0.01, end - start);
+        var newSpan = Math.Clamp(span * factor, 0.02, 1);
+        var anchor = start + Math.Clamp(ratio, 0, 1) * span;
+        var newStart = Math.Clamp(anchor - Math.Clamp(ratio, 0, 1) * newSpan, 0, 1 - newSpan);
+        await OnZoomChanged.InvokeAsync(new CurveZoomChange(newStart, newStart + newSpan));
+    }
+
+    public async ValueTask DisposeAsync()
+    {
+        if (_module is not null)
+        {
+            try
+            {
+                await _module.InvokeVoidAsync("detach", _svg);
+                await _module.DisposeAsync();
+            }
+            catch (Exception ex) when (ex is JSException or InvalidOperationException or NotSupportedException or ObjectDisposedException)
+            {
+            }
+        }
+
+        _dotNetRef?.Dispose();
+    }
+}

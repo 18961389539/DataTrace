@@ -21,9 +21,38 @@ public sealed class StorageCapacityOptions
     /// </summary>
     public string? SpoolPath { get; set; }
 
+    /// <summary>
+    /// 独立物理磁盘应急缓存目录：月库与本地 spool 同时失败时，原始采集请求先落这里再考虑内存保护。
+    /// 为空表示未启用本地应急缓存；绝对/UNC 路径按原样使用，相对路径按数据根解析。
+    /// </summary>
+    public string? EmergencyCachePath { get; set; }
+
+    /// <summary>
+    /// 备用网络存储目录（UNC/网络共享）：本地应急缓存不可写、写满或掉线时按顺序回退到这里。
+    /// 为空表示未配置备用网络存储。
+    /// </summary>
+    public string? EmergencyNetworkPath { get; set; }
+
+    /// <summary>每层应急缓存日志容量上限（字节），默认 16MB。</summary>
+    public long EmergencyCacheMaxBytes { get; set; } = 16L * 1024 * 1024;
+
+    /// <summary>
+    /// 每层应急缓存启动时预分配的空间（字节），默认与容量上限一致。
+    /// 预分配完成后即使数据盘被写满，应急日志仍可写入已分配的磁盘块，不依赖事后扩容。
+    /// </summary>
+    public long EmergencyPreallocateBytes { get; set; } = 16L * 1024 * 1024;
+
+    /// <summary>是否配置了任意一层应急缓存（独立磁盘或备用网络存储）。</summary>
+    public bool HasEmergencyCache
+        => !string.IsNullOrWhiteSpace(EmergencyCachePath) || !string.IsNullOrWhiteSpace(EmergencyNetworkPath);
+
     public StorageCapacityOptions Normalize()
     {
         var defaults = new StorageCapacityOptions();
+        var emergencyMax = EmergencyCacheMaxBytes > 0 ? EmergencyCacheMaxBytes : defaults.EmergencyCacheMaxBytes;
+        var emergencyPreallocate = EmergencyPreallocateBytes > 0
+            ? Math.Min(EmergencyPreallocateBytes, emergencyMax)
+            : emergencyMax;
         return new StorageCapacityOptions
         {
             MaxCurveFileBytes = MaxCurveFileBytes > 0 ? MaxCurveFileBytes : defaults.MaxCurveFileBytes,
@@ -33,7 +62,11 @@ public sealed class StorageCapacityOptions
             MaxSpoolFileBytes = MaxSpoolFileBytes > 0 ? MaxSpoolFileBytes : defaults.MaxSpoolFileBytes,
             MaxSpoolTotalBytes = MaxSpoolTotalBytes > 0 ? MaxSpoolTotalBytes : defaults.MaxSpoolTotalBytes,
             MinFreeDiskBytes = MinFreeDiskBytes >= 0 ? MinFreeDiskBytes : defaults.MinFreeDiskBytes,
-            SpoolPath = string.IsNullOrWhiteSpace(SpoolPath) ? null : SpoolPath.Trim()
+            SpoolPath = string.IsNullOrWhiteSpace(SpoolPath) ? null : SpoolPath.Trim(),
+            EmergencyCachePath = string.IsNullOrWhiteSpace(EmergencyCachePath) ? null : EmergencyCachePath.Trim(),
+            EmergencyNetworkPath = string.IsNullOrWhiteSpace(EmergencyNetworkPath) ? null : EmergencyNetworkPath.Trim(),
+            EmergencyCacheMaxBytes = emergencyMax,
+            EmergencyPreallocateBytes = emergencyPreallocate
         };
     }
 }

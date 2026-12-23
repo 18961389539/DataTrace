@@ -1,0 +1,158 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Forms
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">Excel / CSV 点位导入预览</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+            支持 .xlsx 与 .csv（UTF-8）。表头至少包含「名称」，可选列：地址、数据类型、长度、倍率、偏移、单位、用途、判定模式、
+            规格下限、规格上限、预警下限、预警上限、目标值、必填、启用、来源、表达式、条件采集、多点标定、无效值、原始/存储/显示精度、操作（新增/修改/删除）。
+        </MudText>
+        <div class="d-flex align-center gap-2 mb-3">
+            <InputFile OnChange="OnFileSelected" accept=".xlsx,.csv" aria-label="选择Excel或CSV导入文件" />
+            @if (_fileName is not null)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">@_fileName</MudText>
+            }
+            @if (_preview is not null)
+            {
+                <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">新增 @_preview.AddCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">修改 @_preview.ModifyCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">删除 @_preview.DeleteCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">未变 @_preview.UnchangedCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">冲突 @_preview.ConflictCount</MudChip>
+            }
+        </div>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-2" />
+        }
+        @if (_error is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">@_error</MudAlert>
+        }
+        @if (_preview is not null)
+        {
+            @if (!string.IsNullOrWhiteSpace(_preview.ParseError))
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">@_preview.ParseError</MudAlert>
+            }
+            else
+            {
+                <MudTable Items="_preview.Rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="导入预览明细">
+                    <HeaderContent>
+                        <MudTh>行</MudTh>
+                        <MudTh>动作</MudTh>
+                        <MudTh>点位</MudTh>
+                        <MudTh>变更 / 冲突</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.RowNumber</MudTd>
+                        <MudTd>
+                            <MudChip T="string" Size="Size.Small" Color="@ActionColor(context.Action)">@ActionText(context.Action)</MudChip>
+                        </MudTd>
+                        <MudTd>@context.Name</MudTd>
+                        <MudTd>
+                            @foreach (var change in context.Changes)
+                            {
+                                <div>@change</div>
+                            }
+                            @foreach (var conflict in context.Conflicts)
+                            {
+                                <div class="text-error">⚠ @conflict</div>
+                            }
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
+                   Disabled="@(_preview?.HasApplicableChanges != true)">应用到点位配置</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public IReadOnlyList<TagDefinition> Tags { get; set; } = [];
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private TagImportPreview? _preview;
+    private string? _fileName;
+    private string? _error;
+    private bool _loading;
+
+    private const long MaxFileBytes = 2 * 1024 * 1024;
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        _error = null;
+        _preview = null;
+        _fileName = e.File.Name;
+        if (e.File.Size > MaxFileBytes)
+        {
+            _error = $"导入文件超过大小上限（{MaxFileBytes / 1024} KB）";
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            await using var stream = e.File.OpenReadStream(MaxFileBytes);
+            using var memory = new MemoryStream();
+            await stream.CopyToAsync(memory);
+            _preview = TagImportService.BuildPreview(Tags, e.File.Name, memory.ToArray());
+            if (!string.IsNullOrWhiteSpace(_preview.ParseError))
+            {
+                _error = _preview.ParseError;
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"读取导入文件失败：{ex.Message}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string ActionText(TagImportAction action) => action switch
+    {
+        TagImportAction.Add => "新增",
+        TagImportAction.Modify => "修改",
+        TagImportAction.Delete => "删除",
+        TagImportAction.Unchanged => "无变化",
+        TagImportAction.Conflict => "冲突",
+        _ => action.ToString()
+    };
+
+    private static Color ActionColor(TagImportAction action) => action switch
+    {
+        TagImportAction.Add => Color.Success,
+        TagImportAction.Modify => Color.Info,
+        TagImportAction.Delete => Color.Error,
+        TagImportAction.Conflict => Color.Warning,
+        _ => Color.Default
+    };
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Confirm()
+    {
+        if (_preview is null || !_preview.HasApplicableChanges)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(_preview));
+    }
+}

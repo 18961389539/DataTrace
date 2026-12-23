@@ -69,4 +69,10 @@ public class TagValue
 
     /// <summary>该点位判定解释 JSON（规则、实际值、限值、结论、规则版本），用于现场直接查看判废原因。</summary>
     public string? ExplanationJson { get; set; }
+
+    /// <summary>数据质量标记：正常/超时/无效/替代/过期；历史记录缺省按正常处理。</summary>
+    public DataQuality Quality { get; set; } = DataQuality.Normal;
+
+    /// <summary>质量标记原因（如命中无效值 65000~65535、计算表达式除零）。</summary>
+    public string? QualityReason { get; set; }
 }

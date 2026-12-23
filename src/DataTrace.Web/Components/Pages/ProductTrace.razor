@@ -1,0 +1,853 @@
+@page "/trace"
+@attribute [Authorize]
+@using DataTrace.Application.Traceability
+@using DataTrace.Domain.Constants
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Globalization
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+
+<PageHeader Title="@PageTitles.ProductTrace" Description="@PageDescriptions.ProductTrace" Busy="@(_loading || _working)">
+    <Actions>
+        @if (_dossier is { } headerDossier)
+        {
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@headerDossier.BasicInfo.RecordCount 条记录</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@JudgementColor(headerDossier.BasicInfo.Judgement.Final)">
+                    最终 @DisplayLabels.JudgementText(headerDossier.BasicInfo.Judgement.Final)
+                </MudChip>
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@(_exportingPdf ? Icons.Material.Filled.Sync : Icons.Material.Filled.PictureAsPdf)"
+                           Disabled="@(_exportingPdf || _working)" OnClick="ExportPdfAsync">
+                    @(_exportingPdf ? "生成中…" : "生成 PDF 质量报告")
+                </MudButton>
+            </MudStack>
+        }
+    </Actions>
+</PageHeader>
+
+<MudStack Row="true" Spacing="1" Class="mb-3 dt-view-toggle" role="group" aria-label="追溯模式">
+    <MudButton Size="Size.Small" Variant="@(_mode == TraceMode.Dossier ? Variant.Filled : Variant.Outlined)"
+               Color="Color.Primary" StartIcon="@Icons.Material.Filled.Fingerprint"
+               aria-pressed="@(_mode == TraceMode.Dossier ? "true" : "false")"
+               OnClick="@(() => SetModeAsync(TraceMode.Dossier))">产品数字档案</MudButton>
+    <MudButton Size="Size.Small" Variant="@(_mode == TraceMode.Forward ? Variant.Filled : Variant.Outlined)"
+               Color="Color.Primary" StartIcon="@Icons.Material.Filled.CallMade"
+               aria-pressed="@(_mode == TraceMode.Forward ? "true" : "false")"
+               OnClick="@(() => SetModeAsync(TraceMode.Forward))">正向追溯（零部件 → 成品）</MudButton>
+    <MudButton Size="Size.Small" Variant="@(_mode == TraceMode.Backward ? Variant.Filled : Variant.Outlined)"
+               Color="Color.Primary" StartIcon="@Icons.Material.Filled.CallReceived"
+               aria-pressed="@(_mode == TraceMode.Backward ? "true" : "false")"
+               OnClick="@(() => SetModeAsync(TraceMode.Backward))">反向追溯（成品 → 零部件）</MudButton>
+</MudStack>
+
+<MudPaper Class="dt-filter-card mb-3" Elevation="0">
+    <form @onsubmit="SubmitSearchAsync" @onsubmit:preventDefault="true">
+        <MudStack Row="true" AlignItems="AlignItems.End" Spacing="2" Class="flex-wrap">
+            @if (_mode == TraceMode.Forward)
+            {
+                <MudTextField T="string" @bind-Value="_forwardKeyword" Label="零部件 SN / 批次 / 物料号"
+                              Placeholder="支持序列号、批次号、物料号、名称、供应商模糊匹配"
+                              Immediate="true" Disabled="_loading"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                              Class="dt-trace-search-field" />
+            }
+            else
+            {
+                <MudTextField T="string" @bind-Value="_serialNo" Label="产品 SN"
+                              Placeholder="输入完整产品流水号，精确匹配"
+                              Immediate="true" Disabled="_loading"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Tag"
+                              Class="dt-trace-search-field" />
+            }
+            <MudButton ButtonType="ButtonType.Submit" Variant="Variant.Filled" Color="Color.Primary"
+                       StartIcon="@(_loading ? Icons.Material.Filled.Sync : Icons.Material.Filled.Search)"
+                       Disabled="_loading">
+                @(_loading ? "查询中…" : _mode == TraceMode.Forward ? "开始正向追溯" : _mode == TraceMode.Backward ? "开始反向追溯" : "查询档案")
+            </MudButton>
+            <MudButton Variant="Variant.Text" OnClick="ClearSearchAsync" Disabled="_loading"
+                       StartIcon="@Icons.Material.Filled.RestartAlt">清空</MudButton>
+        </MudStack>
+        <MudText Typo="Typo.caption" Class="dt-muted mt-2">@CurrentPrompt</MudText>
+    </form>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_loading" OnClick="SearchAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+@if (_mode == TraceMode.Forward)
+{
+    @if (_forward is { } forward)
+    {
+        <MudPaper Class="dt-filter-card mb-3" Elevation="0">
+            <MudText Typo="Typo.subtitle2">正向追溯结果</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">关键词「@forward.Keyword」命中 @forward.TotalProducts 件成品。</MudText>
+        </MudPaper>
+        @if (forward.Products.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">没有找到匹配的零部件绑定记录。</MudAlert>
+        }
+        else
+        {
+            <MudPaper Class="dt-list-card mb-3" Elevation="0">
+                <MudTable T="ProductForwardTraceItem" Items="forward.Products" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table">
+                    <HeaderContent>
+                        <MudTh>成品 SN</MudTh>
+                        <MudTh>有效绑定</MudTh>
+                        <MudTh>全部绑定</MudTh>
+                        <MudTh>最近绑定</MudTh>
+                        <MudTh>命中零部件</MudTh>
+                        <MudTh></MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="成品 SN">@context.ProductSerialNo</MudTd>
+                        <MudTd DataLabel="有效绑定">@context.ActiveBindingCount</MudTd>
+                        <MudTd DataLabel="全部绑定">@context.TotalBindingCount</MudTd>
+                        <MudTd DataLabel="最近绑定">@FormatTime(context.LatestBoundAt)</MudTd>
+                        <MudTd DataLabel="命中零部件">
+                            @foreach (var match in context.Matches)
+                            {
+                                <div>
+                                    @BindingLabel(match)
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                             Color="@(match.IsActive ? Color.Success : Color.Default)">
+                                        @(match.IsActive ? "有效" : "已拆解")
+                                    </MudChip>
+                                </div>
+                            }
+                        </MudTd>
+                        <MudTd>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                       OnClick="@(() => OpenDossierAsync(context.ProductSerialNo))">查看档案</MudButton>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            </MudPaper>
+        }
+    }
+    else if (_searched && _error is null)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">输入零部件序列号、批次号或物料号后，可反查使用该零部件的所有成品。</MudAlert>
+    }
+}
+else if (_mode == TraceMode.Backward)
+{
+    @if (_backward is { } backward)
+    {
+        <MudPaper Class="dt-filter-card mb-3" Elevation="0">
+            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                <MudText Typo="Typo.subtitle2">反向追溯：@backward.ProductSerialNo</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">有效绑定 @backward.Active.Count</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">历史拆解 @backward.History.Count</MudChip>
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           OnClick="@(() => OpenDossierAsync(backward.ProductSerialNo))">查看完整数字档案</MudButton>
+            </MudStack>
+        </MudPaper>
+        @if (backward.Active.Count == 0 && backward.History.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">该产品没有零部件绑定或拆解历史。</MudAlert>
+        }
+        else
+        {
+            <MudPaper Class="pa-3 mb-3" Elevation="0">
+                <MudText Typo="Typo.subtitle2" Class="mb-2">当前有效零部件</MudText>
+                @if (backward.Active.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">当前没有有效绑定。</MudText>
+                }
+                else
+                {
+                    <MudTable T="ProductGenealogyBinding" Items="backward.Active" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>零部件 SN</MudTh><MudTh>批次</MudTh><MudTh>物料号</MudTh><MudTh>名称</MudTh>
+                            <MudTh>供应商</MudTh><MudTh>工站</MudTh><MudTh>绑定时间</MudTh><MudTh>绑定人</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="零部件 SN">@ValueOrDash(context.ComponentSerialNo)</MudTd>
+                            <MudTd DataLabel="批次">@ValueOrDash(context.ComponentBatchNo)</MudTd>
+                            <MudTd DataLabel="物料号">@ValueOrDash(context.ComponentPartNo)</MudTd>
+                            <MudTd DataLabel="名称">@ValueOrDash(context.ComponentName)</MudTd>
+                            <MudTd DataLabel="供应商">@ValueOrDash(context.Supplier)</MudTd>
+                            <MudTd DataLabel="工站">@ValueOrDash(context.StationCode)</MudTd>
+                            <MudTd DataLabel="绑定时间">@FormatTime(context.BoundAt)</MudTd>
+                            <MudTd DataLabel="绑定人">@context.BoundBy</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+                <MudText Typo="Typo.subtitle2" Class="mt-3 mb-2">历史拆解记录</MudText>
+                @if (backward.History.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">没有拆解历史。</MudText>
+                }
+                else
+                {
+                    <MudTable T="ProductGenealogyBinding" Items="backward.History" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>零部件 SN</MudTh><MudTh>批次</MudTh><MudTh>物料号</MudTh><MudTh>原绑定时间</MudTh>
+                            <MudTh>拆解时间</MudTh><MudTh>拆解人</MudTh><MudTh>拆解原因</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="零部件 SN">@ValueOrDash(context.ComponentSerialNo)</MudTd>
+                            <MudTd DataLabel="批次">@ValueOrDash(context.ComponentBatchNo)</MudTd>
+                            <MudTd DataLabel="物料号">@ValueOrDash(context.ComponentPartNo)</MudTd>
+                            <MudTd DataLabel="原绑定时间">@FormatTime(context.BoundAt)</MudTd>
+                            <MudTd DataLabel="拆解时间">@FormatTime(context.UnboundAt)</MudTd>
+                            <MudTd DataLabel="拆解人">@ValueOrDash(context.UnboundBy)</MudTd>
+                            <MudTd DataLabel="拆解原因">@ValueOrDash(context.UnbindReason)</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </MudPaper>
+        }
+    }
+    else if (_searched && _error is null)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true">输入产品 SN 后，可按零部件/批次查看该产品的反向追溯结果。</MudAlert>
+    }
+}
+else if (_dossier is { } dossier)
+{
+    <div id="trace-dossier">
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
+                <MudText Typo="Typo.h6">@dossier.SerialNo</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">@dossier.BasicInfo.StatusText</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@JudgementColor(dossier.BasicInfo.Judgement.FirstPass)">
+                    首次 @DisplayLabels.JudgementText(dossier.BasicInfo.Judgement.FirstPass)
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@JudgementColor(dossier.BasicInfo.Judgement.Final)">
+                    最终 @DisplayLabels.JudgementText(dossier.BasicInfo.Judgement.Final)
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@(dossier.BasicInfo.Judgement.ReworkCount > 0 ? Color.Warning : Color.Default)">
+                    返工 @dossier.BasicInfo.Judgement.ReworkCount 次
+                </MudChip>
+                @if (dossier.Anomalies.Count > 0)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Error">工站异常 @dossier.Anomalies.Count 项</MudChip>
+                }
+                <MudSpacer />
+                <MudText Typo="Typo.caption" Class="dt-muted">生成于 @dossier.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudText>
+            </MudStack>
+            <MudText Typo="Typo.body2" Class="dt-muted mt-2">@dossier.BasicInfo.Judgement.Explanation</MudText>
+        </MudPaper>
+
+        @* 1. 基本生产信息 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">1. 基本生产信息</MudText>
+            <MudGrid Spacing="2">
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">产品 SN</MudText><MudText>@dossier.BasicInfo.SerialNo</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">型号</MudText><MudText>@ValueOrDash(string.IsNullOrWhiteSpace(dossier.BasicInfo.RecipeName) ? dossier.BasicInfo.RecipeCode : $"{dossier.BasicInfo.RecipeCode} · {dossier.BasicInfo.RecipeName}")</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">工单</MudText><MudText>@ValueOrDash(string.Join(" · ", new[] { dossier.BasicInfo.WorkOrderCode, dossier.BasicInfo.WorkOrderModel }.Where(x => !string.IsNullOrWhiteSpace(x))))</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">托盘</MudText><MudText>@(dossier.BasicInfo.PalletCodes.Count == 0 ? "—" : string.Join("、", dossier.BasicInfo.PalletCodes))</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">生产开始</MudText><MudText>@FormatTime(dossier.BasicInfo.StartTime)</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">生产结束</MudText><MudText>@FormatTime(dossier.BasicInfo.EndTime)</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">生产会话 / 采集记录</MudText><MudText>@dossier.BasicInfo.SessionCount 个会话 · @dossier.BasicInfo.RecordCount 条记录</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">首次合格结果</MudText><MudText>@DisplayLabels.JudgementText(dossier.BasicInfo.Judgement.FirstPass)</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">最终合格结果</MudText><MudText>@DisplayLabels.JudgementText(dossier.BasicInfo.Judgement.Final)</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">返工 / 复测</MudText><MudText>返工 @dossier.BasicInfo.Judgement.ReworkCount 次 · 复测 @dossier.BasicInfo.Judgement.RetestCount 次</MudText></MudItem>
+                <MudItem xs="12" sm="6" md="8"><MudText Typo="Typo.caption" Class="dt-muted">返工原因</MudText><MudText>@(dossier.BasicInfo.Judgement.ReworkReasons.Count == 0 ? "—" : string.Join("；", dossier.BasicInfo.Judgement.ReworkReasons))</MudText></MudItem>
+            </MudGrid>
+        </MudPaper>
+
+        @* 2. 工站生产履历 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">2. 工站生产履历</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.StationHistory.Count 条</MudChip>
+            </MudStack>
+            @if (dossier.StationHistory.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有生产采集记录。</MudText>
+            }
+            else
+            {
+                <MudTable T="ProductStationHistoryItem" Items="dossier.StationHistory" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-trace-history">
+                    <HeaderContent>
+                        <MudTh>工站</MudTh><MudTh>触发时间</MudTh><MudTh>耗时</MudTh><MudTh>判定</MudTh><MudTh>结果</MudTh>
+                        <MudTh>点位</MudTh><MudTh>超限</MudTh><MudTh>曲线</MudTh><MudTh></MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                        <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="耗时">@(context.DurationMs > 0 ? $"{context.DurationMs} ms" : "—")</MudTd>
+                        <MudTd DataLabel="判定">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@JudgementColor(context.Judgement)">
+                                @DisplayLabels.JudgementText(context.Judgement)
+                            </MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="结果">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@ResultColor(context.ResultCode)">
+                                @context.ResultText
+                            </MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="点位">@context.TagCount</MudTd>
+                        <MudTd DataLabel="超限">@context.OutOfLimitCount</MudTd>
+                        <MudTd DataLabel="曲线">@context.CurveCount</MudTd>
+                        <MudTd>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
+                                       Href="@DetailUrl(context)">明细</MudButton>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 跳站/漏站/重复过站 *@
+        @if (dossier.Anomalies.Count > 0)
+        {
+            <MudPaper Class="pa-3 mb-3" Elevation="0">
+                <MudText Typo="Typo.subtitle1" Class="mb-2">工站序列异常检测</MudText>
+                <MudStack Spacing="1">
+                    @foreach (var anomaly in dossier.Anomalies)
+                    {
+                        <div class="d-flex align-center flex-wrap gap-2">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@AnomalyColor(anomaly.Kind)">@AnomalyColorText(anomaly.Kind)</MudChip>
+                            <MudText Typo="Typo.body2">@anomaly.Description</MudText>
+                        </div>
+                    }
+                </MudStack>
+            </MudPaper>
+        }
+
+        @* 3. 关键测量数据 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">3. 关键测量数据</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.Measurements.Count 项</MudChip>
+            </MudStack>
+            @if (dossier.Measurements.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有点位测量数据。</MudText>
+            }
+            else
+            {
+                <MudTable T="ProductMeasurementItem" Items="dossier.Measurements" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+                    <HeaderContent>
+                        <MudTh>工站</MudTh><MudTh>时间</MudTh><MudTh>点位</MudTh><MudTh>测量值</MudTh>
+                        <MudTh>规格限</MudTh><MudTh>结论</MudTh><MudTh>限值来源/规则</MudTh><MudTh>质量</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="工站">@context.StationCode</MudTd>
+                        <MudTd DataLabel="时间">@context.TriggerTime.ToString("MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="点位">@context.TagName</MudTd>
+                        <MudTd DataLabel="测量值">@context.DisplayValue</MudTd>
+                        <MudTd DataLabel="规格限">@FormatLimit(context)</MudTd>
+                        <MudTd DataLabel="结论">
+                            @if (context.IsOutOfLimit)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Error">超限 NG</MudChip>
+                            }
+                            else if (context.IsWarning)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">预警</MudChip>
+                            }
+                            else
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">OK</MudChip>
+                            }
+                        </MudTd>
+                        <MudTd DataLabel="来源/规则">@ValueOrDash(string.Join(" · ", new[] { context.LimitSource, context.RuleVersion }.Where(x => !string.IsNullOrWhiteSpace(x))))</MudTd>
+                        <MudTd DataLabel="质量">@ValueOrDash(context.Quality)</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 4. 曲线与检测图片 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">4. 曲线与检测图片</MudText>
+            @if (dossier.Curves.Count == 0 && dossier.Attachments.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有曲线记录或检测文件。</MudText>
+            }
+            @if (dossier.Curves.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">波形曲线（@dossier.Curves.Count）</MudText>
+                <MudTable T="ProductCurveItem" Items="dossier.Curves" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>工站</MudTh><MudTh>时间</MudTh><MudTh>曲线</MudTh><MudTh>点数</MudTh><MudTh>文件路径</MudTh><MudTh>特征摘要</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                        <MudTd DataLabel="时间">@context.TriggerTime.ToString("MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="曲线">@context.CurveCode @context.CurveName</MudTd>
+                        <MudTd DataLabel="点数">@context.PointCount</MudTd>
+                        <MudTd DataLabel="文件路径">@ValueOrDash(context.RelativePath)</MudTd>
+                        <MudTd DataLabel="特征摘要">
+                            @if (context.Features.Count == 0)
+                            {
+                                <span>—</span>
+                            }
+                            else
+                            {
+                                @foreach (var feature in context.Features)
+                                {
+                                    <div>@feature.SeriesName：@feature.Summary</div>
+                                }
+                            }
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+            @if (dossier.Attachments.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">检测图片 / 原始文件（@dossier.Attachments.Count）</MudText>
+                <MudTable T="ProductAttachmentItem" Items="dossier.Attachments" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>工站</MudTh><MudTh>时间</MudTh><MudTh>类型</MudTh><MudTh>路径</MudTh><MudTh>大小</MudTh><MudTh>说明</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                        <MudTd DataLabel="时间">@context.TriggerTime.ToString("MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="类型">@context.Kind</MudTd>
+                        <MudTd DataLabel="路径">@context.Path</MudTd>
+                        <MudTd DataLabel="大小">@context.FileSize B</MudTd>
+                        <MudTd DataLabel="说明">@context.Description</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 5. 报警与异常 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">5. 报警与异常</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">报警 @dossier.Alarms.Count</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">质量异常单 @dossier.QualityIncidents.Count</MudChip>
+            </MudStack>
+            @if (dossier.Alarms.Count == 0 && dossier.QualityIncidents.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">该产品没有关联的报警或质量异常单。</MudText>
+            }
+            @if (dossier.Alarms.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">设备/系统报警</MudText>
+                <MudTable T="ProductAlarmItem" Items="dossier.Alarms" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>时间</MudTh><MudTh>报警键</MudTh><MudTh>等级</MudTh><MudTh>状态</MudTh><MudTh>次数</MudTh><MudTh>工站</MudTh><MudTh>消息</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="时间">@context.RaisedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="报警键">@context.Key</MudTd>
+                        <MudTd DataLabel="等级">@context.Severity</MudTd>
+                        <MudTd DataLabel="状态">@context.StateText</MudTd>
+                        <MudTd DataLabel="次数">@context.OccurrenceCount</MudTd>
+                        <MudTd DataLabel="工站">@ValueOrDash(context.StationCode)</MudTd>
+                        <MudTd DataLabel="消息">@context.Message</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+            @if (dossier.QualityIncidents.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">质量异常单</MudText>
+                <MudTable T="ProductQualityIncidentItem" Items="dossier.QualityIncidents" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>单号</MudTh><MudTh>标题</MudTh><MudTh>工站</MudTh><MudTh>状态</MudTh><MudTh>严重度</MudTh><MudTh>创建时间</MudTh><MudTh></MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="单号">@context.IncidentNumber</MudTd>
+                        <MudTd DataLabel="标题">@context.Title</MudTd>
+                        <MudTd DataLabel="工站">@ValueOrDash(context.StationCode)</MudTd>
+                        <MudTd DataLabel="状态">@DisplayLabels.QualityIncidentStatusText(context.Status)</MudTd>
+                        <MudTd DataLabel="严重度">@context.Severity</MudTd>
+                        <MudTd DataLabel="创建时间">@context.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd><MudButton Size="Size.Small" Variant="Variant.Text" Href="@($"/quality/incidents/{context.Id}")">查看</MudButton></MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 6. 返工与复测 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                <MudText Typo="Typo.subtitle1">6. 返工与复测</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">返工 @dossier.BasicInfo.Judgement.ReworkCount 次</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">复测 @dossier.BasicInfo.Judgement.RetestCount 次</MudChip>
+            </MudStack>
+            <MudText Typo="Typo.body2" Class="dt-muted mb-2">@dossier.BasicInfo.Judgement.Explanation</MudText>
+            @if (_canEdit)
+            {
+                <MudPaper Class="pa-2 mb-2" Elevation="0" Outlined="true">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">登记返工 / 复测</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudSelect T="ProductReworkKind" @bind-Value="_reworkKind" Label="类型" Margin="Margin.Dense" Disabled="_working">
+                                <MudSelectItem T="ProductReworkKind" Value="ProductReworkKind.Rework">返工</MudSelectItem>
+                                <MudSelectItem T="ProductReworkKind" Value="ProductReworkKind.Retest">复测</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudTextField T="string" @bind-Value="_reworkStationCode" Label="工站编码" Placeholder="留空表示整机" Margin="Margin.Dense" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudSelect T="ProductReworkResult" @bind-Value="_reworkResult" Label="结论" Margin="Margin.Dense" Disabled="_working">
+                                <MudSelectItem T="ProductReworkResult" Value="ProductReworkResult.Pending">待复测</MudSelectItem>
+                                <MudSelectItem T="ProductReworkResult" Value="ProductReworkResult.Ok">OK</MudSelectItem>
+                                <MudSelectItem T="ProductReworkResult" Value="ProductReworkResult.Ng">NG</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="3">
+                            <MudDatePicker @bind-Date="_reworkDate" Label="发生日期" Margin="Margin.Dense" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="4">
+                            <MudTextField T="string" @bind-Value="_reworkReason" Label="返工/复测原因" Margin="Margin.Dense" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" sm="6" md="4">
+                            <MudTextField T="string" @bind-Value="_reworkRemark" Label="备注" Margin="Margin.Dense" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" md="4" Class="d-flex align-center">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_working"
+                                       StartIcon="@Icons.Material.Filled.AddTask" OnClick="SubmitReworkAsync">登记返工/复测</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+            @if (dossier.ReworkRecords.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有返工或复测登记。</MudText>
+            }
+            else
+            {
+                <MudTable T="ProductReworkRecord" Items="dossier.ReworkRecords" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>类型</MudTh><MudTh>工站</MudTh><MudTh>发生时间</MudTh><MudTh>原因</MudTh><MudTh>结论</MudTh><MudTh>登记人</MudTh><MudTh>备注</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="类型">@DisplayLabels.ProductReworkKindText(context.Kind)</MudTd>
+                        <MudTd DataLabel="工站">@(string.IsNullOrWhiteSpace(context.StationCode) ? "整机" : context.StationCode)</MudTd>
+                        <MudTd DataLabel="发生时间">@context.OccurredAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="原因">@context.Reason</MudTd>
+                        <MudTd DataLabel="结论">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                     Color="@(context.Result == ProductReworkResult.Ok ? Color.Success : context.Result == ProductReworkResult.Ng ? Color.Error : Color.Warning)">
+                                @DisplayLabels.ProductReworkResultText(context.Result)
+                            </MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="登记人">@context.Operator</MudTd>
+                        <MudTd DataLabel="备注">@ValueOrDash(context.Remark)</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 7. MES 上传记录 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">7. MES 上传记录</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.MesUploads.Count 条</MudChip>
+            </MudStack>
+            @if (dossier.MesUploads.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有 MES 上传记录（未启用 MES 或尚未入队）。</MudText>
+            }
+            else
+            {
+                <MudTable T="MesUploadItem" Items="dossier.MesUploads" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>月库 / 会话</MudTh><MudTh>事件号</MudTh><MudTh>消息类型</MudTh><MudTh>状态</MudTh>
+                        <MudTh>尝试</MudTh><MudTh>创建时间</MudTh><MudTh>最近尝试</MudTh><MudTh>回执号</MudTh><MudTh>错误</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="月库/会话">@context.MonthKey / S@context.SessionId</MudTd>
+                        <MudTd DataLabel="事件号">@ValueOrDash(context.EventId)</MudTd>
+                        <MudTd DataLabel="消息类型">@context.MessageType</MudTd>
+                        <MudTd DataLabel="状态">@context.StatusText</MudTd>
+                        <MudTd DataLabel="尝试">@context.AttemptCount</MudTd>
+                        <MudTd DataLabel="创建时间">@context.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="最近尝试">@FormatTime(context.LastAttemptAt)</MudTd>
+                        <MudTd DataLabel="回执号">@ValueOrDash(context.CustomerReceiptNo)</MudTd>
+                        <MudTd DataLabel="错误">@ValueOrDash(context.LastError)</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 8. 物料与零部件批次 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                <MudText Typo="Typo.subtitle1">8. 物料与零部件批次</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">有效 @ActiveBindings.Count</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">历史 @HistoryBindings.Count</MudChip>
+                <MudSpacer />
+                @if (_canEdit && _panelMode == BindingPanelMode.None)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.AddLink" OnClick="BeginBind">绑定零部件</MudButton>
+                }
+            </MudStack>
+            @if (dossier.Genealogy.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有零部件绑定记录。</MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-1">当前有效绑定</MudText>
+                @if (ActiveBindings.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted mb-2">当前没有有效绑定。</MudText>
+                }
+                else
+                {
+                    <MudTable T="ProductGenealogyBinding" Items="ActiveBindings" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>零部件 SN</MudTh><MudTh>批次</MudTh><MudTh>物料号</MudTh><MudTh>名称</MudTh>
+                            <MudTh>供应商</MudTh><MudTh>工站</MudTh><MudTh>绑定时间 / 人</MudTh><MudTh></MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="零部件 SN">@ValueOrDash(context.ComponentSerialNo)</MudTd>
+                            <MudTd DataLabel="批次">@ValueOrDash(context.ComponentBatchNo)</MudTd>
+                            <MudTd DataLabel="物料号">@ValueOrDash(context.ComponentPartNo)</MudTd>
+                            <MudTd DataLabel="名称">@ValueOrDash(context.ComponentName)</MudTd>
+                            <MudTd DataLabel="供应商">@ValueOrDash(context.Supplier)</MudTd>
+                            <MudTd DataLabel="工站">@ValueOrDash(context.StationCode)</MudTd>
+                            <MudTd DataLabel="绑定时间 / 人">@context.BoundAt.ToString("yyyy-MM-dd HH:mm") / @context.BoundBy</MudTd>
+                            <MudTd>
+                                @if (_canEdit)
+                                {
+                                    <MudStack Row="true" Spacing="1">
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                                   Disabled="_working" OnClick="@(() => BeginUnbind(context))">拆解</MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                                   Disabled="_working" OnClick="@(() => BeginReplace(context))">重新绑定</MudButton>
+                                    </MudStack>
+                                }
+                            </MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+                @if (HistoryBindings.Count > 0)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">历史拆解记录</MudText>
+                    <MudTable T="ProductGenealogyBinding" Items="HistoryBindings" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>零部件 SN</MudTh><MudTh>批次</MudTh><MudTh>物料号</MudTh><MudTh>原绑定时间</MudTh>
+                            <MudTh>拆解时间</MudTh><MudTh>拆解人</MudTh><MudTh>拆解原因</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="零部件 SN">@ValueOrDash(context.ComponentSerialNo)</MudTd>
+                            <MudTd DataLabel="批次">@ValueOrDash(context.ComponentBatchNo)</MudTd>
+                            <MudTd DataLabel="物料号">@ValueOrDash(context.ComponentPartNo)</MudTd>
+                            <MudTd DataLabel="原绑定时间">@FormatTime(context.BoundAt)</MudTd>
+                            <MudTd DataLabel="拆解时间">@FormatTime(context.UnboundAt)</MudTd>
+                            <MudTd DataLabel="拆解人">@ValueOrDash(context.UnboundBy)</MudTd>
+                            <MudTd DataLabel="拆解原因">@ValueOrDash(context.UnbindReason)</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            }
+
+            @if (_panelMode == BindingPanelMode.Bind)
+            {
+                <MudPaper Class="pa-2 mt-3" Elevation="0" Outlined="true">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">绑定零部件到 @dossier.SerialNo</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentSerialNo" Label="零部件 SN" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentBatchNo" Label="批次号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentPartNo" Label="物料号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentName" Label="零部件名称" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_supplier" Label="供应商" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_bindingStationCode" Label="绑定工站编码" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_bindingRemark" Label="备注" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3" Class="d-flex align-center gap-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_working" OnClick="SubmitBindAsync">确认绑定</MudButton>
+                            <MudButton Variant="Variant.Text" Disabled="_working" OnClick="CancelBindingPanel">取消</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+            else if (_panelMode == BindingPanelMode.Unbind && _selectedBinding is { } unbindBinding)
+            {
+                <MudPaper Class="pa-2 mt-3" Elevation="0" Outlined="true">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">拆解零部件：@BindingLabel(unbindBinding)</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" md="6"><MudTextField T="string" @bind-Value="_unbindReason" Label="拆解原因" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" md="6" Class="d-flex align-center gap-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Warning" Disabled="_working" OnClick="SubmitUnbindAsync">确认拆解</MudButton>
+                            <MudButton Variant="Variant.Text" Disabled="_working" OnClick="CancelBindingPanel">取消</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+            else if (_panelMode == BindingPanelMode.Replace && _selectedBinding is { } replaceBinding)
+            {
+                <MudPaper Class="pa-2 mt-3" Elevation="0" Outlined="true">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">拆解并重新绑定：原 @BindingLabel(replaceBinding)</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted mb-2">原绑定会保留为历史拆解记录，同时为新零部件创建有效绑定。</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_replaceReason" Label="拆解原因" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentSerialNo" Label="新零部件 SN" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentBatchNo" Label="新批次号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentPartNo" Label="新物料号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_componentName" Label="新零部件名称" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_supplier" Label="供应商" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_bindingStationCode" Label="绑定工站编码" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_bindingRemark" Label="备注" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" Class="d-flex align-center gap-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_working" OnClick="SubmitReplaceAsync">确认重新绑定</MudButton>
+                            <MudButton Variant="Variant.Text" Disabled="_working" OnClick="CancelBindingPanel">取消</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+        </MudPaper>
+
+        @* 9. 工艺参数历史快照 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                <MudText Typo="Typo.subtitle1">9. 工艺参数历史快照</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.ProcessSnapshots.Count 份</MudChip>
+            </MudStack>
+            @if (dossier.ProcessSnapshots.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有工艺参数快照。</MudText>
+            }
+            else
+            {
+                @foreach (var snapshot in dossier.ProcessSnapshots)
+                {
+                    <MudPaper Class="pa-2 mb-2" Elevation="0" Outlined="true">
+                        <MudText Typo="Typo.subtitle2">
+                            @snapshot.StationCode @snapshot.StationName · @snapshot.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")
+                            <span class="dt-muted" style="font-size:.8rem"> 型号 @ValueOrDash(snapshot.RecipeCode) · 配置修订 @(snapshot.ConfigurationRevisionId?.ToString() ?? "—")</span>
+                        </MudText>
+                        @if (!string.IsNullOrWhiteSpace(snapshot.SessionRecipeSnapshot))
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">规则快照：@snapshot.SessionRecipeSnapshot</MudText>
+                        }
+                        @if (snapshot.Parameters.Count == 0)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">该记录没有工艺点位快照。</MudText>
+                        }
+                        else
+                        {
+                            <MudTable T="ProductMeasurementItem" Items="snapshot.Parameters" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                                <HeaderContent>
+                                    <MudTh>点位</MudTh><MudTh>值</MudTh><MudTh>规格限</MudTh><MudTh>限值来源</MudTh><MudTh>规则版本</MudTh><MudTh>数据质量</MudTh>
+                                </HeaderContent>
+                                <RowTemplate>
+                                    <MudTd DataLabel="点位">@context.TagName</MudTd>
+                                    <MudTd DataLabel="值">@context.DisplayValue</MudTd>
+                                    <MudTd DataLabel="规格限">@FormatLimit(context)</MudTd>
+                                    <MudTd DataLabel="限值来源">@ValueOrDash(context.LimitSource)</MudTd>
+                                    <MudTd DataLabel="规则版本">@ValueOrDash(context.RuleVersion)</MudTd>
+                                    <MudTd DataLabel="数据质量">@ValueOrDash(context.Quality)</MudTd>
+                                </RowTemplate>
+                            </MudTable>
+                        }
+                    </MudPaper>
+                }
+            }
+        </MudPaper>
+
+        @* 10. 测试设备与校准信息 *@
+        <MudPaper Class="pa-3 mb-3" Elevation="0">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                <MudText Typo="Typo.subtitle1">10. 测试设备与校准信息</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.Equipment.Count 台</MudChip>
+                <MudText Typo="Typo.caption" Class="dt-muted">仅显示与该产品经过工站关联的启用设备</MudText>
+                <MudSpacer />
+                @if (_canManageEquipment)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                               StartIcon="@Icons.Material.Filled.Build" OnClick="BeginNewEquipment">登记测试设备</MudButton>
+                }
+            </MudStack>
+            @if (dossier.Equipment.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">该产品经过的工站尚未登记测试设备或校准信息。</MudText>
+            }
+            else
+            {
+                <MudTable T="EquipmentCalibrationItem" Items="dossier.Equipment" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>设备编号</MudTh><MudTh>名称</MudTh><MudTh>工站</MudTh><MudTh>型号</MudTh><MudTh>序列号</MudTh>
+                        <MudTh>校准日期</MudTh><MudTh>下次校准</MudTh><MudTh>校准状态</MudTh><MudTh>证书 / 机构</MudTh><MudTh></MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="设备编号">@context.Equipment.Code</MudTd>
+                        <MudTd DataLabel="名称">@context.Equipment.Name</MudTd>
+                        <MudTd DataLabel="工站">@(string.IsNullOrWhiteSpace(context.Equipment.StationCode) ? "通用" : context.Equipment.StationCode)</MudTd>
+                        <MudTd DataLabel="型号">@ValueOrDash(context.Equipment.Model)</MudTd>
+                        <MudTd DataLabel="序列号">@ValueOrDash(context.Equipment.SerialNumber)</MudTd>
+                        <MudTd DataLabel="校准日期">@(context.Equipment.CalibrationDate?.ToString("yyyy-MM-dd") ?? "—")</MudTd>
+                        <MudTd DataLabel="下次校准">@(context.Equipment.NextCalibrationDueAt?.ToString("yyyy-MM-dd") ?? "—")</MudTd>
+                        <MudTd DataLabel="校准状态">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@CalibrationColor(context.Status)">
+                                @DisplayLabels.EquipmentCalibrationStatusText(context.Status)
+                                @if (context.DaysUntilDue is { } days && (context.Status == EquipmentCalibrationStatus.Expired || context.Status == EquipmentCalibrationStatus.ExpiringSoon))
+                                {
+                                    <span>（@(days < 0 ? $"已过期 {-days} 天" : $"剩 {days} 天")）</span>
+                                }
+                            </MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="证书 / 机构">@ValueOrDash(string.Join(" · ", new[] { context.Equipment.CalibrationCertificateNo, context.Equipment.CalibrationAgency }.Where(x => !string.IsNullOrWhiteSpace(x))))</MudTd>
+                        <MudTd>
+                            @if (_canManageEquipment)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => EditEquipment(context))">编辑</MudButton>
+                            }
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+            @if (_showEquipmentForm && _canManageEquipment)
+            {
+                <MudPaper Class="pa-2 mt-3" Elevation="0" Outlined="true">
+                    <MudText Typo="Typo.subtitle2" Class="mb-2">@(_equipmentId > 0 ? $"编辑测试设备 #{_equipmentId}" : "登记测试设备")</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentCode" Label="设备编号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentName" Label="设备名称" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentStationCode" Label="所属工站编码" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentModel" Label="型号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentSerialNumber" Label="设备序列号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudDatePicker @bind-Date="_equipmentCalibrationDate" Label="校准日期" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudDatePicker @bind-Date="_equipmentNextDueAt" Label="下次校准到期日" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentCertificateNo" Label="校准证书号" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentAgency" Label="校准机构" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3"><MudTextField T="string" @bind-Value="_equipmentRemark" Label="备注" Margin="Margin.Dense" Disabled="_working" /></MudItem>
+                        <MudItem xs="12" sm="6" md="3" Class="d-flex align-center">
+                            <MudCheckBox T="bool" @bind-Value="_equipmentEnabled" Label="启用" Dense="true" Disabled="_working" />
+                        </MudItem>
+                        <MudItem xs="12" Class="d-flex align-center gap-2">
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_working" OnClick="SaveEquipmentAsync">保存设备校准信息</MudButton>
+                            <MudButton Variant="Variant.Text" Disabled="_working" OnClick="CancelEquipmentForm">取消</MudButton>
+                        </MudItem>
+                    </MudGrid>
+                </MudPaper>
+            }
+        </MudPaper>
+    </div>
+}
+else if (_searched && _notFoundText.Length > 0)
+{
+    <MudAlert Severity="Severity.Info" Dense="true">@_notFoundText</MudAlert>
+}
+else if (_searched && _error is null)
+{
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.body2" Class="dt-muted">
+            @CurrentPrompt
+        </MudText>
+    </MudPaper>
+}
+else
+{
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.body2" Class="dt-muted">
+            输入产品 SN 后，统一展示基本生产信息、工站生产履历、关键测量数据、曲线与检测图片、报警与异常、返工与复测、MES 上传记录、物料与零部件批次、工艺参数历史快照及测试设备校准信息，并可一键生成单件 PDF 质量报告。
+        </MudText>
+    </MudPaper>
+}

@@ -1,5 +1,6 @@
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -20,6 +21,7 @@ public sealed class SpoolReplayRunner
     private readonly ILogger<SpoolReplayRunner> _logger;
     private readonly SpoolReplayOptions _options;
     private readonly ICollectorDiagnostics? _diagnostics;
+    private readonly IEmergencyCacheStore? _emergency;
     private readonly SemaphoreSlim _gate = new(1, 1);
 
     public SpoolReplayRunner(
@@ -27,28 +29,17 @@ public sealed class SpoolReplayRunner
         ISpoolStore spool,
         ILogger<SpoolReplayRunner> logger,
         SpoolReplayOptions? options = null,
-        ICollectorDiagnostics? diagnostics = null)
+        ICollectorDiagnostics? diagnostics = null,
+        IEmergencyCacheStore? emergencyCache = null)
     {
         _scopeFactory = scopeFactory;
         _spool = spool;
         _logger = logger;
         _options = (options ?? new SpoolReplayOptions()).Normalize();
         _diagnostics = diagnostics;
+        _emergency = emergencyCache;
     }
 
-    /// <summary>
-    /// 从最早的一条开始补，遇到第一个失败就停。
-    /// </summary>
-    /// <param name="cancellationToken">
-    /// 页面上"取消"用。只在两条之间生效：取消时已补进去的不回退，剩下的留在队列里等下一轮。
-    /// </param>
-    /// <param name="onProgress">每成功补进去一条回调一次；页面拿它在按钮上显示进度。</param>
-    /// <returns>本轮成功补进去的条数。</returns>
-    /// <remarks>
-    /// 失败即止是刻意的：队列里的失败几乎都是同一个原因（库盘满、月库锁住、目录权限掉了），
-    /// 继续往下试只会把同一条异常日志刷满，还把失败次数平摊到每一条上，
-    /// 让"卡了几次"这个数字失去意义。
-    /// </remarks>
     /// <summary>一个批次的文件数：一次目录枚举喂一批，批内逐条补传并删除。</summary>
     private int ReplayBatchSize => _options.BatchSize;
 
@@ -98,6 +89,51 @@ public sealed class SpoolReplayRunner
                 }
             }
 
+            if (_emergency is not null && _emergency.IsConfigured)
+            {
+                while (true)
+                {
+                    if (cancellationToken.IsCancellationRequested) return done;
+                    if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) return done;
+                    if (_options.YieldToRealtime && IsRealtimeCollectionActive())
+                    {
+                        await Task.Delay(Math.Max(1, _options.DelayBetweenEntriesMs * 4), cancellationToken).ConfigureAwait(false);
+                        if (IsRealtimeCollectionActive())
+                        {
+                            _logger.LogInformation("检测到实时采集在途，应急缓存补传让路并结束本轮（已完成 {Done} 条）", done);
+                            return done;
+                        }
+                    }
+
+                    var entries = await _emergency.ListEntriesAsync(cancellationToken).ConfigureAwait(false);
+                    if (entries.Count == 0)
+                    {
+                        break;
+                    }
+
+                    foreach (var entry in entries)
+                    {
+                        if (cancellationToken.IsCancellationRequested) return done;
+                        if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) return done;
+                        if (done > 0 && _options.DelayBetweenEntriesMs > 0)
+                        {
+                            await Task.Delay(_options.DelayBetweenEntriesMs, cancellationToken).ConfigureAwait(false);
+                        }
+
+                        var result = await TryReplayEmergencyAsync(entry).ConfigureAwait(false);
+                        if (!result.Ok) return done;
+                        done++;
+                        onProgress?.Invoke(done);
+                    }
+
+                    // 本轮列出的条目都应已处理；下一轮再确认是否还有新条目。
+                    if (entries.Count > 0)
+                    {
+                        continue;
+                    }
+                }
+            }
+
             return done;
         }
         finally
@@ -121,6 +157,14 @@ public sealed class SpoolReplayRunner
             var request = await _spool.ReadOneAsync(fileName, cancellationToken).ConfigureAwait(false);
             if (request is null)
             {
+                var emergencyRequest = _emergency is not null && _emergency.IsConfigured
+                    ? await _emergency.ReadOneAsync(fileName, cancellationToken).ConfigureAwait(false)
+                    : null;
+                if (emergencyRequest is not null)
+                {
+                    return await TryReplayEmergencyRequestAsync(fileName, emergencyRequest).ConfigureAwait(false);
+                }
+
                 return new SpoolReplayResult(false, "这条缓存已经不在了（多半刚被补传成功或已被清理）");
             }
 
@@ -132,79 +176,105 @@ public sealed class SpoolReplayRunner
         }
     }
 
-    /// <summary>
-    /// 尝试补传一条。
-    /// </summary>
-    /// <remarks>
-    /// 不带取消令牌：这一条要整件做完（写库 + 删缓存）。半途丢下会在库里留一份、
-    /// 缓存也还留在盘上，下一轮补传就会把它写第二遍 —— 取消留给两条之间，见 <see cref="ReplayAllAsync"/>。
-    /// </remarks>
     private async Task<SpoolReplayResult> TryReplayAsync(string file, CollectSaveRequest request)
+    {
+        try
+        {
+            return await ReplayCoreAsync(
+                request,
+                () => _spool.DeleteAsync(file),
+                successLabel: $"补传成功 {file}",
+                skipLabel: $"补传跳过 {file}").ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "补传失败 {SpoolFile} {Serial}，稍后重试", file, request.Record.SerialNo);
+            await _spool.NoteFailureAsync(file, ex.Message).ConfigureAwait(false);
+            return new SpoolReplayResult(false, ex.Message);
+        }
+    }
+
+    private async Task<SpoolReplayResult> TryReplayEmergencyAsync(EmergencyCacheEntry entry)
+        => await TryReplayEmergencyRequestAsync(entry.Id, entry.Request, entry.Tier).ConfigureAwait(false);
+
+    private async Task<SpoolReplayResult> TryReplayEmergencyRequestAsync(string id, CollectSaveRequest request, string? tier = null)
+    {
+        try
+        {
+            return await ReplayCoreAsync(
+                request,
+                () => _emergency!.DeleteAsync(id),
+                successLabel: $"应急缓存补传成功 {id}（层 {tier ?? "unknown"}）",
+                skipLabel: $"应急缓存补传跳过 {id}").ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "应急缓存补传失败 {EmergencyId} {Serial}，稍后重试", id, request.Record.SerialNo);
+            return new SpoolReplayResult(false, ex.Message);
+        }
+    }
+
+    private async Task<SpoolReplayResult> ReplayCoreAsync(
+        CollectSaveRequest request,
+        Func<Task> deleteAsync,
+        string successLabel,
+        string skipLabel)
     {
         // 流水号与文件名都要带上：补传发生在另一个后台循环里，作用域早没了，
         // 只有这两个字段能把它接回"这件当初为什么没入库"那一行。
         var serial = request.Record.SerialNo;
-        // Spool may represent a database outage while PLC confirmation also failed.
+        // Spool/应急缓存可能代表数据库故障期间 PLC 确认也失败的件。
         // Keep unknown device state so replay atomically creates a pending confirmation.
-        try
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var maintenance = scope.ServiceProvider.GetRequiredService<IDataMaintenanceBarrier>();
+        await using var lease = await maintenance.EnterReadAsync(CancellationToken.None).ConfigureAwait(false);
+
+        // 按同一次采集查重：流水号属于托盘会话，会被多个工站复用。
+        // 数据已写入但缓存没删掉时，命中才按已入库收尾。
+        var query = scope.ServiceProvider.GetRequiredService<ICollectQuery>();
+        var runtime = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
+        var eventIdentity = request.Record.EventIdentity;
+        var alreadyExists = !string.IsNullOrWhiteSpace(eventIdentity)
+            ? await query.ExistsByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
+            : await query.ExistsCollectAsync(request.MonthKey, serial, request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
+        if (alreadyExists)
         {
-            await using var scope = _scopeFactory.CreateAsyncScope();
-            var maintenance = scope.ServiceProvider.GetRequiredService<IDataMaintenanceBarrier>();
-            await using var lease = await maintenance.EnterReadAsync(CancellationToken.None).ConfigureAwait(false);
-
-            // 按同一次采集查重：流水号属于托盘会话，会被多个工站复用。
-            // 数据已写入但缓存没删掉时，命中才按已入库收尾。
-            var query = scope.ServiceProvider.GetRequiredService<ICollectQuery>();
-            var runtime = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
-            var eventIdentity = request.Record.EventIdentity;
-            var alreadyExists = !string.IsNullOrWhiteSpace(eventIdentity)
-                ? await query.ExistsByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
-                : await query.ExistsCollectAsync(request.MonthKey, serial, request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
-            if (alreadyExists)
+            if (request.Record.Id <= 0)
             {
-                if (request.Record.Id <= 0)
-                {
-                    var existingId = !string.IsNullOrWhiteSpace(eventIdentity)
-                        ? await query.FindRecordIdByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
-                        : null;
-                    existingId ??= await query.FindCollectRecordIdAsync(request.MonthKey, serial,
-                        request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
-                    request.Record.Id = existingId
-                        ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保留 spool 继续重试");
-                }
-                await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);
-                if (request.RequiresManualReviewOnPersistence && request.Record.Id > 0)
-                {
-                    var pending = scope.ServiceProvider.GetRequiredService<IPendingWriteBackStore>();
-                    await pending.RequireManualReviewByRecordIdAsync(request.MonthKey, request.Record.Id,
-                        "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对").ConfigureAwait(false);
-                }
-                await _spool.DeleteAsync(file).ConfigureAwait(false);
-                _logger.LogInformation("补传跳过 {SpoolFile} {Serial}：记录已在库（上次写库已成功、缓存没删掉），清掉这条缓存", file, serial);
-                return SpoolReplayResult.Success;
+                var existingId = !string.IsNullOrWhiteSpace(eventIdentity)
+                    ? await query.FindRecordIdByEventIdentityAsync(request.MonthKey, eventIdentity).ConfigureAwait(false)
+                    : null;
+                existingId ??= await query.FindCollectRecordIdAsync(request.MonthKey, serial,
+                    request.Record.StationId, request.Record.TriggerTime).ConfigureAwait(false);
+                request.Record.Id = existingId
+                    ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保留缓存继续重试");
             }
-
-            await runtime.SaveAsync(request).ConfigureAwait(false);
-            if (request.RequiresWriteBack || request.MesOutbox is not null)
-            {
-                // 事件维度核对：补齐/确认原记录、在制索引、MES 意图与待设备确认留证。
-                await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);
-            }
+            await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);
             if (request.RequiresManualReviewOnPersistence && request.Record.Id > 0)
             {
                 var pending = scope.ServiceProvider.GetRequiredService<IPendingWriteBackStore>();
                 await pending.RequireManualReviewByRecordIdAsync(request.MonthKey, request.Record.Id,
                     "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对").ConfigureAwait(false);
             }
-            await _spool.DeleteAsync(file).ConfigureAwait(false);
-            _logger.LogInformation("补传成功 {SpoolFile} {Serial}", file, serial);
+            await deleteAsync().ConfigureAwait(false);
+            _logger.LogInformation("{SkipLabel} {Serial}：记录已在库（上次写库已成功、缓存没删掉），清掉这条缓存", skipLabel, serial);
             return SpoolReplayResult.Success;
         }
-        catch (Exception ex) when (ex is not OperationCanceledException)
+
+        await runtime.SaveAsync(request).ConfigureAwait(false);
+        if (request.RequiresWriteBack || request.MesOutbox is not null)
         {
-            _logger.LogWarning(ex, "补传失败 {SpoolFile} {Serial}，稍后重试", file, serial);
-            await _spool.NoteFailureAsync(file, ex.Message).ConfigureAwait(false);
-            return new SpoolReplayResult(false, ex.Message);
+            // 事件维度核对：补齐/确认原记录、在制索引、MES 意图与待设备确认留证。
+            await runtime.RepairPostCommitStateAsync(request).ConfigureAwait(false);
         }
+        if (request.RequiresManualReviewOnPersistence && request.Record.Id > 0)
+        {
+            var pending = scope.ServiceProvider.GetRequiredService<IPendingWriteBackStore>();
+            await pending.RequireManualReviewByRecordIdAsync(request.MonthKey, request.Record.Id,
+                "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对").ConfigureAwait(false);
+        }
+        await deleteAsync().ConfigureAwait(false);
+        _logger.LogInformation("{SuccessLabel} {Serial}", successLabel, serial);
+        return SpoolReplayResult.Success;
     }
 }

@@ -1,4 +1,5 @@
 using System.Globalization;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -614,6 +615,101 @@ public class ConfigRepositoryTests
     }
 
     [Fact]
+    public async Task Saved_tag_persists_engineering_fields_and_bumps_config_version_only_on_change()
+    {
+        var (workspace, db, plc) = await SeedAsync();
+        using var ws = workspace;
+        await using var dbScope = db;
+        var repo = Repo(db);
+
+        var tag = NewTag(plc.Stations.Single().Id);
+        tag.Name = "压差";
+        tag.Source = TagDataSource.Computed;
+        tag.Address = "";
+        tag.DataType = PlcDataType.Double;
+        tag.Expression = "压力 * 2";
+        tag.ConditionExpression = "压力 > 0";
+        tag.CalibrationJson = TagCalibration.ToJson(TagCalibrationMode.PiecewiseLinear, [new(0, 0), new(100, 10)]);
+        tag.InvalidValues = "-9999, 65000~65535";
+        tag.RawPrecision = 2;
+        tag.StoragePrecision = 3;
+        tag.DisplayPrecision = 1;
+        tag.Purpose = TagPurpose.QualityMeasurement;
+        tag.EvaluationMode = TagEvaluationMode.RecordOnly;
+
+        await repo.SaveTagAsync(SaveTagCommand.From(tag));
+
+        await using var verify = await TestDatabase.CreateConfigAsync(workspace.Path("config.db"));
+        var saved = await verify.Tags.SingleAsync(t => t.Name == "压差");
+        Assert.Equal(1, saved.ConfigVersion);
+        Assert.Equal(TagDataSource.Computed, saved.Source);
+        Assert.Equal("压力 * 2", saved.Expression);
+        Assert.Equal("压力 > 0", saved.ConditionExpression);
+        Assert.NotNull(saved.CalibrationJson);
+        Assert.Equal("-9999, 65000~65535", saved.InvalidValues);
+        Assert.Equal(2, saved.RawPrecision);
+        Assert.Equal(3, saved.StoragePrecision);
+        Assert.Equal(1, saved.DisplayPrecision);
+        Assert.Equal(TagEvaluationMode.RecordOnly, saved.EvaluationMode);
+        Assert.Equal(TagPurpose.QualityMeasurement, saved.Purpose);
+
+        saved.Expression = "压力 * 2 + 1";
+        await repo.SaveTagAsync(SaveTagCommand.From(saved));
+        await using (var verify2 = await TestDatabase.CreateConfigAsync(workspace.Path("config.db")))
+        {
+            var changed = await verify2.Tags.AsNoTracking().SingleAsync(t => t.Name == "压差");
+            Assert.Equal(2, changed.ConfigVersion);
+            Assert.Equal("压力 * 2 + 1", changed.Expression);
+
+            // 重复保存相同配置不产生空版本。
+            await repo.SaveTagAsync(SaveTagCommand.From(changed));
+        }
+
+        await using var verify3 = await TestDatabase.CreateConfigAsync(workspace.Path("config.db"));
+        Assert.Equal(2, (await verify3.Tags.AsNoTracking().SingleAsync(t => t.Name == "压差")).ConfigVersion);
+    }
+
+    [Fact]
+    public async Task Saving_computed_tag_with_unknown_reference_or_cycle_is_rejected()
+    {
+        var (workspace, db, plc) = await SeedAsync();
+        using var ws = workspace;
+        await using var dbScope = db;
+        var repo = Repo(db);
+        var stationId = plc.Stations.Single().Id;
+
+        var unknown = NewTag(stationId);
+        unknown.Name = "未知引用";
+        unknown.Source = TagDataSource.Computed;
+        unknown.Address = "";
+        unknown.DataType = PlcDataType.Double;
+        unknown.Expression = "不存在点位 + 1";
+        var unknownError = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveTagAsync(SaveTagCommand.From(unknown)));
+        Assert.Contains("不存在或不允许", unknownError.Message);
+
+        var a = NewTag(stationId);
+        a.Name = "A计算";
+        a.Source = TagDataSource.Computed;
+        a.Address = "";
+        a.DataType = PlcDataType.Double;
+        a.Expression = "压力 + 1";
+        var aId = await repo.SaveTagAsync(SaveTagCommand.From(a));
+        var savedA = await db.Tags.AsNoTracking().SingleAsync(t => t.Id == aId);
+
+        var b = NewTag(stationId);
+        b.Name = "B计算";
+        b.Source = TagDataSource.Computed;
+        b.Address = "";
+        b.DataType = PlcDataType.Double;
+        b.Expression = "A计算 + 1";
+        await repo.SaveTagAsync(SaveTagCommand.From(b));
+
+        savedA.Expression = "B计算 + 1";
+        var cycleError = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveTagAsync(SaveTagCommand.From(savedA)));
+        Assert.Contains("循环依赖", cycleError.Message);
+    }
+
+    [Fact]
     public async Task Snapshot_assembles_settings_plcs_and_station_graph()
     {
         var (workspace, db, plc) = await SeedAsync();
@@ -959,6 +1055,66 @@ public class ConfigRepositoryTests
         };
         var ex = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveStationAsync(tooLong));
         Assert.Contains("托盘码长度", ex.Message);
+    }
+
+    [Fact]
+    public async Task Save_station_round_trips_acquisition_strategy_and_validates_it()
+    {
+        var (workspace, db, plc) = await SeedAsync();
+        using var ws = workspace;
+        await using var dbScope = db;
+        var repo = Repo(db);
+        var station = (await repo.GetStationsAsync()).First(s => s.Code == "ST010");
+
+        // 事件前后策略：前 10 秒/后 5 秒，保存到工站 JSON 并随快照下发。
+        var eventConfig = AcquisitionStrategyCatalog.DefaultConfig(AcquisitionStrategyKind.EventPrePost);
+        eventConfig.PreSeconds = 10;
+        eventConfig.PostSeconds = 5;
+        eventConfig.EventOnNg = true;
+        eventConfig.EventOnAlarm = true;
+        station.AcquisitionStrategyJson = eventConfig.ToJson();
+        await repo.SaveStationAsync(station);
+
+        var snapshot = await repo.GetSnapshotAsync();
+        var reloaded = snapshot.Stations.First(s => s.Code == "ST010");
+        Assert.True(AcquisitionStrategyConfig.TryParse(reloaded.AcquisitionStrategyJson, out var parsed));
+        Assert.Equal(AcquisitionStrategyKind.EventPrePost, parsed.Kind);
+        Assert.Equal(10, parsed.PreSeconds);
+        Assert.Equal(5, parsed.PostSeconds);
+        Assert.Equal("事件前后采集", AcquisitionStrategyCatalog.NameOf(parsed.Kind));
+
+        // 周期过低：保存阶段直接拦截并给出可读原因。
+        var invalid = AcquisitionStrategyCatalog.DefaultConfig(AcquisitionStrategyKind.FixedPeriod);
+        invalid.IntervalMs = 1;
+        station.AcquisitionStrategyJson = invalid.ToJson();
+        var invalidError = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveStationAsync(station));
+        Assert.Contains("采集策略配置无效", invalidError.Message);
+        Assert.Contains("固定周期采集周期", invalidError.Message);
+
+        // 多设备联合采集：关联工站不存在时保存失败，引用已有工站则通过。
+        var joint = AcquisitionStrategyCatalog.DefaultConfig(AcquisitionStrategyKind.MultiDeviceJoint);
+        joint.LinkedDevices = [new LinkedAcquisitionDevice { StationId = 9999, Role = "扫码枪" }];
+        station.AcquisitionStrategyJson = joint.ToJson();
+        var missingError = await Assert.ThrowsAsync<InvalidOperationException>(() => repo.SaveStationAsync(station));
+        Assert.Contains("不存在的工站", missingError.Message);
+
+        var other = new Station
+        {
+            PlcConnectionId = plc.Id,
+            Code = "ST011",
+            Name = "扫码工站",
+            Sequence = 11,
+            TriggerAddress = "D1990",
+            PalletCodeAddress = "D1991"
+        };
+        await repo.SaveStationAsync(other);
+        joint.LinkedDevices = [new LinkedAcquisitionDevice { StationId = other.Id, Role = "扫码枪" }];
+        station.AcquisitionStrategyJson = joint.ToJson();
+        await repo.SaveStationAsync(station);
+        var jointSaved = (await repo.GetSnapshotAsync()).Stations.First(s => s.Id == station.Id);
+        Assert.True(AcquisitionStrategyConfig.TryParse(jointSaved.AcquisitionStrategyJson, out var savedJoint));
+        Assert.Equal(other.Id, Assert.Single(savedJoint.LinkedDevices).StationId);
+        Assert.Equal("扫码枪", savedJoint.LinkedDevices[0].Role);
     }
 
     [Fact]

@@ -1,0 +1,141 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Collector
+
+@* 解析结果：文件信息 + 字段清单 + 一致性提示；全程只读，不碰生产文件。 *@
+<div class="dt-tag-editor-filefields" aria-label="文件解析结果">
+    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-filefields-info"
+             role="status" aria-label="文件信息">
+        @Probe.Path
+        ｜最后修改 @TagEditDialog.FormatProbeTime(Probe.LastWriteTime)
+        ｜大小 @TagEditDialog.FormatProbeSize(Probe.FileSize)
+        ｜编码 @TagEditDialog.EncodingDisplay(Probe.Encoding)
+        ｜字段 @Probe.Fields.Count 个
+    </MudText>
+    @if (!Probe.Ok)
+    {
+        <MudAlert Severity="@TagEditDialog.ProbeErrorSeverity(Probe)" Dense="true" Variant="Variant.Outlined"
+                  role="alert">@Probe.Error</MudAlert>
+    }
+    else
+    {
+        @if (PathMismatch)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">
+                ⚠ 解析的文件与当前「数据文件路径」不一致，请重新解析。
+            </MudText>
+        }
+        @if (Probe.DuplicateColumns.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined"
+                      role="alert">
+                表头列名重复：@string.Join("、", Probe.DuplicateColumns)。
+                采集会拒绝整个文件，重复列已标记为不可选。
+            </MudAlert>
+        }
+        @if (Probe.DuplicatePaths.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined"
+                      role="alert">
+                字段路径重复：@string.Join("、", Probe.DuplicatePaths)。
+                无法确定对应哪一个值，重复字段已标记为不可选。
+            </MudAlert>
+        }
+        @if (Probe.DuplicateProperties.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined"
+                      role="alert">
+                JSON 存在重复属性名：@string.Join("、", Probe.DuplicateProperties)。
+                重复属性及其子字段无法确定取值，已标记为不可选，请修正数据文件。
+            </MudAlert>
+        }
+        @if (Probe.Truncated)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">
+                ⚠ 字段过多，只显示前 @FileSchemaProbe.MaxFields 个；请收窄样例文件或直接填写字段名。
+            </MudText>
+        }
+        <table class="dt-tag-editor-filefields-table" aria-label="文件字段清单">
+            <thead>
+                <tr>
+                    <th>字段路径</th>
+                    <th>样例值</th>
+                    <th>推断类型</th>
+                    <th>操作</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var probeField in Probe.Fields)
+                {
+                    var captured = probeField;
+                    <tr data-dt-file-field="@captured.Path"
+                        class="@(captured.Selectable ? "" : "dt-tag-editor-filefields-row--disabled")">
+                        <td>
+                            <span class="dt-tag-editor-filefields-path">@captured.Path</span>
+                            @if (captured.Note is not null)
+                            {
+                                <div class="dt-tag-editor-filefields-note">⚠ @captured.Note</div>
+                            }
+                        </td>
+                        <td class="dt-tag-editor-filefields-sample">@captured.Sample</td>
+                        <td>@captured.KindText</td>
+                        <td>
+                            @if (captured.Selectable)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                           OnClick="@(() => OnSelect.InvokeAsync(captured))"
+                                           Disabled="@Busy"
+                                           aria-label="@($"选择字段 {captured.Path}")">选择</MudButton>
+                            }
+                            else
+                            {
+                                <span class="dt-muted">不可选</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+        @if (ExistenceWarning is { } existenceWarning)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@existenceWarning</MudText>
+        }
+        @if (TypeWarning is { } typeWarning)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@typeWarning</MudText>
+        }
+        @if (EmptyWarning is { } emptyWarning)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Warning" role="alert">@emptyWarning</MudText>
+        }
+        @if (Verification is { } verification)
+        {
+            @if (verification.Ok)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Success" role="status">
+                    ✔ 已用正式采集解析器复核：字段「@verification.FieldPath」可正常读取
+                </MudText>
+            }
+            else
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined"
+                          role="alert">
+                    正式采集解析器复核未通过：@verification.Error
+                </MudAlert>
+            }
+        }
+    }
+    <MudText Typo="Typo.caption" Class="dt-muted">
+        只读解析：不移动、不删除、不归档正式生产文件，也不写回任何内容。
+    </MudText>
+</div>
+
+@code {
+    [Parameter] public FileSchemaProbeResult Probe { get; set; } = default!;
+    [Parameter] public bool PathMismatch { get; set; }
+    [Parameter] public string? ExistenceWarning { get; set; }
+    [Parameter] public string? TypeWarning { get; set; }
+    [Parameter] public string? EmptyWarning { get; set; }
+    [Parameter] public FileFieldSelectionVerification? Verification { get; set; }
+    [Parameter] public bool Busy { get; set; }
+    [Parameter] public EventCallback<FileFieldInfo> OnSelect { get; set; }
+}

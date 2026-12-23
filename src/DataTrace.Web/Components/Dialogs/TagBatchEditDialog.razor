@@ -1,0 +1,296 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Web.Services
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">批量编辑点位</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            选择多个点位并统一修改单位、倍率、偏移、规格/预警限、目标值、数据类型、精度与无效值规则；只修改勾选的字段，保存前先预览每个点位的差异与校验结果。
+        </MudText>
+
+        <MudText Typo="Typo.subtitle2" Class="mb-2">选择点位（@_selectedIds.Count / @Tags.Count）</MudText>
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAll">全选</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelection">清空</MudButton>
+            @foreach (var tag in Tags)
+            {
+                var captured = tag;
+                <MudChip T="string" Size="Size.Small"
+                         Color="@(_selectedIds.Contains(captured.Id) ? Color.Primary : Color.Default)"
+                         Variant="@(_selectedIds.Contains(captured.Id) ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => ToggleTag(captured.Id))"
+                         aria-label="@($"选择点位 {captured.Name}")">@captured.Name</MudChip>
+            }
+        </div>
+
+        <MudGrid Spacing="2">
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyUnit" Label="修改单位" aria-label="修改单位" />
+                <MudTextField T="string" @bind-Value="_unit" Label="单位" Immediate="true" Margin="Margin.Dense"
+                              Variant="Variant.Outlined" Disabled="@(!_applyUnit)" aria-label="批量单位" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyDataType" Label="修改数据类型" aria-label="修改数据类型" />
+                <MudSelect T="PlcDataType" @bind-Value="_dataType" Label="数据类型" Margin="Margin.Dense"
+                           Variant="Variant.Outlined" Disabled="@(!_applyDataType)" aria-label="批量数据类型">
+                    @foreach (var type in Enum.GetValues<PlcDataType>())
+                    {
+                        <MudSelectItem Value="type">@type</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyPurpose" Label="修改字段用途" aria-label="修改字段用途" />
+                <MudSelect T="TagPurpose" @bind-Value="_purpose" Label="字段用途" Margin="Margin.Dense"
+                           Variant="Variant.Outlined" Disabled="@(!_applyPurpose)" aria-label="批量字段用途">
+                    @foreach (var purpose in Enum.GetValues<TagPurpose>())
+                    {
+                        <MudSelectItem Value="purpose">@purpose</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyScale" Label="修改倍率" aria-label="修改倍率" />
+                <MudNumericField T="double?" @bind-Value="_scale" Label="倍率" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyScale)" aria-label="批量倍率" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyOffset" Label="修改偏移" aria-label="修改偏移" />
+                <MudNumericField T="double?" @bind-Value="_offset" Label="偏移" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyOffset)" aria-label="批量偏移" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyEvaluationMode" Label="修改判定模式" aria-label="修改判定模式" />
+                <MudSelect T="TagEvaluationMode" @bind-Value="_evaluationMode" Label="判定模式" Margin="Margin.Dense"
+                           Variant="Variant.Outlined" Disabled="@(!_applyEvaluationMode)" aria-label="批量判定模式">
+                    @foreach (var mode in Enum.GetValues<TagEvaluationMode>())
+                    {
+                        <MudSelectItem Value="mode">@mode</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyLowerLimit" Label="修改规格下限" aria-label="修改规格下限" />
+                <MudNumericField T="double?" @bind-Value="_lowerLimit" Label="规格下限" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyLowerLimit)" aria-label="批量规格下限" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyUpperLimit" Label="修改规格上限" aria-label="修改规格上限" />
+                <MudNumericField T="double?" @bind-Value="_upperLimit" Label="规格上限" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyUpperLimit)" aria-label="批量规格上限" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyWarningLower" Label="修改预警下限" aria-label="修改预警下限" />
+                <MudNumericField T="double?" @bind-Value="_warningLower" Label="预警下限" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyWarningLower)" aria-label="批量预警下限" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyWarningUpper" Label="修改预警上限" aria-label="修改预警上限" />
+                <MudNumericField T="double?" @bind-Value="_warningUpper" Label="预警上限" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyWarningUpper)" aria-label="批量预警上限" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyTarget" Label="修改目标值" aria-label="修改目标值" />
+                <MudNumericField T="double?" @bind-Value="_targetValue" Label="目标值" Immediate="true" Margin="Margin.Dense"
+                                 Variant="Variant.Outlined" Disabled="@(!_applyTarget)" aria-label="批量目标值" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyRawPrecision" Label="修改原始精度" aria-label="修改原始精度" />
+                <MudNumericField T="int?" @bind-Value="_rawPrecision" Label="原始精度" Immediate="true" Min="0" Max="12"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="@(!_applyRawPrecision)" aria-label="批量原始精度" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyStoragePrecision" Label="修改存储精度" aria-label="修改存储精度" />
+                <MudNumericField T="int?" @bind-Value="_storagePrecision" Label="存储精度" Immediate="true" Min="0" Max="12"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="@(!_applyStoragePrecision)" aria-label="批量存储精度" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudCheckBox T="bool" @bind-Value="_applyDisplayPrecision" Label="修改显示精度" aria-label="修改显示精度" />
+                <MudNumericField T="int?" @bind-Value="_displayPrecision" Label="显示精度" Immediate="true" Min="0" Max="12"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="@(!_applyDisplayPrecision)" aria-label="批量显示精度" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudCheckBox T="bool" @bind-Value="_applyInvalidValues" Label="修改无效值规则" aria-label="修改无效值规则" />
+                <MudTextField T="string" @bind-Value="_invalidValues" Label="无效值规则" HelperText="如 -9999, 9999, 65000~65535"
+                              Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                              Disabled="@(!_applyInvalidValues)" aria-label="批量无效值规则" />
+            </MudItem>
+        </MudGrid>
+
+        @if (Plan.Issues.Count > 0)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-3" role="alert">
+                <ul class="ma-0 pl-4">
+                    @foreach (var issue in Plan.Issues)
+                    {
+                        <li>@issue</li>
+                    }
+                </ul>
+            </MudAlert>
+        }
+        else
+        {
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2" Class="mb-2">
+                修改预览：可应用 @Plan.ValidCount 项，@Plan.ErrorCount 项有错误（@Plan.Rows.Count 个选中点位）
+            </MudText>
+            <MudTable Items="Plan.Rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="批量编辑预览">
+                <HeaderContent>
+                    <MudTh>点位</MudTh>
+                    <MudTh>修改内容</MudTh>
+                    <MudTh>校验</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>@context.Original.Name</MudTd>
+                    <MudTd>
+                        @if (context.Changes.Count == 0)
+                        {
+                            <span class="dt-muted">无变化</span>
+                        }
+                        else
+                        {
+                            @foreach (var change in context.Changes)
+                            {
+                                <div>@change</div>
+                            }
+                        }
+                    </MudTd>
+                    <MudTd>
+                        @if (context.Errors.Count > 0)
+                        {
+                            <span class="text-error">@string.Join("；", context.Errors)</span>
+                        }
+                        else
+                        {
+                            <span class="text-success">可应用</span>
+                        }
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
+                   Disabled="@(Plan.Issues.Count > 0 || Plan.UpdatedTags.Count == 0)">应用批量修改（@Plan.UpdatedTags.Count）</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public IReadOnlyList<TagDefinition> Tags { get; set; } = [];
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private readonly HashSet<int> _selectedIds = [];
+    private bool _applyUnit;
+    private string _unit = "";
+    private bool _applyScale;
+    private double? _scale = 1;
+    private bool _applyOffset;
+    private double? _offset;
+    private bool _applyDataType;
+    private PlcDataType _dataType = PlcDataType.Float;
+    private bool _applyPurpose;
+    private TagPurpose _purpose = TagPurpose.QualityMeasurement;
+    private bool _applyEvaluationMode;
+    private TagEvaluationMode _evaluationMode = TagEvaluationMode.NumericRange;
+    private bool _applyLowerLimit;
+    private double? _lowerLimit;
+    private bool _applyUpperLimit;
+    private double? _upperLimit;
+    private bool _applyWarningLower;
+    private double? _warningLower;
+    private bool _applyWarningUpper;
+    private double? _warningUpper;
+    private bool _applyTarget;
+    private double? _targetValue;
+    private bool _applyInvalidValues;
+    private string _invalidValues = "";
+    private bool _applyRawPrecision;
+    private int? _rawPrecision;
+    private bool _applyStoragePrecision;
+    private int? _storagePrecision;
+    private bool _applyDisplayPrecision;
+    private int? _displayPrecision;
+
+    private TagBatchEditPlan Plan => TagBatchEditService.Plan(Tags, BuildRequest());
+
+    protected override void OnInitialized()
+    {
+        foreach (var tag in Tags.Where(t => t.Id > 0))
+        {
+            _selectedIds.Add(tag.Id);
+        }
+    }
+
+    private TagBatchEditRequest BuildRequest() => new()
+    {
+        TagIds = _selectedIds.ToList(),
+        ApplyUnit = _applyUnit,
+        Unit = _unit,
+        ApplyScale = _applyScale,
+        Scale = _scale,
+        ApplyOffset = _applyOffset,
+        Offset = _offset,
+        ApplyDataType = _applyDataType,
+        DataType = _dataType,
+        ApplyPurpose = _applyPurpose,
+        Purpose = _purpose,
+        ApplyEvaluationMode = _applyEvaluationMode,
+        EvaluationMode = _evaluationMode,
+        ApplyLowerLimit = _applyLowerLimit,
+        LowerLimit = _lowerLimit,
+        ApplyUpperLimit = _applyUpperLimit,
+        UpperLimit = _upperLimit,
+        ApplyWarningLowerLimit = _applyWarningLower,
+        WarningLowerLimit = _warningLower,
+        ApplyWarningUpperLimit = _applyWarningUpper,
+        WarningUpperLimit = _warningUpper,
+        ApplyTargetValue = _applyTarget,
+        TargetValue = _targetValue,
+        ApplyInvalidValues = _applyInvalidValues,
+        InvalidValues = _invalidValues,
+        ApplyRawPrecision = _applyRawPrecision,
+        RawPrecision = _rawPrecision,
+        ApplyStoragePrecision = _applyStoragePrecision,
+        StoragePrecision = _storagePrecision,
+        ApplyDisplayPrecision = _applyDisplayPrecision,
+        DisplayPrecision = _displayPrecision
+    };
+
+    private void ToggleTag(int id)
+    {
+        if (!_selectedIds.Add(id))
+        {
+            _selectedIds.Remove(id);
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var tag in Tags.Where(t => t.Id > 0))
+        {
+            _selectedIds.Add(tag.Id);
+        }
+    }
+
+    private void ClearSelection() => _selectedIds.Clear();
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Confirm()
+    {
+        var plan = Plan;
+        if (plan.Issues.Count > 0 || plan.UpdatedTags.Count == 0)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(plan.UpdatedTags));
+    }
+}

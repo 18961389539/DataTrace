@@ -176,7 +176,8 @@ public sealed record StationSnapshot(
     IReadOnlyList<TagPointSnapshot> Tags,
     string DataFileEventField = "",
     int DataFileStabilityWindowMs = 200,
-    int DataFileMaxAgeMs = 300000);
+    int DataFileMaxAgeMs = 300000,
+    string AcquisitionStrategyJson = "");
 
 public sealed record ProductPositionSnapshot(
     int Id,
@@ -492,7 +493,8 @@ public static class ConfigurationSnapshotComponents
                 .ToList(),
             s.DataFileEventField,
             s.DataFileStabilityWindowMs,
-            s.DataFileMaxAgeMs);
+            s.DataFileMaxAgeMs,
+            s.AcquisitionStrategyJson ?? "");
 
     private static TagPointSnapshot ToTag(TagDefinition t)
         => new(

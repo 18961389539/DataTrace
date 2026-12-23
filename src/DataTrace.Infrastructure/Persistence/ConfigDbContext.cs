@@ -40,6 +40,9 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<WorkOrder> WorkOrders => Set<WorkOrder>();
     public DbSet<CurveBaselineVersion> CurveBaselineVersions => Set<CurveBaselineVersion>();
     public DbSet<McpAccessToken> McpAccessTokens => Set<McpAccessToken>();
+    public DbSet<ProductGenealogyBinding> ProductGenealogyBindings => Set<ProductGenealogyBinding>();
+    public DbSet<ProductReworkRecord> ProductReworkRecords => Set<ProductReworkRecord>();
+    public DbSet<TestEquipment> TestEquipments => Set<TestEquipment>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -262,6 +265,52 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.HasIndex(x => x.IdempotencyKey)
                 .IsUnique()
                 .HasFilter("\"IdempotencyKey\" IS NOT NULL");
+        });
+        builder.Entity<ProductGenealogyBinding>(e =>
+        {
+            e.Property(x => x.ProductSerialNo).HasMaxLength(128).IsRequired();
+            e.Property(x => x.ComponentSerialNo).HasMaxLength(128).IsRequired();
+            e.Property(x => x.ComponentBatchNo).HasMaxLength(128).IsRequired();
+            e.Property(x => x.ComponentPartNo).HasMaxLength(128).IsRequired();
+            e.Property(x => x.ComponentName).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Supplier).HasMaxLength(128).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.BoundBy).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Remark).HasMaxLength(300);
+            e.Property(x => x.UnboundBy).HasMaxLength(64);
+            e.Property(x => x.UnbindReason).HasMaxLength(300);
+            e.HasIndex(x => x.ProductSerialNo);
+            e.HasIndex(x => x.ComponentSerialNo);
+            e.HasIndex(x => x.ComponentBatchNo);
+            e.HasIndex(x => x.ComponentPartNo);
+            e.HasIndex(x => new { x.ProductSerialNo, x.IsActive });
+            e.HasIndex(x => new { x.ComponentSerialNo, x.IsActive });
+        });
+        builder.Entity<ProductReworkRecord>(e =>
+        {
+            e.Property(x => x.ProductSerialNo).HasMaxLength(128).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(300).IsRequired();
+            e.Property(x => x.Operator).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Remark).HasMaxLength(300);
+            e.Property(x => x.CollectMonthKey).HasMaxLength(16);
+            e.HasIndex(x => x.ProductSerialNo);
+            e.HasIndex(x => x.OccurredAt);
+            e.HasIndex(x => new { x.ProductSerialNo, x.OccurredAt });
+        });
+        builder.Entity<TestEquipment>(e =>
+        {
+            e.Property(x => x.Code).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Model).HasMaxLength(128).IsRequired();
+            e.Property(x => x.SerialNumber).HasMaxLength(128).IsRequired();
+            e.Property(x => x.CalibrationCertificateNo).HasMaxLength(128);
+            e.Property(x => x.CalibrationAgency).HasMaxLength(128);
+            e.Property(x => x.Remark).HasMaxLength(300);
+            e.Property(x => x.UpdatedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => x.Code).IsUnique();
+            e.HasIndex(x => x.StationCode);
         });
     }
 }

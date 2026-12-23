@@ -292,6 +292,9 @@ public sealed class SessionQueryRequest
     public int Skip { get; init; }
     public int Take { get; init; } = 50;
 
+    /// <summary>会话游标分页续页令牌；与过滤条件/作用域绑定，传入时不再读取 Skip+Take 条候选。</summary>
+    public string? AfterCursor { get; init; }
+
     /// <summary>本次查询使用的业务时区 ID；为空时使用系统固定的业务时区。</summary>
     public string? BusinessTimeZoneId { get; init; }
 }
@@ -312,6 +315,9 @@ public sealed class SessionQueryResult
 {
     public required int Total { get; init; }
     public required IReadOnlyList<SessionListItem> Items { get; init; }
+
+    /// <summary>下一页会话游标；当前页已到末尾时为 null。</summary>
+    public string? NextCursor { get; init; }
 
     /// <summary>本次查询无法读取或已隔离的月份库；非空表示结果不完整。</summary>
     public IReadOnlyList<string> UnavailableMonths { get; init; } = [];
@@ -346,6 +352,9 @@ public sealed record MonthQueryIssue(string MonthKey, string Reason, bool Quaran
 public sealed class RuntimeQueryOptions
 {
     public TimeSpan DefaultTimeout { get; init; } = TimeSpan.FromSeconds(30);
+
+    /// <summary>跨月查询允许同时打开/读取的月份库上限（全局并发闸门）；默认 4。</summary>
+    public int MaxConcurrentMonthReads { get; init; } = 4;
 }
 
 /// <summary>查询超过统一超时上限。与调用方取消区分开：前者是系统保护，后者是用户/停机动作。</summary>

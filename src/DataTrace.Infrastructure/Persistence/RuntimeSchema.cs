@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 19;
+    public const int CurrentVersion = 20;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -260,6 +260,16 @@ public static class RuntimeSchema
             SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "StatusColorSnapshot",
                 "ALTER TABLE \"TagValues\" ADD COLUMN \"StatusColorSnapshot\" TEXT NULL");
             WriteVersion(ctx, 19);
+        }
+
+        if (version < 20)
+        {
+            // 数据质量标记快照（与正式迁移 20270102000000_AddTagValueQuality 同一组列）。
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "Quality",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"Quality\" INTEGER NOT NULL DEFAULT 0");
+            SqliteSchema.AddColumnIfMissing(ctx, "TagValues", "QualityReason",
+                "ALTER TABLE \"TagValues\" ADD COLUMN \"QualityReason\" TEXT NULL");
+            WriteVersion(ctx, 20);
         }
     }
 

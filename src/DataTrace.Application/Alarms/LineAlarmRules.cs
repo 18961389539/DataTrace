@@ -27,9 +27,29 @@ public static class LineAlarmRules
         IReadOnlyList<ActiveCollectionView>? activeCollections = null,
         int collectionMaxAgeSeconds = 0,
         IReadOnlyList<QueueCapacitySnapshot>? queueCapacities = null,
-        IReadOnlyList<StationMemoryHoldNotice>? memoryHolds = null)
+        IReadOnlyList<StationMemoryHoldNotice>? memoryHolds = null,
+        IReadOnlyList<StationDualStorageNotice>? dualStorageFailures = null)
     {
         var alarms = new List<LineAlarm>();
+
+        // 双重存储故障（月库与本地 spool 同时失败）：最高等级报警，即使应急缓存承接也不降级。
+        foreach (var dual in (dualStorageFailures ?? [])
+                     .OrderBy(x => x.StationCode, StringComparer.Ordinal)
+                     .ThenBy(x => x.StationId))
+        {
+            var code = string.IsNullOrWhiteSpace(dual.StationCode) ? dual.StationId.ToString() : dual.StationCode;
+            var detail = string.IsNullOrWhiteSpace(dual.Detail)
+                ? "月库与本地 spool 均不可用"
+                : dual.Detail.Trim();
+            var serial = string.IsNullOrWhiteSpace(dual.SerialNo) ? "" : $" 流水 {dual.SerialNo}";
+            var tier = string.IsNullOrWhiteSpace(dual.EmergencyTier) ? "" : $"（应急缓存层 {dual.EmergencyTier}）";
+            alarms.Add(new LineAlarm(
+                $"dual-storage:{dual.StationId}",
+                LineAlarmKind.DualStorageFailure,
+                $"工站 {code} 双重存储故障：月库与本地 spool 均失败{serial}，共 {dual.EntryCount} 条受影响{tier}；{detail}",
+                dual.StationId,
+                Severity: DataTrace.Domain.Enums.AlarmSeverity.Critical));
+        }
 
         // 内存保护独立报警：双持久化失效时原始请求只在内存，掉电即丢，必须单独呼叫。
         foreach (var hold in (memoryHolds ?? [])
@@ -43,7 +63,8 @@ public static class LineAlarmRules
                 $"memory-hold:{hold.StationId}",
                 LineAlarmKind.MemoryHold,
                 $"工站 {code} 内存保护：流水 {hold.SerialNo} 原始请求尚未持久化（重试 {hold.Attempts} 次{waited}）；{detail}",
-                hold.StationId));
+                hold.StationId,
+                Severity: DataTrace.Domain.Enums.AlarmSeverity.Critical));
         }
 
         // 队列容量饱和（改进项 5）：任一队列达到上限并已暂停接收新任务就叫人。

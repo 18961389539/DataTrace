@@ -28,6 +28,8 @@ public static class PlcAddressRanges
     private static readonly PlcAddressRange ModbusBit = new(0, ModbusMax, OffsetUnit.Word, 0, true);
     private static readonly PlcAddressRange OmronWord = new(0, WordMax, OffsetUnit.Word, -1, false);
     private static readonly PlcAddressRange OmronBit = new(0, WordMax, OffsetUnit.Word, 15, true);
+    private static readonly PlcAddressRange KeyenceWord = new(0, WordMax, OffsetUnit.Word, -1, false);
+    private static readonly PlcAddressRange KeyenceBit = new(0, WordMax, OffsetUnit.Word, 15, true);
 
     private static readonly HashSet<string> MitsubishiBitAreas = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -39,6 +41,11 @@ public static class PlcAddressRanges
         "CIO"
     };
 
+    private static readonly HashSet<string> KeyenceBitAreas = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "MR", "LR", "CR", "R", "B", "X", "Y", "T", "C", "M", "L"
+    };
+
     /// <summary>品牌支持的字/位地址区清单，供连接能力表与配置页展示。</summary>
     public static IReadOnlyList<string> AreasFor(PlcBrand brand) => brand switch
     {
@@ -47,6 +54,7 @@ public static class PlcAddressRanges
         PlcBrand.SiemensS7 => ["DB", "M", "I", "Q", "V"],
         PlcBrand.ModbusTcp => ["HOLDING", "INPUT", "COIL", "DISCRETE"],
         PlcBrand.OmronFins => ["DM", "WR", "HR", "AR", "CIO"],
+        PlcBrand.KeyenceKv => ["DM", "EM", "FM", "SM", "SD", "W", "Z"],
         _ => []
     };
 
@@ -79,6 +87,9 @@ public static class PlcAddressRanges
             case PlcBrand.OmronFins:
                 return OmronBitAreas.Contains(area) ? OmronBit : OmronWord;
 
+            case PlcBrand.KeyenceKv:
+                return KeyenceBitAreas.Contains(area) ? KeyenceBit : KeyenceWord;
+
             default:
                 return null;
         }
@@ -89,6 +100,7 @@ public static class PlcAddressRanges
         PlcBrand.MitsubishiMc3E or PlcBrand.Simulator => MitsubishiBit,
         PlcBrand.SiemensS7 => SiemensBit,
         PlcBrand.OmronFins => OmronBit,
+        PlcBrand.KeyenceKv => KeyenceBit,
         _ => null
     };
 

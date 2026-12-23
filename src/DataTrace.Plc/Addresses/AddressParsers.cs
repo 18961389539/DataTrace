@@ -17,6 +17,7 @@ public static class AddressParsers
         PlcBrand.SiemensS7 => new SiemensAddressParser(),
         PlcBrand.ModbusTcp => new ModbusAddressParser(),
         PlcBrand.OmronFins => new OmronAddressParser(),
+        PlcBrand.KeyenceKv => new KeyenceKvAddressParser(),
         PlcBrand.Simulator => new SimulatorAddressParser(),
         _ => new MitsubishiAddressParser()
     };

@@ -1,0 +1,456 @@
+using System.Globalization;
+using AngleSharp.Dom;
+using DataTrace.Application.Realtime;
+using DataTrace.Collector;
+using DataTrace.Domain.Constants;
+using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
+using DataTrace.Domain.Evaluation;
+using DataTrace.Web.Components.Dialogs;
+using Microsoft.AspNetCore.Components;
+using Microsoft.Extensions.DependencyInjection;
+using Moq;
+using MudBlazor;
+
+namespace DataTrace.Web.Tests;
+
+/// <summary>
+/// 点位编辑对话框：两套来源下的校验分路，以及保存时交回给页面的那份点位。
+/// </summary>
+/// <remarks>
+/// 走真对话框路径（真 DialogService + MudDialogProvider），否则测不到对话框自己渲染了哪些字段，
+/// 也测不到"提交被拦下"是真的没有关闭窗口。
+/// </remarks>
+public partial class TagEditDialogTests : WebTestBase
+{
+    /// <summary>
+    /// 选了 JSON 来源但工站还没配数据文件路径：直接拦下并说清去哪儿补。
+    /// </summary>
+    /// <remarks>
+    /// 放它落库的话，采集端每个周期都会因读不到文件而失败（结果码 9），
+    /// 而现场从界面看不出问题在哪。
+    /// </remarks>
+    [Fact]
+    public async Task File_source_without_a_configured_path_blocks_saving()
+    {
+        var tag = Tag();
+        var (provider, reference) = await OpenAsync(tag, dataFilePath: "");
+
+        Assert.Contains("还没配「数据文件路径」", provider.Markup);
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Plc_source_tag_saves_even_when_the_station_has_no_file_path()
+    {
+        var tag = Tag();
+        tag.Source = TagDataSource.Plc;
+        tag.Address = "D1100";
+        // 整站都从 PLC 读时，数据文件路径是条用不上的配置，不该拦住任何一个点位。
+        var (provider, reference) = await OpenAsync(tag, dataFilePath: "");
+
+        ClickDialogButton(provider, "保存并下发");
+
+        var result = await reference.Result;
+        var edited = Assert.IsType<TagDefinition>(result!.Data);
+        Assert.Equal(TagDataSource.Plc, edited.Source);
+        Assert.Equal("D1100", edited.Address);
+    }
+
+    [Fact]
+    public async Task Inconsistent_limits_block_saving()
+    {
+        var tag = Tag();
+        // 黄线跑到红线外侧：采集端会按红线收敛，界面显示与实际判据就不是一回事了。
+        tag.UpperLimit = 20;
+        tag.WarningUpperLimit = 30;
+        var (provider, reference) = await OpenAsync(tag);
+
+        Assert.Contains("预警上限 30.0 超过规格上限 20.0，请调整。", provider.Markup);
+        Assert.Equal("true", InputForAriaLabel(provider, "预警上限").GetAttribute("aria-invalid"));
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Duplicated_name_is_rejected()
+    {
+        var tag = Tag();
+        tag.Name = "温度";
+        var (provider, reference) = await OpenAsync(tag);
+
+        Assert.Contains("已存在", provider.Markup);
+        ClickDialogButton(provider, "保存并下发");
+        AssertStillOpen(reference);
+    }
+
+    [Fact]
+    public async Task Saving_trims_the_typed_values()
+    {
+        var tag = Tag();
+        tag.Address = "  force  ";
+        tag.Name = " 压力 ";
+        var (provider, reference) = await OpenAsync(tag);
+
+        ClickDialogButton(provider, "保存并下发");
+
+        var result = await reference.Result;
+        var edited = Assert.IsType<TagDefinition>(result!.Data);
+        Assert.Equal("force", edited.Address);
+        Assert.Equal("压力", edited.Name);
+    }
+
+    /// <summary>
+    /// 判异规则开关写回点位：关掉一条只少那一位，其余规则照旧。
+    /// </summary>
+    /// <remarks>
+    /// 按文案定位勾选框而不是按顺序取：对话框里 必填/启用 两个 MudSwitch 同样是
+    /// input[type=checkbox]，按下标取会在布局一变时点错。
+    /// </remarks>
+    [Fact]
+    public async Task Unchecking_a_rule_stores_the_mask()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+
+        var label = provider.FindAll("label").First(l => l.TextContent.Contains("规则 4"));
+        var box = label.QuerySelector("input[type=checkbox]");
+        Assert.NotNull(box);
+        box.Change(false);
+        Assert.Contains("SPC 判异规则 · 已启用 4/5", provider.Markup);
+
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.NotNull(edited.SpcRuleMask);
+        Assert.False(SpcRuleMask.IsEnabled(edited.SpcRuleMask, SpcRule.FourteenAlternating));
+        Assert.True(SpcRuleMask.IsEnabled(edited.SpcRuleMask, SpcRule.BeyondControlLimit));
+    }
+
+    [Fact]
+    public async Task Dialog_shows_station_plc_context_and_preview_sections()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        RuntimeStatus.UpsertPlc(new PlcRuntimeStatus
+        {
+            PlcConnectionId = plc.Id,
+            Connected = true,
+            State = PlcConnectionState.Connected
+        });
+        var tag = PlcPressureTag();
+
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        Assert.Contains("ST010 压装工站", provider.Markup);
+        Assert.Contains("一号线主 PLC", provider.Markup);
+        Assert.Contains("三菱 MC 3E", provider.Markup);
+        Assert.Contains("192.168.1.10", provider.Markup);
+        Assert.Contains("在线", provider.Markup);
+        Assert.Contains("实时数据预览", provider.Markup);
+        Assert.Contains("质量判定", provider.Markup);
+        foreach (var text in new[]
+                 {
+                     "读取一次", "连续读取", "停止读取", "复制点位", "恢复原值",
+                     "高级数据转换", "SPC 判异规则", "型号限值覆盖", "配置变更详情"
+                 })
+        {
+            Assert.Contains(text, provider.Markup);
+        }
+
+        // 不常用的高级项默认收起：四个折叠面板初始都不展开。
+        var panels = provider.FindComponents<MudExpansionPanel>();
+        Assert.Equal(4, panels.Count);
+        Assert.All(panels, panel => Assert.False(panel.Instance.Expanded));
+    }
+
+    [Fact]
+    public async Task Reading_once_previews_raw_converted_value_quality_and_elapsed_time()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = new PlcProbeResult(DateTime.Now, 3, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523],
+            ByteOrder = "Float CDAB / 字符串高字节在前 / 寄存器大端",
+            BlockBoundary = "D 100–100（1 字）"
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Equal(1, PlcProbe.CallCount);
+            Assert.Equal("D100", PlcProbe.LastAddress);
+            Assert.Contains("523", provider.Markup);
+            Assert.Contains("5.23 MPa", provider.Markup);
+            Assert.Contains("3 ms", provider.Markup);
+            Assert.Contains("OK", provider.Markup);
+            Assert.Contains("距规格上限 0.77 MPa", provider.Markup);
+        });
+    }
+
+    [Fact]
+    public async Task Reading_once_shows_the_full_single_point_read_table()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        var readAt = new DateTime(2026, 12, 21, 14, 32, 16, 235);
+        PlcProbe.Result = new PlcProbeResult(readAt, 3, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523],
+            ElapsedPreciseMs = 3.24
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "读取一次");
+
+        provider.WaitForAssertion(() =>
+        {
+            // 表格里的每个值都来自这次真实试读与当前未保存的配置，方便工程师逐项核对。
+            var rows = ReadTable(provider);
+            Assert.Equal("三菱 MC 3E", rows["PLC 品牌"]);
+            Assert.Equal("D100", rows["PLC 地址"]);
+            Assert.Equal("Int16", rows["数据类型"]);
+            Assert.Equal("0x020B", rows["原始十六进制"]);
+            Assert.Equal("523", rows["原始十进制"]);
+            Assert.Equal("0.01", rows["倍率"]);
+            Assert.Equal("0", rows["偏移"]);
+            Assert.Equal("5.23 MPa", rows["工程值"]);
+            Assert.Equal("OK", rows["判定结果"]);
+            Assert.Equal("3.2 ms", rows["通信耗时"]);
+            Assert.Equal("14:32:16.235", rows["读取时间"]);
+        });
+    }
+
+    [Fact]
+    public async Task Continuous_reading_uses_selected_period_and_accumulates_statistics_and_trend()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        // 第 1~3 次读到 5.23 / 5.68 / 4.93，之后持续失败：数值统计固定，次数与失败数继续增长。
+        PlcProbe.ResultFactory = call => call switch
+        {
+            1 => SampleResult(523, 2),
+            2 => SampleResult(568, 3),
+            3 => SampleResult(493, 4),
+            _ => new PlcProbeResult(DateTime.Now, 9, "D100", PlcDataType.Int16, "", "", true, "读取超时")
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        var periodSelect = provider.FindComponent<MudSelect<int>>();
+        await periodSelect.InvokeAsync(() => periodSelect.Instance.ValueChanged.InvokeAsync(100));
+        Assert.Contains("100 ms", provider.Markup);
+
+        ClickDialogButton(provider, "连续读取");
+        provider.WaitForAssertion(() => Assert.Contains("每 100 ms 一次", provider.Markup), TimeSpan.FromSeconds(3));
+        provider.WaitForAssertion(() =>
+        {
+            var stats = ReadStats(provider);
+            Assert.True(int.Parse(stats["读取次数"], CultureInfo.InvariantCulture) >= 4, $"读取次数为 {stats["读取次数"]}");
+            Assert.True(int.Parse(stats["失败次数"], CultureInfo.InvariantCulture) >= 1, $"失败次数为 {stats["失败次数"]}");
+            Assert.Equal("5.68 MPa", stats["最大值"]);
+            Assert.Equal("4.93 MPa", stats["最小值"]);
+            Assert.Equal("5.28 MPa", stats["平均值"]);
+            Assert.Equal("4.93 MPa", stats["当前值"]);
+            Assert.Equal("9 ms", stats["最大耗时"]);
+            Assert.EndsWith(" ms", stats["平均耗时"]);
+        }, TimeSpan.FromSeconds(5));
+
+        ClickDialogButton(provider, "停止读取");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("连续读取中", provider.Markup), TimeSpan.FromSeconds(3));
+
+        // 停止后统计保留供查看；最近 60 秒趋势图至少画出成功读数并带窗口标注。
+        Assert.Equal("5.68 MPa", ReadStats(provider)["最大值"]);
+        var chart = provider.Find("svg.dt-tag-editor-trend-chart");
+        Assert.Contains("最近 60 秒趋势图", chart.GetAttribute("aria-label"));
+        var polyline = chart.QuerySelector("polyline");
+        Assert.NotNull(polyline);
+        // 三次成功读数各落一个趋势点；后续失败不补点。
+        var trendPoints = polyline!.GetAttribute("points")!.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        Assert.Equal(3, trendPoints.Length);
+        Assert.Contains("60 秒前", provider.Markup);
+        Assert.Contains("现在", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Custom_period_is_validated_before_continuous_reading()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = new PlcProbeResult(DateTime.Now, 1, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523]
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        var periodSelect = provider.FindComponent<MudSelect<int>>();
+        await periodSelect.InvokeAsync(() => periodSelect.Instance.ValueChanged.InvokeAsync(-1));
+        provider.FindAll("input[aria-label=\"自定义周期\"]").Single().Input("20");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("周期范围 50 ~ 60000 ms", provider.Markup);
+            var start = provider.FindAll("button").First(b => b.TextContent.Contains("连续读取"));
+            Assert.NotNull(start.GetAttribute("disabled"));
+        });
+
+        provider.FindAll("input[aria-label=\"自定义周期\"]").Single().Input("200");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("周期范围 50 ~ 60000 ms", provider.Markup));
+        ClickDialogButton(provider, "连续读取");
+        provider.WaitForAssertion(() => Assert.Contains("每 200 ms 一次", provider.Markup), TimeSpan.FromSeconds(3));
+        ClickDialogButton(provider, "停止读取");
+    }
+
+    [Fact]
+    public async Task Preview_quality_follows_limit_edits_before_saving()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = new PlcProbeResult(DateTime.Now, 2, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523]
+        };
+        var (provider, reference) = await OpenAsync(tag, station: station, connection: plc);
+        ClickDialogButton(provider, "读取一次");
+        provider.WaitForAssertion(() => Assert.Contains("距规格上限 0.77 MPa", provider.Markup));
+
+        // 把规格上限收到 5：当前 5.23 立即越界，未保存也应看到 NG 与超出量。
+        // MudNumericField 默认非 immediate：改值走 change 事件（Input 只触发 oninput，不会写回模型）。
+        provider.FindAll("input[aria-label=\"规格上限\"]").Single().Change("5");
+
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("已超出规格上限 0.23 MPa", provider.Markup);
+            Assert.Contains("预警上限 5.5 超过规格上限 5.0，请调整。", provider.Markup);
+        });
+        Assert.False(reference.Result.IsCompleted);
+    }
+
+    [Fact]
+    public async Task File_source_preview_reads_the_field_without_a_plc_connection()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"dt-tag-preview-{Guid.NewGuid():N}.json");
+        await File.WriteAllTextAsync(path, "{\"data\":{\"force\":12.5}}");
+        try
+        {
+            var (provider, _) = await OpenAsync(Tag(), dataFilePath: path);
+
+            ClickDialogButton(provider, "读取一次");
+
+            provider.WaitForAssertion(() =>
+            {
+                Assert.Contains("12.5 kN", provider.Markup);
+                Assert.Contains("OK", provider.Markup);
+                Assert.Contains("距规格上限 7.5 kN", provider.Markup);
+                Assert.Contains("数据文件", provider.Markup);
+            });
+        }
+        finally
+        {
+            if (File.Exists(path))
+            {
+                File.Delete(path);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Continuous_reading_polls_until_stopped()
+    {
+        var plc = SamplePlc();
+        var station = SampleStation(plc);
+        var tag = PlcPressureTag();
+        PlcProbe.Result = new PlcProbeResult(DateTime.Now, 1, "D100", PlcDataType.Int16, "020B", "523", true, null)
+        {
+            Words = [523]
+        };
+        var (provider, _) = await OpenAsync(tag, station: station, connection: plc);
+
+        ClickDialogButton(provider, "连续读取");
+        provider.WaitForAssertion(() =>
+        {
+            // 默认周期 500 ms，连续读取一开始就展示统计区。
+            Assert.Contains("连续读取中", provider.Markup);
+            Assert.Contains("每 500 ms 一次", provider.Markup);
+            Assert.Contains("连续读取统计", provider.Markup);
+        }, TimeSpan.FromSeconds(3));
+        provider.WaitForAssertion(
+            () => Assert.True(PlcProbe.CallCount >= 2, $"连续读取只调用了 {PlcProbe.CallCount} 次"),
+            TimeSpan.FromSeconds(6));
+
+        ClickDialogButton(provider, "停止读取");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("连续读取中", provider.Markup), TimeSpan.FromSeconds(3));
+        var stoppedAt = PlcProbe.CallCount;
+        await Task.Delay(1200);
+        Assert.Equal(stoppedAt, PlcProbe.CallCount);
+    }
+
+    [Fact]
+    public async Task Copy_tag_returns_an_unsaved_copy_with_a_unique_name()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+
+        ClickDialogButton(provider, "复制点位");
+        provider.WaitForAssertion(() =>
+        {
+            Assert.Contains("新增点位 · 复制自 压力", provider.Markup);
+            Assert.Contains("压力 副本", provider.Markup);
+        });
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal(0, edited.Id);
+        Assert.Equal("压力 副本", edited.Name);
+        Assert.Equal("data.force", edited.Address);
+        Assert.Equal(TagDataSource.JsonFile, edited.Source);
+        Assert.Equal(5d, edited.LowerLimit);
+    }
+
+    [Fact]
+    public async Task Restore_original_resets_the_form_to_the_opened_values()
+    {
+        var (provider, reference) = await OpenAsync(Tag());
+
+        TypeInto(provider, "点位名称", "压力 改");
+        provider.WaitForAssertion(() => Assert.Contains("配置变更详情 · 1 项修改", provider.Markup));
+
+        ClickDialogButton(provider, "恢复原值");
+        provider.WaitForAssertion(() => Assert.DoesNotContain("项修改", provider.Markup));
+        ClickDialogButton(provider, "保存并下发");
+
+        var edited = Assert.IsType<TagDefinition>((await reference.Result)!.Data);
+        Assert.Equal("压力", edited.Name);
+    }
+
+    [Fact]
+    public async Task Recipe_overrides_panel_lists_models_that_override_this_tag()
+    {
+        var recipes = new List<Recipe>
+        {
+            new()
+            {
+                Id = 7,
+                Code = "R-001",
+                Name = "型号A",
+                Enabled = true,
+                Limits =
+                [
+                    new RecipeLimit { Id = 1, RecipeId = 7, TagId = 31, TargetValue = 10, UpperLimit = 18 }
+                ]
+            }
+        };
+
+        var (provider, _) = await OpenAsync(Tag(), recipes: recipes);
+
+        Assert.Contains("型号限值覆盖 · 1 个型号", provider.Markup);
+        Assert.Contains("R-001 型号A", provider.Markup);
+        Assert.Contains("规格上限 18", provider.Markup);
+    }
+}

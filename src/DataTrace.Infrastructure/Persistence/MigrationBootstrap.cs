@@ -29,7 +29,8 @@ internal static class MigrationBootstrap
         "20261228000000_AddDeviceEventBatch",
         "20261230000000_AddTagValueMeasurementDetails",
         "20261231000000_AddWorkOrderBindingSnapshots",
-        "20270101000000_AddTagValueVerdictSnapshot"
+        "20270101000000_AddTagValueVerdictSnapshot",
+        "20270102000000_AddTagValueQuality"
     ];
 
     public static bool NeedsLegacyBootstrap(DbContext db)

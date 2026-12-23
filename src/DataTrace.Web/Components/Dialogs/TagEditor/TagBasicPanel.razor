@@ -1,0 +1,192 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Enums
+@using DataTrace.Plc.Compatibility
+@using MudBlazor
+
+<section class="dt-tag-editor-card" aria-label="基本信息">
+    <h3 class="dt-tag-editor-card-title">基本信息</h3>
+    <div class="dt-tag-editor-fields">
+        <MudTextField @bind-Value="Owner._tag.Name" @bind-Value:after="OnNameChangedAsync" Label="点位名称"
+                      Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                      Error="@(Owner._nameError is not null)" ErrorText="@Owner._nameError"
+                      aria-label="点位名称" />
+        @* 来源按点位选：一个工站同时有"PLC 报的保压时间"和"传感器导出的力值"是常态。 *@
+        <MudSelect T="TagDataSource" @bind-Value="Owner._tag.Source" @bind-Value:after="OnSourceChangedAsync"
+                   Label="数据来源" HelperText="PLC 寄存器、本工站数据文件，或由其他点位表达式计算"
+                   Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="数据来源">
+            <MudSelectItem T="TagDataSource" Value="TagDataSource.Plc">PLC 寄存器</MudSelectItem>
+            <MudSelectItem T="TagDataSource" Value="TagDataSource.JsonFile">数据文件</MudSelectItem>
+            <MudSelectItem T="TagDataSource" Value="TagDataSource.Computed">计算点位</MudSelectItem>
+        </MudSelect>
+        @if (Owner.IsComputed)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-occupancy" role="status">
+                计算点位不直接读取 PLC 或文件：在下方「计算与工程能力」中填写数学表达式（如 入口压力 - 出口压力），由系统按依赖顺序计算。
+            </MudText>
+        }
+        else
+        {
+        <div>
+            <div class="dt-tag-editor-address-row">
+                <MudTextField @bind-Value="Owner._tag.Address" @bind-Value:after="OnAddressChangedAsync"
+                              Label="@Owner.AddressLabel" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                              Class="dt-tag-editor-address-input"
+                              HelperText="@Owner.AddressHelper"
+                              Error="@(Owner._addressError is not null)" ErrorText="@Owner._addressError"
+                              aria-label="点位地址或字段名" />
+                @if (!Owner.IsFileSource)
+                {
+                    <div class="dt-tag-editor-address-actions">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   OnClick="RecommendAddressAsync" Disabled="@(Owner.EffectiveBrand is null)">推荐地址</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                   OnClick="ToggleAddressUsageAsync">@(Owner._showAddressUsage ? "收起地址占用" : "查看地址占用")</MudButton>
+                    </div>
+                }
+                else
+                {
+                    @* 文件源：解析样例文件直接选字段，省掉手抄 JSON 字段名/CSV 列名的错别字。 *@
+                    <div class="dt-tag-editor-address-actions">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   OnClick="ProbeFileAsync" Disabled="@Owner.FileProbeBusy"
+                                   aria-label="解析文件">解析文件</MudButton>
+                        @if (Owner.FileProbeBusy)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                       OnClick="CancelFileOperation" aria-label="取消文件操作">取消</MudButton>
+                        }
+                        @if (Owner._probeResult is not null)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text"
+                                       OnClick="CloseProbeAsync" aria-label="收起解析结果">收起</MudButton>
+                        }
+                    </div>
+                }
+            </div>
+            @if (Owner.IsFileSource && Owner.FileProbeBusy)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Primary" role="status" aria-label="文件操作状态">
+                    @(Owner._probing
+                        ? "正在解析文件（网络共享目录或大文件可能较慢），可点击「取消」…"
+                        : "正在用正式采集解析器复核字段，可点击「取消」…")
+                </MudText>
+            }
+            @if (!Owner.IsFileSource)
+            {
+                <InfoHint Topic="HelpTexts.BoolAddress" />
+                @* 占用范围按"起始地址 + 数据类型 + 字符串长度"实时算出，改任一项都会跟着变。 *@
+                @if (Owner.AddressOccupancyHint is { } occupancyHint)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-occupancy"
+                             role="status">@occupancyHint</MudText>
+                }
+                @if (Owner._recommendNote is not null)
+                {
+                    <MudText Typo="Typo.caption"
+                             Class="@Owner.RecommendNoteClass"
+                             role="status">@Owner._recommendNote</MudText>
+                }
+            }
+            else if (Owner._probeResult is { } probe)
+            {
+                <TagFileSourcePanel Probe="probe"
+                                    PathMismatch="Owner.ProbePathMismatch"
+                                    ExistenceWarning="@Owner.FieldExistenceWarning"
+                                    TypeWarning="@Owner.FieldTypeWarning"
+                                    EmptyWarning="@Owner.FieldEmptyWarning"
+                                    Verification="@Owner._selectionVerification"
+                                    Busy="@Owner.FileProbeBusy"
+                                    OnSelect="SelectFileFieldAsync" />
+            }
+        </div>
+        }
+        @if (Owner.IsNumeric && !Owner.IsFileSource && !Owner.IsComputed)
+        {
+            <div>
+                <MudNumericField @bind-Value="Owner._tag.Scale" @bind-Value:after="RefreshAsync" Label="倍率" HelperText="默认 1"
+                                 Immediate="true"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="倍率" />
+                @* 常用倍率快捷选择：连续配置同类点位时一键填入常见缩放系数。 *@
+                <div class="dt-tag-editor-scale-presets" role="group" aria-label="常用倍率快捷选择">
+                    @foreach (var preset in TagEditDialog.ScalePresets)
+                    {
+                        var captured = preset;
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   Class="@Owner.ScalePresetClass(captured)"
+                                   OnClick="@(() => SelectScalePresetAsync(captured))">@TagEditDialog.ScalePresetLabel(captured)</MudButton>
+                    }
+                </div>
+            </div>
+        }
+        <div class="dt-tag-editor-switch">
+            <MudSwitch T="bool" @bind-Value="Owner._tag.IsRequired" @bind-Value:after="RefreshAsync"
+                       Label="必填" Color="Color.Primary" aria-label="必填" />
+        </div>
+    </div>
+</section>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private Task RefreshAsync() => Owner.RefreshAsync();
+
+    private async Task OnNameChangedAsync()
+    {
+        Owner.OnNameChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task OnSourceChangedAsync()
+    {
+        Owner.OnSourceChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task OnAddressChangedAsync()
+    {
+        Owner.OnAddressChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task RecommendAddressAsync()
+    {
+        Owner.RecommendAddress();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ToggleAddressUsageAsync()
+    {
+        Owner.ToggleAddressUsage();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ProbeFileAsync()
+    {
+        var task = Owner.ProbeFileAsync();
+        await Owner.RefreshAsync();
+        await task;
+        await Owner.RefreshAsync();
+    }
+
+    private void CancelFileOperation() => Owner.CancelFileOperation();
+
+    private async Task CloseProbeAsync()
+    {
+        Owner.CloseProbe();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task SelectFileFieldAsync(DataTrace.Collector.FileFieldInfo field)
+    {
+        var task = Owner.SelectFileFieldAsync(field);
+        await Owner.RefreshAsync();
+        await task;
+        await Owner.RefreshAsync();
+    }
+
+    private async Task SelectScalePresetAsync(double preset)
+    {
+        Owner.SelectScalePreset(preset);
+        await Owner.RefreshAsync();
+    }
+}

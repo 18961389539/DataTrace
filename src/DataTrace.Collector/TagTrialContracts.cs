@@ -36,6 +36,12 @@ public sealed record TagTrialResult(
     string BlockBoundary,
     bool? UsedCollectorQueue)
 {
+    /// <summary>数据质量标记：正常/超时/无效/替代/过期。</summary>
+    public DataQuality Quality { get; init; } = DataQuality.Normal;
+
+    /// <summary>质量标记原因（命中无效值规则、标定/计算异常等）。</summary>
+    public string? QualityReason { get; init; }
+
     public static TagTrialResult Failed(DateTime at, double elapsedMs, TagDefinition tag, string error)
         => new(
             at,

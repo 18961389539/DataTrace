@@ -1,0 +1,142 @@
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@inject IConfigRepository Config
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工站配置比较</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_stations.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">暂无可比较的工站。</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+                逐字段比较两个工站的基本参数、固定握手地址、点位、曲线（含序列与判据）和报警差异，不依赖 PLC 在线连接。
+            </MudText>
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudSelect T="int" @bind-Value="_leftId" @bind-Value:after="Rebuild"
+                               Label="工站 A" aria-label="比较工站 A"
+                               ToStringFunc="@(id => LabelOf(id))">
+                        @foreach (var station in _stations)
+                        {
+                            <MudSelectItem T="int" Value="station.Id">@station.Code · @station.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <MudSelect T="int" @bind-Value="_rightId" @bind-Value:after="Rebuild"
+                               Label="工站 B" aria-label="比较工站 B"
+                               ToStringFunc="@(id => LabelOf(id))">
+                        @foreach (var station in _stations)
+                        {
+                            <MudSelectItem T="int" Value="station.Id">@station.Code · @station.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+            </MudGrid>
+
+            <MudAlert Severity="@(_changes.Count == 0 ? Severity.Success : Severity.Info)"
+                      Dense="true" Variant="Variant.Outlined" Class="my-3" role="status">
+                @StationConfigComparer.Summarize(_changes)
+                @if (_left is not null && _right is not null)
+                {
+                    <span>：@_left.Code @_left.Name ↔ @_right.Code @_right.Name</span>
+                }
+            </MudAlert>
+
+            @if (_changes.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Hover="true">
+                    <thead>
+                        <tr>
+                            <th>类别</th>
+                            <th>对象</th>
+                            <th>字段</th>
+                            <th>@(_left?.Code ?? "A")</th>
+                            <th>@(_right?.Code ?? "B")</th>
+                            <th>变化</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var change in _changes)
+                        {
+                            <tr>
+                                <td>@change.Category</td>
+                                <td>@change.Target</td>
+                                <td>@change.Field</td>
+                                <td>@(change.Before ?? "—")</td>
+                                <td>@(change.After ?? "—")</td>
+                                <td>@KindText(change.Kind)</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int? InitialStationId { get; set; }
+
+    private bool _loading = true;
+    private AppConfigurationSnapshot _snapshot = new();
+    private IReadOnlyList<Station> _stations = [];
+    private int _leftId;
+    private int _rightId;
+    private Station? _left;
+    private Station? _right;
+    private IReadOnlyList<StationFieldChange> _changes = [];
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _stations = _snapshot.Stations;
+        _leftId = InitialStationId is { } initial && _stations.Any(item => item.Id == initial)
+            ? initial
+            : _stations.FirstOrDefault()?.Id ?? 0;
+        _rightId = _stations.FirstOrDefault(item => item.Id != _leftId)?.Id ?? _leftId;
+        Rebuild();
+        _loading = false;
+    }
+
+    private void Rebuild()
+    {
+        _left = _stations.FirstOrDefault(item => item.Id == _leftId);
+        _right = _stations.FirstOrDefault(item => item.Id == _rightId);
+        _changes = _left is not null && _right is not null
+            ? StationConfigComparer.Compare(
+                _left,
+                _right,
+                plcId => _snapshot.PlcConnections.FirstOrDefault(plc => plc.Id == plcId)?.Name ?? $"#{plcId}")
+            : [];
+    }
+
+    private string LabelOf(int id)
+    {
+        var station = _stations.FirstOrDefault(item => item.Id == id);
+        return station is null ? "" : $"{station.Code} · {station.Name}";
+    }
+
+    private static string KindText(string kind) => kind switch
+    {
+        StationFieldChange.Added => "新增",
+        StationFieldChange.Removed => "删除",
+        _ => "修改"
+    };
+
+    private void Close() => MudDialog?.Close();
+}

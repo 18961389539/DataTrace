@@ -1,0 +1,64 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using MudBlazor
+
+@* 两点线性标定：由两个已知「原始值 → 工程值」标定点反推倍率与偏移。 *@
+<div class="dt-tag-editor-calibration" aria-label="两点线性标定">
+    <div class="dt-tag-editor-calibration-head">
+        <strong>两点线性标定</strong>
+        <span class="dt-tag-editor-calibration-note">输入传感器两个已知标定点的原始值与工程值，自动计算倍率与偏移</span>
+    </div>
+    <div class="dt-tag-editor-calibration-row">
+        <span class="dt-tag-editor-calibration-point">标定点 1</span>
+        <MudNumericField T="double?" @bind-Value="Owner._calibrationRaw1" @bind-Value:after="RefreshAsync"
+                         Label="原始值" Immediate="true"
+                         Placeholder="如 0"
+                         Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点1原始值" />
+        <MudNumericField T="double?" @bind-Value="Owner._calibrationEng1" @bind-Value:after="RefreshAsync"
+                         Label="@Owner.CalibrationEngLabel" Immediate="true"
+                         Placeholder="如 0"
+                         Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点1工程值" />
+    </div>
+    <div class="dt-tag-editor-calibration-row">
+        <span class="dt-tag-editor-calibration-point">标定点 2</span>
+        <MudNumericField T="double?" @bind-Value="Owner._calibrationRaw2" @bind-Value:after="RefreshAsync"
+                         Label="原始值" Immediate="true"
+                         Placeholder="如 4000"
+                         Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点2原始值" />
+        <MudNumericField T="double?" @bind-Value="Owner._calibrationEng2" @bind-Value:after="RefreshAsync"
+                         Label="@Owner.CalibrationEngLabel" Immediate="true"
+                         Placeholder="如 10"
+                         Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点2工程值" />
+    </div>
+    @if (Owner.CalibrationResult is not null)
+    {
+        <div class="dt-tag-editor-calibration-result" aria-label="标定计算结果" role="status">
+            <code class="dt-tag-editor-calibration-formula">@Owner.CalibrationScaleExpression</code>
+            <code class="dt-tag-editor-calibration-formula">@Owner.CalibrationOffsetExpression</code>
+        </div>
+    }
+    else if (Owner.CalibrationError is { } calibrationError)
+    {
+        <div class="dt-tag-editor-calibration-error" role="alert">⚠ @calibrationError</div>
+    }
+    else
+    {
+        <span class="dt-tag-editor-calibration-hint">填写两个标定点后自动计算倍率与偏移</span>
+    }
+    <div class="dt-tag-editor-calibration-actions">
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@(Owner.CalibrationResult is null)" OnClick="ApplyCalibrationAsync">应用计算结果</MudButton>
+        <span class="dt-tag-editor-calibration-hint">应用后自动填写倍率与偏移，可继续微调</span>
+    </div>
+</div>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private Task RefreshAsync() => Owner.RefreshAsync();
+
+    private async Task ApplyCalibrationAsync()
+    {
+        Owner.ApplyCalibration();
+        await Owner.RefreshAsync();
+    }
+}

@@ -1,8 +1,13 @@
 @page "/databases"
 @attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Backup
 @using DataTrace.Application.Runtime
+@using DataTrace.Application.Storage
 @using DataTrace.Globalization
 @inject IDatabaseInventoryService Inventory
+@inject IStorageGovernanceService Governance
+@inject IRestoreDrillService RestoreDrill
+@inject StorageLifecycleOptions Lifecycle
 
 <PageHeader Title="@PageTitles.Databases" HelpRoute="databases" Busy="@_busy"
             Description="@PageDescriptions.Databases">
@@ -15,6 +20,13 @@
                  Color="@(_report is not null && _report.UnhealthyCount > 0 ? Color.Error : Color.Success)">
             异常 @(_report?.UnhealthyCount ?? 0)
         </MudChip>
+        @if (_integrity is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                     Color="@(_integrity.IsHealthy ? Color.Success : Color.Error)">
+                完整性 @(_integrity.IsHealthy ? "正常" : $"{_integrity.Findings.Count} 项")
+            </MudChip>
+        }
     </ChildContent>
     <Actions>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" Disabled="_busy">重新检查</MudButton>
@@ -26,7 +38,7 @@
     <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_error</MudAlert>
 }
 
-<MudPaper Class="pa-4">
+<MudPaper Class="pa-4 mb-3">
     <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3 flex-wrap" Spacing="2">
         <MudText Typo="Typo.subtitle2">数据库清单</MudText>
         <MudText Typo="Typo.caption" Class="dt-muted">
@@ -80,24 +92,401 @@
     </MudTable>
 </MudPaper>
 
+@* 容量预测 *@
+<MudPaper Class="pa-4 mb-3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+        <MudText Typo="Typo.subtitle2">数据容量预测</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">按历史增长速度预测磁盘写满时间，数据根：@(_forecast?.DataRoot ?? "—")</MudText>
+        <MudSpacer />
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy"
+                   StartIcon="@Icons.Material.Filled.TrendingUp" OnClick="RefreshForecastAsync">刷新容量预测</MudButton>
+    </MudStack>
+    @if (_forecast is { } forecast)
+    {
+        <MudAlert Dense="true" Variant="Variant.Outlined" Class="mb-2"
+                  Severity="@(forecast.Status == StorageForecastStatus.Critical ? Severity.Error : forecast.Status == StorageForecastStatus.Warning ? Severity.Warning : forecast.Status == StorageForecastStatus.Unknown ? Severity.Info : Severity.Success)">
+            @forecast.Summary
+        </MudAlert>
+        <MudGrid Spacing="2" Class="mb-2">
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">当前数据占用</MudText><MudText>@FormatBytes(forecast.UsedBytes)</MudText></MudItem>
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">磁盘剩余 / 总容量</MudText><MudText>@FormatBytes(forecast.DiskFreeBytes) / @FormatBytes(forecast.DiskCapacityBytes)</MudText></MudItem>
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">月增长 / 日增长</MudText><MudText>@FormatBytes(forecast.MonthlyGrowthBytes) / @FormatBytes((long)Math.Round(forecast.DailyGrowthBytes))</MudText></MudItem>
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">预计写满</MudText><MudText>@(forecast.DaysUntilFull is { } days ? $"{days:0.#} 天后（{forecast.EstimatedFullAt:yyyy-MM-dd}）" : "暂不可预测")</MudText></MudItem>
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">30 天预测占用</MudText><MudText>@FormatBytes(forecast.Projected30DaysBytes)</MudText></MudItem>
+            <MudItem xs="6" md="3"><MudText Typo="Typo.caption" Class="dt-muted">90 天预测占用</MudText><MudText>@FormatBytes(forecast.Projected90DaysBytes)</MudText></MudItem>
+            <MudItem xs="12" md="6"><MudText Typo="Typo.caption" Class="dt-muted">预警 / 紧急阈值</MudText><MudText>@forecast.WarningDays 天 / @forecast.CriticalDays 天</MudText></MudItem>
+        </MudGrid>
+        @if (forecast.History.Count > 0)
+        {
+            <MudTable T="StorageHistoryPoint" Items="forecast.History" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>月份</MudTh><MudTh>占用</MudTh><MudTh>文件数</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="月份">@context.MonthKey</MudTd>
+                    <MudTd DataLabel="占用">@FormatBytes(context.Bytes)</MudTd>
+                    <MudTd DataLabel="文件数">@context.FileCount</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+        @if (forecast.Recommendations.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">建议</MudText>
+            <MudList T="string" Dense="true">
+                @foreach (var recommendation in forecast.Recommendations)
+                {
+                    <MudListItem T="string">@recommendation</MudListItem>
+                }
+            </MudList>
+        }
+    }
+    else
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">点击“刷新容量预测”计算数据增长趋势与磁盘剩余可用时间。</MudText>
+    }
+</MudPaper>
+
+@* 自动存储分级 *@
+<MudPaper Class="pa-4 mb-3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+        <MudText Typo="Typo.subtitle2">自动存储分级（热数据 / 归档层）</MudText>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">热数据 @(_lifecycle?.HotMonths ?? 0) 个月</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">已归档 @_archived.Count 个月</MudChip>
+        <MudSpacer />
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy" OnClick="PreviewTieringAsync">预览归档</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                   StartIcon="@Icons.Material.Filled.Archive" OnClick="ExecuteTieringAsync">归档过期月库</MudButton>
+    </MudStack>
+    <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+        超过热数据窗口的完整月份（月库 + 曲线 + 原始归档 + 审计归档）会移入归档目录并写归档清单；存在未确认回写、未发布 MES、未关闭会话或在制索引引用时自动跳过。
+        @if (_lifecycle is not null)
+        {
+            <span>后台自动归档：@(_lifecycle.AutoTieringEnabled ? "已启用" : "未启用（可在 StorageLifecycle:AutoTieringEnabled 开启）")。</span>
+        }
+    </MudText>
+    @if (_tiering is { } tiering)
+    {
+        <MudAlert Dense="true" Variant="Variant.Outlined" Class="mb-2" Severity="@(tiering.Moves.Count > 0 ? Severity.Success : Severity.Info)">
+            @(tiering.DryRun ? "归档预览" : "归档执行")：@tiering.ExecutedAt.ToString("yyyy-MM-dd HH:mm:ss")，
+            涉及 @tiering.Moves.Count 个月，共 @FormatBytes(tiering.MovedBytes)；跳过 @tiering.SkippedMonths.Count 个月。
+        </MudAlert>
+        @if (tiering.Moves.Count > 0)
+        {
+            <MudTable T="StorageTierMove" Items="tiering.Moves" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>月份</MudTh><MudTh>操作</MudTh><MudTh>大小</MudTh><MudTh>条目</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="月份">@context.MonthKey</MudTd>
+                    <MudTd DataLabel="操作">@(context.Operation == StorageTierOperation.Archive ? "归档" : "恢复")</MudTd>
+                    <MudTd DataLabel="大小">@FormatBytes(context.Bytes)</MudTd>
+                    <MudTd DataLabel="条目">@string.Join("、", context.Items)</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+        @if (tiering.SkippedMonths.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">跳过的月份</MudText>
+            <MudList T="string" Dense="true">
+                @foreach (var skipped in tiering.SkippedMonths)
+                {
+                    <MudListItem T="string">@skipped</MudListItem>
+                }
+            </MudList>
+        }
+    }
+    <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">归档月份清单</MudText>
+    @if (_archived.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">归档层暂无月份。</MudText>
+    }
+    else
+    {
+        <MudTable T="ArchivedMonthInfo" Items="_archived" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+            <HeaderContent>
+                <MudTh>月份</MudTh><MudTh>大小</MudTh><MudTh>归档时间</MudTh><MudTh>归档条目</MudTh><MudTh></MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="月份">@context.MonthKey</MudTd>
+                <MudTd DataLabel="大小">@FormatBytes(context.Bytes)</MudTd>
+                <MudTd DataLabel="归档时间">@context.ArchivedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                <MudTd DataLabel="归档条目">@string.Join("、", context.Items)</MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy"
+                               OnClick="@(() => RestoreArchivedAsync(context.MonthKey))">恢复到热数据</MudButton>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</MudPaper>
+
+<div class="row g-3 mb-3">
+    <div class="col-12 col-lg-6">
+        @* 存储保留策略 *@
+        <MudPaper Class="pa-4 h-100">
+            <MudText Typo="Typo.subtitle2" Class="mb-2">存储保留策略（客户 / 产线 / 数据类型）</MudText>
+            @if (_policy is { } policy)
+            {
+                <MudStack Row="true" Spacing="1" Class="mb-2 flex-wrap">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">客户：@(string.IsNullOrWhiteSpace(policy.CustomerId) ? "未配置" : policy.CustomerId)</MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">产线：@(string.IsNullOrWhiteSpace(policy.LineName) ? "未配置" : policy.LineName)</MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">默认 @policy.DefaultRetentionDays 天</MudChip>
+                </MudStack>
+                <MudTable T="StorageRetentionEffectiveRule" Items="policy.EffectiveRules" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>数据类型</MudTh><MudTh>保留天数</MudTh><MudTh>生效来源</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="数据类型">@context.DataType</MudTd>
+                        <MudTd DataLabel="保留天数">@context.RetentionDays 天</MudTd>
+                        <MudTd DataLabel="生效来源">@context.Source</MudTd>
+                    </RowTemplate>
+                </MudTable>
+                @foreach (var note in policy.Notes)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">@note</MudText>
+                }
+                <MudStack Row="true" Spacing="1" Class="mt-2 flex-wrap">
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy" OnClick="PreviewRetentionAsync">保留清理预览</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning" Disabled="_busy" OnClick="ExecuteRetentionAsync">执行过期归档清理</MudButton>
+                </MudStack>
+                @if (_retention is { } retention)
+                {
+                    <MudAlert Dense="true" Variant="Variant.Outlined" Class="mt-2"
+                              Severity="@(retention.Errors.Count > 0 ? Severity.Warning : Severity.Info)">
+                        @(retention.DryRun ? "清理预览" : "清理执行")：候选 @retention.Candidates.Count 项，预计 @FormatBytes(retention.EstimatedBytes)；
+                        已删除 @retention.Deleted.Count 项，错误 @retention.Errors.Count 项。
+                    </MudAlert>
+                    @if (retention.Candidates.Count > 0)
+                    {
+                        <MudTable T="StorageRetentionCandidate" Items="retention.Candidates" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                            <HeaderContent>
+                                <MudTh>数据类型</MudTh><MudTh>月份</MudTh><MudTh>大小</MudTh><MudTh>保留天数</MudTh><MudTh>过期时间</MudTh><MudTh>状态</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd DataLabel="数据类型">@context.DataType</MudTd>
+                                <MudTd DataLabel="月份">@context.MonthKey</MudTd>
+                                <MudTd DataLabel="大小">@FormatBytes(context.Bytes)</MudTd>
+                                <MudTd DataLabel="保留天数">@context.RetentionDays 天</MudTd>
+                                <MudTd DataLabel="过期时间">@context.ExpiredAt.ToString("yyyy-MM-dd")</MudTd>
+                                <MudTd DataLabel="状态">@(context.Protected ? "受保护跳过" : retention.DryRun ? "可清理" : "已清理")</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    }
+                    @if (retention.Deleted.Count > 0)
+                    {
+                        <MudText Typo="Typo.caption" Class="mt-1">已删除：@string.Join("；", retention.Deleted)</MudText>
+                    }
+                    @if (retention.Errors.Count > 0)
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted mt-1">错误：@string.Join("；", retention.Errors)</MudText>
+                    }
+                }
+            }
+        </MudPaper>
+    </div>
+    <div class="col-12 col-lg-6">
+        @* 恢复演练 *@
+        <MudPaper Class="pa-4 h-100">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">备份恢复演练</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">自动恢复最新备份到隔离目录并校验数据与文件可恢复性</MudText>
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                           StartIcon="@Icons.Material.Filled.Restore" OnClick="RunRestoreDrillAsync">执行恢复演练</MudButton>
+            </MudStack>
+            @if (_drill is { } drill)
+            {
+                <MudAlert Dense="true" Variant="Variant.Outlined" Class="mb-2" Severity="@(drill.Success ? Severity.Success : Severity.Error)">
+                    @(drill.Success ? "恢复演练通过" : $"恢复演练失败：{drill.FailureReason}") · RTO @drill.RtoSeconds.ToString("0.##")s · RPO @drill.RpoSeconds.ToString("0.##")s
+                </MudAlert>
+                <MudGrid Spacing="2">
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">备份集</MudText><MudText>@Path.GetFileName(drill.BackupSetPath)</MudText></MudItem>
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">恢复记录 / 会话</MudText><MudText>@drill.RestoredCollectRecords / @drill.RestoredPalletSessions</MudText></MudItem>
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">曲线 / 归档文件</MudText><MudText>@drill.VerifiedCurveFiles / @drill.VerifiedArchiveFiles</MudText></MudItem>
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">缺失/损坏文件</MudText><MudText>@drill.MissingOrCorruptFiles</MudText></MudItem>
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">开始 / 结束</MudText><MudText>@drill.StartedAt.ToString("yyyy-MM-dd HH:mm:ss") → @drill.FinishedAt.ToString("HH:mm:ss")</MudText></MudItem>
+                    <MudItem xs="6" md="4"><MudText Typo="Typo.caption" Class="dt-muted">演练编号</MudText><MudText>@drill.DrillId</MudText></MudItem>
+                </MudGrid>
+                <MudTable T="RestoreDrillStep" Items="drill.Steps" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>步骤</MudTh><MudTh>结果</MudTh><MudTh>耗时</MudTh><MudTh>说明</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="步骤">@context.Name</MudTd>
+                        <MudTd DataLabel="结果">@(context.Success ? "通过" : "失败")</MudTd>
+                        <MudTd DataLabel="耗时">@context.DurationMs.ToString("0.##") ms</MudTd>
+                        <MudTd DataLabel="说明">@context.Detail</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">尚未执行恢复演练。点击按钮可验证最新备份是否真正可恢复。</MudText>
+            }
+        </MudPaper>
+    </div>
+</div>
+
+@* 完整性检查 *@
+<MudPaper Class="pa-4 mb-3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+        <MudText Typo="Typo.subtitle2">数据完整性检查（月库 / 曲线 / 索引关联）</MudText>
+        <MudSpacer />
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy"
+                   StartIcon="@Icons.Material.Filled.FactCheck" OnClick="RunIntegrityCheckAsync">立即检查</MudButton>
+    </MudStack>
+    @if (_integrity is { } integrity)
+    {
+        <MudAlert Dense="true" Variant="Variant.Outlined" Class="mb-2" Severity="@(integrity.IsHealthy ? Severity.Success : Severity.Error)">
+            检查于 @integrity.CheckedAt.ToString("yyyy-MM-dd HH:mm:ss")：
+            @integrity.DatabaseCount 个数据库，@integrity.CurveCount 条曲线记录，@integrity.ArchiveCount 条归档引用，@integrity.IndexAssociationCount 个关联索引；
+            @(integrity.IsHealthy ? "未发现异常" : $"发现 {integrity.Findings.Count} 项问题（严重 {integrity.CriticalCount}，高 {integrity.HighCount}）")。
+        </MudAlert>
+        @if (integrity.Findings.Count > 0)
+        {
+            <MudTable T="StorageIntegrityFinding" Items="integrity.Findings" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>级别</MudTh><MudTh>类型</MudTh><MudTh>目标</MudTh><MudTh>说明</MudTh><MudTh>可修复</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="级别">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                 Color="@(context.Severity == "Critical" ? Color.Error : context.Severity == "High" ? Color.Warning : Color.Info)">
+                            @context.Severity
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="类型">@context.Kind</MudTd>
+                    <MudTd DataLabel="目标">@context.Target</MudTd>
+                    <MudTd DataLabel="说明">@context.Description</MudTd>
+                    <MudTd DataLabel="可修复">@(context.Repairable ? "是" : "否")</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+    }
+    else
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">尚未执行完整性检查；可定期检查 SQLite quick_check、外键/记录关联、曲线与归档文件、在制索引引用。</MudText>
+    }
+</MudPaper>
+
+@* 数据库维护 *@
+<MudPaper Class="pa-4 mb-3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+        <MudText Typo="Typo.subtitle2">低负载数据库维护</MudText>
+        @if (_lifecycle is not null)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                维护窗口 @_lifecycle.MaintenanceWindowStart-@_lifecycle.MaintenanceWindowEnd（每 @_lifecycle.MaintenanceIntervalHours 小时；后台自动维护：@(_lifecycle.MaintenanceEnabled ? "已启用" : "未启用")）
+            </MudText>
+        }
+        <MudSpacer />
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_busy" OnClick="PreviewMaintenanceAsync">预览维护</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_busy"
+                   StartIcon="@Icons.Material.Filled.CleaningServices" OnClick="RunMaintenanceAsync">立即维护</MudButton>
+    </MudStack>
+    @if (_maintenance is { } maintenance)
+    {
+        <MudAlert Dense="true" Variant="Variant.Outlined" Class="mb-2" Severity="@(maintenance.Notes.Any(x => x.Contains("失败", StringComparison.Ordinal)) ? Severity.Warning : Severity.Info)">
+            @(maintenance.DryRun ? "维护预览" : "维护执行")（@maintenance.Trigger）：@maintenance.Databases.Count 个数据库，回收 @FormatBytes(maintenance.ReclaimedBytes)。
+        </MudAlert>
+        @if (maintenance.Databases.Count > 0)
+        {
+            <MudTable T="StorageMaintenanceDatabaseResult" Items="maintenance.Databases" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>数据库</MudTh><MudTh>WAL Checkpoint</MudTh><MudTh>Optimize</MudTh><MudTh>维护前</MudTh><MudTh>维护后</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="数据库">@context.Target</MudTd>
+                    <MudTd DataLabel="WAL Checkpoint">@context.CheckpointResult</MudTd>
+                    <MudTd DataLabel="Optimize">@context.OptimizeResult</MudTd>
+                    <MudTd DataLabel="维护前">@FormatBytes(context.BytesBefore)</MudTd>
+                    <MudTd DataLabel="维护后">@FormatBytes(context.BytesAfter)</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+        @if (maintenance.Notes.Count > 0)
+        {
+            <MudList T="string" Dense="true">
+                @foreach (var note in maintenance.Notes)
+                {
+                    <MudListItem T="string">@note</MudListItem>
+                }
+            </MudList>
+        }
+    }
+</MudPaper>
+
+@* 数据库提供程序与扩展能力 *@
+@if (_provider is { } providerReport)
+{
+    <MudPaper Class="pa-4">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+            <MudText Typo="Typo.subtitle2">数据库提供程序与扩展能力</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">当前：@providerReport.ActiveProvider</MudChip>
+            <MudText Typo="Typo.caption" Class="dt-muted">@providerReport.ConnectionSummary</MudText>
+        </MudStack>
+        @foreach (var warning in providerReport.Warnings)
+        {
+            <MudAlert Dense="true" Variant="Variant.Outlined" Severity="Severity.Warning" Class="mb-2">@warning</MudAlert>
+        }
+        <MudTable T="DatabaseProviderCapability" Items="providerReport.Providers" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+            <HeaderContent>
+                <MudTh>提供程序</MudTh><MudTh>状态</MudTh><MudTh>并发写</MudTh><MudTh>服务端备份</MudTh><MudTh>维护方案</MudTh><MudTh>说明</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="提供程序">@context.Provider</MudTd>
+                <MudTd DataLabel="状态">@(context.Active ? "当前启用" : context.Implemented ? "可选（需驱动）" : "预留")</MudTd>
+                <MudTd DataLabel="并发写">@(context.SupportsConcurrentWriters ? "支持" : "不支持")</MudTd>
+                <MudTd DataLabel="服务端备份">@(context.SupportsServerSideBackup ? "支持" : "文件级备份")</MudTd>
+                <MudTd DataLabel="维护方案">@context.MaintenancePlan</MudTd>
+                <MudTd DataLabel="说明">@context.Note</MudTd>
+            </RowTemplate>
+        </MudTable>
+    </MudPaper>
+}
+
 @code {
     private DatabaseInventoryReport? _report;
+    private StorageCapacityForecast? _forecast;
+    private StorageTieringReport? _tiering;
+    private IReadOnlyList<ArchivedMonthInfo> _archived = [];
+    private StorageRetentionPolicyView? _policy;
+    private StorageRetentionExecutionReport? _retention;
+    private StorageIntegrityReport? _integrity;
+    private StorageMaintenanceExecution? _maintenance;
+    private RestoreDrillReport? _drill;
+    private DatabaseProviderReport? _provider;
+    private StorageLifecycleOptions? _lifecycle;
     private bool _busy;
     private string? _error;
 
-    protected override Task OnInitializedAsync() => LoadAsync();
+    protected override async Task OnInitializedAsync() => await LoadAsync();
 
     private async Task LoadAsync()
     {
+        if (_busy) return;
         _busy = true;
         _error = null;
         try
         {
             _report = await Inventory.InspectAsync();
+            _provider = Governance.GetProviderReport();
+            _policy = await Governance.GetRetentionPolicyAsync();
+            _archived = await Governance.ListArchivedAsync();
+            _lifecycle = Lifecycle;
+            try
+            {
+                _forecast = await Governance.ForecastCapacityAsync();
+            }
+            catch (Exception ex)
+            {
+                _error = ErrorMessages.ActionFailed("容量预测", ErrorMessages.ToUserMessage(ex));
+            }
         }
         catch (Exception ex)
         {
-            _error = $"数据库清单检查失败：{ex.Message}";
+            _error = $"数据库清单检查失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -105,11 +494,96 @@
         }
     }
 
+    private async Task RunActionAsync(Func<Task> action)
+    {
+        if (_busy) return;
+        _busy = true;
+        _error = null;
+        try
+        {
+            await action();
+        }
+        catch (Exception ex)
+        {
+            _error = ErrorMessages.ActionFailed("存储运维操作", ErrorMessages.ToUserMessage(ex));
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private Task RefreshForecastAsync() => RunActionAsync(async () =>
+    {
+        _forecast = await Governance.ForecastCapacityAsync();
+    });
+
+    private Task PreviewTieringAsync() => RunActionAsync(async () =>
+    {
+        _tiering = await Governance.RunTieringAsync(dryRun: true);
+    });
+
+    private Task ExecuteTieringAsync() => RunActionAsync(async () =>
+    {
+        _tiering = await Governance.RunTieringAsync(dryRun: false);
+        _archived = await Governance.ListArchivedAsync();
+        _report = await Inventory.InspectAsync();
+        _forecast = await Governance.ForecastCapacityAsync();
+    });
+
+    private Task RestoreArchivedAsync(string monthKey) => RunActionAsync(async () =>
+    {
+        _tiering = await Governance.RestoreArchivedMonthAsync(monthKey);
+        _archived = await Governance.ListArchivedAsync();
+        _report = await Inventory.InspectAsync();
+        _forecast = await Governance.ForecastCapacityAsync();
+    });
+
+    private Task PreviewRetentionAsync() => RunActionAsync(async () =>
+    {
+        _retention = await Governance.RunRetentionAsync(dryRun: true);
+    });
+
+    private Task ExecuteRetentionAsync() => RunActionAsync(async () =>
+    {
+        _retention = await Governance.RunRetentionAsync(dryRun: false);
+        _archived = await Governance.ListArchivedAsync();
+        _forecast = await Governance.ForecastCapacityAsync();
+    });
+
+    private Task RunIntegrityCheckAsync() => RunActionAsync(async () =>
+    {
+        _integrity = await Governance.CheckIntegrityAsync();
+    });
+
+    private Task PreviewMaintenanceAsync() => RunActionAsync(async () =>
+    {
+        _maintenance = await Governance.RunMaintenanceAsync(dryRun: true, trigger: "manual");
+    });
+
+    private Task RunMaintenanceAsync() => RunActionAsync(async () =>
+    {
+        _maintenance = await Governance.RunMaintenanceAsync(dryRun: false, trigger: "manual");
+        _report = await Inventory.InspectAsync();
+    });
+
+    private Task RunRestoreDrillAsync() => RunActionAsync(async () =>
+    {
+        _drill = await RestoreDrill.RunAsync(new RestoreDrillRequest { KeepIsolatedDirectory = true });
+    });
+
     private static string FormatBytes(long bytes)
     {
-        if (bytes >= 1024 * 1024) return $"{bytes / 1024d / 1024d:0.##} MB";
-        if (bytes >= 1024) return $"{bytes / 1024d:0.##} KB";
-        return $"{bytes} B";
+        string[] units = ["B", "KB", "MB", "GB", "TB"];
+        double value = Math.Max(0, bytes);
+        var index = 0;
+        while (value >= 1024 && index < units.Length - 1)
+        {
+            value /= 1024;
+            index++;
+        }
+
+        return $"{value:0.##} {units[index]}";
     }
 
     private static string FormatTime(DateTime? local, DateTime? utc)

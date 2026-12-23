@@ -16,6 +16,7 @@ public static class CanonicalAddressFormatter
         PlcBrand.SiemensS7 => Siemens(address),
         PlcBrand.ModbusTcp => Modbus(address),
         PlcBrand.OmronFins => Omron(address),
+        PlcBrand.KeyenceKv => Keyence(address),
         PlcBrand.Simulator => Simulator(address),
         _ => Mitsubishi(address)
     };
@@ -60,6 +61,12 @@ public static class CanonicalAddressFormatter
     private static string Omron(CanonicalPlcAddress a)
     {
         var text = $"{a.Area}{a.Offset}";
+        return a.IsBit && a.BitIndex >= 0 ? $"{text}.{a.BitIndex}" : text;
+    }
+
+    private static string Keyence(CanonicalPlcAddress a)
+    {
+        var text = $"{a.Area.ToUpperInvariant()}{a.Offset.ToString(CultureInfo.InvariantCulture)}";
         return a.IsBit && a.BitIndex >= 0 ? $"{text}.{a.BitIndex}" : text;
     }
 

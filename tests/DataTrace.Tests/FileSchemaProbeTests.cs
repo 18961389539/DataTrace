@@ -103,18 +103,190 @@ public class FileSchemaProbeTests
     }
 
     [Fact]
-    public void Json_array_fields_are_shown_but_not_selectable()
+    public void Json_array_fields_are_expanded_with_indexed_json_pointer_paths()
     {
         var result = FileSchemaProbe.ProbeBytes(
             Utf8("""{"items":[1,2,3],"name":"x"}"""), DataFileFormat.Json);
 
         Assert.True(result.Ok, result.Error);
-        var items = Field(result, "items");
-        Assert.Equal(FileFieldKind.Array, items.Kind);
-        Assert.False(items.Selectable);
-        Assert.Contains("数组", items.Note);
-        Assert.Contains("3 项", items.Sample);
+        // 数组容器本身只做摘要、不可选；每个元素按 JSON Pointer 下标列出并可选。
+        var container = Field(result, "/items");
+        Assert.Equal(FileFieldKind.Array, container.Kind);
+        Assert.False(container.Selectable);
+        Assert.Contains("下标", container.Note);
+        Assert.Contains("3 项", container.Sample);
+
+        var first = Field(result, "/items/0");
+        Assert.Equal("1", first.Sample);
+        Assert.Equal("数值", first.KindText);
+        Assert.True(first.Selectable);
+        Assert.Equal("3", Field(result, "/items/2").Sample);
+        Assert.True(Field(result, "/items/2").Selectable);
         Assert.True(Field(result, "name").Selectable);
+    }
+
+    [Fact]
+    public void Json_array_of_objects_and_nested_arrays_are_expanded()
+    {
+        var result = FileSchemaProbe.ProbeBytes(
+            Utf8("""{"items":[{"force":1.5,"tags":["a","b"]},{"force":2.5}],"matrix":[[7,8]]}"""),
+            DataFileFormat.Json);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal("1.5", Field(result, "/items/0/force").Sample);
+        Assert.True(Field(result, "/items/0/force").Selectable);
+        Assert.Equal("a", Field(result, "/items/0/tags/0").Sample);
+        Assert.True(Field(result, "/items/0/tags/0").Selectable);
+        Assert.Equal("2.5", Field(result, "/items/1/force").Sample);
+        Assert.False(Field(result, "/items/0/tags").Selectable);
+        Assert.Equal("8", Field(result, "/matrix/0/1").Sample);
+        Assert.True(Field(result, "/matrix/0/1").Selectable);
+    }
+
+    [Fact]
+    public void Json_dotted_and_special_character_fields_use_json_pointer_without_collision()
+    {
+        const string json = """
+            {
+              "Pressure.Value": 12.5,
+              "Pressure": { "Value": 18.6 },
+              "a/b": 1,
+              "a~b": 2,
+              "a b": 3
+            }
+            """;
+        var result = FileSchemaProbe.ProbeBytes(Utf8(json), DataFileFormat.Json);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Empty(result.DuplicatePaths);
+        Assert.Empty(result.DuplicateProperties);
+
+        // 顶层带点字段必须用 JSON Pointer；嵌套字段继续沿用旧版点路径，两者不再撞名。
+        var flat = Field(result, "/Pressure.Value");
+        Assert.Equal("12.5", flat.Sample);
+        Assert.True(flat.Selectable);
+        var nested = Field(result, "Pressure.Value");
+        Assert.Equal("18.6", nested.Sample);
+        Assert.True(nested.Selectable);
+        Assert.NotEqual(flat.Path, nested.Path);
+
+        Assert.Equal("1", Field(result, "/a~1b").Sample);
+        Assert.Equal("2", Field(result, "/a~0b").Sample);
+        Assert.Equal("3", Field(result, "/a b").Sample);
+        Assert.True(Field(result, "/a~1b").Selectable);
+        Assert.True(Field(result, "/a~0b").Selectable);
+        Assert.True(Field(result, "/a b").Selectable);
+    }
+
+    [Fact]
+    public void Json_duplicate_property_names_are_reported_and_not_selectable()
+    {
+        var result = FileSchemaProbe.ProbeBytes(
+            Utf8("""{"force":1,"force":2,"ok":3}"""), DataFileFormat.Json);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["force"], result.DuplicateProperties);
+        Assert.Equal(["force"], result.DuplicatePaths);
+
+        var duplicates = result.Fields.Where(f => f.Path == "force").ToList();
+        Assert.Equal(2, duplicates.Count);
+        Assert.All(duplicates, field =>
+        {
+            Assert.False(field.Selectable);
+            Assert.Contains("重复", field.Note);
+        });
+        Assert.True(Field(result, "ok").Selectable);
+    }
+
+    [Fact]
+    public void Json_duplicate_property_names_block_all_descendant_fields()
+    {
+        var result = FileSchemaProbe.ProbeBytes(
+            Utf8("""{"data":{"x":1},"data":{"y":2},"ok":3}"""), DataFileFormat.Json);
+
+        Assert.True(result.Ok, result.Error);
+        // 两个 data 下的叶子路径不同，但父属性名重复，整个分支都无法确定取值。
+        Assert.Equal(["data"], result.DuplicateProperties);
+        Assert.Empty(result.DuplicatePaths);
+        Assert.False(Field(result, "data.x").Selectable);
+        Assert.False(Field(result, "data.y").Selectable);
+        Assert.Contains("重复", Field(result, "data.x").Note);
+        Assert.True(Field(result, "ok").Selectable);
+    }
+
+    [Fact]
+    public void Json_duplicate_inside_array_is_reported_with_pointer_path()
+    {
+        var result = FileSchemaProbe.ProbeBytes(
+            Utf8("""{"items":[{"x":1,"x":2},{"x":3}]}"""), DataFileFormat.Json);
+
+        Assert.True(result.Ok, result.Error);
+        Assert.Equal(["/items/0/x"], result.DuplicateProperties);
+        Assert.Equal(["/items/0/x"], result.DuplicatePaths);
+        var duplicates = result.Fields.Where(f => f.Path == "/items/0/x").ToList();
+        Assert.Equal(2, duplicates.Count);
+        Assert.All(duplicates, field =>
+        {
+            Assert.False(field.Selectable);
+            Assert.Contains("重复", field.Note);
+        });
+        // 另一个元素里的同名字段不受影响。
+        Assert.True(Field(result, "/items/1/x").Selectable);
+    }
+
+    [Fact]
+    public void Selection_verification_uses_formal_parser_and_distinguishes_ambiguous_paths()
+    {
+        var path = WriteTempFile(
+            """{"Pressure.Value":12.5,"Pressure":{"Value":18.6},"items":[{"force":3.5}]}""",
+            new UTF8Encoding(false),
+            ".json");
+        try
+        {
+            var flat = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "/Pressure.Value", PlcDataType.Double);
+            Assert.True(flat.Ok, flat.Error);
+
+            var nested = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "Pressure.Value", PlcDataType.Double);
+            Assert.True(nested.Ok, nested.Error);
+
+            var array = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "/items/0/force", PlcDataType.Double);
+            Assert.True(array.Ok, array.Error);
+
+            var wrongType = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "/Pressure", PlcDataType.Double);
+            Assert.False(wrongType.Ok);
+            Assert.Contains("不是数字", wrongType.Error);
+
+            var missing = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "/missing", PlcDataType.Double);
+            Assert.False(missing.Ok);
+            Assert.Contains("缺少", missing.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public void Selection_verification_rejects_json_with_duplicate_property_names()
+    {
+        var path = WriteTempFile("""{"force":1,"force":2}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var check = FileSchemaProbe.VerifySelection(
+                path, DataFileFormat.Json, "force", PlcDataType.Double);
+
+            Assert.False(check.Ok);
+            Assert.Contains("重复属性名", check.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
     }
 
     [Fact]
@@ -361,6 +533,245 @@ public class FileSchemaProbeTests
             DeleteTempFile(path);
         }
     }
+
+    [Fact]
+    public async Task ProbeFileAsync_reads_and_parses_without_changing_the_file()
+    {
+        var path = WriteTempFile("""{"force":12.5,"temp":40}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var bytesBefore = File.ReadAllBytes(path);
+            var result = await FileSchemaProbe.ProbeFileAsync(path, DataFileFormat.Json);
+
+            Assert.True(result.Ok, result.Error);
+            Assert.Equal(FileSchemaProbeFailureKind.None, result.FailureKind);
+            Assert.Equal(["force", "temp"], result.Fields.Select(f => f.Path).ToArray());
+            Assert.Equal(bytesBefore, File.ReadAllBytes(path));
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_returns_canceled_result_for_a_canceled_token()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            var result = await FileSchemaProbe.ProbeFileAsync(path, DataFileFormat.Json, cts.Token);
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.Canceled, result.FailureKind);
+            Assert.Contains("取消", result.Error);
+            Assert.Empty(result.Fields);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_can_be_canceled_while_reading()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            using var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(80));
+            var result = await FileSchemaProbeWithDelayAsync(path, cts.Token);
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.Canceled, result.FailureKind);
+            Assert.Contains("取消", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_times_out_instead_of_blocking_forever()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var stopwatch = System.Diagnostics.Stopwatch.StartNew();
+            var result = await FileSchemaProbe.ProbeFileWithTestHooksAsync(
+                path,
+                DataFileFormat.Json,
+                afterInitialLength: async ct => await Task.Delay(Timeout.Infinite, ct),
+                timeout: TimeSpan.FromMilliseconds(120));
+            stopwatch.Stop();
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.Timeout, result.FailureKind);
+            Assert.Contains("超时", result.Error);
+            Assert.True(stopwatch.Elapsed < TimeSpan.FromSeconds(5), $"超时返回过慢：{stopwatch.Elapsed}");
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_rejects_file_over_limit_before_reading()
+    {
+        var path = WriteTempFile("""{"force":12.5,"temp":40}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var result = await FileSchemaProbe.ProbeFileAsync(
+                path,
+                DataFileFormat.Json,
+                maxBytes: 8);
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.TooLarge, result.FailureKind);
+            Assert.Contains("上限", result.Error);
+            Assert.Contains("8 字节", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_stops_when_file_grows_past_limit_during_read()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var result = await FileSchemaProbe.ProbeFileWithTestHooksAsync(
+                path,
+                DataFileFormat.Json,
+                afterInitialLength: async ct =>
+                {
+                    await File.AppendAllTextAsync(path, new string(' ', 80), ct);
+                },
+                maxBytes: 32);
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.TooLarge, result.FailureKind);
+            Assert.Contains("持续增长", result.Error);
+            Assert.Contains("上限", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_reports_file_changing_while_being_written()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var result = await FileSchemaProbe.ProbeFileWithTestHooksAsync(
+                path,
+                DataFileFormat.Json,
+                afterRead: async ct =>
+                {
+                    await File.AppendAllTextAsync(path, " ", ct);
+                });
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.FileChanging, result.FailureKind);
+            Assert.Contains("正在写入", result.Error);
+            Assert.Contains("变化", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_reports_file_changing_when_only_modified_time_changes()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var result = await FileSchemaProbe.ProbeFileWithTestHooksAsync(
+                path,
+                DataFileFormat.Json,
+                afterRead: _ =>
+                {
+                    File.SetLastWriteTimeUtc(path, File.GetLastWriteTimeUtc(path).AddSeconds(5));
+                    return Task.CompletedTask;
+                });
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.FileChanging, result.FailureKind);
+            Assert.Contains("正在写入", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task ProbeFileAsync_zero_or_negative_timeout_returns_immediately()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            var result = await FileSchemaProbe.ProbeFileAsync(
+                path,
+                DataFileFormat.Json,
+                timeout: TimeSpan.Zero);
+
+            Assert.False(result.Ok);
+            Assert.Equal(FileSchemaProbeFailureKind.Timeout, result.FailureKind);
+            Assert.Contains("超时", result.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    [Fact]
+    public async Task Selection_verification_async_honors_cancellation()
+    {
+        var path = WriteTempFile("""{"force":12.5}""", new UTF8Encoding(false), ".json");
+        try
+        {
+            using var cts = new CancellationTokenSource();
+            cts.Cancel();
+
+            var check = await FileSchemaProbe.VerifySelectionAsync(
+                path,
+                DataFileFormat.Json,
+                "force",
+                PlcDataType.Double,
+                cancellationToken: cts.Token);
+
+            Assert.False(check.Ok);
+            Assert.Contains("取消", check.Error);
+        }
+        finally
+        {
+            DeleteTempFile(path);
+        }
+    }
+
+    private static Task<FileSchemaProbeResult> FileSchemaProbeWithDelayAsync(
+        string path,
+        CancellationToken cancellationToken)
+        => FileSchemaProbe.ProbeFileWithTestHooksAsync(
+            path,
+            DataFileFormat.Json,
+            afterInitialLength: async ct => await Task.Delay(Timeout.Infinite, ct),
+            cancellationToken: cancellationToken);
 
     [Fact]
     public void Field_count_is_capped_so_huge_files_do_not_flood_the_table()

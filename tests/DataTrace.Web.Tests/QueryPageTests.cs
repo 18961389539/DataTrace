@@ -30,6 +30,7 @@ public class QueryPageTests : WebTestBase
     private readonly Mock<IRuntimeStore> _store = new();
     private readonly Mock<IAuditLogger> _audit = new();
     private readonly Mock<IQualityIncidentService> _quality = new();
+    private readonly Mock<IMonthlyQueryExportService> _monthlyExports = new();
     private string _role = AppRoles.Administrator;
 
     public QueryPageTests()
@@ -76,6 +77,7 @@ public class QueryPageTests : WebTestBase
         Context.Services.AddSingleton(_store.Object);
         Context.Services.AddSingleton(_audit.Object);
         Context.Services.AddSingleton<IQualityIncidentService>(_quality.Object);
+        Context.Services.AddSingleton<IMonthlyQueryExportService>(_monthlyExports.Object);
         Context.Services.AddSingleton<AuthenticationStateProvider>(new StubAuthenticationStateProvider(_role));
         if (initialUri is not null)
             Context.Services.GetRequiredService<NavigationManager>().NavigateTo(initialUri);

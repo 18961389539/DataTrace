@@ -1,0 +1,69 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using MudBlazor
+
+@* 预警限自动生成：按规格范围与内缩比例算出预警上下限，先展示待确认结果，工程师点「应用预警限」后才写入。 *@
+<div class="dt-tag-editor-warning-gen" aria-label="预警限自动生成">
+    <div class="dt-tag-editor-warning-gen-head">
+        <strong>预警限自动生成</strong>
+        <span class="dt-tag-editor-warning-gen-note">按规格范围与内缩比例生成预警上下限，工程师确认后再应用</span>
+    </div>
+    <div class="dt-tag-editor-warning-gen-row">
+        <MudNumericField T="double?" @bind-Value="Owner._warningInsetPercent" @bind-Value:after="OnWarningInsetChangedAsync"
+                         Label="内缩比例(%)" HelperText="相对规格范围的内缩百分比" Immediate="true"
+                         Placeholder="如 10" Margin="Margin.Dense" Variant="Variant.Outlined"
+                         aria-label="内缩比例" />
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@(!Owner.WarningSuggestion.CanApply)" OnClick="GenerateWarningLimitsAsync">按规格范围生成预警限</MudButton>
+        @if (Owner.WarningSuggestionHint is { } warningHint)
+        {
+            <span class="dt-tag-editor-warning-gen-hint">@warningHint</span>
+        }
+    </div>
+    @if (Owner.WarningSuggestion.Error is { } warningError)
+    {
+        <div class="dt-tag-editor-warning-gen-error" role="alert">⚠ @warningError</div>
+    }
+    else if (Owner.PendingWarningSuggestion is { } pending)
+    {
+        <div class="dt-tag-editor-warning-gen-result" aria-label="预警限生成结果" role="status">
+            <div class="dt-tag-editor-warning-gen-values">
+                <span class="dt-tag-editor-warning-gen-item">
+                    <span class="dt-tag-editor-warning-gen-label">预警下限</span>
+                    <strong class="dt-tag-editor-warning-gen-value">@TagEditDialog.FormatNumber(pending.WarningLower!.Value)@Owner.UnitSuffix</strong>
+                </span>
+                <span class="dt-tag-editor-warning-gen-item">
+                    <span class="dt-tag-editor-warning-gen-label">预警上限</span>
+                    <strong class="dt-tag-editor-warning-gen-value">@TagEditDialog.FormatNumber(pending.WarningUpper!.Value)@Owner.UnitSuffix</strong>
+                </span>
+            </div>
+            <code class="dt-tag-editor-warning-gen-expression">@Owner.WarningExpression</code>
+            <div class="dt-tag-editor-warning-gen-actions">
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Success"
+                           OnClick="ApplyWarningLimitsAsync">应用预警限</MudButton>
+                <span class="dt-tag-editor-warning-gen-hint">应用后写入预警下限/预警上限，可继续手动微调</span>
+            </div>
+        </div>
+    }
+</div>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private async Task OnWarningInsetChangedAsync()
+    {
+        Owner.OnWarningInsetChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task GenerateWarningLimitsAsync()
+    {
+        Owner.GenerateWarningLimits();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ApplyWarningLimitsAsync()
+    {
+        Owner.ApplyWarningLimits();
+        await Owner.RefreshAsync();
+    }
+}

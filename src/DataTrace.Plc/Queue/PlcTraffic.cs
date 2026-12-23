@@ -26,7 +26,11 @@ public sealed record PlcExchange(
     long DurationMs,
     bool Ok,
     string? Error,
-    IReadOnlyList<ushort> Values);
+    IReadOnlyList<ushort> Values)
+{
+    /// <summary>本次失败是否由通信超时引起，用于计算超时率与质量评分。</summary>
+    public bool TimedOut { get; init; }
+}
 
 /// <summary>一台 PLC 的通信观测快照。</summary>
 /// <param name="LastSuccessAt">
@@ -45,9 +49,19 @@ public sealed record PlcTrafficSnapshot(
     long MaxDurationMs,
     DateTime? LastSuccessAt,
     IReadOnlyList<PlcExchange> Recent,
-    IReadOnlyList<PlcExchange> RecentFailures)
+    IReadOnlyList<PlcExchange> RecentFailures,
+    double AverageDurationMs = 0,
+    double P95DurationMs = 0,
+    double P99DurationMs = 0,
+    int TimeoutCount = 0,
+    int DisconnectCount = 0,
+    int ReconnectCount = 0)
 {
     public static PlcTrafficSnapshot Empty { get; } = new(0, 0, 0, 0, null, [], []);
+
+    public double TimeoutRate => TotalCount == 0 ? 0 : (double)TimeoutCount / TotalCount;
+
+    public double FailureRate => TotalCount == 0 ? 0 : (double)FailureCount / TotalCount;
 }
 
 /// <summary>
@@ -76,11 +90,19 @@ public sealed class PlcTrafficLog
     /// <summary>每条记录最多留存的值个数。</summary>
     public const int ValuesKept = 8;
 
+    /// <summary>计算 P95/P99 使用的最近耗时样本容量；累计平均与最大耗时覆盖全部请求。</summary>
+    public const int DurationSampleCapacity = 512;
+
     private readonly object _gate = new();
     private readonly Queue<PlcExchange> _entries = new(Capacity);
     private readonly Queue<PlcExchange> _failuresKept = new(FailureCapacity);
+    private readonly Queue<long> _durations = new(DurationSampleCapacity);
     private int _total;
     private int _failures;
+    private int _timeouts;
+    private int _disconnects;
+    private int _reconnects;
+    private long _sumDurationMs;
     private long _lastDurationMs;
     private long _maxDurationMs;
     private DateTime? _lastSuccessAt;
@@ -91,11 +113,16 @@ public sealed class PlcTrafficLog
         lock (_gate)
         {
             _total++;
+            if (exchange.TimedOut || IsTimeoutMessage(exchange.Error))
+            {
+                _timeouts++;
+            }
+
             if (!exchange.Ok)
             {
                 _failures++;
 
-                // 失败另存一份：高频成功请求几秒就能把故障挤出 _entries 的窗口。
+                // 失败另存一份：高频成功请求几秒就能把故障挤出 _entries 窗口。
                 _failuresKept.Enqueue(exchange);
                 while (_failuresKept.Count > FailureCapacity)
                 {
@@ -109,29 +136,114 @@ public sealed class PlcTrafficLog
             }
 
             _lastDurationMs = exchange.DurationMs;
+            _sumDurationMs += Math.Max(0, exchange.DurationMs);
             if (exchange.DurationMs > _maxDurationMs)
             {
                 _maxDurationMs = exchange.DurationMs;
             }
 
+            AddDurationSampleLocked(exchange.DurationMs);
             _entries.Enqueue(exchange);
             while (_entries.Count > Capacity)
             {
                 _entries.Dequeue();
             }
 
-            // 快照在写入时就备好：诊断页每次刷新都要读，没必要每次都复制一遍队列。
-            // 顺序按最新在前，页面直接照渲染。
-            _snapshot = new PlcTrafficSnapshot(
-                _total,
-                _failures,
-                _lastDurationMs,
-                _maxDurationMs,
-                _lastSuccessAt,
-                _entries.Reverse().ToList(),
-                _failuresKept.Reverse().ToList());
+            BuildSnapshotLocked();
         }
     }
+
+    /// <summary>登记一次队列层面的超时（请求在排队或等待响应时已耗尽预算，未进入驱动流水）。</summary>
+    public void RecordTimeout(DateTime at, long elapsedMs, string? error = null)
+    {
+        lock (_gate)
+        {
+            _total++;
+            _failures++;
+            _timeouts++;
+            _lastDurationMs = Math.Max(0, elapsedMs);
+            _sumDurationMs += _lastDurationMs;
+            if (_lastDurationMs > _maxDurationMs)
+            {
+                _maxDurationMs = _lastDurationMs;
+            }
+
+            AddDurationSampleLocked(_lastDurationMs);
+            _failuresKept.Enqueue(new PlcExchange(
+                at, PlcExchangeKind.Read, "(超时)", 0, _lastDurationMs, false,
+                error ?? "请求超时", []));
+            while (_failuresKept.Count > FailureCapacity)
+            {
+                _failuresKept.Dequeue();
+            }
+
+            BuildSnapshotLocked();
+        }
+    }
+
+    public void RecordDisconnect()
+    {
+        lock (_gate)
+        {
+            _disconnects++;
+            BuildSnapshotLocked();
+        }
+    }
+
+    public void RecordReconnect()
+    {
+        lock (_gate)
+        {
+            _reconnects++;
+            BuildSnapshotLocked();
+        }
+    }
+
+    private void AddDurationSampleLocked(long durationMs)
+    {
+        _durations.Enqueue(Math.Max(0, durationMs));
+        while (_durations.Count > DurationSampleCapacity)
+        {
+            _durations.Dequeue();
+        }
+    }
+
+    private void BuildSnapshotLocked()
+    {
+        var ordered = _durations.Order().ToArray();
+        // 快照在写入时就备好：诊断页每次刷新都要读，没必要每次都复制一遍队列。
+        // 顺序按最新在前，页面直接照渲染。
+        _snapshot = new PlcTrafficSnapshot(
+            _total,
+            _failures,
+            _lastDurationMs,
+            _maxDurationMs,
+            _lastSuccessAt,
+            _entries.Reverse().ToList(),
+            _failuresKept.Reverse().ToList(),
+            _total == 0 ? 0 : (double)_sumDurationMs / _total,
+            Percentile(ordered, 0.95),
+            Percentile(ordered, 0.99),
+            _timeouts,
+            _disconnects,
+            _reconnects);
+    }
+
+    private static double Percentile(long[] sorted, double percentile)
+    {
+        if (sorted.Length == 0)
+        {
+            return 0;
+        }
+
+        var rank = (int)Math.Ceiling(percentile * sorted.Length) - 1;
+        return sorted[Math.Clamp(rank, 0, sorted.Length - 1)];
+    }
+
+    private static bool IsTimeoutMessage(string? error)
+        => !string.IsNullOrWhiteSpace(error)
+           && (error.Contains("超时", StringComparison.OrdinalIgnoreCase)
+               || error.Contains("timeout", StringComparison.OrdinalIgnoreCase));
 
     public PlcTrafficSnapshot Snapshot()
     {

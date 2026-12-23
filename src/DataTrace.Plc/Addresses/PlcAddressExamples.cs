@@ -69,6 +69,13 @@ public static class PlcAddressExamples
                 ("WR", $"W{SampleOffset}", null),
                 ("HR", $"H{SampleOffset}", null)
             ],
+            PlcBrand.KeyenceKv =>
+            [
+                ("DM", $"DM{SampleOffset}", null),
+                ("EM", $"EM{SampleOffset}", null),
+                ("W", $"W{SampleOffset}", null),
+                ("FM", $"FM{SampleOffset}", null)
+            ],
             _ => []
         };
 
@@ -97,6 +104,7 @@ public static class PlcAddressExamples
         PlcBrand.SiemensS7 => "西门子",
         PlcBrand.ModbusTcp => "Modbus",
         PlcBrand.OmronFins => "欧姆龙",
+        PlcBrand.KeyenceKv => "基恩士 KV",
         _ => brand.ToString()
     };
 
@@ -119,6 +127,7 @@ public static class PlcAddressExamples
         {
             PlcBrand.ModbusTcp => examples.FirstOrDefault(example => example.Area == "HOLDING")?.Text,
             PlcBrand.OmronFins => examples.FirstOrDefault(example => example.Area == "DM")?.Text,
+            PlcBrand.KeyenceKv => examples.FirstOrDefault(example => example.Area == "DM")?.Text,
             _ => examples.FirstOrDefault()?.Text
         };
         var guided = sample is null ? "（非 0 即 true）" : $"（如 {sample}，非 0 即 true）";
@@ -126,6 +135,7 @@ public static class PlcAddressExamples
         {
             PlcBrand.ModbusTcp => $"Bool 请改用保持寄存器字地址{guided}",
             PlcBrand.OmronFins => $"Bool 请改用 DM 字地址{guided}",
+            PlcBrand.KeyenceKv => $"Bool 请改用 DM 字地址{guided}",
             _ => $"Bool 请改用字地址{guided}"
         };
     }
@@ -143,6 +153,7 @@ public static class PlcAddressExamples
             PlcBrand.OmronFins => new[] { "CIO0.0", "D100.3" },
             PlcBrand.Simulator => new[] { "D100.3" },
             PlcBrand.MitsubishiMc3E => new[] { "D100.3", "M100" },
+            PlcBrand.KeyenceKv => new[] { "R100", "MR100" },
             _ => Array.Empty<string>()
         };
 

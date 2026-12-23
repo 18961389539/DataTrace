@@ -1,0 +1,266 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using MudBlazor
+
+<section class="dt-tag-editor-card" aria-label="计算与工程能力">
+    <h3 class="dt-tag-editor-card-title">计算与工程能力</h3>
+
+    @if (Owner.IsComputed)
+    {
+        <div class="dt-tag-editor-fields" aria-label="计算点位表达式">
+            <MudTextField @bind-Value="Owner._tag.Expression" @bind-Value:after="OnExpressionChangedAsync"
+                          Label="数学表达式" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                          HelperText="点位名称直接作为变量，例如：入口压力 - 出口压力 或 AVG(T1, T2, T3, T4)"
+                          Error="@(Owner._expressionError is not null)" ErrorText="@Owner._expressionError"
+                          aria-label="数学表达式" />
+            <div class="dt-tag-editor-scale-presets" role="group" aria-label="表达式模板">
+                @foreach (var template in TagEditDialog.ExpressionTemplates)
+                {
+                    var captured = template;
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                               OnClick="@(() => ApplyTemplateAsync(captured.Expression))"
+                               title="@captured.Expression">@captured.Name</MudButton>
+                }
+            </div>
+            <MudText Typo="Typo.caption" Class="dt-muted" role="status">@Owner.ExpressionReferencedSummary</MudText>
+            @if (Owner._expressionError is null)
+            {
+                <div class="dt-tag-editor-simulate" aria-label="表达式试算">
+                    <div class="dt-tag-editor-simulate-head">
+                        <strong>表达式试算</strong>
+                        <span class="dt-tag-editor-simulate-note">白名单函数：AVG / MIN / MAX / SUM / ABS / SQRT / POW / ROUND；除零、循环依赖与非法函数会在保存前拦截</span>
+                    </div>
+                    <div class="dt-tag-editor-formula-actions">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   OnClick="EvaluateExpressionAsync">刷新变量并试算</MudButton>
+                    </div>
+                    @foreach (var variable in Owner._expressionVariables)
+                    {
+                        var captured = variable;
+                        <MudNumericField T="double?" Value="captured.Value"
+                                         ValueChanged="@(value => captured.Value = value)"
+                                         Label="@captured.Name" Immediate="true"
+                                         Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="@($"试算值 {captured.Name}")" />
+                    }
+                    @if (Owner._expressionPreviewError is { } previewError)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Error" role="alert">@previewError</MudText>
+                    }
+                    @if (Owner._expressionPreviewText is { } previewText)
+                    {
+                        <MudText Typo="Typo.body2" Class="dt-tag-editor-formula-result" role="status">试算结果：@previewText</MudText>
+                    }
+                </div>
+            }
+        </div>
+    }
+
+    <div class="dt-tag-editor-fields" aria-label="条件采集">
+        <MudTextField @bind-Value="Owner._tag.ConditionExpression" @bind-Value:after="OnEngineeringChangedAsync"
+                      Label="条件采集表达式（可选）" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                      HelperText="满足条件才记录该点位，例如：入口压力 > 0.5 && 位移 < 10；条件不满足时不判必填、不计入采集明细"
+                      Error="@(Owner._conditionError is not null)" ErrorText="@Owner._conditionError"
+                      aria-label="条件采集表达式" />
+        <MudText Typo="Typo.caption" Class="dt-muted" role="status">@Owner.ConditionReferencedSummary</MudText>
+    </div>
+
+    <div class="dt-tag-editor-fields" aria-label="无效值识别">
+        <MudTextField @bind-Value="Owner._tag.InvalidValues" @bind-Value:after="OnEngineeringChangedAsync"
+                      Label="无效值 / 传感器故障码（可选）" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                      HelperText="例如：-9999, 9999, 65000~65535；原始值或换算值命中时标记数据质量「无效」并阻断采集，不按产品超限判废"
+                      Error="@(Owner._invalidValuesError is not null)" ErrorText="@Owner._invalidValuesError"
+                      aria-label="无效值规则" />
+        <MudText Typo="Typo.caption" Class="dt-muted" role="status">识别规则：@Owner.InvalidValuesSummary</MudText>
+    </div>
+
+    @if (Owner.IsNumeric)
+    {
+    <div class="dt-tag-editor-fields" aria-label="小数精度">
+        <div class="dt-tag-editor-calibration-row">
+            <MudNumericField T="int?" @bind-Value="Owner._tag.RawPrecision" @bind-Value:after="OnEngineeringChangedAsync"
+                             Label="原始精度（小数位）" Min="0" Max="12" Immediate="true"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="原始精度" />
+            <MudNumericField T="int?" @bind-Value="Owner._tag.StoragePrecision" @bind-Value:after="OnEngineeringChangedAsync"
+                             Label="存储精度（小数位）" Min="0" Max="12" Immediate="true"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="存储精度" />
+            <MudNumericField T="int?" @bind-Value="Owner._tag.DisplayPrecision" @bind-Value:after="OnEngineeringChangedAsync"
+                             Label="显示精度（小数位）" Min="0" Max="12" Immediate="true"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="显示精度" />
+        </div>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            原始精度作用于解码原始值，存储精度作用于换算/计算后的工程值，显示精度只影响展示；留空表示不取整（精度 0~12 位）。
+        </MudText>
+        @if (Owner._precisionError is { } precisionError)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Error" role="alert">@precisionError</MudText>
+        }
+    </div>
+
+    <div class="dt-tag-editor-fields" aria-label="单位自动换算">
+        @if (Owner.SupportedTargetUnits.Count > 0)
+        {
+            <div class="dt-tag-editor-calibration-row">
+                <MudSelect T="string" @bind-Value="Owner._targetUnit" Label="目标单位"
+                           Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="目标单位">
+                    @foreach (var unit in Owner.SupportedTargetUnits)
+                    {
+                        <MudSelectItem T="string" Value="@unit">@unit</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           Disabled="@(!Owner.CanConvertUnit)" OnClick="ConvertUnitAsync">换算单位</MudButton>
+            </div>
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                @if (Owner._tag.Source == TagDataSource.Plc)
+                {
+                    <text>支持同一量纲自动换算：mm / μm / cm / m、N / kN / mN、Pa / kPa / MPa / bar；限值、预警限、目标值与 PLC 倍率偏移同步换算。</text>
+                }
+                else
+                {
+                    <text>支持同一量纲自动换算：mm / μm / cm / m、N / kN / mN、Pa / kPa / MPa / bar；限值、预警限与目标值同步换算。</text>
+                }
+            </MudText>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                @if (Owner._tag.Source == TagDataSource.Plc)
+                {
+                    <text>先在单位栏填写受支持的单位（如 mm、μm、N、kN、Pa、kPa），即可在此自动换算限值与倍率偏移。</text>
+                }
+                else
+                {
+                    <text>先在单位栏填写受支持的单位（如 mm、μm、N、kN、Pa、kPa），即可在此自动换算限值与目标值。</text>
+                }
+            </MudText>
+        }
+        @if (Owner._unitConversionMessage is { } conversionMessage)
+        {
+            <MudText Typo="Typo.caption" Color="@(Owner._unitConversionFailed ? Color.Error : Color.Success)" role="status">
+                @conversionMessage
+            </MudText>
+        }
+    </div>
+    }
+
+    @if (Owner.IsNumeric && Owner._tag.Source == TagDataSource.Plc)
+    {
+    <div class="dt-tag-editor-fields" aria-label="多点标定">
+        <MudText Typo="Typo.subtitle2">多点标定（分段线性 / 多点拟合）</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">@Owner.CalibrationStatusSummary</MudText>
+        <MudSelect T="TagCalibrationMode" @bind-Value="Owner._multiCalibrationMode"
+                   Label="标定模式" Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="多点标定模式">
+            @foreach (var mode in Enum.GetValues<TagCalibrationMode>())
+            {
+                <MudSelectItem Value="mode">@Owner.CalibrationModeText(mode)</MudSelectItem>
+            }
+        </MudSelect>
+        @foreach (var point in Owner._multiCalibrationPoints)
+        {
+            var captured = point;
+            <div class="dt-tag-editor-calibration-row">
+                <MudNumericField T="double?" @bind-Value="captured.Raw" Label="原始值" Immediate="true"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点原始值" />
+                <MudNumericField T="double?" @bind-Value="captured.Engineering" Label="工程值" Immediate="true"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定点工程值" />
+                @if (Owner._multiCalibrationPoints.Count > 2)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                               OnClick="@(() => RemovePointAsync(captured))">移除</MudButton>
+                }
+            </div>
+        }
+        <div class="dt-tag-editor-calibration-actions">
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" OnClick="AddPointAsync">添加标定点</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ApplyCalibrationAsync">应用多点标定</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ClearCalibrationAsync"
+                       Disabled="@(string.IsNullOrWhiteSpace(Owner._tag.CalibrationJson))">清除多点标定</MudButton>
+        </div>
+        <div class="dt-tag-editor-calibration-row">
+            <MudNumericField T="double?" @bind-Value="Owner._multiCalibrationPreviewRaw" Label="预览原始值" Immediate="true"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="标定预览原始值" />
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="PreviewCalibrationAsync">标定预览</MudButton>
+            @if (Owner._multiCalibrationPreviewResult is { } preview)
+            {
+                <MudText Typo="Typo.body2" role="status">标定结果：@preview</MudText>
+            }
+        </div>
+        @if (Owner._multiCalibrationMessage is { } calibrationMessage)
+        {
+            <MudText Typo="Typo.caption" Color="@(Owner._multiCalibrationFailed ? Color.Error : Color.Success)" role="status">
+                @calibrationMessage
+            </MudText>
+        }
+        @if (Owner._calibrationJsonError is { } calibrationJsonError)
+        {
+            <MudText Typo="Typo.caption" Color="Color.Error" role="alert">@calibrationJsonError</MudText>
+        }
+    </div>
+    }
+</section>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private async Task OnExpressionChangedAsync()
+    {
+        Owner.OnExpressionChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task OnEngineeringChangedAsync()
+    {
+        Owner.OnEngineeringFieldChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ApplyTemplateAsync(string expression)
+    {
+        Owner.ApplyExpressionTemplate(expression);
+        await Owner.RefreshAsync();
+    }
+
+    private async Task EvaluateExpressionAsync()
+    {
+        Owner.EvaluateExpressionPreview();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ConvertUnitAsync()
+    {
+        Owner.ApplyUnitConversion();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task AddPointAsync()
+    {
+        Owner.AddMultiCalibrationPoint();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task RemovePointAsync(TagEditDialog.CalibrationPointDraft point)
+    {
+        Owner.RemoveMultiCalibrationPoint(point);
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ApplyCalibrationAsync()
+    {
+        Owner.ApplyMultiCalibration();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ClearCalibrationAsync()
+    {
+        Owner.ClearMultiCalibration();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task PreviewCalibrationAsync()
+    {
+        Owner.PreviewMultiCalibration();
+        await Owner.RefreshAsync();
+    }
+}

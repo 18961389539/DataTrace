@@ -1,0 +1,305 @@
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Identity
+@using DataTrace.Domain.Entities
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject IConfigurationAuthorizer Authorizer
+@inject AuthenticationStateProvider Auth
+@inject IDialogService DialogService
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工站版本比较与回滚</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_current is null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">当前工站不存在或已被删除。</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+                查看工站 @_current.Code @_current.Name 的历史配置修订：选择一条修订后可逐字段对比“修订当时 → 当前在线”，确认差异后可按修订回滚整份配置（需管理员/工程师权限并先停用采集）。
+            </MudText>
+
+            @if (_history.Count == 0)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true">暂无配置修订记录。</MudAlert>
+            }
+            else
+            {
+                <MudSelect T="long" @bind-Value="_selectedRevisionId" @bind-Value:after="LoadSelectedAsync"
+                           Label="历史修订" aria-label="历史修订"
+                           ToStringFunc="@RevisionLabel">
+                    @foreach (var revision in _history)
+                    {
+                        <MudSelectItem T="long" Value="revision.Id">@RevisionLabel(revision.Id)</MudSelectItem>
+                    }
+                </MudSelect>
+
+                @if (_revisionLoading)
+                {
+                    <MudProgressLinear Indeterminate="true" Class="mt-3" />
+                }
+                else if (_selectedRevision is { } revision)
+                {
+                    <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+                        <div>修订 #@revision.Id · 配置版本 v@(revision.ConfigVersion) · @revision.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss") · @revision.UserName</div>
+                        <div>动作：@revision.Action · 原因：@(string.IsNullOrWhiteSpace(revision.Reason) ? "—" : revision.Reason)</div>
+                    </MudAlert>
+
+                    @if (_revisionStation is null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Class="mt-2">
+                            修订 #@revision.Id 中不包含工站 @_current.Code（可能该工站在此版本之后才创建）。可选择更晚的修订查看差异。
+                        </MudAlert>
+                    }
+                    else
+                    {
+                        <MudText Typo="Typo.subtitle2" Class="mt-3">字段差异（修订 #@revision.Id → 当前在线）</MudText>
+                        <MudAlert Severity="@(_changes.Count == 0 ? Severity.Success : Severity.Info)"
+                                  Dense="true" Variant="Variant.Outlined" Class="my-2" role="status">
+                            @StationConfigComparer.Summarize(_changes)
+                        </MudAlert>
+                        @if (_changes.Count > 0)
+                        {
+                            <MudSimpleTable Dense="true" Hover="true">
+                                <thead>
+                                    <tr>
+                                        <th>类别</th>
+                                        <th>对象</th>
+                                        <th>字段</th>
+                                        <th>修订 #@revision.Id</th>
+                                        <th>当前在线</th>
+                                        <th>变化</th>
+                                    </tr>
+                                </thead>
+                                <tbody>
+                                    @foreach (var change in _changes)
+                                    {
+                                        <tr>
+                                            <td>@change.Category</td>
+                                            <td>@change.Target</td>
+                                            <td>@change.Field</td>
+                                            <td>@(change.Before ?? "—")</td>
+                                            <td>@(change.After ?? "—")</td>
+                                            <td>@KindText(change.Kind)</td>
+                                        </tr>
+                                    }
+                                </tbody>
+                            </MudSimpleTable>
+                        }
+
+                        <MudDivider Class="my-3" />
+                        <MudText Typo="Typo.subtitle2">回滚到修订 #@revision.Id</MudText>
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="my-2">
+                            回滚会替换整份 PLC、工站、点位、曲线、型号和系统设置（不只是本工站）。必须先停用并保存采集；有在制件时请先完成现场处置。回滚本身会生成一条新的审计修订，不会删除历史修订。
+                        </MudAlert>
+                        <MudTextField T="string" @bind-Value="_restoreReason" Label="回滚原因（必填）" Required="true"
+                                      Immediate="true" aria-label="回滚原因"
+                                      HelperText="说明为什么恢复到该修订；原因与新的回滚修订及审计事务一起保存。" />
+                        <MudButton Class="mt-2" Variant="Variant.Filled" Color="Color.Error"
+                                   Disabled="@(_restoring || _snapshot.Settings.CollectEnabled || string.IsNullOrWhiteSpace(_restoreReason))"
+                                   OnClick="RestoreAsync">
+                            @(_restoring ? "正在回滚…" : $"回滚到修订 #{revision.Id}")
+                        </MudButton>
+                        @if (_snapshot.Settings.CollectEnabled)
+                        {
+                            <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-1">
+                                当前采集处于启用状态：请先到设置页停用并保存采集后再回滚。
+                            </MudText>
+                        }
+                    }
+                }
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close" Disabled="_restoring">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int StationId { get; set; }
+
+    [Parameter] public string? StationCode { get; set; }
+
+    private bool _loading = true;
+    private bool _revisionLoading;
+    private bool _restoring;
+    private string? _error;
+    private AppConfigurationSnapshot _snapshot = new();
+    private Station? _current;
+    private IReadOnlyList<ConfigurationRevisionSummary> _history = [];
+    private long _selectedRevisionId;
+    private ConfigurationRevisionSummary? _selectedRevision;
+    private Station? _revisionStation;
+    private IReadOnlyList<StationFieldChange> _changes = [];
+    private string _restoreReason = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _current = _snapshot.Stations.FirstOrDefault(station => station.Id == StationId)
+                   ?? _snapshot.Stations.FirstOrDefault(station =>
+                       !string.IsNullOrWhiteSpace(StationCode)
+                       && string.Equals(station.Code, StationCode, StringComparison.OrdinalIgnoreCase));
+        if (_current is not null)
+        {
+            _history = (await Config.GetRevisionHistoryAsync(0, 30))
+                .Where(item => item.Status == ConfigurationVersionState.Published && item.ConfigVersion > 0)
+                .OrderByDescending(item => item.Id)
+                .ToList();
+            _selectedRevisionId = _history.FirstOrDefault()?.Id ?? 0;
+        }
+
+        _loading = false;
+        if (_selectedRevisionId > 0)
+        {
+            await LoadSelectedAsync();
+        }
+    }
+
+    private string RevisionLabel(long id)
+    {
+        var revision = _history.FirstOrDefault(item => item.Id == id);
+        return revision is null
+            ? $"#{id}"
+            : $"#{revision.Id} · v{revision.ConfigVersion} · {revision.CreatedAt:MM-dd HH:mm} · {revision.UserName}";
+    }
+
+    private async Task LoadSelectedAsync()
+    {
+        _error = null;
+        _revisionStation = null;
+        _changes = [];
+        _selectedRevision = _history.FirstOrDefault(item => item.Id == _selectedRevisionId);
+        if (_selectedRevision is not { } summary || _current is null)
+        {
+            return;
+        }
+
+        _revisionLoading = true;
+        try
+        {
+            var snapshots = await Config.GetVersionSnapshotAsync(summary.Id);
+            var revisionSnapshot = snapshots?.FullSnapshot;
+            if (revisionSnapshot is null)
+            {
+                var detail = await Config.GetRevisionAsync(summary.Id);
+                if (detail is not null && !string.IsNullOrWhiteSpace(detail.SnapshotJson) && detail.SnapshotJson != "{}")
+                {
+                    revisionSnapshot = ConfigurationSnapshotJson.Deserialize<AppConfigurationSnapshot>(detail.SnapshotJson);
+                }
+            }
+
+            if (revisionSnapshot is null)
+            {
+                _error = $"无法读取修订 #{summary.Id} 的完整配置快照";
+                return;
+            }
+
+            _revisionStation = revisionSnapshot.Stations.FirstOrDefault(station => station.Id == _current.Id)
+                               ?? revisionSnapshot.Stations.FirstOrDefault(station =>
+                                   string.Equals(station.Code, _current.Code, StringComparison.OrdinalIgnoreCase));
+            if (_revisionStation is not null)
+            {
+                _changes = StationConfigComparer.Compare(
+                    _revisionStation,
+                    _current,
+                    plcId => _snapshot.PlcConnections.FirstOrDefault(plc => plc.Id == plcId)?.Name
+                             ?? revisionSnapshot.PlcConnections.FirstOrDefault(plc => plc.Id == plcId)?.Name
+                             ?? $"#{plcId}");
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"读取修订失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _revisionLoading = false;
+        }
+    }
+
+    private static string KindText(string kind) => kind switch
+    {
+        StationFieldChange.Added => "新增",
+        StationFieldChange.Removed => "删除",
+        _ => "修改"
+    };
+
+    private async Task RestoreAsync()
+    {
+        if (_restoring || _selectedRevision is not { } revision || string.IsNullOrWhiteSpace(_restoreReason))
+        {
+            return;
+        }
+
+        _error = null;
+        try
+        {
+            await Authorizer.AuthorizeCurrentRoleAsync([AppRoles.Administrator, AppRoles.Engineer]);
+            var latest = await Config.GetSnapshotAsync();
+            if (latest.Settings.CollectEnabled)
+            {
+                _error = "整份配置回滚前必须先停用并保存采集";
+                return;
+            }
+
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name;
+            if (string.IsNullOrWhiteSpace(actor))
+            {
+                _error = "当前会话身份无效，拒绝回滚";
+                return;
+            }
+
+            var confirmed = await DialogService.ConfirmDangerAsync(
+                "回滚整份 PLC 与工艺配置",
+                $"将完整恢复修订 #{revision.Id}（配置版本 v{revision.ConfigVersion}），替换 PLC、工站、点位、曲线、型号和系统设置。"
+                + "本次回滚会生成新的审计修订；在制件应先由现场完成处置。采集必须保持停用，回滚事务会等待正在执行的数据操作结束并再次校验。",
+                "我已检查差异、停用采集并确认整份配置覆盖范围",
+                yesText: "回滚并留审计",
+                cancelText: "取消");
+            if (confirmed != true)
+            {
+                return;
+            }
+
+            _restoring = true;
+            await Changes.RestoreRevisionAsync(
+                revision.Id,
+                new ConfigAudit(
+                    actor,
+                    "RestoreConfigurationRevision",
+                    "ConfigurationRevision",
+                    revision.Id.ToString(),
+                    null,
+                    $"restore revision #{revision.Id}",
+                    _restoreReason.Trim(),
+                    ExpectedVersion: latest.Version));
+            MudDialog?.Close(DialogResult.Ok($"已回滚到修订 #{revision.Id}；回滚本身已作为新修订保存"));
+        }
+        catch (Exception ex)
+        {
+            _error = $"配置未回滚：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _restoring = false;
+        }
+    }
+
+    private void Close() => MudDialog?.Close();
+}

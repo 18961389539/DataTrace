@@ -54,6 +54,16 @@ public sealed class TagTrialReader : ITagTrialReader
         tag.Address = tag.Address?.Trim() ?? "";
         tag.Enabled = true;
 
+        if (tag.Source == TagDataSource.Computed)
+        {
+            var sw = Stopwatch.StartNew();
+            return TagTrialResult.Failed(
+                DateTime.Now,
+                sw.Elapsed.TotalMilliseconds,
+                tag,
+                "计算点位依赖同工站其他点位，请使用多点联合试读或工站试读查看计算结果");
+        }
+
         if (tag.Source == TagDataSource.JsonFile)
         {
             var fileKey = TrialRequestGate.FileKey(request.Station?.Id ?? 0);
@@ -142,7 +152,11 @@ public sealed class TagTrialReader : ITagTrialReader
             tag.Unit ?? "",
             probe.ByteOrder,
             probe.BlockBoundary,
-            probe.UsedCollectorQueue);
+            probe.UsedCollectorQueue)
+        {
+            Quality = decoded.Quality,
+            QualityReason = decoded.QualityReason
+        };
     }
 
     /// <summary>
@@ -219,7 +233,11 @@ public sealed class TagTrialReader : ITagTrialReader
                 tag.Unit ?? "",
                 "",
                 "",
-                null);
+                null)
+            {
+                Quality = decoded.Quality,
+                QualityReason = decoded.QualityReason
+            };
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or ArgumentException or NotSupportedException)
         {

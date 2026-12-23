@@ -7584,3 +7584,42 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     font-size: 0.75rem;
     margin-top: 2px;
 }
+
+/* 曲线分析交互图 */
+.curve-analysis-chart-wrap {
+    width: 100%;
+}
+
+.curve-analysis-svg {
+    width: 100%;
+    height: auto;
+    display: block;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    touch-action: none;
+    user-select: none;
+}
+
+.curve-axis-text {
+    fill: var(--mud-palette-text-secondary);
+    font-size: 11px;
+    font-family: var(--mud-typography-default-family);
+}
+
+.curve-chart-hint {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
+    margin-top: 6px;
+}
+
+.curve-window-handle {
+    cursor: ew-resize;
+}
+
+.curve-window-body {
+    cursor: move;
+}
+
+.curve-measure-layer {
+    cursor: crosshair;
+}

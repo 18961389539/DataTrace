@@ -1,6 +1,7 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -70,12 +71,27 @@ public sealed class CollectionRecoveryBarrier : ICollectionRecoveryBarrier
                 return Fail(steps, startedAt, RecoveryStep.LoadPendingConfirmations, detail, alreadyAdded: true);
             }
 
+            // 重启自动核对上一次未完成事件：应急缓存（独立磁盘/备用网络）中的原始快照
+            // 逐条核对月库并自动回放，回放成功后仍标记人工核对设备事件身份；回放不了则阻塞采集。
+            var emergencyCheck = await ReconcileEmergencyCacheAsync(cancellationToken).ConfigureAwait(false);
+            if (emergencyCheck.Unresolved > 0)
+            {
+                var detail = $"发现 {emergencyCheck.Unresolved} 条应急缓存中的上一次未完成事件尚未核对入库"
+                             + $"（{string.Join("；", emergencyCheck.Failures.Take(3))}），需恢复月库后自动核对或人工核对，采集保持阻塞";
+                steps.Add(RecoveryStepResult.Failure(RecoveryStep.LoadPendingConfirmations, detail, emergencyCheck.Unresolved));
+                return Fail(steps, startedAt, RecoveryStep.LoadPendingConfirmations, detail, alreadyAdded: true);
+            }
+
+            var emergencyNote = emergencyCheck.Total > 0
+                ? $" · 应急缓存自动核对 {emergencyCheck.Recovered}/{emergencyCheck.Total} 条"
+                : "";
             steps.Add(RecoveryStepResult.Success(
                 RecoveryStep.LoadPendingConfirmations,
-                $"待确认留证 {pending.Count} 条（人工核对 {pending.Count(x => x.ManualReviewRequired)} 条）· 无法证明设备事件 {unproven.Count} 条",
-                pending.Count + unproven.Count));
-            _logger.LogInformation("恢复屏障：读取待确认记录 {Count} 条（人工核对 {Manual} 条），无法证明设备事件 {Unproven} 条",
-                pending.Count, pending.Count(x => x.ManualReviewRequired), unproven.Count);
+                $"待确认留证 {pending.Count} 条（人工核对 {pending.Count(x => x.ManualReviewRequired)} 条）· 无法证明设备事件 {unproven.Count} 条{emergencyNote}",
+                pending.Count + unproven.Count + emergencyCheck.Total));
+            _logger.LogInformation("恢复屏障：读取待确认记录 {Count} 条（人工核对 {Manual} 条），无法证明设备事件 {Unproven} 条，应急缓存核对 {Recovered}/{Total} 条",
+                pending.Count, pending.Count(x => x.ManualReviewRequired), unproven.Count,
+                emergencyCheck.Recovered, emergencyCheck.Total);
         }
         catch (Exception ex) when (IsFailure(ex, cancellationToken))
         {
@@ -225,6 +241,98 @@ public sealed class CollectionRecoveryBarrier : ICollectionRecoveryBarrier
         await using var scope = _scopeFactory.CreateAsyncScope();
         var spool = scope.ServiceProvider.GetRequiredService<ISpoolStore>();
         return await spool.DescribeAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task<EmergencyRecoveryCheck> ReconcileEmergencyCacheAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var emergency = scope.ServiceProvider.GetService<IEmergencyCacheStore>();
+        if (emergency is null || !emergency.IsConfigured)
+        {
+            return EmergencyRecoveryCheck.Empty;
+        }
+
+        var entries = await emergency.ListEntriesAsync(cancellationToken).ConfigureAwait(false);
+        if (entries.Count == 0)
+        {
+            return EmergencyRecoveryCheck.Empty;
+        }
+
+        var recovered = 0;
+        var failures = new List<string>();
+        foreach (var entry in entries)
+        {
+            try
+            {
+                await ReconcileEmergencyEntryAsync(scope.ServiceProvider, entry, cancellationToken).ConfigureAwait(false);
+                await emergency.DeleteAsync(entry.Id, cancellationToken).ConfigureAwait(false);
+                recovered++;
+                _logger.LogWarning(
+                    "恢复屏障：应急缓存未完成事件已自动回放并转人工核对，流水 {Serial} 工站 {Station} 层 {Tier} 文件 {EmergencyId}",
+                    entry.SerialNo, entry.Request.Record.StationCode, entry.Tier, entry.Id);
+            }
+            catch (Exception ex) when (IsFailure(ex, cancellationToken))
+            {
+                failures.Add($"{entry.SerialNo}@{entry.Tier}: {ex.Message}");
+            }
+        }
+
+        return new EmergencyRecoveryCheck(recovered, failures.Count, entries.Count, failures);
+    }
+
+    private static async Task ReconcileEmergencyEntryAsync(
+        IServiceProvider services,
+        EmergencyCacheEntry entry,
+        CancellationToken cancellationToken)
+    {
+        var query = services.GetRequiredService<ICollectQuery>();
+        var writer = services.GetRequiredService<ICollectWriter>();
+        var pending = services.GetRequiredService<IPendingWriteBackStore>();
+        var request = entry.Request;
+        request.RequiresWriteBack = true;
+        request.RequiresManualReviewOnPersistence = true;
+        var eventIdentity = request.Record.EventIdentity;
+        var alreadyExists = !string.IsNullOrWhiteSpace(eventIdentity)
+            ? await query.ExistsByEventIdentityAsync(request.MonthKey, eventIdentity, cancellationToken).ConfigureAwait(false)
+            : await query.ExistsCollectAsync(request.MonthKey, request.Record.SerialNo,
+                request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false);
+        if (alreadyExists)
+        {
+            if (request.Record.Id <= 0)
+            {
+                var existingId = !string.IsNullOrWhiteSpace(eventIdentity)
+                    ? await query.FindRecordIdByEventIdentityAsync(request.MonthKey, eventIdentity, cancellationToken).ConfigureAwait(false)
+                    : null;
+                existingId ??= await query.FindCollectRecordIdAsync(request.MonthKey, request.Record.SerialNo,
+                    request.Record.StationId, request.Record.TriggerTime, cancellationToken).ConfigureAwait(false);
+                request.Record.Id = existingId
+                    ?? throw new InvalidOperationException("已检测到采集记录，但无法恢复其数据库 ID；保留应急缓存继续核对");
+            }
+            request.PostCommitRepairPending = true;
+            await writer.RepairPostCommitStateAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+        else
+        {
+            await writer.SaveAsync(request, cancellationToken).ConfigureAwait(false);
+        }
+
+        if (request.Record.Id > 0)
+        {
+            await pending.RequireManualReviewByRecordIdAsync(
+                request.MonthKey,
+                request.Record.Id,
+                "重启核对：应急缓存恢复的上一次未完成事件，设备事件身份待人工确认",
+                cancellationToken).ConfigureAwait(false);
+        }
+    }
+
+    private sealed record EmergencyRecoveryCheck(
+        int Recovered,
+        int Unresolved,
+        int Total,
+        IReadOnlyList<string> Failures)
+    {
+        public static EmergencyRecoveryCheck Empty { get; } = new(0, 0, 0, []);
     }
 
     private async Task<int> ReconcileIndexIntentsAsync(CancellationToken cancellationToken)

@@ -1,0 +1,551 @@
+@page "/curve-analysis"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Evaluation
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using DataTrace.Globalization
+@using DataTrace.Web.Components.Shared
+
+<PageHeader Title="@PageTitles.CurveAnalysis" Description="@PageDescriptions.CurveAnalysis" HelpRoute="curve-analysis" Busy="@_loading">
+    <Actions>
+        <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" Disabled="_loading">重新加载</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_error</MudAlert>
+}
+
+<MudPaper Class="pa-4 mb-3">
+    <MudText Typo="Typo.subtitle2" Class="mb-2">分析对象与参数</MudText>
+    <DateRangeFilter @bind-From="_from" @bind-To="_to" OnRangeChanged="LoadAsync" />
+    <div class="row g-3 mt-1">
+        <div class="col-12 col-md-4">
+            <label class="form-label">工站</label>
+            <MudSelect T="int?" Value="_stationId" ValueChanged="OnStationChanged" Label="工站" aria-label="选择工站">
+                @foreach (var station in _stations)
+                {
+                    <MudSelectItem T="int?" Value="@station.Id">@station.Code @station.Name</MudSelectItem>
+                }
+            </MudSelect>
+        </div>
+        <div class="col-12 col-md-4">
+            <label class="form-label">曲线</label>
+            <MudSelect T="int" Value="_curveId" ValueChanged="OnCurveChanged" Label="曲线" aria-label="选择曲线">
+                @foreach (var curve in _curves)
+                {
+                    <MudSelectItem T="int" Value="@curve.Id">@curve.Code @curve.Name</MudSelectItem>
+                }
+            </MudSelect>
+        </div>
+        <div class="col-12 col-md-4">
+            <label class="form-label">序列</label>
+            <MudSelect T="string" Value="_seriesName" ValueChanged="OnSeriesChanged" Label="序列" aria-label="选择序列">
+                <MudSelectItem T="string" Value="@PrimarySeries">（主序列）</MudSelectItem>
+                @foreach (var series in _seriesNames)
+                {
+                    <MudSelectItem T="string" Value="@series">@series</MudSelectItem>
+                }
+            </MudSelect>
+        </div>
+    </div>
+    <div class="row g-3 mt-1">
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-ok-count">OK 样本数</label>
+            <input id="curve-ok-count" type="number" min="0" max="200" class="form-control form-control-sm" @bind="_okSampleCount" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-ng-count">NG 样本数</label>
+            <input id="curve-ng-count" type="number" min="0" max="200" class="form-control form-control-sm" @bind="_ngSampleCount" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-tolerance">标准容差 (%)</label>
+            <input id="curve-tolerance" type="number" min="0" max="100" step="0.5" class="form-control form-control-sm" @bind="_tolerancePercent" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-window-start">判定窗口起点 (%)</label>
+            <input id="curve-window-start" type="number" min="0" max="99" class="form-control form-control-sm"
+                   value="@WindowStartPercent" aria-label="判定窗口起点百分比" @onchange="OnWindowStartChanged" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-window-end">判定窗口终点 (%)</label>
+            <input id="curve-window-end" type="number" min="1" max="100" class="form-control form-control-sm"
+                   value="@WindowEndPercent" aria-label="判定窗口终点百分比" @onchange="OnWindowEndChanged" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-sliding-sigma">滑动窗口阈值 (σ)</label>
+            <input id="curve-sliding-sigma" type="number" min="0.5" max="10" step="0.5" class="form-control form-control-sm" @bind="_slidingWindowSigma" />
+        </div>
+    </div>
+    <div class="row g-3 mt-1">
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-absolute-tolerance">绝对容差</label>
+            <input id="curve-absolute-tolerance" type="number" min="0" step="0.01" class="form-control form-control-sm" @bind="_absoluteTolerance" />
+        </div>
+        <div class="col-12 col-md-10 d-flex align-items-end">
+            <MudText Typo="Typo.caption" Class="dt-muted mb-1">标准判定阈值取「相对容差 × 标准曲线量程」与绝对容差中的较大值。</MudText>
+        </div>
+    </div>
+    <div class="row g-3 mt-1">
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-sliding-window">滑动窗口宽度</label>
+            <input id="curve-sliding-window" type="number" min="3" max="99" class="form-control form-control-sm" @bind="_slidingWindowSize" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-envelope-window">包络窗口宽度</label>
+            <input id="curve-envelope-window" type="number" min="1" max="99" class="form-control form-control-sm" @bind="_envelopeWindow" />
+        </div>
+        <div class="col-6 col-md-2">
+            <label class="form-label" for="curve-cluster-count">聚类数量</label>
+            <input id="curve-cluster-count" type="number" min="1" max="8" class="form-control form-control-sm" @bind="_clusterCount" />
+        </div>
+        <div class="col-12 col-md-6 d-flex align-items-end">
+            <label class="d-flex align-items-center gap-2 mb-1">
+                <input type="checkbox" @bind="_autoAlign" aria-label="自动对齐起始偏移" />
+                <span>自动对齐起始偏移</span>
+            </label>
+        </div>
+    </div>
+    <MudStack Row="true" Spacing="2" Class="mt-3">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_loading" OnClick="LoadAsync">加载并分析</MudButton>
+        <MudText Typo="Typo.caption" Class="dt-muted align-self-center">
+            分析自动取最近 OK/NG 样本，生成标准曲线并执行积分、斜率、导数、峰谷、包络、DTW、对齐、FFT、分段与聚类算法。
+        </MudText>
+    </MudStack>
+</MudPaper>
+
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (_report is { } report)
+{
+    @if (!report.HasData)
+    {
+        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+            @(report.EmptyReason ?? "暂无可分析的曲线样本。")
+        </MudAlert>
+    }
+    else
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">@report.CurveCode @report.CurveName · @report.SeriesName</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@report.StationCode @report.StationName</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">样本 @report.Samples.Count</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">OK @report.Samples.Count(s => s.ActualJudgement == Judgement.Ok)</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">NG @report.Samples.Count(s => s.ActualJudgement == Judgement.Ng)</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">标准曲线 @(report.Standard?.SampleCount ?? 0) 条 OK 生成</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">聚类 @report.Clusters.Count</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">型号 @(string.IsNullOrWhiteSpace(report.RecipeCode) ? "未选型号" : report.RecipeCode)</MudChip>
+                @if (!string.IsNullOrWhiteSpace(report.Unit))
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">单位 @report.Unit</MudChip>
+                }
+            </MudStack>
+            @if (report.Warnings.Count > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                    @foreach (var warning in report.Warnings)
+                    {
+                        <div>@warning</div>
+                    }
+                </MudAlert>
+            }
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                生成时间 @AuditTime(report.GeneratedAt) · 时间范围 @report.From.ToString("yyyy-MM-dd HH:mm") ~ @report.To.ToString("yyyy-MM-dd HH:mm")
+                · 判定窗口 @WindowStartPercent% ~ @WindowEndPercent% · 标准容差 @FormatNumber(_tolerancePercent)%
+            </MudText>
+        </MudPaper>
+
+        @* 标准曲线自动生成 *@
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">标准曲线自动生成</MudText>
+                @if (report.Standard is { } standard)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">
+                        @standard.SampleCount 条 OK 样本 · @standard.Values.Length 点
+                    </MudChip>
+                }
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_loading" OnClick="RegenerateStandardAsync">
+                    重新生成标准曲线
+                </MudButton>
+            </MudStack>
+            @if (report.Standard is { } generated)
+            {
+                <MudText Typo="Typo.body2">@generated.Note</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    标准曲线按当前判定窗口内的 OK 样本自动对齐后逐点取中位数，包络带取 10%/90% 分位；对比判定阈值由相对容差与绝对容差共同决定。
+                </MudText>
+            }
+            else
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">尚未生成标准曲线：需要至少一条实际判定为 OK 且曲线文件完整的样本。</MudText>
+            }
+        </MudPaper>
+
+        @* 多产品曲线叠加、OK/NG 对比与交互测量 *@
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="1">
+                <MudText Typo="Typo.subtitle2">多产品曲线叠加与 OK / NG 对比</MudText>
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetVisibility("all"))">显示全部</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetVisibility("ok"))">仅 OK</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetVisibility("ng"))">仅 NG</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => SetVisibility("none"))">清空叠加</MudButton>
+                <label class="d-flex align-items-center gap-1 ms-2 mb-0">
+                    <input type="checkbox" @bind="_showAnomalies" aria-label="自动标记异常区段" />
+                    <span>自动标记异常区段</span>
+                </label>
+            </MudStack>
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="1">
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ZoomIn">放大</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ZoomOut">缩小</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ResetZoom">重置缩放</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="FocusAnomaly">聚焦异常</MudButton>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    局部放大 @((int)Math.Round(_zoomStartRatio * 100))% ~ @((int)Math.Round(_zoomEndRatio * 100))%
+                    · 当前样本 @(ActiveSample is { } active ? (string.IsNullOrWhiteSpace(active.PalletCode) ? $"#{active.CurveRecordId}" : active.PalletCode) : "—")
+                </MudText>
+            </MudStack>
+
+            <CurveAnalysisChart Series="BuildChartSeries()"
+                                Regions="BuildRegions()"
+                                Band="BuildBand()"
+                                DecisionStartRatio="_decisionStartRatio"
+                                DecisionEndRatio="_decisionEndRatio"
+                                ZoomStartRatio="_zoomStartRatio"
+                                ZoomEndRatio="_zoomEndRatio"
+                                OnDecisionChanged="OnDecisionChangedAsync"
+                                OnZoomChanged="OnZoomChanged"
+                                OnMeasureRatio="OnMeasureRatio"
+                                MeasureX="_measureX"
+                                MeasureLabel="_measureLabel"
+                                ShowAnomalies="_showAnomalies"
+                                YAxisLabel="@($"{report.CurveName} / {report.SeriesName}")" />
+
+            <div class="mt-2">
+                @foreach (var sample in VisibleSamples)
+                {
+                    var label = string.IsNullOrWhiteSpace(sample.PalletCode) ? $"#{sample.CurveRecordId}" : sample.PalletCode;
+                    <span class="d-inline-flex align-items-center gap-1 me-3 mb-1">
+                        <span style="@($"display:inline-block;width:10px;height:10px;border-radius:50%;background:{(sample.ActualJudgement == Judgement.Ng ? "#c62828" : "#2e7d32")}")"></span>
+                        <span>@label（@JudgementLabel(sample.ActualJudgement)）· 重新判定 @VerdictLabel(sample.RejudgeVerdict)</span>
+                    </span>
+                }
+                @if (report.Standard is not null)
+                {
+                    <span class="d-inline-flex align-items-center gap-1 me-3 mb-1">
+                        <span style="display:inline-block;width:14px;height:5px;background:#1565c0"></span>
+                        <span>标准曲线（含 10%/90% 包络带）</span>
+                    </span>
+                }
+            </div>
+
+            <MudPaper Class="pa-3 mt-3" Outlined="true">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap" Spacing="2">
+                    <MudText Typo="Typo.subtitle2">任意位置测量</MudText>
+                    <MudText Typo="Typo.body2">@(_measureLabel ?? "点击曲线任意位置，或在右侧输入采样索引后点击「测量」。")</MudText>
+                    <MudSpacer />
+                    <input type="text" inputmode="numeric" class="form-control form-control-sm" style="max-width:150px"
+                           aria-label="测量采样索引" placeholder="采样索引" @bind="_measureIndexText" />
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="MeasureByIndex">测量</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearMeasure">清除</MudButton>
+                </MudStack>
+                @if (_measureError is not null)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error">@_measureError</MudText>
+                }
+            </MudPaper>
+        </MudPaper>
+
+        @* 样本列表：曲线选择与批量重新判定结果 *@
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">历史样本与重新判定</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">勾选样本叠加显示；点击「查看」切换当前样本的特征、分段与异常区段。</MudText>
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Disabled="_loading" OnClick="RejudgeAsync">
+                    批量重新判定
+                </MudButton>
+            </MudStack>
+            <MudTable T="CurveAnalysisSample" Items="report.Samples" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+                <HeaderContent>
+                    <MudTh>叠加</MudTh>
+                    <MudTh>当前</MudTh>
+                    <MudTh>产品 / 时间</MudTh>
+                    <MudTh>原始判定</MudTh>
+                    <MudTh>重新判定</MudTh>
+                    <MudTh>聚类</MudTh>
+                    <MudTh>RMS / 最大偏差</MudTh>
+                    <MudTh>DTW</MudTh>
+                    <MudTh>异常区段</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="叠加">
+                        <input type="checkbox" checked="@_visibleIds.Contains(context.CurveRecordId)"
+                               aria-label="@($"叠加样本 {context.CurveRecordId}")"
+                               @onchange="@(e => ToggleVisibility(context.CurveRecordId, e))" />
+                    </MudTd>
+                    <MudTd DataLabel="当前">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => SetActive(context.CurveRecordId))">查看</MudButton>
+                    </MudTd>
+                    <MudTd DataLabel="产品 / 时间">
+                        <div>@(string.IsNullOrWhiteSpace(context.PalletCode) ? $"#{context.CurveRecordId}" : context.PalletCode)</div>
+                        <MudText Typo="Typo.caption" Class="dt-muted">@AuditTime(context.Time) · @context.PointCount 点</MudText>
+                    </MudTd>
+                    <MudTd DataLabel="原始判定">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                                 Color="@(context.ActualJudgement == Judgement.Ng ? Color.Error : context.ActualJudgement == Judgement.Ok ? Color.Success : Color.Default)">
+                            @JudgementLabel(context.ActualJudgement)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="重新判定">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@VerdictColor(context.RejudgeVerdict)">
+                            @VerdictLabel(context.RejudgeVerdict)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="聚类">@(string.IsNullOrWhiteSpace(context.ClusterLabel) ? "—" : context.ClusterLabel)</MudTd>
+                    <MudTd DataLabel="RMS / 最大偏差">@(context.Shape is { } shape ? $"{FormatNumber(shape.Rms)} / {FormatNumber(shape.MaxDeviation)}" : "—")</MudTd>
+                    <MudTd DataLabel="DTW">@FormatNullable(context.DtwDistance)</MudTd>
+                    <MudTd DataLabel="异常区段">@context.Anomalies.Count</MudTd>
+                </RowTemplate>
+                <NoRecordsContent>
+                    <MudText Typo="Typo.body2" Class="dt-muted">暂无样本</MudText>
+                </NoRecordsContent>
+            </MudTable>
+        </MudPaper>
+
+        @if (ActiveSample is { } current)
+        {
+            @* 特征值自动计算 *@
+            <MudPaper Class="pa-4 mb-3">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                    <MudText Typo="Typo.subtitle2">特征值自动计算（当前样本）</MudText>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                        @(string.IsNullOrWhiteSpace(current.PalletCode) ? $"#{current.CurveRecordId}" : current.PalletCode)
+                    </MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@VerdictColor(current.RejudgeVerdict)">
+                        重新判定：@VerdictLabel(current.RejudgeVerdict)
+                    </MudChip>
+                    <MudText Typo="Typo.caption" Class="dt-muted">@current.RejudgeReason</MudText>
+                </MudStack>
+                <div class="row g-3">
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">最大值 / 峰值位置</MudText>
+                        <MudText>@FormatNumber(current.Features.Max)（@current.Features.MaxIndex）</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">最小值 / 位置</MudText>
+                        <MudText>@FormatNumber(current.Features.Min)（@current.Features.MinIndex）</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">曲线积分 / 做功</MudText>
+                        <MudText>@FormatNumber(current.Features.Integral)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">线性斜率</MudText>
+                        <MudText>@FormatNumber(current.Features.Slope)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">一阶导数最大 / 位置</MudText>
+                        <MudText>@FormatNumber(current.Features.MaxFirstDerivative)（@current.Features.MaxFirstDerivativeIndex）</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">二阶导数最大 / 拐点数</MudText>
+                        <MudText>@FormatNumber(current.Features.MaxSecondDerivative)（@current.Features.InflectionCount）</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">峰谷数量</MudText>
+                        <MudText>峰 @current.Features.PeakCount / 谷 @current.Features.ValleyCount</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">包络线上 / 下均值</MudText>
+                        <MudText>@FormatNumber(current.Features.EnvelopeUpperMean) / @FormatNumber(current.Features.EnvelopeLowerMean)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">包络最大宽度</MudText>
+                        <MudText>@FormatNumber(current.Features.EnvelopeMaxWidth)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">傅里叶主频 / 幅值</MudText>
+                        <MudText>@FormatNullable(current.Features.DominantFrequencyHz) Hz / @FormatNumber(current.Features.DominantAmplitude)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">DTW 相似度距离 / 对齐偏移</MudText>
+                        <MudText>@FormatNullable(current.DtwDistance) / @(current.AlignmentLag is { } lag ? lag.ToString() : "—")</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">均值 / 标准差</MudText>
+                        <MudText>@FormatNumber(current.Features.Mean) / @FormatNumber(current.Features.StdDev)</MudText>
+                    </div>
+                    <div class="col-6 col-md-3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">形状相关系数</MudText>
+                        <MudText>@(current.Shape is { } shape ? FormatNumber(shape.Correlation) : "—")</MudText>
+                    </div>
+                </div>
+            </MudPaper>
+
+            @* 异常区段与峰谷 *@
+            <div class="row g-3 mb-3">
+                <div class="col-12 col-lg-6">
+                    <MudPaper Class="pa-4 h-100">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">自动标记异常区段（当前样本）</MudText>
+                        @if (current.Anomalies.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">未检测到突变、局部异常或形状偏差区段。</MudText>
+                        }
+                        else
+                        {
+                            <MudTable T="CurveAnalysisAnomalySegment" Items="current.Anomalies" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                                <HeaderContent>
+                                    <MudTh>类型</MudTh><MudTh>级别</MudTh><MudTh>采样范围</MudTh><MudTh>X 范围</MudTh><MudTh>说明</MudTh>
+                                </HeaderContent>
+                                <RowTemplate>
+                                    <MudTd DataLabel="类型">@context.Kind</MudTd>
+                                    <MudTd DataLabel="级别">@SeverityLabel(context.Severity)</MudTd>
+                                    <MudTd DataLabel="采样范围">@context.StartIndex ~ @context.EndIndex</MudTd>
+                                    <MudTd DataLabel="X 范围">@FormatNumber(context.StartX) ~ @FormatNumber(context.EndX)</MudTd>
+                                    <MudTd DataLabel="说明">@context.Description</MudTd>
+                                </RowTemplate>
+                            </MudTable>
+                        }
+                        <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">峰谷检测</MudText>
+                        @if (current.PeaksValleys.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">未检测到满足突出度阈值的局部峰谷。</MudText>
+                        }
+                        else
+                        {
+                            <MudTable T="CurveAnalysisPeakValley" Items="current.PeaksValleys" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                                <HeaderContent>
+                                    <MudTh>类型</MudTh><MudTh>索引</MudTh><MudTh>数值</MudTh><MudTh>突出度</MudTh>
+                                </HeaderContent>
+                                <RowTemplate>
+                                    <MudTd DataLabel="类型">@(context.IsPeak ? "峰值" : "谷值")</MudTd>
+                                    <MudTd DataLabel="索引">@context.Index</MudTd>
+                                    <MudTd DataLabel="数值">@FormatNumber(context.Value)</MudTd>
+                                    <MudTd DataLabel="突出度">@FormatNumber(context.Prominence)</MudTd>
+                                </RowTemplate>
+                            </MudTable>
+                        }
+                    </MudPaper>
+                </div>
+                <div class="col-12 col-lg-6">
+                    <MudPaper Class="pa-4 h-100">
+                        <MudText Typo="Typo.subtitle2" Class="mb-2">曲线分段分析（工艺阶段独立判定）</MudText>
+                        @if (current.Segments.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">样本点数不足，无法划分工艺阶段。</MudText>
+                        }
+                        else
+                        {
+                            <MudTable T="CurveSegmentAnalysis" Items="current.Segments" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                                <HeaderContent>
+                                    <MudTh>阶段</MudTh><MudTh>采样 / X 范围</MudTh><MudTh>均值 / 峰值</MudTh><MudTh>积分 / 斜率</MudTh><MudTh>独立判定</MudTh>
+                                </HeaderContent>
+                                <RowTemplate>
+                                    <MudTd DataLabel="阶段">@context.Label</MudTd>
+                                    <MudTd DataLabel="范围">@context.StartIndex ~ @context.EndIndex<br />@FormatNumber(context.StartX) ~ @FormatNumber(context.EndX)</MudTd>
+                                    <MudTd DataLabel="均值 / 峰值">@FormatNumber(context.Mean) / @FormatNumber(context.Peak)</MudTd>
+                                    <MudTd DataLabel="积分 / 斜率">@FormatNumber(context.Integral) / @FormatNumber(context.Slope)</MudTd>
+                                    <MudTd DataLabel="独立判定">
+                                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@VerdictColor(context.Verdict)">
+                                            @VerdictLabel(context.Verdict)
+                                        </MudChip>
+                                        <MudText Typo="Typo.caption" Class="dt-muted">@context.Reason</MudText>
+                                    </MudTd>
+                                </RowTemplate>
+                            </MudTable>
+                        }
+                        <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">傅里叶分析（频谱峰值）</MudText>
+                        @if (current.SpectrumPeaks.Count == 0)
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-muted">采样间隔未知或点数不足，未计算频谱峰值。</MudText>
+                        }
+                        else
+                        {
+                            <MudTable T="CurveFourierPeak" Items="current.SpectrumPeaks" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                                <HeaderContent>
+                                    <MudTh>频率 (Hz)</MudTh><MudTh>幅值</MudTh>
+                                </HeaderContent>
+                                <RowTemplate>
+                                    <MudTd DataLabel="频率 (Hz)">@FormatNumber(context.FrequencyHz)</MudTd>
+                                    <MudTd DataLabel="幅值">@FormatNumber(context.Amplitude)</MudTd>
+                                </RowTemplate>
+                            </MudTable>
+                        }
+                    </MudPaper>
+                </div>
+            </div>
+        }
+
+        @* 历史曲线聚类 *@
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.subtitle2" Class="mb-2">历史曲线聚类（识别不同故障模式）</MudText>
+            @if (report.Clusters.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">暂无聚类结果。</MudText>
+            }
+            else
+            {
+                <MudTable T="CurveClusterSummary" Items="report.Clusters" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>模式</MudTh><MudTh>样本数</MudTh><MudTh>NG 数</MudTh><MudTh>峰值均值</MudTh><MudTh>积分均值</MudTh><MudTh>DTW 均值</MudTh><MudTh>说明</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="模式">@context.Label</MudTd>
+                        <MudTd DataLabel="样本数">@context.Count</MudTd>
+                        <MudTd DataLabel="NG 数">@context.NgCount</MudTd>
+                        <MudTd DataLabel="峰值均值">@FormatNumber(context.MeanPeak)</MudTd>
+                        <MudTd DataLabel="积分均值">@FormatNumber(context.MeanIntegral)</MudTd>
+                        <MudTd DataLabel="DTW 均值">@FormatNullable(context.MeanDtwDistance)</MudTd>
+                        <MudTd DataLabel="说明">@context.Description</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @* 曲线批量重新判定 *@
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">曲线批量重新判定</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">按当前判定窗口与容差重新判定历史曲线；不修改原始采集记录。</MudText>
+                <MudSpacer />
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">通过 @CurrentRejudge.PassCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">关注 @CurrentRejudge.WarningCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">异常 @CurrentRejudge.FailCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">数据不足 @CurrentRejudge.InsufficientCount</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">结论变化 @CurrentRejudge.WouldChangeCount</MudChip>
+            </MudStack>
+            <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                共 @CurrentRejudge.Total 条（原始 OK @CurrentRejudge.OriginalOkCount / NG @CurrentRejudge.OriginalNgCount）；执行于 @AuditTime(CurrentRejudge.ExecutedAt)，容差 @FormatNumber(CurrentRejudge.TolerancePercent)%。
+            </MudText>
+            <MudTable T="CurveRejudgeItem" Items="CurrentRejudge.Items" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>产品</MudTh><MudTh>时间</MudTh><MudTh>原始判定</MudTh><MudTh>重新判定</MudTh><MudTh>结论变化</MudTh><MudTh>最大偏差</MudTh><MudTh>DTW</MudTh><MudTh>原因</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="产品">@context.Label</MudTd>
+                    <MudTd DataLabel="时间">@AuditTime(context.Time)</MudTd>
+                    <MudTd DataLabel="原始判定">@JudgementLabel(context.OriginalJudgement)</MudTd>
+                    <MudTd DataLabel="重新判定">@VerdictLabel(context.NewVerdict)</MudTd>
+                    <MudTd DataLabel="结论变化">@(context.WouldChange ? "是" : "否")</MudTd>
+                    <MudTd DataLabel="最大偏差">@FormatNullable(context.MaxDeviation)</MudTd>
+                    <MudTd DataLabel="DTW">@FormatNullable(context.DtwDistance)</MudTd>
+                    <MudTd DataLabel="原因">@context.Reason</MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudPaper>
+    }
+}
+else if (!_loading && _error is null)
+{
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.body2" Class="dt-muted">选择工站、曲线、序列和时间范围后，点击「加载并分析」查看曲线分析结果。</MudText>
+    </MudPaper>
+}

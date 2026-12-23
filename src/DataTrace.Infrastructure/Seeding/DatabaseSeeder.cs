@@ -127,6 +127,8 @@ public sealed partial class DatabaseSeeder
                 "ALTER TABLE Stations ADD COLUMN DataFileStabilityWindowMs INTEGER NOT NULL DEFAULT 200", cancellationToken).ConfigureAwait(false);
             await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileMaxAgeMs",
                 "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "AcquisitionStrategyJson",
+                "ALTER TABLE Stations ADD COLUMN AcquisitionStrategyJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
             SqliteSchema.DropColumnIfPresent(_db, "Stations", "ScriptPath");
 
             // 判异规则开关（NULL = 全套规则）与按点位冻结的控制限。
@@ -156,6 +158,24 @@ public sealed partial class DatabaseSeeder
             await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "StatusCodeMapJson",
                 "ALTER TABLE Tags ADD COLUMN StatusCodeMapJson TEXT NULL", cancellationToken).ConfigureAwait(false);
 
+            // 点位工程配置扩展：表达式/条件/多点标定/无效值/三级精度/配置版本。
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "Expression",
+                "ALTER TABLE Tags ADD COLUMN Expression TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "ConditionExpression",
+                "ALTER TABLE Tags ADD COLUMN ConditionExpression TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "CalibrationJson",
+                "ALTER TABLE Tags ADD COLUMN CalibrationJson TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "InvalidValues",
+                "ALTER TABLE Tags ADD COLUMN InvalidValues TEXT NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "RawPrecision",
+                "ALTER TABLE Tags ADD COLUMN RawPrecision INTEGER NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "StoragePrecision",
+                "ALTER TABLE Tags ADD COLUMN StoragePrecision INTEGER NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "DisplayPrecision",
+                "ALTER TABLE Tags ADD COLUMN DisplayPrecision INTEGER NULL", cancellationToken).ConfigureAwait(false);
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", "ConfigVersion",
+                "ALTER TABLE Tags ADD COLUMN ConfigVersion INTEGER NOT NULL DEFAULT 1", cancellationToken).ConfigureAwait(false);
+
             // 旧版兼容列。保留以支持迁移，同时在启动时清除历史值。
             await SqliteSchema.AddColumnIfMissingAsync(_db, "AspNetUsers", "MustChangePassword",
                 """ALTER TABLE "AspNetUsers" ADD COLUMN "MustChangePassword" INTEGER NOT NULL DEFAULT 0""", cancellationToken).ConfigureAwait(false);
@@ -167,6 +187,8 @@ public sealed partial class DatabaseSeeder
             MigrationBootstrap.MarkMigrationApplied(_db, "20261012120908_AddTagPurpose");
             // 上面已按补列方式加过判定模式四列，标记迁移已应用，避免 MigrateAsync 重复加列。
             MigrationBootstrap.MarkMigrationApplied(_db, "20270101000000_AddTagEvaluationMode");
+            MigrationBootstrap.MarkMigrationApplied(_db, "20270102000000_AddTagEngineeringConfig");
+            MigrationBootstrap.MarkMigrationApplied(_db, "20270102000001_AddStationAcquisitionStrategy");
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
@@ -177,6 +199,23 @@ public sealed partial class DatabaseSeeder
             "ALTER TABLE Stations ADD COLUMN DataFileStabilityWindowMs INTEGER NOT NULL DEFAULT 200", cancellationToken).ConfigureAwait(false);
         await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileMaxAgeMs",
             "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "AcquisitionStrategyJson",
+            "ALTER TABLE Stations ADD COLUMN AcquisitionStrategyJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
+        // 点位工程配置扩展列：新建库由迁移链建出，老库/异常中断场景在这里兜底补齐。
+        foreach (var (column, sql) in new[]
+                 {
+                     ("Expression", "ALTER TABLE Tags ADD COLUMN Expression TEXT NULL"),
+                     ("ConditionExpression", "ALTER TABLE Tags ADD COLUMN ConditionExpression TEXT NULL"),
+                     ("CalibrationJson", "ALTER TABLE Tags ADD COLUMN CalibrationJson TEXT NULL"),
+                     ("InvalidValues", "ALTER TABLE Tags ADD COLUMN InvalidValues TEXT NULL"),
+                     ("RawPrecision", "ALTER TABLE Tags ADD COLUMN RawPrecision INTEGER NULL"),
+                     ("StoragePrecision", "ALTER TABLE Tags ADD COLUMN StoragePrecision INTEGER NULL"),
+                     ("DisplayPrecision", "ALTER TABLE Tags ADD COLUMN DisplayPrecision INTEGER NULL"),
+                     ("ConfigVersion", "ALTER TABLE Tags ADD COLUMN ConfigVersion INTEGER NOT NULL DEFAULT 1")
+                 })
+        {
+            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", column, sql, cancellationToken).ConfigureAwait(false);
+        }
         PersistenceSchemaGuard.EnsureCurrent(_db, "配置库");
         await _db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken).ConfigureAwait(false);
         var clearedForcedChangeFlags = await _db.Database.ExecuteSqlRawAsync(

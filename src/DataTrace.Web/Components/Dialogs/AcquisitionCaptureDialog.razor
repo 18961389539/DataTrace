@@ -1,0 +1,325 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Application.Acquisition
+@using DataTrace.Domain.Acquisition
+@using DataTrace.Domain.Enums
+@using MudBlazor
+@inject IAcquisitionCaptureStore Store
+@inject IAcquisitionStrategyOperations Operations
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">采集数据记录 · @StationCode</h2>
+    </TitleContent>
+    <DialogContent>
+        <div class="d-flex align-center flex-wrap gap-2 mb-3">
+            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">当前策略：@StrategyText</MudChip>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ReloadAsync" Disabled="_busy"
+                       StartIcon="@Icons.Material.Filled.Refresh">刷新</MudButton>
+            @if (IsEventStrategy)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Error" OnClick="TriggerEventAsync" Disabled="_busy"
+                           StartIcon="@Icons.Material.Filled.ReportProblem">
+                    @(_busy ? "处理中…" : "手动触发事件记录")
+                </MudButton>
+            }
+            @if (_message is not null)
+            {
+                <MudText Typo="Typo.caption" Color="@(_messageIsError ? Color.Error : Color.Success)" role="status">@_message</MudText>
+            }
+        </div>
+
+        <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+            事件前后采集会在异常触发时自动保留异常前 @PreText 秒与异常后 @PostText 秒的点位值、设备状态、曲线、报警以及产品编号与型号；
+            固定周期、变化、条件、高速连续、文件触发、多设备联合与手动采集记录也统一保存在这里。
+        </MudText>
+
+        @if (_records.Count == 0 && !_busy)
+        {
+            <MudAlert Severity="Severity.Normal" Dense="true" Variant="Variant.Outlined">暂无采集记录。</MudAlert>
+        }
+
+        @if (_records.Count > 0)
+        {
+            <MudTable T="AcquisitionCaptureRecord" Items="_records" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm"
+                      OnRowClick="@(args => Select(args.Item))" aria-label="采集数据记录列表">
+                <HeaderContent>
+                    <MudTh>触发时间</MudTh>
+                    <MudTh>策略</MudTh>
+                    <MudTh>触发原因</MudTh>
+                    <MudTh>样本 / 设备</MudTh>
+                    <MudTh>产品编号</MudTh>
+                    <MudTh>型号</MudTh>
+                    <MudTh>报警</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd>@context.TriggeredAt.ToString("MM-dd HH:mm:ss.fff")</MudTd>
+                    <MudTd>@context.StrategyName</MudTd>
+                    <MudTd>@context.TriggerReason</MudTd>
+                    <MudTd>@context.SampleCount 样本 / @context.JointDeviceCount 设备</MudTd>
+                    <MudTd>@(string.IsNullOrWhiteSpace(context.ProductCode) ? "—" : context.ProductCode)</MudTd>
+                    <MudTd>@(string.IsNullOrWhiteSpace(context.RecipeModel) ? "—" : context.RecipeModel)</MudTd>
+                    <MudTd>@context.Alarms.Count</MudTd>
+                </RowTemplate>
+            </MudTable>
+        }
+
+        @if (_selected is { } capture)
+        {
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2" Class="mb-2">记录详情 · @capture.CaptureId</MudText>
+
+            <div class="d-flex flex-wrap gap-2 mb-2">
+                <MudChip T="string" Size="Size.Small" Color="Color.Primary">@capture.StrategyName</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">触发：@capture.TriggerReason</MudChip>
+                @if (capture.StrategyKind == AcquisitionStrategyKind.EventPrePost)
+                {
+                    <MudChip T="string" Size="Size.Small" Color="Color.Warning">异常前 @capture.PreSeconds 秒 / 异常后 @capture.PostSeconds 秒</MudChip>
+                }
+                @if (!string.IsNullOrWhiteSpace(capture.ProductCode))
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">产品：@capture.ProductCode</MudChip>
+                }
+                @if (!string.IsNullOrWhiteSpace(capture.RecipeModel))
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">型号：@capture.RecipeModel</MudChip>
+                }
+            </div>
+
+            @if (!string.IsNullOrWhiteSpace(capture.AccuracyNote))
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2" role="note">
+                    @capture.AccuracyNote
+                </MudAlert>
+            }
+
+            @if (capture.Alarms.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-2">对应报警</MudText>
+                <MudTable T="AcquisitionAlarmSnapshot" Items="capture.Alarms" Dense="true" Breakpoint="Breakpoint.Sm" aria-label="对应报警">
+                    <HeaderContent>
+                        <MudTh>报警</MudTh>
+                        <MudTh>来源</MudTh>
+                        <MudTh>说明</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.Name</MudTd>
+                        <MudTd>@context.Source</MudTd>
+                        <MudTd>@context.Description</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+
+            @if (capture.DeviceState.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3">当时设备状态</MudText>
+                <div class="d-flex flex-wrap gap-2 my-2">
+                    @foreach (var pair in capture.DeviceState)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@($"{pair.Key}：{pair.Value}")</MudChip>
+                    }
+                </div>
+            }
+
+            @if (capture.JointDevices.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3">多设备联合采集</MudText>
+                <MudTable T="AcquisitionJointDevice" Items="capture.JointDevices" Dense="true" Breakpoint="Breakpoint.Sm" aria-label="联合采集设备">
+                    <HeaderContent>
+                        <MudTh>角色</MudTh>
+                        <MudTh>工站</MudTh>
+                        <MudTh>时间</MudTh>
+                        <MudTh>产品编号</MudTh>
+                        <MudTh>点位值</MudTh>
+                        <MudTh>曲线</MudTh>
+                        <MudTh>错误</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.Role</MudTd>
+                        <MudTd>@context.StationCode @context.StationName</MudTd>
+                        <MudTd>@context.At.ToString("HH:mm:ss.fff")</MudTd>
+                        <MudTd>@(string.IsNullOrWhiteSpace(context.PalletCode) ? "—" : context.PalletCode)</MudTd>
+                        <MudTd>@FormatTags(context.Tags)</MudTd>
+                        <MudTd>@FormatCurves(context.Curves)</MudTd>
+                        <MudTd>@(string.IsNullOrWhiteSpace(context.Error) ? "—" : context.Error)</MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+
+            @if (capture.Curves.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3">对应曲线</MudText>
+                <div class="d-flex flex-wrap gap-2 my-2">
+                    @foreach (var curve in capture.Curves)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                            @($"{curve.Name}：{curve.PointCount} 点 / {curve.Series.Count} 序列")
+                        </MudChip>
+                    }
+                </div>
+            }
+
+            @if (capture.Samples.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mt-3">采样明细（@capture.Samples.Count 条）</MudText>
+                <div style="max-height: 360px; overflow-y: auto;">
+                    <MudTable T="AcquisitionSample" Items="capture.Samples" Dense="true" Breakpoint="Breakpoint.Sm" aria-label="采样明细">
+                        <HeaderContent>
+                            <MudTh>时间</MudTh>
+                            <MudTh>阶段</MudTh>
+                            <MudTh>产品编号</MudTh>
+                            <MudTh>点位值</MudTh>
+                            <MudTh>曲线</MudTh>
+                            <MudTh>错误</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd>@context.At.ToString("HH:mm:ss.fff")</MudTd>
+                            <MudTd>@(string.IsNullOrWhiteSpace(context.Phase) ? "—" : context.Phase)</MudTd>
+                            <MudTd>@(string.IsNullOrWhiteSpace(context.PalletCode) ? "—" : context.PalletCode)</MudTd>
+                            <MudTd>@FormatTags(context.Tags)</MudTd>
+                            <MudTd>@FormatCurves(context.Curves)</MudTd>
+                            <MudTd>@(string.IsNullOrWhiteSpace(context.Error) ? "—" : context.Error)</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                </div>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [Parameter] public int StationId { get; set; }
+    [Parameter] public string StationCode { get; set; } = "";
+    [Parameter] public string? StrategyJson { get; set; }
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private IReadOnlyList<AcquisitionCaptureRecord> _records = [];
+    private AcquisitionCaptureRecord? _selected;
+    private bool _busy;
+    private string? _message;
+    private bool _messageIsError;
+
+    private AcquisitionStrategyConfig? Config
+        => AcquisitionStrategyConfig.TryParse(StrategyJson, out var config) ? config : null;
+
+    private bool IsEventStrategy => Config?.Kind == AcquisitionStrategyKind.EventPrePost;
+
+    private string StrategyText
+    {
+        get
+        {
+            var config = Config;
+            if (config is null)
+            {
+                return "默认（PLC 触发/旧链路）";
+            }
+
+            return config.Kind == AcquisitionStrategyKind.EventPrePost
+                ? $"{AcquisitionStrategyCatalog.NameOf(config.Kind)}（前 {config.PreSeconds}s / 后 {config.PostSeconds}s）"
+                : AcquisitionStrategyCatalog.NameOf(config.Kind);
+        }
+    }
+
+    private string PreText => Config?.PreSeconds.ToString() ?? "10";
+    private string PostText => Config?.PostSeconds.ToString() ?? "5";
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        _busy = true;
+        try
+        {
+            _records = await Store.ListAsync(StationId, 50);
+            _selected = _records.FirstOrDefault();
+        }
+        catch (Exception ex)
+        {
+            _message = $"读取采集记录失败：{ex.Message}";
+            _messageIsError = true;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Select(AcquisitionCaptureRecord? record)
+    {
+        if (record is not null)
+        {
+            _selected = record;
+        }
+    }
+
+    private async Task TriggerEventAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _message = null;
+        try
+        {
+            var outcome = await Operations.TriggerManualEventAsync(StationId, "手动触发事件记录");
+            _message = outcome.Message;
+            _messageIsError = !outcome.Ok;
+            _records = await Store.ListAsync(StationId, 50);
+            if (outcome.Capture is not null)
+            {
+                _selected = outcome.Capture;
+            }
+            else if (outcome.Ok)
+            {
+                _selected = _records.FirstOrDefault();
+            }
+        }
+        catch (Exception ex)
+        {
+            _message = $"触发事件记录失败：{ex.Message}";
+            _messageIsError = true;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string FormatTags(IReadOnlyList<AcquisitionTagSnapshot> tags)
+    {
+        if (tags.Count == 0)
+        {
+            return "—";
+        }
+
+        return string.Join("；", tags.Take(8).Select(tag =>
+        {
+            var value = tag.ReadFailed ? "读取失败" : tag.Display;
+            var suffix = string.IsNullOrWhiteSpace(tag.Unit) ? "" : tag.Unit;
+            var quality = tag.Quality == DataQuality.Normal ? "" : $" [{DataQualityRules.DisplayText(tag.Quality)}]";
+            var limit = tag.OutOfLimit ? " [超限]" : "";
+            return $"{tag.Name}={value}{suffix}{quality}{limit}";
+        })) + (tags.Count > 8 ? $" 等 {tags.Count} 项" : "");
+    }
+
+    private static string FormatCurves(IReadOnlyList<AcquisitionCurveSnapshot> curves)
+    {
+        if (curves.Count == 0)
+        {
+            return "—";
+        }
+
+        return string.Join("；", curves.Select(curve =>
+        {
+            var points = curve.Series.Count == 0 ? 0 : curve.Series.Max(s => s.Values.Length);
+            return $"{curve.Name}（{points} 点）";
+        }));
+    }
+
+    private void Close() => MudDialog?.Close();
+}

@@ -85,6 +85,7 @@ public static class AlarmLabels
         "QueueBacklog" => "队列容量",
         "DuplicateEventConflict" => "重复事件冲突",
         "MemoryHold" => "内存保护",
+        "DualStorageFailure" => "双重存储故障",
         _ => string.IsNullOrWhiteSpace(kind) ? "-" : kind
     };
 }

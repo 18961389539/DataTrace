@@ -95,6 +95,9 @@ internal static class ConfigMigrationTestSupport
         await db.Database.ExecuteSqlRawAsync(
             "CREATE INDEX \"IX_MesOutbox_Status_CreatedAt\" ON \"MesOutbox\" (\"Status\", \"CreatedAt\")");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ActiveSessions\" DROP COLUMN \"RecipeSnapshot\"");
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ProductGenealogyBindings\"");
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ProductReworkRecords\"");
+        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"TestEquipments\"");
         await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ConfigurationRevisions\"");
         await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"WorkOrders\"");
         await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Recipes\" DROP COLUMN \"Model\"");
@@ -108,6 +111,7 @@ internal static class ConfigMigrationTestSupport
         foreach (var column in new[]
                  {
                      "TargetConfigVersion", "MessageSchemaVersion", "InterfaceVersion", "TargetEndpoint",
+                     "InterfaceConfigSnapshotJson",
                      "CustomerReceiptNo", "BusinessCode", "AcceptedAt", "FinalizedAt"
                  })
         {

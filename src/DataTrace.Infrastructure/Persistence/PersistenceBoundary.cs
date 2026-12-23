@@ -55,7 +55,11 @@ public static class PersistenceBoundary
         "AlarmOccurrenceEvidences",
         "QualityIncidents",
         "QualityIncidentEvidence",
-        "QualityIncidentActivities"
+        "QualityIncidentActivities",
+        // 产品追溯：零部件绑定、返工复测、测试设备校准
+        "ProductGenealogyBindings",
+        "ProductReworkRecords",
+        "TestEquipments"
     };
 
     /// <summary>运行库（每个月度库）拥有的表。</summary>

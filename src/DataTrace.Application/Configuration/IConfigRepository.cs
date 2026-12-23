@@ -144,6 +144,12 @@ public sealed class MesOutboxSnapshot
     /// <summary>最近一次失败的时间。</summary>
     public DateTime? LastFailureAt { get; init; }
 
+    /// <summary>未完成消息总数：待推送 + 发送中 + 退避重试 + 已受理 + 待人工核对。</summary>
+    public int OpenBacklogCount => PendingCount + SendingCount + RetryWaitingCount + AcceptedCount + ManualReviewCount;
+
+    /// <summary>未完成消息中未锁定完整接口配置快照的旧版本消息数（配置变更时会回退使用新配置）。</summary>
+    public int UnboundBacklogCount { get; init; }
+
     /// <summary>按工站统计。</summary>
     public IReadOnlyList<MesOutboxCountBy> ByStation { get; init; } = [];
 

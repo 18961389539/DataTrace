@@ -1,6 +1,8 @@
 @page "/config/stations"
 @attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Acquisition
 @using DataTrace.Application.Configuration
+@using DataTrace.Domain.Acquisition
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
 @using DataTrace.Domain.Validation
@@ -13,6 +15,7 @@
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject IStationTrialReader Trial
+@inject IAcquisitionStrategyOperations StrategyOperations
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider Auth
 @inject DtToast Toast
@@ -47,9 +50,44 @@
 @if (_plcs.Count == 0)
 {
     <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">
-        还没有 PLC 连接，请先到「PLC 连接」页新增，再回来新增工站。
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>还没有 PLC 连接：可用下方「模板库」或「复制 / 批量创建」直接离线完成工程配置（自动创建停用的离线占位 PLC），或先创建离线占位 PLC 后使用「新增工站」。</span>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="CreateOfflinePlc" Disabled="_busy">
+                创建离线配置 PLC
+            </MudButton>
+        </div>
     </MudAlert>
 }
+
+<section class="dt-station-engineering dt-page-toolbar" aria-label="工站工程工具">
+    <MudText Typo="Typo.subtitle2">工程配置</MudText>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenCopyDialog"
+               Disabled="@(_busy || _current is null)"
+               StartIcon="@Icons.Material.Filled.ContentCopy">
+        复制 / 批量创建
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenTemplateDialog"
+               Disabled="_busy"
+               StartIcon="@Icons.Material.Filled.DashboardCustomize">
+        模板库
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenCompareDialog"
+               Disabled="@(_busy || _stations.Count < 2)"
+               StartIcon="@Icons.Material.Filled.CompareArrows">
+        工站比较
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenPublishCheckDialog"
+               Disabled="@(_busy || _current is null || _current.Id <= 0)"
+               StartIcon="@Icons.Material.Filled.FactCheck">
+        发布前检查
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenRevisionDialog"
+               Disabled="@(_busy || _current is null || _current.Id <= 0)"
+               StartIcon="@Icons.Material.Filled.History">
+        版本比较 / 回滚
+    </MudButton>
+    <MudText Typo="Typo.caption" Class="dt-muted">离线可用：所有检查按品牌规则在本地完成，不连接 PLC</MudText>
+</section>
 
 <section class="dt-station-picker dt-page-toolbar" aria-label="工站选择">
     <div class="dt-station-picker-heading">
@@ -136,7 +174,28 @@
                             有未保存的改动
                         </MudChip>
                     }
+                    <div data-dt-validation="strategy" class="d-inline-flex align-center">
+                        <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined"
+                                 aria-label="@($"当前采集策略：{StrategyLabel}")">
+                            策略：@StrategyLabel
+                        </MudChip>
+                    </div>
                     <MudSpacer />
+                    <MudButton Variant="Variant.Outlined" OnClick="OpenAcquisitionStrategy" Disabled="@(_busy || _trialBusy || _manualBusy)"
+                               StartIcon="@Icons.Material.Filled.Tune"
+                               aria-label="@($"配置工站 {_current.Code} 的采集策略")">
+                        采集策略
+                    </MudButton>
+                    <MudButton Variant="Variant.Outlined" OnClick="ManualCapture" Disabled="@(_busy || _manualBusy)"
+                               StartIcon="@(_manualBusy ? Icons.Material.Filled.Sync : Icons.Material.Filled.PlayArrow)"
+                               aria-label="@($"手动采集工站 {_current.Code} 一次")">
+                        @(_manualBusy ? "采集中…" : "手动采集")
+                    </MudButton>
+                    <MudButton Variant="Variant.Outlined" OnClick="OpenAcquisitionCaptures" Disabled="@(_busy)"
+                               StartIcon="@Icons.Material.Filled.History"
+                               aria-label="@($"查看工站 {_current.Code} 的采集数据记录")">
+                        数据记录
+                    </MudButton>
                     @* 试读读的是页面当前这份（含未保存改动），用于验证刚改的地址配对没有 —— 
                        它只读，所以不需要先保存。停机（采集关闭）时没有连接可用，按钮禁用并在下方说明原因。 *@
                     <MudButton Variant="Variant.Outlined" Color="Color.Secondary" OnClick="TrialStation"
@@ -389,6 +448,9 @@
                                 @FileSourceSummary
                             </MudText>
                             <MudSpacer />
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="BatchEditTags" Disabled="_busy">批量编辑</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ImportTagPreview" Disabled="_busy">Excel 导入预览</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenJointTrialRead" Disabled="_busy">多点联合试读</MudButton>
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                                        OnClick="AddTag" Disabled="_busy">新增点位</MudButton>
                         </MudStack>
@@ -424,8 +486,8 @@
                                             <text> · 长 @context.Length</text>
                                         }
                                     </MudText>
-                                    <MudText Typo="Typo.body2">@context.Address</MudText>
-                                    <MudText Typo="Typo.caption" Class="dt-muted">用途：@DisplayLabels.TagPurposeText(context.Purpose)</MudText>
+                                    <MudText Typo="Typo.body2">@(context.Source == TagDataSource.Computed ? (string.IsNullOrWhiteSpace(context.Expression) ? "未配置表达式" : context.Expression) : context.Address)</MudText>
+                                    <MudText Typo="Typo.caption" Class="dt-muted">用途：@DisplayLabels.TagPurposeText(context.Purpose) · 配置版本 v@(context.ConfigVersion)</MudText>
                                 </MudTd>
                                 <MudTd DataLabel="限值">
                                     <MudText Typo="Typo.body2">@LimitSummary(context)</MudText>
@@ -610,7 +672,12 @@
         : "字段路径 a.b.c";
 
     private string SourceLabel(TagDataSource source)
-        => source == TagDataSource.JsonFile ? $"{FileKind} 文件" : "PLC 寄存器";
+        => source switch
+        {
+            TagDataSource.JsonFile => $"{FileKind} 文件",
+            TagDataSource.Computed => "计算点位",
+            _ => "PLC 寄存器"
+        };
 
     /// <summary>工站里是否有点位取自 JSON 文件（只看启用中的点位：停用的不参与采集）。</summary>
     private static bool HasFileSourceTag(Station station)
@@ -694,9 +761,24 @@
 
     private int _depth;
     private bool _busy;
+    private bool _manualBusy;
 
     /// <summary>试读的独立忙标记：不能占 _busy —— 否则读一次会把保存按钮也一起锁住。</summary>
     private bool _trialBusy;
+
+    private string StrategyLabel => _current is null ? "默认" : DescribeStrategy(_current);
+
+    private static string DescribeStrategy(Station station)
+    {
+        if (!AcquisitionStrategyConfig.TryParse(station.AcquisitionStrategyJson, out var config))
+        {
+            return "默认（PLC 触发/文件源）";
+        }
+
+        return config.Kind == AcquisitionStrategyKind.EventPrePost
+            ? $"事件前后（前{config.PreSeconds}s/后{config.PostSeconds}s）"
+            : AcquisitionStrategyCatalog.NameOf(config.Kind);
+    }
     private StationTrialResult? _trial;
     private Station? _trialStation;
     private string? _trialConfiguration;
@@ -726,6 +808,7 @@
     private string? _palletError;
     private string? _palletLengthError;
     private string? _occupiedError;
+    private string? _strategyError;
     private string? _dataPathError;
     private string? _dataPathWarning;
     private string? _firstError;
@@ -741,7 +824,8 @@
         ("trigger", "触发 / 回写地址", _triggerError, 0), ("triggerValue", "触发值", _triggerValueError, 0),
         ("pallet", "托盘码地址", _palletError, 0), ("palletLength", "托盘码长度", _palletLengthError, 0),
         ("occupied", "有料地址", _occupiedError, 0), ("first", "首站", _firstError, 0),
-        ("last", "末站", _lastError, 0), ("dataPath", "数据文件路径", _dataPathError, 1)
+        ("last", "末站", _lastError, 0), ("strategy", "采集策略", _strategyError, 0),
+        ("dataPath", "数据文件路径", _dataPathError, 1)
     }.Where(issue => issue.Error is not null).Select(issue => new ValidationIssue(issue.Field, issue.Label, issue.Error!, issue.Tab)).ToList();
 
     private void FocusIssue(ValidationIssue issue)
@@ -786,7 +870,9 @@
     private static string DataTypeLabel(TagDataSource source, PlcDataType dataType)
         => source == TagDataSource.JsonFile
             ? (dataType == PlcDataType.String ? "文本" : "数值")
-            : DisplayLabels.DataType(dataType);
+            : source == TagDataSource.Computed
+                ? "数值（表达式）"
+                : DisplayLabels.DataType(dataType);
 
     /// <summary>限值摘要：只放规格带（带上单位），细节留给编辑对话框。</summary>
     private static string LimitSummary(TagDefinition tag)
@@ -1029,14 +1115,44 @@
             : null;
         _nameError = string.IsNullOrWhiteSpace(_current.Name) ? "工站名称不能为空" : null;
         _plcError = _plcs.Any(p => p.Id == _current.PlcConnectionId) ? null : "请选择所属 PLC";
-        _triggerError = AddressError(_current.TriggerAddress, "触发 / 回写地址不能为空", PlcDataType.Int16, 0);
-        _triggerError ??= DataTrace.Plc.Planning.DeviceEventProtocol.ConfigurationError(_current, CurrentPlc?.Brand ?? PlcBrand.Simulator);
+        var needsPlcTrigger = AcquisitionStrategyConfig.RequiresPlcTrigger(_current);
+        _triggerError = needsPlcTrigger
+            ? AddressError(_current.TriggerAddress, "触发 / 回写地址不能为空", PlcDataType.Int16, 0)
+            : null;
+        if (needsPlcTrigger)
+        {
+            _triggerError ??= DataTrace.Plc.Planning.DeviceEventProtocol.ConfigurationError(_current, CurrentPlc?.Brand ?? PlcBrand.Simulator);
+        }
+
+        _strategyError = null;
+        if (AcquisitionStrategyConfig.TryParse(_current.AcquisitionStrategyJson, out var strategyConfig))
+        {
+            var strategyErrors = strategyConfig.Validate(_current).ToList();
+            if (strategyConfig.Kind == AcquisitionStrategyKind.MultiDeviceJoint)
+            {
+                var missing = strategyConfig.LinkedDevices
+                    .Select(x => x.StationId)
+                    .Where(id => _stations.All(x => x.Id != id))
+                    .Distinct()
+                    .ToList();
+                if (missing.Count > 0)
+                {
+                    strategyErrors.Add($"多设备联合采集引用了不存在的工站：{string.Join(", ", missing)}");
+                }
+            }
+
+            if (strategyErrors.Count > 0)
+            {
+                _strategyError = string.Join("；", strategyErrors);
+            }
+        }
+
         _palletError = AddressError(
             _current.PalletCodeAddress, "托盘码地址不能为空", _current.PalletCodeDataType, _current.PalletCodeLength);
         _occupiedError = string.IsNullOrWhiteSpace(_occupiedAddress)
             ? null
             : AddressError(_occupiedAddress, "有料地址不能为空", PlcDataType.Int16, 0);
-        _triggerValueError = StationConfigLimits.TriggerValueError(_current.TriggerValue);
+        _triggerValueError = needsPlcTrigger ? StationConfigLimits.TriggerValueError(_current.TriggerValue) : null;
         _palletLengthError = StationConfigLimits.PalletCodeLengthError(_current.PalletCodeLength);
         _dataPathError = null;
         _dataPathWarning = null;
@@ -1182,7 +1298,7 @@
             return _codeError is null && _nameError is null && _plcError is null
                    && _sequenceError is null && _triggerError is null && _triggerValueError is null
                    && _palletError is null && _palletLengthError is null && _occupiedError is null
-                   && _dataPathError is null
+                   && _strategyError is null && _dataPathError is null
                    && _firstError is null && _lastError is null;
         }
     }
@@ -1268,6 +1384,238 @@
             await RefreshAfterChildChange(station, tab);
             Toast.Add(creating ? $"点位 {edited.Name} 已添加" : $"点位 {edited.Name} 已保存", Severity.Success);
         });
+    }
+
+    /// <summary>批量编辑点位：弹窗返回已校验的候选点位，页面统一确认后逐项落库并写审计。</summary>
+    private async Task BatchEditTags()
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+
+        var station = _current;
+        var dialog = await DialogService.ShowAsync<TagBatchEditDialog>(
+            "批量编辑点位",
+            new DialogParameters { ["Tags"] = station.Tags.OrderBy(t => t.Name).ToList() },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not IReadOnlyList<TagDefinition> edited || edited.Count == 0)
+        {
+            return;
+        }
+
+        await Run("批量编辑点位", async () =>
+        {
+            if (!await ConfirmChildAsync($"批量编辑点位（{edited.Count} 个）",
+                    baselineStation =>
+                    {
+                        foreach (var tag in edited)
+                        {
+                            tag.StationId = station.Id;
+                            ReplaceTag(baselineStation, tag);
+                        }
+                    }))
+            {
+                return;
+            }
+
+            foreach (var tag in edited)
+            {
+                var oldTag = station.Tags.FirstOrDefault(t => t.Id == tag.Id);
+                tag.StationId = station.Id;
+                await Changes.SaveTagAsync(tag, await AuditOf(
+                    "Save", "TagDefinition", $"{station.Code}/{tag.Name}",
+                    oldTag is null ? null : $"{oldTag.Address}; {oldTag.DataType}; {oldTag.Unit}",
+                    $"batch; source={tag.Source}; {tag.Address}; {tag.DataType}; {tag.Unit}; limits={DisplayLabels.LimitRange(tag.LowerLimit, tag.UpperLimit)}"));
+            }
+
+            var tab = _tab;
+            await RefreshAfterChildChange(station, tab);
+            Toast.Add($"已批量更新 {edited.Count} 个点位", Severity.Success);
+        });
+    }
+
+    /// <summary>Excel/CSV 导入预览：先看新增/修改/删除/冲突，确认后按行落库或删除。</summary>
+    private async Task ImportTagPreview()
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+
+        var station = _current;
+        var dialog = await DialogService.ShowAsync<TagImportPreviewDialog>(
+            "Excel / CSV 点位导入预览",
+            new DialogParameters { ["Tags"] = station.Tags.OrderBy(t => t.Name).ToList() },
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not TagImportPreview preview || !preview.HasApplicableChanges)
+        {
+            return;
+        }
+
+        var upserts = preview.Rows.Where(r => r.CanApply && r.Action is TagImportAction.Add or TagImportAction.Modify && r.Tag is not null)
+            .Select(r => (Row: r, Tag: r.Tag!.Clone())).ToList();
+        var deletes = preview.Rows.Where(r => r.CanApply && r.Action == TagImportAction.Delete && r.Tag is not null)
+            .Select(r => r.Tag!).ToList();
+        if (upserts.Count == 0 && deletes.Count == 0)
+        {
+            return;
+        }
+
+        await Run("导入点位", async () =>
+        {
+            if (!await ConfirmChildAsync($"导入点位（新增 {upserts.Count(r => r.Row.Action == TagImportAction.Add)} / 修改 {upserts.Count(r => r.Row.Action == TagImportAction.Modify)} / 删除 {deletes.Count}）",
+                    baselineStation =>
+                    {
+                        foreach (var (row, tag) in upserts)
+                        {
+                            tag.StationId = station.Id;
+                            if (row.Action == TagImportAction.Add)
+                            {
+                                tag.Id = 0;
+                            }
+
+                            ReplaceTag(baselineStation, tag);
+                        }
+
+                        foreach (var tag in deletes)
+                        {
+                            RemoveTag(baselineStation, tag.Id);
+                        }
+                    }))
+            {
+                return;
+            }
+
+            foreach (var (row, tag) in upserts)
+            {
+                tag.StationId = station.Id;
+                if (row.Action == TagImportAction.Add)
+                {
+                    tag.Id = 0;
+                }
+
+                await Changes.SaveTagAsync(tag, await AuditOf(
+                    row.Action == TagImportAction.Add ? "Create" : "Save", "TagDefinition", $"{station.Code}/{tag.Name}",
+                    row.Action == TagImportAction.Modify ? station.Tags.FirstOrDefault(t => t.Id == tag.Id)?.Address : null,
+                    $"import; {string.Join("；", row.Changes)}"));
+            }
+
+            foreach (var tag in deletes)
+            {
+                await Changes.DeleteTagAsync(tag.Id, await AuditOf(
+                    "Delete", "TagDefinition", $"{station.Code}/{tag.Name}", tag.Address, "import delete"));
+            }
+
+            var tab = _tab;
+            await RefreshAfterChildChange(station, tab);
+            Toast.Add($"导入完成：更新 {upserts.Count} 个点位，删除 {deletes.Count} 个点位", Severity.Success);
+        });
+    }
+
+    /// <summary>多点联合试读：打开对话框，同时观察多个关联点位与计算结果。</summary>
+    private async Task OpenJointTrialRead()
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["Station"] = _current,
+            ["Connection"] = CurrentPlc,
+            ["Tags"] = _current.Tags.Where(t => t.Enabled).OrderBy(t => t.Name).ToList(),
+            ["ActiveRecipe"] = _activeRecipe,
+            ["Recipes"] = _recipes
+        };
+        await DialogService.ShowAsync<JointTrialReadDialog>(
+            "多点联合试读",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
+    }
+
+    /// <summary>采集策略配置：九种策略的参数与校验在对话框内完成，应用后按正常保存工站流程发布。</summary>
+    private async Task OpenAcquisitionStrategy()
+    {
+        if (_current is null || _busy || _trialBusy)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["Station"] = _current,
+            ["AllStations"] = _stations.ToList(),
+            ["StrategyJson"] = _current.AcquisitionStrategyJson
+        };
+        var dialog = await DialogService.ShowAsync<StationAcquisitionStrategyDialog>(
+            $"采集策略 · {_current.Code}",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not AcquisitionStrategyConfig config)
+        {
+            return;
+        }
+
+        _current.AcquisitionStrategyJson = config.ToJson();
+        ValidateStation();
+        if (_strategyError is not null)
+        {
+            _showValidationSummary = true;
+            Toast.Add("采集策略校验未通过，请修正后再保存", Severity.Error);
+            return;
+        }
+
+        Toast.Add("采集策略已填入工站，保存后生效", Severity.Info);
+        await SaveStation();
+    }
+
+    /// <summary>手动采集：立即读取当前工站一次并归档，用于调试与实验室测试。</summary>
+    private async Task ManualCapture()
+    {
+        if (_current is null || _busy || _manualBusy)
+        {
+            return;
+        }
+
+        _manualBusy = true;
+        try
+        {
+            var outcome = await StrategyOperations.CaptureManualAsync(_current.Id, "手动采集（调试/实验室）");
+            Toast.Add(outcome.Message, outcome.Ok ? Severity.Success : Severity.Error);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"手动采集失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _manualBusy = false;
+        }
+    }
+
+    /// <summary>查看该工站最近采集策略记录：事件前后数据、周期/变化/条件/高速/文件/联合/手动记录。</summary>
+    private async Task OpenAcquisitionCaptures()
+    {
+        if (_current is null || _busy)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["StationId"] = _current.Id,
+            ["StationCode"] = _current.Code,
+            ["StrategyJson"] = _current.AcquisitionStrategyJson
+        };
+        await DialogService.ShowAsync<AcquisitionCaptureDialog>(
+            $"采集数据记录 · {_current.Code}",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
     }
 
     /// <summary>
@@ -1631,6 +1979,7 @@
             // 历史配置里可能已经存着采集读不到的地址（例如按别的品牌写的、或是位地址）。
             // 进页面就算一遍，别让用户非要去动一下那个输入框才看到红字。
             _occupiedAddress = _current?.Positions.FirstOrDefault()?.OccupiedAddress ?? "";
+            _loadedOccupiedAddress = _occupiedAddress;
             _loadedSnapshot = _current is null ? null : Snapshot(_current);
             ValidateStation();
             if (_current is not null)
@@ -1840,11 +2189,11 @@
 
         var before = _stations.FirstOrDefault(s => s.Id == _current.Id);
         var oldSnap = before is null ? null
-            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; enabled={before.Enabled}";
+            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; enabled={before.Enabled}; strategy={DescribeStrategy(before)}";
         var audit = await AuditOf(
             "Save", "Station", _current.Code, oldSnap,
             $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; " +
-            $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; " +
+            $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; strategy={DescribeStrategy(_current)}; " +
             $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}");
         try
         {
@@ -2252,6 +2601,206 @@
     {
         var user = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
         return new ConfigAudit(user, action, entityType, key, oldValue, newValue, ExpectedVersion: _configVersion);
+    }
+
+    /// <summary>离线工程配置占位：创建停用的 PLC 记录，不建立连接，供无 PLC 环境先完成工站配置。</summary>
+    private Task CreateOfflinePlc() => Run("创建离线配置 PLC", async () =>
+    {
+        if (_plcs.Count > 0)
+        {
+            Toast.Add("已有 PLC 连接，无需创建离线占位", Severity.Info);
+            return;
+        }
+
+        var plc = new PlcConnection
+        {
+            Name = "离线配置 PLC",
+            Brand = PlcBrand.MitsubishiMc3E,
+            Host = "127.0.0.1",
+            Port = 5000,
+            Enabled = false
+        };
+        var audit = await AuditOf("Create", "PlcConnection", plc.Name, null, $"离线占位 PLC（{plc.Brand}，停用，不建立连接）");
+        try
+        {
+            await Changes.SavePlcConnectionAsync(plc, audit);
+        }
+        catch (ConfigurationReviewRequiredException)
+        {
+            var snapshot = await Config.GetSnapshotAsync();
+            plc.Id = snapshot.PlcConnections.Select(item => item.Id).DefaultIfEmpty(0).Max() + 1;
+            var candidate = ConfigChangeSummary.WithPlc(ConfigChangeSummary.Clone(snapshot), plc);
+            var review = await Changes.SubmitForReviewAsync(candidate, audit);
+            await ReloadList();
+            Toast.Add($"已提交双人审核（#{review.Id}）创建离线配置 PLC，审核通过后可用", Severity.Warning);
+            return;
+        }
+
+        await ReloadList();
+        Toast.Add("已创建离线配置 PLC（停用，不建立连接），可继续新增工站或离线配置", Severity.Success);
+    });
+
+    private async Task OpenCopyDialog()
+    {
+        if (_busy || _current is null)
+        {
+            return;
+        }
+
+        if (Dirty)
+        {
+            Toast.Add("请先保存或放弃当前工站未保存的改动，再创建新工站", Severity.Warning);
+            return;
+        }
+
+        var parameters = new DialogParameters { ["InitialStationId"] = _current.Id };
+        var dialog = await DialogService.ShowAsync<StationCopyDialog>(
+            "工站复制 / 批量创建",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not StationProvisionResult outcome)
+        {
+            return;
+        }
+
+        await ReloadList();
+        Toast.Add(outcome.Message, outcome.SubmittedForReview ? Severity.Warning : Severity.Success);
+        if (outcome.Created && outcome.StationCodes.Count > 0)
+        {
+            var created = _stations.FirstOrDefault(station =>
+                string.Equals(station.Code, outcome.StationCodes[0], StringComparison.OrdinalIgnoreCase));
+            if (created is not null)
+            {
+                await Select(created, reload: true);
+                _tab = 0;
+            }
+        }
+    }
+
+    private async Task OpenTemplateDialog()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (Dirty)
+        {
+            Toast.Add("请先保存或放弃当前工站未保存的改动，再按模板创建工站", Severity.Warning);
+            return;
+        }
+
+        var parameters = new DialogParameters();
+        if (CurrentPlc is { } plc)
+        {
+            parameters["InitialPlcId"] = plc.Id;
+        }
+
+        var dialog = await DialogService.ShowAsync<StationTemplateDialog>(
+            "工站模板库",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not StationProvisionResult outcome)
+        {
+            return;
+        }
+
+        await ReloadList();
+        Toast.Add(outcome.Message, outcome.SubmittedForReview ? Severity.Warning : Severity.Success);
+        if (outcome.Created && outcome.StationCodes.Count > 0)
+        {
+            var created = _stations.FirstOrDefault(station =>
+                string.Equals(station.Code, outcome.StationCodes[0], StringComparison.OrdinalIgnoreCase));
+            if (created is not null)
+            {
+                await Select(created, reload: true);
+                _tab = 0;
+            }
+        }
+    }
+
+    private async Task OpenCompareDialog()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters();
+        if (_current is not null)
+        {
+            parameters["InitialStationId"] = _current.Id;
+        }
+
+        var dialog = await DialogService.ShowAsync<StationCompareDialog>(
+            "工站配置比较",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        await dialog.Result;
+    }
+
+    private async Task OpenPublishCheckDialog()
+    {
+        if (_busy || _current is null || _current.Id <= 0)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["Station"] = ConfigChangeSummary.CloneEntity(_current),
+            ["OccupiedAddress"] = _occupiedAddress
+        };
+        var dialog = await DialogService.ShowAsync<StationPublishCheckDialog>(
+            "发布前检查与影响分析",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        await dialog.Result;
+    }
+
+    private async Task OpenRevisionDialog()
+    {
+        if (_busy || _current is null || _current.Id <= 0)
+        {
+            return;
+        }
+
+        if (Dirty)
+        {
+            Toast.Add("请先保存或放弃当前工站未保存的改动，再进行版本比较或回滚", Severity.Warning);
+            return;
+        }
+
+        var stationId = _current.Id;
+        var stationCode = _current.Code;
+        var parameters = new DialogParameters
+        {
+            ["StationId"] = stationId,
+            ["StationCode"] = stationCode
+        };
+        var dialog = await DialogService.ShowAsync<StationRevisionDialog>(
+            "工站版本比较与回滚",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not string message)
+        {
+            return;
+        }
+
+        await ReloadList();
+        var restored = _stations.FirstOrDefault(station => station.Id == stationId)
+                       ?? _stations.FirstOrDefault(station =>
+                           string.Equals(station.Code, stationCode, StringComparison.OrdinalIgnoreCase))
+                       ?? _stations.FirstOrDefault();
+        if (restored is not null)
+        {
+            await Select(restored, reload: true);
+        }
+
+        Toast.Add(message, Severity.Success);
     }
 }
 

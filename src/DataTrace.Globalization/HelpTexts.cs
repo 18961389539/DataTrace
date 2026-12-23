@@ -88,7 +88,7 @@ public static class HelpTexts
     public static readonly HelpTopic ExportLimit = new(
         "导出上限",
         $"一次最多导出前 {SystemDefaults.ExportRowLimit:N0} 条（按当前筛选与排序取）。",
-        $"命中更多时请用「按月分包导出」，或缩小区间分次导。宽表 CSV 会把点位值展开成列；查询方案保存在服务器，按账号共用。");
+        $"按月分包在后台生成完整 ZIP，超 {SystemDefaults.ExportRowLimit:N0} 条自动分片；不可用月库会标为不完整。");
 
     public static readonly HelpTopic ResultCode = new(
         "结果码",
@@ -276,6 +276,11 @@ public static class HelpTexts
         "心跳",
         "按周期往心跳地址写递增（或 0/1 翻转）值，用于向 PLC 证明上位机仍在工作。",
         "只收字地址：填成位地址会被跳过并告警，采集照常；写周期最小按 200 毫秒兜底。");
+
+    public static readonly HelpTopic PlcPerformance = new(
+        "PLC 性能分析",
+        "按每台 PLC 汇总平均/P95/P99 耗时、超时率、断线与重连，并折算 0–100 质量评分。",
+        "平均与最大耗时累计自启动；P95/P99 取最近 512 次样本；建议效果需试读验证。");
 
     public static readonly HelpTopic MergeGap = new(
         "合并间隙",
@@ -478,6 +483,21 @@ public static class HelpTexts
         "面积与上升/保压斜率都按采样序号轴算，不是按时间或位移。",
         "改采样点数或扫描周期后，同一波形的数值会变，历史阈值需要重新标定。");
 
+    public static readonly HelpTopic CurveAnalysisStandard = new(
+        "自动标准曲线",
+        "用 OK 样本按判定窗口自动对齐、重采样后取逐点中位数，10%/90% 分位作包络带。",
+        "无 OK 样本或文件不可用时仅输出特征、异常区段与聚类，重判显示「数据不足」。");
+
+    public static readonly HelpTopic CurveAnalysisAlgorithms = new(
+        "曲线分析算法",
+        "积分/斜率/导数/峰谷/包络/标准对比/DTW/对齐/FFT/滑动窗口/分段均在判定窗口内计算。",
+        "判定窗口、容差、阈值会改变结论；重判只用于分析，不改历史采集记录。");
+
+    public static readonly HelpTopic CurveAnalysisBoundary = new(
+        "重新判定边界",
+        "批量重新判定按当前标准曲线与容差给出 通过/关注/异常/数据不足 的建议结论，并对比原始 OK/NG 标记是否会改变。",
+        "原始记录保持只读，页面结果仅供质量调查和工艺调参参考；需要变更生产判定时应走质量异常处置流程。");
+
     // ---------- MCP 令牌 ----------
 
     public static readonly HelpTopic McpTokenAccess = new(
@@ -525,6 +545,7 @@ public static class HelpTexts
             "query" => [RangeScope, MatchMode, ExportLimit, ResultCode, RecipeScope, JudgementThreeState, PalletTransit],
             "reports" => [YieldRate, AverageYield, ShiftWindow, ShiftShortfall, NgSource, RecipeScope, IssueShare, LimitThreeTiers, TrendSampleLimit, Capability, SegmentAsterisk, FirstNgStation, SpecClearance, MissingPoint],
             "curve-baseline" => [BaselineSampleCounts, RecipeMismatch, DeviationThresholds, OnlineBaseline, CriterionDisabled, CurveFeatureAxis],
+            "curve-analysis" => [CurveAnalysisStandard, CurveAnalysisAlgorithms, CurveAnalysisBoundary],
             "logs" => [LogTimeRange, LogTimestamp, LogEntityKey, LogChange, LogKeyword],
             "config/plc" => [Heartbeat, PlcEnabled, MergeGap, SimulatorBrand],
             "config/stations" => [TriggerValue, TagDataSource, BoolAddress, FirstLastStation],
@@ -533,6 +554,7 @@ public static class HelpTexts
             "config/settings" => [SaveToDispatch, ScanInterval, WriteRetry, ShiftWindow, ConfigSource, Retention, MesOutbox, MesDeadLetter, MesAtLeastOnce, AlarmCall],
             "alarms" => [AlarmCall, AlarmLifecycle, AlarmScope],
             "diagnostics" => [CollectorLoop, PlcTraffic, SpoolQueue, SessionRecoveryBarrier, CollectorHealth, MesOutbox],
+            "plc-performance" => [PlcPerformance, PlcTraffic, MergeGap],
             "simulate" => [SimAutoRun, SimPalletInterval, SimNgPercent, SimRunLine, SimLastWriteBack],
             "users" => [Lockout, RoleScope, DeleteUser, UserNameImmutable, DisplayName],
             "record" => [LimitThreeTiers, JudgementThreeState, LimitColumns, OverTolerance, CurvePointCount, DeviationThresholds, RecipeScope, PalletTransit],
@@ -587,6 +609,21 @@ public static class HelpTexts
                     "顶部的「复制诊断摘要」把系统健康、采集循环、每台 PLC 与补传队列的读数整理成一段纯文本，可以直接贴进工单或群里；「审计日志」打开配置变更与登录记录，用来核对采集有没有被人停用、参数是谁改的。",
                     "摘要是当前内存里的读数，与页面可能差一个刷新节拍；页面暂停或这一次读失败时，摘要也会把这两条状态如实写上（暂停时注明读数是哪一刻的快照）。它不含点位值与曲线，那些属于「这一件为什么判废」，去记录明细看。")
             ],
+            "plc-performance" =>
+            [
+                Section("页面用途",
+                    "这一页把每台 PLC 的通信表现收敛到一张表：当前点位数、读取块数、平均耗时、P95、P99、最大耗时、超时率以及综合质量评分。它适合在现场调试时回答两个问题：哪台 PLC 通信偏慢或不稳定，以及哪些分散地址可以通过合并减少通信次数。",
+                    "观测数据来自采集进程内存，重启后重新累计；没有通信样本的新连接显示“无样本”，不会因为零请求被误判成质量差。"),
+                Section("指标口径",
+                    "平均耗时与最大耗时覆盖服务启动以来的全部通信请求；P95、P99 使用最近 512 次请求的耗时样本，用来观察当前抖动而不是被很久以前的尖峰永久拖高。超时率是超时次数除以总请求数；断线次数记录链路从已连接变为断开，重连次数记录断开后重新连接成功。",
+                    "质量评分满分 100：成功率占 50 分，超时率占 25 分（达到 5% 记 0 分），断线占 15 分，重连占 10 分；90 分及以上为优、75 分及以上为良、60 分及以上为中，其余为差。评分只用于横向比较与排查排序，不替代报警与联锁。"),
+                Section("读取优化建议",
+                    "系统基于现有分块读取计划，比较不同合并间隙下的请求次数与估算成本，给出“当前读取需要几次通信、优化后预计可减少至几次”的提示。估算把每次请求按往返开销折算成固定成本加上实际读取字数，减少通信次数的方案通常意味着更少的等待与更稳定的扫描节拍。",
+                    "建议只是根据配置地址算出来的预估，调整寄存器分配或合并间隙后，请到工站页用试读或本页的整站批量测试确认真实效果；涉及写回与握手的改动仍应在停线窗口验证。"),
+                Section("地址批量测试",
+                    "每台 PLC 下的工站都可以点“批量测试整站”，复用采集器现有连接按当前读取计划把所有点位、曲线、触发与托盘地址读一遍，并列出成功、失败与超差点位。测试只读，不写回、不建会话、不推送 MES，也不会改动生产数据。",
+                    "失败时先看错误信息：地址非法、连接未启动或超时都会直接显示在结果里。若批量测试正常但生产仍异常，再检查握手回写、限值与型号配置。")
+            ],
             "query" =>
             [
                 Section("页面用途",
@@ -603,8 +640,8 @@ public static class HelpTexts
                     "判定是 OK、NG 或未判定。结果码 2 是采集成功并放行，11 是质量不合格、不放行；3–10 是这一件没有采成。结果码 1 是待采集触发态，通常不会作为已完成记录展示。",
                     "读失败、校验失败或归档失败应先沿结果码和错误信息排查通讯或数据链路，不能把它当成工艺不合格。工艺不合格看结果码 11 和判定 NG。"),
                 Section("导出与注意事项",
-                    $"导出按当前筛选和排序取前 {SystemDefaults.ExportRowLimit:N0} 条；超过上限时页面会提示截断。需要完整导出时缩小日期范围或增加筛选条件后分批导出。",
-                    "导出权限按页面角色控制。若查询不到旧记录，先确认时间范围、型号筛选和记录保留周期；月库记录被清理后无法从查询页恢复。")
+                    $"单次「导出 CSV」按当前筛选和排序取前 {SystemDefaults.ExportRowLimit:N0} 条，超过上限时页面会提示截断。需要全量时用「按月分包」：后台按自然月用游标逐页读取，超过 {SystemDefaults.ExportRowLimit:N0} 条自动拆成 _001、_002… 分片，打包为 ZIP（含 manifest.json 与 ExportReport.txt），支持暂停、取消与失败重试。",
+                    "若存在不可用月库，导出包、清单与报告会明确标记为不完整，禁止当作完整数据使用。导出权限按页面角色控制。若查询不到旧记录，先确认时间范围、型号筛选和记录保留周期；月库记录被清理后无法从查询页恢复。")
             ],
             "record" =>
             [
@@ -653,6 +690,18 @@ public static class HelpTexts
                 Section("影子模式与注意事项",
                     "页面上的检出、误报和漏报只统计具有明确 OK/NG 判定的独立评估样本；影子模式只记录分析结果，不会改变生产判定，也不会自动拦截工件。",
                     "型号不匹配样本不会参与当前型号基线。改型号编码、曲线定义或采样配置后，先确认样本归属和基线状态，再解释偏离分；后台在线基线通常每 5 分钟按最近 30 天的 OK 样本更新。")
+            ],
+            "curve-analysis" =>
+            [
+                Section("页面用途与样本范围",
+                    "曲线分析页按工站、曲线、序列与时间范围加载最近 OK/NG 样本，用于多产品曲线叠加、OK/NG 对比、自动标准曲线、特征计算、异常区段识别和批量重新判定。",
+                    "样本读取受当前型号范围约束；曲线文件缺失或包含无效数值的记录会被跳过并在页面提示，不会参与标准曲线和聚类。"),
+                Section("交互操作与判定窗口",
+                    "在图表上拖动紫色窗口把手可调整判定窗口，点击曲线任意位置或输入采样索引可测量最近采样点；滚轮及放大/缩小/重置/聚焦异常按钮控制局部放大。",
+                    "判定窗口改变后会重新计算全部特征、分段、标准曲线和重新判定结果；改变容差、自动对齐或滑动窗口阈值后需重新加载分析。"),
+                Section("算法口径与结果边界",
+                    "积分按 X 差值梯形积分，导数为中心差分，峰谷含突出度过滤，标准曲线由 OK 样本自动对齐后中位数生成，DTW 为归一化形状距离，FFT 在补零并加 Hann 窗后取主频，聚类对特征标准化后做 K-Means。",
+                    "批量重新判定仅给出建议结论并标出与原判定不同的样本，不会修改原始采集记录；原始判定仍以当时的限值和采集结果为准。")
             ],
             "logs" =>
             [

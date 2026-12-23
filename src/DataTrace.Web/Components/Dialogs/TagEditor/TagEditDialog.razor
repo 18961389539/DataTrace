@@ -1,0 +1,373 @@
+@namespace DataTrace.Web.Components.Dialogs
+
+@implements IDisposable
+@using System.Globalization
+@using System.Text
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Realtime
+@using DataTrace.Collector
+@using DataTrace.Domain.Constants
+@using DataTrace.Domain.Evaluation
+@using DataTrace.Domain.Validation
+@using DataTrace.Plc.Addresses
+@using DataTrace.Plc.Codec
+@using DataTrace.Plc.Compatibility
+@inject ITagTrialReader Trial
+@inject IAuditLogger Audit
+@inject AuthenticationStateProvider Auth
+@inject DtToast Toast
+@inject IRuntimeStatusHub RuntimeStatus
+@inject IJSRuntime Js
+@inject NavigationManager Navigation
+
+<MudDialog Class="dt-tag-editor-dialog">
+    <DialogContent>
+        <div class="dt-tag-editor">
+            @* 上下文：一眼看清正在改哪台工站、哪条 PLC 连接、当前是否在线。 *@
+            <div class="dt-tag-editor-context" role="group" aria-label="当前工站与 PLC">
+                <span class="dt-tag-editor-context-item">
+                    <span class="dt-tag-editor-context-label">工站</span>@StationLabel
+                </span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-context-item" title="@PlcCapabilityText">
+                    <span class="dt-tag-editor-context-label">PLC</span>@PlcLabel
+                </span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-context-item" title="@EndpointTitle">@EndpointLabel</span>
+                <span class="dt-tag-editor-context-sep" aria-hidden="true">｜</span>
+                <span class="dt-tag-editor-online @OnlineClass" role="status">
+                    <span class="dt-tag-editor-dot" aria-hidden="true"></span>@OnlineText
+                </span>
+            </div>
+            <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-hint">@SourceHint</MudText>
+
+            <div class="dt-tag-editor-columns">
+                <TagBasicPanel Owner="this" />
+
+                <section class="dt-tag-editor-card" aria-label="配置内容">
+                    <h3 class="dt-tag-editor-card-title">配置内容</h3>
+                    <div class="dt-tag-editor-fields">
+                        <MudSelect T="TagPurpose" @bind-Value="_tag.Purpose" @bind-Value:after="OnPurposeChanged" Label="字段用途"
+                                   HelperText="@PurposeHelperText" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                   aria-label="字段用途">
+                            @foreach (var purpose in Enum.GetValues<TagPurpose>())
+                            {
+                                <MudSelectItem Value="purpose">@DisplayLabels.TagPurposeText(purpose)</MudSelectItem>
+                            }
+                        </MudSelect>
+                        @if (IgnoredConfigurations.Count > 0)
+                        {
+                            @* 切换用途或数据类型后，原本填写的限值/SPC/换算参数保留为草稿，但不再参与计算；保存前必须明确确认。 *@
+                            <div class="dt-tag-editor-ignored" role="status" aria-label="不再参与计算的配置">
+                                <strong class="dt-tag-editor-ignored-title">⚠ 以下已填写配置在当前用途下不再参与计算</strong>
+                                <ul class="dt-tag-editor-ignored-list">
+                                    @foreach (var item in IgnoredConfigurations)
+                                    {
+                                        <li>@item</li>
+                                    }
+                                </ul>
+                                <span class="dt-tag-editor-ignored-note">草稿已保留，切回适用的字段用途即可继续使用；保存后这些配置不会参与判定与计算。</span>
+                                <MudCheckBox T="bool" @bind-Value="_ignoredAcknowledged" Dense="true" Color="Color.Warning"
+                                             Label="我已确认以上配置不再参与计算"
+                                             Class="dt-tag-editor-ignored-confirm" aria-label="确认不参与计算的配置" />
+                                @if (_ignoredSubmitAttempted && !_ignoredAcknowledged)
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block" role="alert">
+                                        请先勾选确认以上配置不再参与计算后再保存。
+                                    </MudText>
+                                }
+                            </div>
+                        }
+                        @if (IsFileSource)
+                        {
+                            <MudSelect T="bool" @bind-Value="TagIsText" @bind-Value:after="OnDataTypeChanged" Label="数据类型"
+                                       HelperText="数值参与限值判定，文本只做必填校验" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="点位数据类型">
+                                <MudSelectItem T="bool" Value="false">数值</MudSelectItem>
+                                <MudSelectItem T="bool" Value="true">文本</MudSelectItem>
+                            </MudSelect>
+                        }
+                        else if (IsComputed)
+                        {
+                            <MudSelect T="PlcDataType" @bind-Value="_tag.DataType" @bind-Value:after="OnDataTypeChanged"
+                                       Label="数据类型" HelperText="计算点位只支持数值类型"
+                                       Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="点位数据类型">
+                                @foreach (var t in new[] { PlcDataType.Int16, PlcDataType.Int32, PlcDataType.Float, PlcDataType.Double })
+                                {
+                                    <MudSelectItem Value="t">@DisplayLabels.DataType(t)</MudSelectItem>
+                                }
+                            </MudSelect>
+                        }
+                        else
+                        {
+                            <MudSelect T="PlcDataType" @bind-Value="_tag.DataType" @bind-Value:after="OnDataTypeChanged"
+                                       Label="数据类型" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="点位数据类型">
+                                @foreach (var t in Enum.GetValues<PlcDataType>())
+                                {
+                                    <MudSelectItem Value="t">@DisplayLabels.DataType(t)</MudSelectItem>
+                                }
+                            </MudSelect>
+                        }
+                        @if (TagIsString && !IsFileSource && !IsComputed)
+                        {
+                            <MudNumericField @bind-Value="_tag.Length" @bind-Value:after="OnLengthChanged" Label="长度" Min="1" Max="256"
+                                             HelperText="字节数" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             Error="@(_lengthError is not null)" ErrorText="@_lengthError"
+                                             aria-label="字符串长度" />
+                        }
+                        @if (TagShowsUnit)
+                        {
+                            <MudTextField @bind-Value="_tag.Unit" Label="@Units.Label" Margin="Margin.Dense"
+                                          Variant="Variant.Outlined" aria-label="单位" />
+                        }
+                        @if (IsNumeric && !IsFileSource && !IsComputed)
+                        {
+                            <MudNumericField @bind-Value="_tag.Offset" Label="偏移" HelperText="默认 0"
+                                             Immediate="true"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="偏移" />
+                        }
+                        <div>
+                            <MudSelect T="TagEvaluationMode" @bind-Value="_tag.EvaluationMode"
+                                       @bind-Value:after="OnEvaluationModeChanged"
+                                       Label="判定模式" HelperText="@EvaluationModeHelperText"
+                                       Margin="Margin.Dense" Variant="Variant.Outlined"
+                                       aria-label="判定模式">
+                                @foreach (var mode in Enum.GetValues<TagEvaluationMode>())
+                                {
+                                    <MudSelectItem Value="mode">@EvaluationModeText(mode)</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </div>
+                        <div class="dt-tag-editor-switch">
+                            <MudSwitch @bind-Value="_tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
+                        </div>
+                    </div>
+                </section>
+
+                @* 离散/状态码判定规则：等于/不等于/集合/状态码映射/仅记录的专属配置。 *@
+                @if (_tag.EvaluationMode != TagEvaluationMode.NumericRange)
+                {
+                    <section class="dt-tag-editor-card" aria-label="判定规则">
+                        <h3 class="dt-tag-editor-card-title">判定规则</h3>
+                        @if (_tag.EvaluationMode is TagEvaluationMode.Equals or TagEvaluationMode.NotEquals)
+                        {
+                            <div class="dt-tag-editor-fields">
+                                <MudTextField @bind-Value="_tag.MatchValue" Label="指定值"
+                                             HelperText="按原始码值比较（数字 1 与文本 1 等价，不区分大小写）"
+                                             Immediate="true"
+                                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="指定值" />
+                            </div>
+                        }
+                        else if (_tag.EvaluationMode is TagEvaluationMode.AllowedSet or TagEvaluationMode.ForbiddenSet)
+                        {
+                            <div class="dt-tag-editor-fields">
+                                <MudTextField @bind-Value="_matchSetDraft" Label="@MatchSetLabel"
+                                             HelperText="多个值用逗号分隔，例如 1,2,999"
+                                             Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                             aria-label="值集合" />
+                            </div>
+                        }
+                        else if (_tag.EvaluationMode == TagEvaluationMode.StatusCodeMap)
+                        {
+                            <div class="dt-tag-editor-statusmap">
+                                <MudText Typo="Typo.caption" Class="dt-muted">
+                                    PLC 数值 → 显示名称 → 判定 → 显示颜色。只有判定 OK 才放行；NG 计质量判废；
+                                    待处理/异常按采集失败拦下（不算质量废，但绝不判合格）。
+                                </MudText>
+                                <table class="dt-tag-editor-statusmap-table" aria-label="状态码映射表">
+                                    <thead>
+                                        <tr>
+                                            <th>PLC 数值</th>
+                                            <th>显示名称</th>
+                                            <th>判定</th>
+                                            <th>显示颜色</th>
+                                            <th></th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var row in _statusRows)
+                                        {
+                                            var captured = row;
+                                            <tr data-dt-status-code="@captured.Code">
+                                                <td>
+                                                    <MudTextField @bind-Value="captured.Code" Margin="Margin.Dense"
+                                                                  Variant="Variant.Outlined" aria-label="状态码值" />
+                                                </td>
+                                                <td>
+                                                    <MudTextField @bind-Value="captured.DisplayName" Margin="Margin.Dense"
+                                                                  Variant="Variant.Outlined" aria-label="显示名称" />
+                                                </td>
+                                                <td>
+                                                    <MudSelect T="StatusVerdict" @bind-Value="captured.Verdict"
+                                                               Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                               aria-label="状态判定">
+                                                        @foreach (var verdict in StatusVerdictOptions)
+                                                        {
+                                                            <MudSelectItem Value="verdict">@VerdictOptionText(verdict)</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </td>
+                                                <td>
+                                                    <MudSelect T="string" @bind-Value="captured.Color"
+                                                               Margin="Margin.Dense" Variant="Variant.Outlined"
+                                                               aria-label="显示颜色">
+                                                        @foreach (var color in StatusColorOptions)
+                                                        {
+                                                            <MudSelectItem Value="color">@StatusColorText(color)</MudSelectItem>
+                                                        }
+                                                    </MudSelect>
+                                                </td>
+                                                <td>
+                                                    <MudIconButton Icon="@Icons.Material.Filled.DeleteOutline" Size="Size.Small"
+                                                                   OnClick="@(() => RemoveStatusRow(captured))"
+                                                                   aria-label="@($"删除状态码行 {captured.Code}")" />
+                                                </td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                                <div class="dt-tag-editor-statusmap-actions">
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                               OnClick="AddStatusRow" aria-label="添加状态码行">添加行</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                                               OnClick="FillStatusExample" aria-label="填入状态码示例">填入示例</MudButton>
+                                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error"
+                                               OnClick="ClearStatusRows" aria-label="清空状态码映射">清空</MudButton>
+                                </div>
+                                @if (_statusMapAttempted && _statusMapErrors.Count > 0)
+                                {
+                                    <ul class="dt-tag-editor-statusmap-errors" role="alert" aria-label="状态码映射校验错误">
+                                        @foreach (var error in _statusMapErrors)
+                                        {
+                                            <li class="dt-text-error">⚠ @error</li>
+                                        }
+                                    </ul>
+                                }
+                            </div>
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.body2" Class="dt-tag-editor-mode-note">
+                                仅记录：只保存读数，不参与任何判定，不影响产品合格率。
+                            </MudText>
+                        }
+                        @if (_tag.Purpose is TagPurpose.Identity or TagPurpose.Diagnostic)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-tag-editor-mode-note" role="status">
+                                当前字段用途（@DisplayLabels.TagPurposeText(_tag.Purpose)）不参与产品质量判定：
+                                状态码映射只用于把码值翻译成显示名/结论，不会判废产品。
+                            </MudText>
+                        }
+                    </section>
+                }
+            </div>
+
+            @if (!IsFileSource && IsNumeric && !IsComputed)
+            {
+                <TagConversionPanel Owner="this" />
+            }
+
+            <TagAddressPanel Owner="this" />
+
+            <TagComputationPanel Owner="this" />
+
+            @if (IsFileSource && !StationHasFilePath)
+            {
+                @* 路径在「点位」页签顶部：这里直接说清楚去哪儿补，别等落库才报错。 *@
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" role="alert">
+                    本工站还没配「数据文件路径」：请先到「点位」页签顶部填写或选择，否则这个点位采集时读不到值。
+                </MudAlert>
+            }
+
+            @if (IsComputed)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                    计算点位不直接读取 PLC/文件，无法单点试读；保存后可在工站「点位」页签点击「多点联合试读」同时观察关联点位与计算结果。
+                </MudAlert>
+            }
+            else
+            {
+            <section class="dt-tag-editor-card dt-tag-editor-preview" aria-label="实时数据预览">
+                <div class="dt-tag-editor-preview-head">
+                    <h3 class="dt-tag-editor-card-title">实时数据预览</h3>
+                    @if (_sampleStale)
+                    {
+                        <span class="dt-tag-editor-stale-badge" role="status">已过期</span>
+                    }
+                    <span class="dt-tag-editor-preview-note">@PreviewStatusText</span>
+                </div>
+                <div class="dt-tag-editor-preview-actions">
+                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="ReadOnceAsync"
+                               Disabled="@(!CanStartRead)"
+                               StartIcon="@(_reading && !_continuous ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)">
+                        读取一次
+                    </MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" OnClick="StartContinuous"
+                               Disabled="@(!CanStartContinuous)">连续读取</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="StopContinuous"
+                               Disabled="@(!_continuous)">停止读取</MudButton>
+                    @* 周期只在连续读取时使用：默认 500 ms，兼顾刷新速度与 PLC 轮询压力；也可自定义。 *@
+                    <div class="dt-tag-editor-period">
+                        <MudSelect T="int" @bind-Value="_periodChoice" @bind-Value:after="OnPeriodChanged"
+                                   Label="读取周期" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                   aria-label="读取周期">
+                            <MudSelectItem T="int" Value="100">100 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="200">200 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="500">500 ms（建议）</MudSelectItem>
+                            <MudSelectItem T="int" Value="1000">1000 ms</MudSelectItem>
+                            <MudSelectItem T="int" Value="@CustomPeriodChoice">自定义周期</MudSelectItem>
+                        </MudSelect>
+                        @if (_periodChoice == CustomPeriodChoice)
+                        {
+                            <MudNumericField T="int?" @bind-Value="_customPeriodMs" @bind-Value:after="OnPeriodChanged"
+                                             Label="自定义 (ms)" Immediate="true" Margin="Margin.Dense"
+                                             Variant="Variant.Outlined" HelperText="@PeriodRangeText"
+                                             Error="@(PeriodError is not null)" ErrorText="@PeriodError"
+                                             aria-label="自定义周期" />
+                        }
+                    </div>
+                    @if (PreviewBlockedReason is { } blocked)
+                    {
+                        <span class="dt-tag-editor-preview-blocked">@blocked</span>
+                    }
+                </div>
+                @* 试读保护说明：让工程师清楚这一屏的读取不会触碰生产链路。 *@
+                <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-protection">
+                    只读试读：不写 PLC、不触发工站采集握手、不生成生产记录，也不计入产量、良率和 SPC 统计；关闭弹窗自动停止连续读取。
+                </MudText>
+                <TagTrialReadPanel Owner="this" />
+            </section>
+            }
+
+            @if (ShowSpecLimits)
+            {
+                <TagLimitPanel Owner="this" />
+            }
+
+            @if (ShowSpecLimits && (_tag.Id > 0 || Recipes.Count > 0))
+            {
+                <TagRecipePanel Owner="this" />
+            }
+            }
+
+            <TagAdvancedPanel Owner="this" />
+        </div>
+    </DialogContent>
+    <DialogActions>
+        <div class="dt-tag-editor-actions">
+            <div class="dt-tag-editor-actions-left">
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyTag">复制点位</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreOriginal"
+                           Disabled="@(!CanRestore)">恢复原值</MudButton>
+            </div>
+            <span class="dt-tag-editor-actions-note">保存后立即下发采集器</span>
+            <div class="dt-tag-editor-actions-right">
+                <MudButton OnClick="CancelAsync">取消</MudButton>
+                <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync">保存并下发</MudButton>
+            </div>
+        </div>
+    </DialogActions>
+</MudDialog>

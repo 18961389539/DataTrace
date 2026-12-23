@@ -124,7 +124,8 @@ public sealed record SaveStationCommand(
     string ConfirmationAckAddress = "",
     string DataFileEventField = "",
     int DataFileStabilityWindowMs = 200,
-    int DataFileMaxAgeMs = 300000)
+    int DataFileMaxAgeMs = 300000,
+    string AcquisitionStrategyJson = "")
 {
     public static SaveStationCommand From(Station station) => new(
         station.Id,
@@ -149,7 +150,8 @@ public sealed record SaveStationCommand(
         station.ConfirmationAckAddress,
         station.DataFileEventField,
         station.DataFileStabilityWindowMs,
-        station.DataFileMaxAgeMs);
+        station.DataFileMaxAgeMs,
+        station.AcquisitionStrategyJson ?? "");
 
     public Station ToEntity() => new()
     {
@@ -175,6 +177,7 @@ public sealed record SaveStationCommand(
         DataFileEventField = DataFileEventField,
         DataFileStabilityWindowMs = DataFileStabilityWindowMs,
         DataFileMaxAgeMs = DataFileMaxAgeMs,
+        AcquisitionStrategyJson = AcquisitionStrategyJson,
         Positions = Positions.Select(x => x.ToEntity()).ToList()
     };
 }

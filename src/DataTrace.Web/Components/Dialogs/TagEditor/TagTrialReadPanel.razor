@@ -1,0 +1,145 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using System.Globalization
+@using DataTrace.Domain.Enums
+@using MudBlazor
+
+@if (Owner._sampleStale)
+{
+    <div class="dt-tag-editor-stale" role="status">
+        结果已过期：@Owner._staleReason，下方为修改前的结果，请重新读取。
+    </div>
+}
+@* 单点试读结果表：所有数值都来自当前输入（未保存）的真实读取，不写死示例值。 *@
+<dl class="@Owner.ReadGridClass" aria-label="单点试读结果">
+    <div class="dt-tag-editor-readitem">
+        <dt>PLC 品牌</dt>
+        <dd>@Owner.PlcBrandDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>@Owner.AddressLabel</dt>
+        <dd>@Owner.AddressDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>数据类型</dt>
+        <dd>@Owner.DataTypeDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>原始十六进制</dt>
+        <dd>@Owner.RawHexDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>原始十进制</dt>
+        <dd>@Owner.RawDecimalDisplay</dd>
+    </div>
+    @if (!Owner.IsFileSource && Owner.IsNumeric)
+    {
+        <div class="dt-tag-editor-readitem">
+            <dt>倍率</dt>
+            <dd>@TagEditDialog.FormatNumber(Owner._tag.Scale)</dd>
+        </div>
+        <div class="dt-tag-editor-readitem">
+            <dt>偏移</dt>
+            <dd>@TagEditDialog.FormatNumber(Owner._tag.Offset)</dd>
+        </div>
+    }
+    <div class="dt-tag-editor-readitem">
+        <dt>工程值</dt>
+        <dd>@Owner.ConvertedDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>判定结果</dt>
+        <dd class="@Owner.QualityClass" title="@Owner.QualityDetail">@Owner.QualityText</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>通信耗时</dt>
+        <dd>@Owner.ReadElapsedDisplay</dd>
+    </div>
+    <div class="dt-tag-editor-readitem">
+        <dt>读取时间</dt>
+        <dd>@Owner.ReadAtDisplay</dd>
+    </div>
+</dl>
+@if (!string.IsNullOrEmpty(Owner.ReadChannelText))
+{
+    <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-preview-note">读取通道：@Owner.ReadChannelText</MudText>
+}
+@if (Owner._lastSample is { Ok: false, Error: { } readError })
+{
+    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1" role="alert">读取失败：@readError</MudText>
+}
+@if (Owner._stats is { } stats)
+{
+    var trend = Owner.BuildTrendGeometry();
+    <div class="dt-tag-editor-stats" aria-label="连续读取统计">
+        <div class="dt-tag-editor-stats-head">
+            <h4 class="dt-tag-editor-subtitle">连续读取统计</h4>
+            <span class="dt-tag-editor-stats-note">周期 @Owner._continuousPeriodMs ms · 共读取 @stats.Total 次</span>
+        </div>
+        <div class="dt-tag-editor-metrics">
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">当前值</span>
+                <strong class="dt-tag-editor-metric-value">@Owner.FormatStatValue(stats.Current)</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">最大值</span>
+                <strong class="dt-tag-editor-metric-value">@Owner.FormatStatValue(stats.Max)</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">最小值</span>
+                <strong class="dt-tag-editor-metric-value">@Owner.FormatStatValue(stats.Min)</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">平均值</span>
+                <strong class="dt-tag-editor-metric-value">@Owner.FormatStatValue(stats.Average)</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">读取次数</span>
+                <strong class="dt-tag-editor-metric-value">@stats.Total</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">失败次数</span>
+                <strong class="dt-tag-editor-metric-value">@stats.Failures</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">平均耗时</span>
+                <strong class="dt-tag-editor-metric-value">@Owner.AverageElapsedDisplay(stats)</strong>
+            </div>
+            <div class="dt-tag-editor-metric">
+                <span class="dt-tag-editor-metric-label">最大耗时</span>
+                <strong class="dt-tag-editor-metric-value">@(stats.Total > 0 ? TagEditDialog.FormatMs(stats.MaxElapsedMs) : "—")</strong>
+            </div>
+        </div>
+        @* 最近 60 秒的小型趋势图：用内联 SVG 绘制，无额外 JS 依赖，随每次采样重画并自动裁剪窗口。 *@
+        <div class="dt-tag-editor-trend">
+            <div class="dt-tag-editor-trend-head">
+                <span>最近 60 秒趋势</span>
+                <span class="dt-muted">@Owner.TrendSummary(trend)</span>
+            </div>
+            @if (trend.Count > 0)
+            {
+                <svg class="dt-tag-editor-trend-chart" viewBox="0 0 600 120" role="img"
+                     aria-label="@Owner.TrendAriaLabel(trend)">
+                    <line x1="@TagEditDialog.TrendPadX" y1="@(TagEditDialog.TrendViewHeight - TagEditDialog.TrendPadY)"
+                          x2="@(TagEditDialog.TrendViewWidth - TagEditDialog.TrendPadX)" y2="@(TagEditDialog.TrendViewHeight - TagEditDialog.TrendPadY)"
+                          class="dt-tag-editor-trend-axis" />
+                    <polyline points="@trend.Polyline" class="dt-tag-editor-trend-line" />
+                    <circle cx="@trend.LastX.ToString("0.#", CultureInfo.InvariantCulture)"
+                            cy="@trend.LastY.ToString("0.#", CultureInfo.InvariantCulture)" r="3"
+                            class="dt-tag-editor-trend-dot" />
+                </svg>
+                <div class="dt-tag-editor-trend-axis-labels" aria-hidden="true">
+                    <span>60 秒前</span>
+                    <span>现在</span>
+                </div>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">连续读取成功的数值读数会在这里绘制最近 60 秒的趋势。</MudText>
+            }
+        </div>
+    </div>
+}
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+}

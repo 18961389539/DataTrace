@@ -697,6 +697,12 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int?>("PurposeSnapshot")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("Quality")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("QualityReason")
+                        .HasColumnType("TEXT");
+
                     b.Property<int>("TagId")
                         .HasColumnType("INTEGER");
 

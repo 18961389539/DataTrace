@@ -13,9 +13,13 @@ namespace DataTrace.Plc.Drivers.IoTClient;
 
 public sealed class IoTClientDriverFactory : IPhysicalPlcDriverFactory
 {
-    public bool CanCreate(PlcBrand brand) => brand is PlcBrand.MitsubishiMc3E or PlcBrand.SiemensS7 or PlcBrand.ModbusTcp or PlcBrand.OmronFins;
+    public bool CanCreate(PlcBrand brand) => brand is PlcBrand.MitsubishiMc3E or PlcBrand.SiemensS7
+        or PlcBrand.ModbusTcp or PlcBrand.OmronFins or PlcBrand.KeyenceKv;
 
-    public IPlcDriver Create(PlcConnection connection) => new IoTClientPlcDriver(connection);
+    public IPlcDriver Create(PlcConnection connection)
+        => connection.Brand == PlcBrand.KeyenceKv
+            ? new KeyenceUpperLinkPlcDriver(connection)
+            : new IoTClientPlcDriver(connection);
 }
 
 public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics

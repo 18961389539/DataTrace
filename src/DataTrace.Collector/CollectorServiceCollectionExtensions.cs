@@ -1,3 +1,4 @@
+using DataTrace.Application.Acquisition;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Validation;
@@ -47,6 +48,11 @@ public static class CollectorServiceCollectionExtensions
         // 工站试读：只读读一次该工站的数据，复用采集队列与同一套读取/解码件。
         services.AddSingleton<IPlcQueueAccess>(sp => sp.GetRequiredService<CollectionHostedService>());
         services.AddSingleton<IStationTrialReader, StationTrialReader>();
+        // 采集策略扩展：记录存档（无持久化介质时回退内存）、执行核心、手动入口与后台调度。
+        services.TryAddSingleton<IAcquisitionCaptureStore, InMemoryAcquisitionCaptureStore>();
+        services.AddSingleton<AcquisitionStrategyProcessor>();
+        services.AddSingleton<IAcquisitionStrategyOperations, AcquisitionStrategyOperations>();
+        services.AddHostedService<AcquisitionStrategyHostedService>();
         // 试读并发闸门：连接页读取测试、工站试读、点位单点试读共用同一实例，同一台 PLC 同时只允许一个试读在途。
         services.AddSingleton<TrialRequestGate>();
         // 点位编辑弹窗的单点只读试读：解码与判定复用 TrialTagDecoder，与正式采集同口径。

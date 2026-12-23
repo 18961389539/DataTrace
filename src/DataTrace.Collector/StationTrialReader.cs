@@ -197,7 +197,7 @@ public sealed class StationTrialReader : IStationTrialReader
             station, connection, plan.Plan, buffers, blockElapsedMs, comparisonByKey,
             capability.ByteOrderText, fileValues, recipe);
         var curves = BuildCurves(
-            station, plan.Plan, buffers, blockElapsedMs, comparisonByKey, capability.ByteOrderText);
+            station, plan.Plan, buffers, blockElapsedMs, comparisonByKey, capability.ByteOrderText, connection);
 
         sw.Stop();
         return new StationTrialResult(
@@ -363,8 +363,11 @@ public sealed class StationTrialReader : IStationTrialReader
         IReadOnlyDictionary<int, SourceTagValue> fileValues,
         Recipe? recipe)
     {
-        var result = new List<StationTrialTag>();
-        foreach (var tag in station.Tags.Where(t => t.Enabled))
+        var ordered = station.Tags.Where(t => t.Enabled).ToList();
+        var decodedByTag = new Dictionary<int, TrialTagDecodeResult>();
+        var metaByTag = new Dictionary<int, (bool FromFile, string Boundary, long ElapsedMs, bool? BlockMatch)>();
+
+        foreach (var tag in ordered.Where(t => t.Source != TagDataSource.Computed))
         {
             var fromFile = tag.Source == TagDataSource.JsonFile;
             var key = $"tag_{tag.Id}";
@@ -396,10 +399,47 @@ public sealed class StationTrialReader : IStationTrialReader
                 decoded = TrialTagDecoder.DecodePlc(tag, connection, words, recipe);
             }
 
+            decodedByTag[tag.Id] = decoded;
+            metaByTag[tag.Id] = (fromFile, boundary, elapsed, blockMatch);
+        }
+
+        if (ordered.Any(t => t.Source == TagDataSource.Computed))
+        {
+            var variables = new Dictionary<string, double?>(StringComparer.OrdinalIgnoreCase);
+            foreach (var tag in ordered.Where(t => t.Source != TagDataSource.Computed))
+            {
+                if (decodedByTag.TryGetValue(tag.Id, out var decoded)
+                    && decoded.Quality == DataQuality.Normal
+                    && !decoded.ReadFailed)
+                {
+                    variables[tag.Name.Trim()] = decoded.EngineeringValue;
+                }
+                else
+                {
+                    variables[tag.Name.Trim()] = null;
+                }
+            }
+
+            var computed = CalculatedTagGraph.EvaluateAll(station.Tags.ToList(), variables);
+            foreach (var tag in ordered.Where(t => t.Source == TagDataSource.Computed))
+            {
+                var value = computed.TryGetValue(tag.Id, out var evaluated)
+                    ? evaluated
+                    : new ComputedTagValue(false, null, "计算点位未参与求值（可能依赖循环或已停用）");
+                decodedByTag[tag.Id] = TrialTagDecoder.DecodeComputed(tag, value, recipe);
+                metaByTag[tag.Id] = (false, "", 0L, null);
+            }
+        }
+
+        var result = new List<StationTrialTag>();
+        foreach (var tag in ordered)
+        {
+            var decoded = decodedByTag[tag.Id];
+            var meta = metaByTag[tag.Id];
             result.Add(new StationTrialTag(
                 tag.Name,
-                tag.Address,
-                fromFile,
+                tag.Source == TagDataSource.Computed ? "计算表达式" : tag.Address,
+                meta.FromFile,
                 decoded.RawText,
                 decoded.Display,
                 decoded.ReadFailed,
@@ -408,10 +448,13 @@ public sealed class StationTrialReader : IStationTrialReader
                 decoded.LimitText)
             {
                 Unit = tag.Unit ?? "",
-                BlockBoundary = boundary,
-                ElapsedMs = elapsed,
+                BlockBoundary = meta.Boundary,
+                ElapsedMs = meta.ElapsedMs,
                 ByteOrder = byteOrder,
-                PointVsBlockMatch = blockMatch
+                PointVsBlockMatch = meta.BlockMatch,
+                Quality = decoded.Quality,
+                QualityReason = decoded.QualityReason,
+                NumericValue = decoded.EngineeringValue
             });
         }
 
@@ -424,7 +467,8 @@ public sealed class StationTrialReader : IStationTrialReader
         IReadOnlyList<ushort[]> buffers,
         IReadOnlyList<long> blockElapsedMs,
         IReadOnlyDictionary<string, StationBlockComparison> comparisons,
-        string byteOrder)
+        string byteOrder,
+        PlcConnection connection)
     {
         var result = new List<StationTrialCurve>();
         foreach (var curve in station.Curves.Where(c => c.Enabled && c.PointCount > 0))
@@ -434,6 +478,7 @@ public sealed class StationTrialReader : IStationTrialReader
             long elapsed = 0;
             var boundaries = new List<string>();
             bool? allMatch = series.Count == 0 ? null : true;
+            var seriesValues = new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
             foreach (var item in series)
             {
                 var typeWords = ValueCodec.WordCountOf(item.DataType);
@@ -457,6 +502,21 @@ public sealed class StationTrialReader : IStationTrialReader
                     readOk = false;
                     break;
                 }
+
+                var values = new double[curve.PointCount];
+                for (var i = 0; i < curve.PointCount; i++)
+                {
+                    var offset = i * stride;
+                    values[i] = ValueCodec.DecodeNumeric(
+                        words.AsSpan(offset, typeWords).ToArray(),
+                        item.DataType,
+                        connection.FloatWordOrder,
+                        item.Scale,
+                        item.Offset);
+                }
+
+                var seriesName = string.IsNullOrWhiteSpace(item.Name) ? $"序列{item.Id}" : item.Name;
+                seriesValues[seriesName] = values;
             }
 
             result.Add(new StationTrialCurve(
@@ -472,7 +532,8 @@ public sealed class StationTrialReader : IStationTrialReader
                 BlockBoundary = string.Join("；", boundaries),
                 ElapsedMs = elapsed,
                 ByteOrder = byteOrder,
-                PointVsBlockMatch = allMatch
+                PointVsBlockMatch = allMatch,
+                SeriesValues = readOk ? seriesValues : new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase)
             });
         }
 

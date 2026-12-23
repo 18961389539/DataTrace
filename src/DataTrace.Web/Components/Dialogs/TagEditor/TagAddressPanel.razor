@@ -1,0 +1,96 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using MudBlazor
+
+@if (!Owner.IsFileSource && !Owner.IsComputed && Owner._showAddressUsage)
+{
+    var usages = Owner.AddressUsages;
+    <section class="dt-tag-editor-usage" aria-label="地址占用清单" role="region">
+        <div class="dt-tag-editor-usage-head">
+            <strong>地址占用清单</strong>
+            <span class="dt-tag-editor-usage-count">共 @usages.Count 项</span>
+            <span class="dt-tag-editor-usage-note">同一 PLC 下的点位、触发/响应、确认握手、托盘码、有料、曲线与心跳地址</span>
+        </div>
+        @if (usages.Count == 0)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">同一 PLC 下还没有已配置的地址占用。</MudText>
+        }
+        else
+        {
+            <ul class="dt-tag-editor-usage-list">
+                @foreach (var usage in usages)
+                {
+                    <li class="dt-tag-editor-usage-item @(usage.IsWrite ? "dt-tag-editor-usage-item--write" : "")">
+                        <span class="dt-tag-editor-usage-range">@usage.RangeText</span>
+                        <span class="dt-tag-editor-usage-label">@usage.Label</span>
+                        <span class="dt-tag-editor-usage-access">@usage.AccessText</span>
+                    </li>
+                }
+            </ul>
+        }
+    </section>
+}
+
+@if (!Owner.IsFileSource && !Owner.IsComputed)
+{
+    var conflicts = Owner.AddressConflicts;
+    <section class="dt-tag-editor-conflict @TagEditDialog.ConflictPanelClass(conflicts)" aria-label="地址冲突检测" role="status">
+        @if (conflicts.Count == 0)
+        {
+            @if (!string.IsNullOrWhiteSpace(Owner._tag.Address) && Owner._addressError is null)
+            {
+                <MudText Typo="Typo.caption" Class="dt-tag-editor-conflict-ok">✓ 未发现地址冲突</MudText>
+            }
+        }
+        else
+        {
+            <div class="dt-tag-editor-conflict-head">
+                <strong>@TagEditDialog.ConflictPanelTitle(conflicts)</strong>
+            </div>
+            <ul class="dt-tag-editor-conflict-list">
+                @foreach (var conflict in conflicts)
+                {
+                    <li>@conflict.Message</li>
+                }
+            </ul>
+            <div class="dt-tag-editor-conflict-checklist">
+                <span>建议检查以下对象：</span>
+                <ul>
+                    <li>当前工站其他点位。</li>
+                    <li>同一PLC下其他工站点位。</li>
+                    <li>触发地址。</li>
+                    <li>响应地址。</li>
+                    <li>条码地址。</li>
+                    <li>托盘号地址。</li>
+                    <li>曲线数据区域。</li>
+                    <li>报警地址。</li>
+                </ul>
+            </div>
+            @if (!Owner.CanConfirmConflicts(conflicts))
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" Class="dt-tag-editor-conflict-block">
+                    与 PLC 写入区域重叠属于高风险，需要管理员权限确认；当前账号只能修改地址避开写入区域。
+                </MudText>
+            }
+            else
+            {
+                <MudSwitch T="bool" Value="@Owner._conflictConfirmed" ValueChanged="@OnConflictConfirmedChangedAsync"
+                           Label="@TagEditDialog.ConflictConfirmLabel(conflicts)"
+                           Color="Color.Warning" aria-label="确认地址冲突" />
+            }
+            @if (Owner._conflictSubmitAttempted && !Owner._conflictConfirmed)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error">请先勾选确认地址冲突后再保存。</MudText>
+            }
+        }
+    </section>
+}
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private async Task OnConflictConfirmedChangedAsync(bool value)
+    {
+        Owner._conflictConfirmed = value;
+        await Owner.RefreshAsync();
+    }
+}

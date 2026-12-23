@@ -256,7 +256,7 @@ set Mcp__AllowInsecureHttp=true
 
 ## PLC 品牌
 
-模拟器、三菱 MC 3E、西门子 S7、Modbus TCP、欧姆龙 FINS（后四者经 IoTClient）。Float 字序可配，字符串 ASCII。
+模拟器、三菱 MC 3E、西门子 S7、Modbus TCP、欧姆龙 FINS（经 IoTClient）、基恩士 KV 系列上位链路（内置 TCP ASCII 驱动，默认端口 8501）。Float 字序可配，字符串 ASCII。
 
 ## MES 出站投递
 

@@ -1,4 +1,5 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Acquisition;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Application.Evaluation;
@@ -8,9 +9,11 @@ using DataTrace.Application.Reporting;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
 using DataTrace.Application.Storage;
+using DataTrace.Application.Traceability;
+using DataTrace.Infrastructure.Persistence;
+using DataTrace.Infrastructure.Storage;
 using DataTrace.Infrastructure.Evaluation;
 using DataTrace.Infrastructure.Identity;
-using DataTrace.Infrastructure.Persistence;
 using DataTrace.Infrastructure.Realtime;
 using DataTrace.Infrastructure.Reporting;
 using DataTrace.Infrastructure.Seeding;
@@ -19,7 +22,6 @@ using DataTrace.Infrastructure.Backup;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Events;
 using DataTrace.Domain.Validation;
-using DataTrace.Infrastructure.Storage;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
@@ -86,9 +88,22 @@ public static class InfrastructureServiceCollectionExtensions
         var storageCapacity = (configuration?.GetSection(StorageCapacityOptions.SectionName).Get<StorageCapacityOptions>()
             ?? new StorageCapacityOptions()).Normalize();
         var spoolPath = DataRootPaths.ResolveSpool(dataRoot, storageCapacity.SpoolPath);
-        Directory.CreateDirectory(spoolPath);
+        var emergencyDirectory = DataRootPaths.ResolveOptional(dataRoot, storageCapacity.EmergencyCachePath);
+        var emergencyNetworkDirectory = DataRootPaths.ResolveOptional(dataRoot, storageCapacity.EmergencyNetworkPath);
+        try
+        {
+            Directory.CreateDirectory(spoolPath);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            // 缓存目录不可写时不能让整个应用启动失败：由 UnavailableSpoolStore + 应急缓存/内存保护接管。
+        }
+
         services.AddSingleton<IDomainEventPublisher>(_ => new InMemoryDomainEventPublisher());
-        services.AddSingleton(new DataRootPaths(dataRoot, spoolPath));
+        var dataRootPaths = new DataRootPaths(dataRoot, spoolPath, emergencyDirectory, emergencyNetworkDirectory);
+        services.AddSingleton(dataRootPaths);
+        services.AddSingleton<IAcquisitionCaptureStore>(sp => new FileAcquisitionCaptureStore(
+            Path.Combine(sp.GetRequiredService<DataRootPaths>().Root, "acquisition-captures")));
         services.AddSingleton<IDataMaintenanceBarrier, DataMaintenanceBarrier>();
         services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
         services.AddSingleton<IRestoreDrillService>(sp => new RestoreDrillService(
@@ -103,6 +118,31 @@ public static class InfrastructureServiceCollectionExtensions
             [new LocalDirectoryRemoteTransport()],
             Path.Combine(dataRoot, "backups", "remote-replication.jsonl")));
         services.AddSingleton(sp => new RetentionPreviewService(sp.GetRequiredService<DataRootPaths>().Root));
+        var storageLifecycle = (configuration?.GetSection(StorageLifecycleOptions.SectionName).Get<StorageLifecycleOptions>()
+            ?? new StorageLifecycleOptions());
+        if (string.IsNullOrWhiteSpace(storageLifecycle.CustomerId))
+        {
+            storageLifecycle.CustomerId = configuration?.GetValue<string>("Customer:CustomerId") ?? "";
+        }
+
+        if (string.IsNullOrWhiteSpace(storageLifecycle.LineName))
+        {
+            storageLifecycle.LineName = configuration?.GetValue<string>("Customer:LineName")
+                                        ?? configuration?.GetValue<string>("LineName") ?? "";
+        }
+
+        storageLifecycle = storageLifecycle.Normalize();
+        services.AddSingleton(storageLifecycle);
+        services.AddSingleton<IStorageGovernanceService>(sp => new StorageGovernanceService(
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetRequiredService<RuntimeDbFactory>(),
+            sp.GetService<IDbContextFactory<ConfigDbContext>>(),
+            sp.GetRequiredService<IDataMaintenanceBarrier>(),
+            storageLifecycle,
+            sp.GetService<TimeProvider>(),
+            configuration?.GetValue<string>("DataTrace:Database:Provider"),
+            configuration?.GetValue<string>("DataTrace:Database:ConnectionString")));
+        services.AddHostedService<StorageLifecycleHostedService>();
 
         var configPath = Path.Combine(dataRoot, "config.db");
         var runtimePath = Path.Combine(dataRoot, "runtime");
@@ -110,9 +150,11 @@ public static class InfrastructureServiceCollectionExtensions
         PersistenceBoundary.ValidateLayout(configPath, runtimePath);
 
         var queryTimeoutSeconds = configuration?.GetValue<int?>("DataTrace:Persistence:QueryTimeoutSeconds") ?? 30;
+        var maxConcurrentMonthReads = configuration?.GetValue<int?>("DataTrace:Persistence:MaxConcurrentMonthReads") ?? 4;
         var queryOptions = new RuntimeQueryOptions
         {
-            DefaultTimeout = queryTimeoutSeconds > 0 ? TimeSpan.FromSeconds(queryTimeoutSeconds) : TimeSpan.Zero
+            DefaultTimeout = queryTimeoutSeconds > 0 ? TimeSpan.FromSeconds(queryTimeoutSeconds) : TimeSpan.Zero,
+            MaxConcurrentMonthReads = maxConcurrentMonthReads > 0 ? Math.Min(maxConcurrentMonthReads, 32) : 4
         };
         services.AddSingleton(queryOptions);
 
@@ -148,7 +190,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton(sp => new RuntimeDbFactory(
             runtimePath,
             sp.GetService<Microsoft.Extensions.Logging.ILogger<RuntimeDbFactory>>()));
-        services.AddScoped<RuntimeQueryService>();
+        // 单例：跨月读取闸门需要在所有请求/后台任务之间共享，限制同时打开的月库数量。
+        services.AddSingleton<RuntimeQueryService>();
         services.AddSingleton<IRuntimeMonthRecovery, RuntimeMonthRecovery>();
         services.AddSingleton(storageCapacity);
         services.AddSingleton<IStorageConsistencyTracker, StorageConsistencyTracker>();
@@ -164,12 +207,32 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton<ICollectArchiveStore>(sp => sp.GetRequiredService<CollectArchiveFileStore>());
         services.AddSingleton<IStorageUsageMonitor, StorageUsageMonitor>();
         services.AddHostedService<StorageUsageReconcileHostedService>();
-        var spoolStore = new FileSpoolStore(
-            spoolPath,
-            storageCapacity.MaxSpoolTotalBytes,
-            storageCapacity.MaxSpoolFileBytes,
-            storageCapacity.MinFreeDiskBytes);
-        services.AddSingleton<ISpoolStore>(spoolStore);
+        FileSpoolStore? fileSpoolStore = null;
+        Exception? spoolInitError = null;
+        try
+        {
+            fileSpoolStore = new FileSpoolStore(
+                spoolPath,
+                storageCapacity.MaxSpoolTotalBytes,
+                storageCapacity.MaxSpoolFileBytes,
+                storageCapacity.MinFreeDiskBytes);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or NotSupportedException)
+        {
+            spoolInitError = ex;
+        }
+
+        var spoolStore = fileSpoolStore is not null
+            ? (ISpoolStore)fileSpoolStore
+            : new UnavailableSpoolStore(spoolPath, spoolInitError?.Message ?? "目录不可用", storageCapacity.MaxSpoolTotalBytes);
+        var spoolCapacity = fileSpoolStore?.Capacity
+                            ?? ((UnavailableSpoolStore)spoolStore).Capacity;
+        services.AddSingleton(spoolStore);
+        // 应急缓存：月库与本地 spool 同时失效后的预分配持久化层（独立物理盘 + 备用网络存储）。
+        services.AddSingleton<IEmergencyCacheStore>(sp =>
+            FileEmergencyCacheStore.FromOptions(
+                sp.GetRequiredService<StorageCapacityOptions>(),
+                sp.GetRequiredService<DataRootPaths>()));
         services.AddSingleton(sp => new SpoolQueueMaintenanceService(
             spoolPath,
             sp.GetRequiredService<ISpoolStore>(),
@@ -178,10 +241,13 @@ public static class InfrastructureServiceCollectionExtensions
                 "补传队列告警 {Kind}: {Message}", alert.Kind, alert.Message)));
         // 积压 Gauge：补传队列的件数与最老一条的滞留秒数。回调只在监控端拉取时执行，
         // 只做目录枚举（无内容解析），秒级轮询也不构成负担。
-        PersistenceMetrics.RegisterSpoolBacklogGauges(spoolStore.DescribeSnapshot);
+        PersistenceMetrics.RegisterSpoolBacklogGauges(() =>
+            fileSpoolStore is not null
+                ? fileSpoolStore.DescribeSnapshot()
+                : spoolStore.DescribeAsync().GetAwaiter().GetResult());
         // 队列容量登记表（改进项 5）：六类队列共用，诊断页与报警读同一份快照。
         var capacityRegistry = new DataTrace.Domain.Operations.QueueCapacityRegistry();
-        capacityRegistry.Register(spoolStore.Capacity);
+        capacityRegistry.Register(spoolCapacity);
         services.AddSingleton(capacityRegistry);
         services.AddSingleton<IMesOutboxQueue>(sp =>
         {
@@ -205,10 +271,22 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ISessionIndexRelay, SessionIndexRelay>();
         // 待确认回写留证：采集幂等的月库存取。
         services.AddSingleton<IPendingWriteBackStore, PendingWriteBackStore>();
-        // 双持久化失效时无法证明的设备事件留痕（独立于月库与 spool）。
-        services.AddSingleton<IUnprovenDeviceEventStore, FileUnprovenDeviceEventStore>();
+        // 双持久化失效时无法证明的设备事件留痕（独立于月库与 spool，并镜像到应急缓存目录）。
+        services.AddSingleton<IUnprovenDeviceEventStore>(sp => new FileUnprovenDeviceEventStore(
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetRequiredService<StorageCapacityOptions>()));
         // 五类积压统一汇总：诊断、报警与启动对账共用。
-        services.AddSingleton<ICollectionBacklogService, CollectionBacklogService>();
+        services.AddSingleton<ICollectionBacklogService>(sp => new CollectionBacklogService(
+            sp.GetRequiredService<ISpoolStore>(),
+            sp.GetRequiredService<IPendingWriteBackStore>(),
+            sp.GetService<IMemoryHoldSource>(),
+            sp.GetService<IUnprovenDeviceEventStore>(),
+            sp.GetService<SpoolQueueMaintenanceService>(),
+            sp.GetService<IEmergencyCacheStore>()));
+        services.AddSingleton<IDataGapReportService>(sp => new DataGapReportService(
+            sp.GetRequiredService<ICollectionBacklogService>(),
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetService<IUnprovenDeviceEventStore>()));
         // 基线缓存必须是单例：后台服务写、采集流水线读，两边看到的必须是同一份。
         services.AddSingleton<ICurveBaselineCache, CurveBaselineCache>();
 
@@ -255,6 +333,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
+        services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         // 应用服务模块增强：配置仿真/双人审核、报警风暴与屏蔽、采集回放、恢复操作台、MES 适配器。
         services.AddSingleton<ConfigurationSafetyAnalyzer>();
         services.AddSingleton<IConfigurationSimulationService, ConfigurationSimulationService>();
@@ -294,6 +373,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ISpcService, SpcService>();
         services.AddScoped<CurveTemplateService>();
         services.AddScoped<ICurveTemplateService>(sp => sp.GetRequiredService<CurveTemplateService>());
+        services.AddScoped<CurveAnalysisService>();
+        services.AddScoped<ICurveAnalysisService>(sp => sp.GetRequiredService<CurveAnalysisService>());
         services.AddScoped<ICurveBaselineVersionService>(sp => sp.GetRequiredService<CurveTemplateService>());
         services.AddScoped<DatabaseSeeder>();
         services.AddScoped<ILegacyProductPositionMigrationService, DataTrace.Infrastructure.Seeding.LegacyProductPositionMigrationService>();

@@ -50,7 +50,13 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SaveStationAsync(Station station, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
-            () => _repository.SaveStationAsync(SaveStationCommand.From(station), cancellationToken),
+            async () =>
+            {
+                station.Id = await _repository.SaveStationAsync(SaveStationCommand.From(station), cancellationToken)
+                    .ConfigureAwait(false);
+                station.Code = station.Code.Trim();
+                station.Name = station.Name.Trim();
+            },
             audit,
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithStation(previous, station));
@@ -64,7 +70,12 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SaveTagAsync(TagDefinition tag, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
-            () => _repository.SaveTagAsync(SaveTagCommand.From(tag), cancellationToken),
+            async () =>
+            {
+                tag.Id = await _repository.SaveTagAsync(SaveTagCommand.From(tag), cancellationToken)
+                    .ConfigureAwait(false);
+                tag.Name = (tag.Name ?? "").Trim();
+            },
             audit,
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithTag(previous, tag));
@@ -78,7 +89,12 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SaveStationAlarmAsync(StationAlarmDefinition alarm, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
-            () => _repository.SaveStationAlarmAsync(SaveStationAlarmCommand.From(alarm), cancellationToken),
+            async () =>
+            {
+                alarm.Id = await _repository.SaveStationAlarmAsync(SaveStationAlarmCommand.From(alarm), cancellationToken)
+                    .ConfigureAwait(false);
+                alarm.Name = (alarm.Name ?? "").Trim();
+            },
             audit,
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithAlarm(previous, alarm));
@@ -92,7 +108,12 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SaveCurveAsync(CurveDefinition curve, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
-            () => _repository.SaveCurveAsync(SaveCurveCommand.From(curve), cancellationToken),
+            async () =>
+            {
+                curve.Id = await _repository.SaveCurveAsync(SaveCurveCommand.From(curve), cancellationToken)
+                    .ConfigureAwait(false);
+                curve.Code = curve.Code.Trim();
+            },
             audit,
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithCurve(previous, curve));
@@ -141,7 +162,12 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SavePlcConnectionAsync(PlcConnection connection, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
-            () => _repository.SavePlcConnectionAsync(SavePlcConnectionCommand.From(connection), cancellationToken),
+            async () =>
+            {
+                connection.Id = await _repository.SavePlcConnectionAsync(SavePlcConnectionCommand.From(connection), cancellationToken)
+                    .ConfigureAwait(false);
+                connection.Name = connection.Name.Trim();
+            },
             audit,
             cancellationToken,
             previous => ConfigurationCandidateFactory.WithPlc(previous, connection));

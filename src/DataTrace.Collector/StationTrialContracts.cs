@@ -1,4 +1,5 @@
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 using DataTrace.Plc.Queue;
 
 namespace DataTrace.Collector;
@@ -46,6 +47,15 @@ public sealed record StationTrialTag(
 
     /// <summary>同一静态样本逐点读与块读是否一致；文件源为 null。</summary>
     public bool? PointVsBlockMatch { get; init; }
+
+    /// <summary>数据质量标记：正常/超时/无效/替代/过期。</summary>
+    public DataQuality Quality { get; init; } = DataQuality.Normal;
+
+    /// <summary>质量标记原因。</summary>
+    public string? QualityReason { get; init; }
+
+    /// <summary>解码后的工程数值（非数值/读取失败/无效值为 null），供采集策略条件、变化比较与表达式复用。</summary>
+    public double? NumericValue { get; init; }
 }
 
 /// <summary>触发地址的试读。触发地址不在采集读计划里（只由扫描循环读），所以单独读一次来对照。</summary>
@@ -75,6 +85,10 @@ public sealed record StationTrialCurve(
     public long ElapsedMs { get; init; }
     public string ByteOrder { get; init; } = "";
     public bool? PointVsBlockMatch { get; init; }
+
+    /// <summary>解码后的曲线序列点值（序列名称 → 点数组）；供高速连续/事件前后采集存档。</summary>
+    public IReadOnlyDictionary<string, double[]> SeriesValues { get; init; } =
+        new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
 }
 
 /// <summary>
@@ -115,6 +129,20 @@ public sealed record StationTrialResult(
 
     /// <summary>逐点读与块读不一致的项数。</summary>
     public int PointVsBlockMismatchCount => BlockComparisons.Count(c => !c.Match);
+
+    /// <summary>构造一次失败的试读结果（PLC 未就绪/读取失败/策略读取失败时使用）。</summary>
+    public static StationTrialResult Failed(string error, DateTime? at = null)
+        => new(
+            at ?? DateTime.Now,
+            0,
+            0,
+            0,
+            new StationTrialTrigger("", 0, null, false, null),
+            null,
+            null,
+            [],
+            [],
+            error);
 }
 
 /// <summary>

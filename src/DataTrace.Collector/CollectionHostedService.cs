@@ -1,8 +1,10 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -38,6 +40,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     private readonly StationCollectPipeline _pipeline;
     private readonly IPendingWriteBackStore _pending;
     private readonly ISpoolStore _spool;
+    private readonly IEmergencyCacheStore? _emergencyCache;
     private readonly IRuntimeStatusHub _status;
     private readonly ICollectorDiagnostics _diagnostics;
     private readonly PlcWriteGuardRegistry _writeGuards;
@@ -91,7 +94,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         PlcWriteGuardRegistry? writeGuards = null,
         StationIsolationGovernor? stationIsolation = null,
         CollectionScheduler? scheduler = null,
-        DataTrace.Application.Configuration.IConfigurationRuntimeReloadState? reloadState = null)
+        DataTrace.Application.Configuration.IConfigurationRuntimeReloadState? reloadState = null,
+        IEmergencyCacheStore? emergencyCache = null)
     {
         _reloadState = reloadState;
         _scopeFactory = scopeFactory;
@@ -99,6 +103,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         _pipeline = pipeline;
         _pending = pending;
         _spool = spool;
+        _emergencyCache = emergencyCache;
         _status = status;
         _diagnostics = diagnostics;
         _writeGuards = writeGuards ?? new PlcWriteGuardRegistry();
@@ -319,7 +324,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             exchange.DurationMs,
             exchange.Ok,
             exchange.Error,
-            exchange.Values);
+            exchange.Values,
+            exchange.TimedOut);
 
         foreach (var plc in snapshot.PlcConnections.Where(x => x.Enabled))
         {
@@ -339,7 +345,13 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 traffic.LastSuccessAt,
                 traffic.Recent.Select(Map).ToList(),
                 // 失败另存的那一份：否则几十条流水一冲，标题里的"失败 N"就再没有下文。
-                traffic.RecentFailures.Select(Map).ToList()));
+                traffic.RecentFailures.Select(Map).ToList(),
+                traffic.AverageDurationMs,
+                traffic.P95DurationMs,
+                traffic.P99DurationMs,
+                traffic.TimeoutCount,
+                traffic.DisconnectCount,
+                traffic.ReconnectCount));
         }
 
         _diagnostics.PublishLoopTick(new CollectorLoopTick(
@@ -565,7 +577,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
     private void PruneStartupTriggerGates(AppConfigurationSnapshot snapshot)
     {
-        var activeStationIds = snapshot.Stations.Where(x => x.Enabled).Select(x => x.Id).ToHashSet();
+        var activeStationIds = snapshot.Stations
+            .Where(x => x.Enabled && AcquisitionStrategyConfig.RequiresPlcTrigger(x))
+            .Select(x => x.Id)
+            .ToHashSet();
         lock (_startupTriggerGateLock)
         {
             foreach (var stationId in _startupTriggerGates.Keys)
@@ -713,6 +728,24 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         return report.IsReady;
     }
 
+    private async Task<bool> HasEmergencyPendingForStationAsync(int stationId, CancellationToken cancellationToken)
+    {
+        if (_emergencyCache is null || !_emergencyCache.IsConfigured)
+        {
+            return false;
+        }
+
+        try
+        {
+            var entries = await _emergencyCache.ListEntriesAsync(cancellationToken).ConfigureAwait(false);
+            return entries.Any(entry => entry.StationId == stationId);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return false;
+        }
+    }
+
     /// <summary>
     /// 恢复第 6 步：实际读取 PLC 当前触发状态（不是查数据库推断设备身份）。
     /// 每台 PLC 独立并发观测并设观测上限：一台无响应的 PLC 不能拖住健康 PLC 的恢复与扫描，
@@ -730,7 +763,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
         var enabledPlcs = snapshot.PlcConnections.Where(x => x.Enabled).ToList();
         var stationsByPlc = snapshot.Stations
-            .Where(x => x.Enabled)
+            .Where(x => x.Enabled && AcquisitionStrategyConfig.RequiresPlcTrigger(x))
             .GroupBy(x => x.PlcConnectionId)
             .ToDictionary(g => g.Key, g => g.ToList());
 
@@ -1071,7 +1104,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 // 把整条扫描循环拖到远慢于 ScanIntervalMs，其他工站跟着一起慢。
                 // 冷却只属于这一台 PLC：其它连接的轮次照常跑（每 PLC 独立熔断/退避）。
                 coolingDown++;
-                var coolingStations = snapshot.Stations.Count(s => s.Enabled && s.PlcConnectionId == plc.Id);
+                var coolingStations = snapshot.Stations.Count(s =>
+                    s.Enabled && s.PlcConnectionId == plc.Id && AcquisitionStrategyConfig.RequiresPlcTrigger(s));
                 CountSkip("cooling_down", missedTrigger: true, count: coolingStations);
                 PublishPlcHealth(_health.ReportCoolingDown(
                     plc.Id, plc.Name, queue.Breaker.FailureStreak,
@@ -1079,7 +1113,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 continue;
             }
 
-            var stations = snapshot.Stations.Where(s => s.Enabled && s.PlcConnectionId == plc.Id).ToList();
+            var stations = snapshot.Stations
+                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id && AcquisitionStrategyConfig.RequiresPlcTrigger(s))
+                .ToList();
             if (stations.Count == 0)
             {
                 continue;
@@ -1186,7 +1222,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                     // 回写未确认的已提交件：设备无事件号时只转人工核对，绝不自动重写或重新采集 —— 重新采集会让首站
                     // 把旧会话标异常、新建流水号，其他站新增重复记录。留证查询发生在触发命中
                     // 之后（每件一次），不在每轮扫描的公共路径上。
-                    if (await _spool.HasPendingForStationAsync(station.Id, cancellationToken).ConfigureAwait(false))
+                    if (await _spool.HasPendingForStationAsync(station.Id, cancellationToken).ConfigureAwait(false)
+                        || await HasEmergencyPendingForStationAsync(station.Id, cancellationToken).ConfigureAwait(false))
                     {
                         var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
                         _status.UpsertStation(new StationRuntimeStatus

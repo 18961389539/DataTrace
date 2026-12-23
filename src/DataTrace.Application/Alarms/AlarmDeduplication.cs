@@ -268,7 +268,8 @@ public static class AlarmSeverityRules
     public static AlarmSeverity ForKind(LineAlarmKind kind) => kind switch
     {
         LineAlarmKind.HeartbeatStale or LineAlarmKind.StationFault or LineAlarmKind.DiskLow
-            or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue => AlarmSeverity.Critical,
+            or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue
+            or LineAlarmKind.MemoryHold or LineAlarmKind.DualStorageFailure => AlarmSeverity.Critical,
         LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveProcess or LineAlarmKind.MesBacklog
             or LineAlarmKind.SpoolBacklog or LineAlarmKind.OpenSession or LineAlarmKind.SessionSuperseded
             or LineAlarmKind.ProcessDrift or LineAlarmKind.ConsecutiveWarning

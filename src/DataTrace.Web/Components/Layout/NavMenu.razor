@@ -27,6 +27,7 @@
 
     <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupProduction</MudText>
     <MudNavLink Href="/query" Icon="@Icons.Material.Filled.Search" OnClick="OnNavClick">@PageTitles.Query</MudNavLink>
+    <MudNavLink Href="/trace" Icon="@Icons.Material.Filled.Fingerprint" OnClick="OnNavClick">@PageTitles.ProductTrace</MudNavLink>
     <MudNavLink Href="/quality/incidents" Icon="@Icons.Material.Filled.Rule" OnClick="OnNavClick">
         <span class="dt-nav-item">
             <span>@NavigationTexts.QualityNav</span>
@@ -42,6 +43,7 @@
         <Authorized>
             <MudNavLink Href="/config/workorders" Icon="@Icons.Material.Filled.Assignment" OnClick="OnNavClick">@PageTitles.WorkOrders</MudNavLink>
             <MudNavLink Href="/curve-baseline" Icon="@Icons.Material.Filled.Timeline" OnClick="OnNavClick">@PageTitles.CurveBaseline</MudNavLink>
+            <MudNavLink Href="/curve-analysis" Icon="@Icons.Material.Filled.ShowChart" OnClick="OnNavClick">@PageTitles.CurveAnalysis</MudNavLink>
         </Authorized>
     </AuthorizeView>
 
@@ -71,6 +73,7 @@
                     }
                 </span>
             </MudNavLink>
+            <MudNavLink Href="/plc-performance" Icon="@Icons.Material.Filled.Speed" OnClick="OnNavClick">@PageTitles.PlcPerformance</MudNavLink>
             <MudNavLink Href="/databases" Icon="@Icons.Material.Filled.Storage" OnClick="OnNavClick">@PageTitles.Databases</MudNavLink>
             <MudNavLink Href="/simulate" Icon="@Icons.Material.Filled.Science" OnClick="OnNavClick">@PageTitles.Simulate</MudNavLink>
             <MudNavLink Href="/logs" Icon="@Icons.Material.Filled.History" OnClick="OnNavClick">@PageTitles.Logs</MudNavLink>
@@ -172,11 +175,12 @@
     private static bool IsDiagAttention(LineAlarm alarm) => alarm.Kind is
         LineAlarmKind.SpoolBacklog or LineAlarmKind.MesBacklog
         or LineAlarmKind.CollectionOverdue or LineAlarmKind.HeartbeatStale
-        or LineAlarmKind.DiskLow;
+        or LineAlarmKind.DiskLow or LineAlarmKind.DualStorageFailure;
 
     private static bool IsUrgent(LineAlarm alarm) => alarm.Kind is
         LineAlarmKind.HeartbeatStale or LineAlarmKind.StationFault or LineAlarmKind.DiskLow
-        or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue or LineAlarmKind.MemoryHold;
+        or LineAlarmKind.CustomDevice or LineAlarmKind.CollectionOverdue or LineAlarmKind.MemoryHold
+        or LineAlarmKind.DualStorageFailure;
 
     private async Task RefreshQualityAsync()
     {

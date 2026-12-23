@@ -685,6 +685,9 @@ public sealed class ConfigurationSafetyAnalyzer
             PlcBrand.OmronFins => MatchWithError(
                 @"^(?:CIO|WR|HR|AR|DM|D|W|H|A)\d+(?:\.\d+)?$",
                 text, "欧姆龙地址示例：D100、D100.3、W0.0、CIO10"),
+            PlcBrand.KeyenceKv => MatchWithError(
+                @"^(?:DM|EM|FM|SM|SD|MR|LR|CR|W|Z|R|B|X|Y|T|C|D)\d+(?:\.\d+)?$",
+                text, "基恩士 KV 地址示例：DM100、EM100、W100、D100"),
             _ => $"不支持的 PLC 品牌 {(int)brand}"
         };
     }

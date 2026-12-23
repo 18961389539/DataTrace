@@ -1,0 +1,430 @@
+@using System.Text.RegularExpressions
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工站复制 / 批量创建（地址偏移）</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            以现有工站为蓝本生成新工站：自动改写工站编码、名称、产线顺序，并按地址偏移量平移触发、托盘码、点位与曲线地址；创建前自动做整站地址冲突检查。全程只按品牌地址规则计算，不需要 PLC 在线连接。
+        </MudText>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else if (_stations.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">当前没有可复制的工站，请先使用「模板库」创建或新增第一台工站。</MudAlert>
+        }
+        else
+        {
+            <MudGrid>
+                <MudItem xs="12" md="6">
+                    <MudSelect T="int" @bind-Value="_sourceId" @bind-Value:after="OnSourceChanged"
+                               Label="源工站" aria-label="源工站"
+                               ToStringFunc="@(id => StationLabel(_stations.FirstOrDefault(s => s.Id == id)))">
+                        @foreach (var station in _stations)
+                        {
+                            <MudSelectItem T="int" Value="station.Id">@station.Code · @station.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    @if (_plcs.Count > 0)
+                    {
+                        <MudSelect T="int" @bind-Value="_targetPlcId" @bind-Value:after="RebuildPreview"
+                                   Label="目标 PLC" aria-label="目标 PLC"
+                                   ToStringFunc="@(id => _plcs.FirstOrDefault(p => p.Id == id)?.Name ?? "")">
+                            @foreach (var plc in _plcs)
+                            {
+                                <MudSelectItem T="int" Value="plc.Id">
+                                    @plc.Name @(plc.Enabled ? "" : "（停用/离线）")
+                                </MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                            没有 PLC 连接：将自动创建停用的「离线配置 PLC」，仅保存工程配置，不建立连接。
+                        </MudAlert>
+                    }
+                </MudItem>
+
+                <MudItem xs="6" md="3">
+                    <MudTextField T="string" @bind-Value="_codePrefix" @bind-Value:after="RebuildPreview" Label="编码前缀" Immediate="true" aria-label="编码前缀" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_startNumber" @bind-Value:after="RebuildPreview" Label="起始编号" Immediate="true" aria-label="起始编号" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_numberStep" @bind-Value:after="RebuildPreview" Label="编号步长" Immediate="true" aria-label="编号步长" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_numberPadding" @bind-Value:after="RebuildPreview" Label="编号位数" Immediate="true" Min="1" Max="6" aria-label="编号位数" />
+                </MudItem>
+
+                <MudItem xs="12" md="6">
+                    <MudTextField T="string" @bind-Value="_namePrefix" @bind-Value:after="RebuildPreview" Label="名称前缀" Immediate="true" aria-label="名称前缀"
+                                  HelperText="新工站名称 = 名称前缀 + 编号" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_startSequence" @bind-Value:after="RebuildPreview" Label="起始产线顺序" Immediate="true" aria-label="起始产线顺序" />
+                </MudItem>
+                <MudItem xs="6" md="3">
+                    <MudNumericField T="int" @bind-Value="_sequenceStep" @bind-Value:after="RebuildPreview" Label="顺序步长" Immediate="true" aria-label="顺序步长" />
+                </MudItem>
+
+                <MudItem xs="12" md="3">
+                    <MudNumericField T="int" @bind-Value="_count" @bind-Value:after="RebuildPreview" Label="生成数量" Immediate="true" Min="1" Max="20" aria-label="生成数量" />
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudNumericField T="int" @bind-Value="_offsetStart" @bind-Value:after="RebuildPreview" Label="首个地址偏移量" Immediate="true" aria-label="首个地址偏移量"
+                                     HelperText="三菱/欧姆龙/基恩士/Modbus 按字，西门子按字节" />
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudNumericField T="int" @bind-Value="_offsetStep" @bind-Value:after="RebuildPreview" Label="地址偏移递增量" Immediate="true" aria-label="地址偏移递增量"
+                                     HelperText="第 N 台偏移 = 首个偏移 + (N-1) × 递增量" />
+                </MudItem>
+                <MudItem xs="12" md="3" Class="d-flex align-center">
+                    <MudSwitch T="bool" @bind-Value="_resetLineRoles" @bind-Value:after="RebuildPreview" Color="Color.Primary" aria-label="新工站独立角色"
+                               Label="清除首/末站标记" />
+                </MudItem>
+            </MudGrid>
+
+            @if (_optionIssues.Any())
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">
+                    <ul class="ma-0 pl-4">
+                        @foreach (var issue in _optionIssues)
+                        {
+                            <li>@issue.Message</li>
+                        }
+                    </ul>
+                </MudAlert>
+            }
+
+            @if (Previews.Count > 0)
+            {
+                <MudDivider Class="my-3" />
+                <MudText Typo="Typo.subtitle2">生成预览（@Previews.Count 台）</MudText>
+                <MudSimpleTable Dense="true" Hover="true" Class="mb-2">
+                    <thead>
+                        <tr>
+                            <th>编码</th>
+                            <th>名称</th>
+                            <th>顺序</th>
+                            <th>地址偏移</th>
+                            <th>地址变化</th>
+                            <th>检查结果</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in Previews)
+                        {
+                            var errors = item.Blueprint.Issues.Count(i => i.IsError) + item.Blueprint.Conflicts.Count(c => c.Blocking);
+                            var warns = item.Blueprint.Issues.Count(i => i.Severity == StationIssueSeverity.Warning);
+                            <tr>
+                                <td>@item.Code</td>
+                                <td>@item.Name</td>
+                                <td>@item.Sequence</td>
+                                <td>@($"{(item.AddressOffset >= 0 ? "+" : "")}{item.AddressOffset}")</td>
+                                <td>@item.Blueprint.AddressChanges.Count 处</td>
+                                <td>
+                                    @if (errors > 0)
+                                    {
+                                        <span class="dt-text-error">@errors 项错误</span>
+                                    }
+                                    else if (warns > 0)
+                                    {
+                                        <span>通过（@warns 项警告）</span>
+                                    }
+                                    else
+                                    {
+                                        <span>通过</span>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+
+                @if (Previews[0].Blueprint.AddressChanges.Count > 0)
+                {
+                    <MudText Typo="Typo.subtitle2">地址映射预览 · @Previews[0].Code（源 @_source?.Code）</MudText>
+                    <MudSimpleTable Dense="true" Hover="true" Class="mb-2">
+                        <thead>
+                            <tr>
+                                <th>范围</th>
+                                <th>字段 / 点位</th>
+                                <th>源地址</th>
+                                <th>新地址</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var change in Previews[0].Blueprint.AddressChanges.Take(40))
+                            {
+                                <tr>
+                                    <td>@change.Scope</td>
+                                    <td>@change.Field</td>
+                                    <td>@change.Before</td>
+                                    <td>@change.After</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                    @if (Previews[0].Blueprint.AddressChanges.Count > 40)
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted">仅显示前 40 条地址变化，共 @Previews[0].Blueprint.AddressChanges.Count 条。</MudText>
+                    }
+                }
+
+                @if (AllIssues.Count > 0)
+                {
+                    <MudAlert Severity="@(AllIssues.Any(i => i.IsError) ? Severity.Error : Severity.Warning)"
+                              Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">
+                        <ul class="ma-0 pl-4">
+                            @foreach (var issue in AllIssues.Take(30))
+                            {
+                                <li>@issue.Message</li>
+                            }
+                        </ul>
+                        @if (AllIssues.Count > 30)
+                        {
+                            <div>另有 @(AllIssues.Count - 30) 项未显示。</div>
+                        }
+                    </MudAlert>
+                }
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Create" Disabled="@(_busy || _loading || !CanSubmit)">
+            @(_busy ? "创建中…" : "创建工站")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int? InitialStationId { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private AppConfigurationSnapshot _snapshot = new();
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private PlcConnection? _offlinePlc;
+
+    private int _sourceId;
+    private int _targetPlcId;
+    private string _codePrefix = "";
+    private string _namePrefix = "";
+    private int _startNumber = 1;
+    private int _numberStep = 1;
+    private int _numberPadding = 2;
+    private int _startSequence = 10;
+    private int _sequenceStep = 10;
+    private int _count = 1;
+    private int _offsetStart = 100;
+    private int _offsetStep = 100;
+    private bool _resetLineRoles = true;
+    private IReadOnlyList<StationConfigIssue> _optionIssues = [];
+    private List<StationBatchItem> Previews { get; set; } = [];
+
+    private Station? _source => _stations.FirstOrDefault(station => station.Id == _sourceId);
+
+    private List<StationConfigIssue> AllIssues
+        => Previews.SelectMany(item => item.Blueprint.Issues)
+            .Concat(Previews.SelectMany(item => item.Blueprint.Conflicts.Select(conflict => new StationConfigIssue(
+                conflict.Severity, "地址冲突", conflict.StationCode, conflict.Message))))
+            .ToList();
+
+    private bool CanSubmit
+        => !_loading && _source is not null && Previews.Count > 0
+           && !_optionIssues.Any(issue => issue.IsError)
+           && Previews.All(item => !item.Blueprint.HasBlockingIssue);
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _stations = _snapshot.Stations;
+        _plcs = _snapshot.PlcConnections;
+
+        _sourceId = InitialStationId is { } initial && _stations.Any(s => s.Id == initial)
+            ? initial
+            : _stations.FirstOrDefault()?.Id ?? 0;
+        var source = _source;
+        if (source is not null)
+        {
+            _targetPlcId = _plcs.Any(plc => plc.Id == source.PlcConnectionId)
+                ? source.PlcConnectionId
+                : _plcs.FirstOrDefault()?.Id ?? 0;
+            InitFromSource(source);
+        }
+
+        _loading = false;
+    }
+
+    private void OnSourceChanged()
+    {
+        var source = _source;
+        if (source is null)
+        {
+            return;
+        }
+
+        if (_plcs.Any(plc => plc.Id == source.PlcConnectionId))
+        {
+            _targetPlcId = source.PlcConnectionId;
+        }
+
+        InitFromSource(source);
+    }
+
+    private void InitFromSource(Station source)
+    {
+        var match = Regex.Match(source.Code.Trim(), @"^(.*?)(\d+)$");
+        if (match.Success && int.TryParse(match.Groups[2].Value, out var number))
+        {
+            _codePrefix = match.Groups[1].Value;
+            _numberPadding = match.Groups[2].Value.Length;
+            _numberStep = 10;
+            _startNumber = number + 10;
+        }
+        else
+        {
+            _codePrefix = source.Code.Trim() + "-";
+            _numberPadding = 2;
+            _numberStep = 1;
+            _startNumber = 1;
+        }
+
+        var nameBase = Regex.Replace(source.Name.Trim(), @"\d+$", "").Trim();
+        _namePrefix = nameBase.Length > 0 ? nameBase : source.Name.Trim();
+        var maxSequence = _stations.Select(station => station.Sequence).DefaultIfEmpty(0).Max();
+        _startSequence = Math.Max(maxSequence, source.Sequence) + 10;
+        _sequenceStep = 10;
+        _count = 1;
+        _offsetStart = 100;
+        _offsetStep = 100;
+        _resetLineRoles = true;
+        RebuildPreview();
+    }
+
+    private PlcConnection? EffectivePlc()
+    {
+        if (_plcs.Count == 0)
+        {
+            _offlinePlc ??= new PlcConnection
+            {
+                Id = 0,
+                Name = "离线配置 PLC",
+                Brand = PlcBrand.MitsubishiMc3E,
+                Host = "127.0.0.1",
+                Port = 5000,
+                Enabled = false
+            };
+            return _offlinePlc;
+        }
+
+        return _plcs.FirstOrDefault(plc => plc.Id == _targetPlcId) ?? _plcs.FirstOrDefault();
+    }
+
+    private void RebuildPreview()
+    {
+        var source = _source;
+        var plc = EffectivePlc();
+        if (source is null || plc is null)
+        {
+            _optionIssues = [];
+            Previews = [];
+            return;
+        }
+
+        var options = new StationBatchOptions(
+            _count,
+            _codePrefix,
+            _startNumber,
+            _numberStep,
+            _numberPadding,
+            _namePrefix,
+            _startSequence,
+            _sequenceStep,
+            _offsetStart,
+            _offsetStep,
+            _resetLineRoles);
+        var items = StationBlueprintBuilder.BuildBatch(source, plc, options, out var optionIssues)
+            .ToList();
+        if (items.Count > 0)
+        {
+            var validationPlcs = _plcs.Count == 0 ? new List<PlcConnection> { plc } : _snapshot.PlcConnections;
+            var validated = StationConfigInspector.ValidateBatch(
+                items.Select(item => item.Blueprint).ToList(),
+                plc,
+                _snapshot.Stations,
+                validationPlcs,
+                _snapshot.Recipes);
+            for (var index = 0; index < items.Count; index++)
+            {
+                items[index] = items[index] with { Blueprint = validated[index] };
+            }
+        }
+
+        _optionIssues = optionIssues;
+        Previews = items;
+    }
+
+    private string StationLabel(Station? station) => station is null ? "" : $"{station.Code} · {station.Name}";
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private async Task Create()
+    {
+        if (_busy || !CanSubmit)
+        {
+            return;
+        }
+
+        RebuildPreview();
+        _busy = true;
+        _error = null;
+        try
+        {
+            var source = _source!;
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var reason = $"复制/批量创建工站（源 {source.Code}，数量 {_count}，首个地址偏移 {_offsetStart:+#;-#;0}）";
+            var result = await StationProvisioner.CreateAsync(
+                Previews.Select(item => item.Blueprint).ToList(),
+                _plcs.Count == 0 ? EffectivePlc() : null,
+                actor,
+                reason,
+                Config,
+                Changes);
+            MudDialog?.Close(DialogResult.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _error = ErrorMessages.ToUserMessage(ex);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+}

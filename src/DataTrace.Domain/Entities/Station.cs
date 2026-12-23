@@ -58,6 +58,12 @@ public class Station
     /// <summary>文件最后写入时间早于当前时间超过该值时视为上一件残留（毫秒）；0 表示关闭该保护。</summary>
     public int DataFileMaxAgeMs { get; set; } = 300000;
 
+    /// <summary>
+    /// 工站级采集策略配置 JSON（见 <see cref="Acquisition.AcquisitionStrategyConfig"/>）。
+    /// 空字符串表示沿用旧的 PLC 触发/文件源链路；非空时按所选策略决定是否由触发扫描还是策略引擎执行。
+    /// </summary>
+    public string AcquisitionStrategyJson { get; set; } = "";
+
     /// <summary>兼容别名：事件标识字段。</summary>
     [System.ComponentModel.DataAnnotations.Schema.NotMapped]
     public string DataFileEventIdentityField

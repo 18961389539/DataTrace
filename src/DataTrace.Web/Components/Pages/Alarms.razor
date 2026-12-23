@@ -1094,7 +1094,7 @@ else
     private static int PriorityRank(LineAlarmKind kind) => kind switch
     {
         LineAlarmKind.HeartbeatStale or LineAlarmKind.StationFault or LineAlarmKind.DiskLow or LineAlarmKind.CustomDevice
-            or LineAlarmKind.CollectionOverdue => 3,
+            or LineAlarmKind.CollectionOverdue or LineAlarmKind.DualStorageFailure or LineAlarmKind.MemoryHold => 3,
         LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveProcess
             or LineAlarmKind.MesBacklog or LineAlarmKind.SpoolBacklog => 2,
         _ => 1

@@ -1,0 +1,92 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Enums
+@using MudBlazor
+
+@* 实时公式预览：直接展示当前倍率/偏移对最近一次试读原始值的换算过程与最终工程值。 *@
+<section class="dt-tag-editor-formula" aria-label="倍率与偏移实时预览" role="region">
+    <div class="dt-tag-editor-formula-head">
+        <h3 class="dt-tag-editor-card-title">倍率与偏移 · 实时预览</h3>
+        @if (Owner._sampleStale && Owner.FormulaRawValue is not null)
+        {
+            <span class="dt-tag-editor-stale-badge" role="status">已过期</span>
+        }
+        <span class="dt-tag-editor-formula-note">@Owner.FormulaPreviewNote</span>
+    </div>
+    @if (Owner.ConversionIssues.Count > 0)
+    {
+        <div class="dt-tag-editor-conversion-issues" aria-label="换算参数校验">
+            @foreach (var issue in Owner.ConversionIssues)
+            {
+                <div class="dt-tag-editor-conversion-issue @TagEditDialog.IssueClass(issue)"
+                     role="@(issue.BlocksSave ? "alert" : "status")">
+                    @TagEditDialog.IssuePrefix(issue)@issue.Message
+                </div>
+            }
+        </div>
+    }
+    <dl class="dt-tag-editor-formula-table" aria-label="换算参数与最终工程值">
+        <div class="dt-tag-editor-formula-item">
+            <dt>PLC原始值</dt>
+            <dd class="dt-tag-editor-formula-raw">@Owner.FormulaRawDisplay</dd>
+        </div>
+        <div class="dt-tag-editor-formula-item">
+            <dt>倍率</dt>
+            <dd>@TagEditDialog.FormatNumber(Owner._tag.Scale)</dd>
+        </div>
+        <div class="dt-tag-editor-formula-item">
+            <dt>偏移</dt>
+            <dd>@TagEditDialog.FormatNumber(Owner._tag.Offset)</dd>
+        </div>
+        <div class="dt-tag-editor-formula-item dt-tag-editor-formula-item--result">
+            <dt>最终工程值</dt>
+            <dd>@Owner.FormulaResultDisplay</dd>
+        </div>
+    </dl>
+    <div class="dt-tag-editor-formula-process" aria-label="计算过程">
+        <span class="dt-tag-editor-formula-process-label">计算过程</span>
+        <code class="dt-tag-editor-formula-expression">@Owner.FormulaExpression</code>
+    </div>
+    @* 手动模拟：PLC 未连接或未试读时，工程师也能输入原始值验证倍率/偏移换算结果。 *@
+    <div class="dt-tag-editor-simulate" aria-label="手动模拟原始值">
+        <div class="dt-tag-editor-simulate-head">
+            <strong>手动模拟原始值</strong>
+            <span class="dt-tag-editor-simulate-note">无需连接 PLC：输入模拟原始值，按当前倍率与偏移实时得到转换结果</span>
+        </div>
+        <div class="dt-tag-editor-simulate-row">
+            <MudNumericField T="double?" @bind-Value="Owner._simulatedRaw" @bind-Value:after="RefreshAsync"
+                             Label="模拟输入" Immediate="true"
+                             Placeholder="如 523"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="模拟输入" />
+            <span class="dt-tag-editor-simulate-arrow" aria-hidden="true">→</span>
+            <div class="dt-tag-editor-simulate-result">
+                <span class="dt-tag-editor-simulate-label">转换结果</span>
+                <strong class="dt-tag-editor-simulate-value" role="status" aria-label="模拟转换结果">@Owner.SimulatedResultDisplay</strong>
+            </div>
+        </div>
+        @if (Owner.SimulatedExpression is { } simulatedExpression)
+        {
+            <code class="dt-tag-editor-simulate-expression">@simulatedExpression</code>
+        }
+        <table class="dt-tag-editor-simulate-presets" aria-label="常用模拟值">
+            <thead>
+                <tr><th>模拟输入</th><th>转换结果</th></tr>
+            </thead>
+            <tbody>
+                @foreach (var preset in TagEditDialog.SimulationPresets)
+                {
+                    <tr>
+                        <td>@TagEditDialog.FormatNumber(preset)</td>
+                        <td>@Owner.FormatSimulatedResult(preset)</td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+    <TagCalibrationPanel Owner="Owner" />
+</section>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private Task RefreshAsync() => Owner.RefreshAsync();
+}

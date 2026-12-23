@@ -4,6 +4,7 @@ using DataTrace.Application.Alarms;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Collector;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Enums;
@@ -34,6 +35,7 @@ public sealed class LineAlarmHostedService : BackgroundService
     private readonly ICollectorDiagnostics? _collectorDiagnostics;
     private readonly QueueCapacityRegistry? _capacityRegistry;
     private readonly IMemoryHoldSource? _memoryHoldSource;
+    private readonly IEmergencyCacheStore? _emergencyCache;
     private readonly Dictionary<string, DateTime> _lastSent = new(StringComparer.Ordinal);
     private string? _rejectedUrl;
 
@@ -46,7 +48,8 @@ public sealed class LineAlarmHostedService : BackgroundService
         ILogger<LineAlarmHostedService> logger,
         ICollectorDiagnostics? collectorDiagnostics = null,
         QueueCapacityRegistry? capacityRegistry = null,
-        IMemoryHoldSource? memoryHoldSource = null)
+        IMemoryHoldSource? memoryHoldSource = null,
+        IEmergencyCacheStore? emergencyCache = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -57,6 +60,7 @@ public sealed class LineAlarmHostedService : BackgroundService
         _collectorDiagnostics = collectorDiagnostics;
         _capacityRegistry = capacityRegistry;
         _memoryHoldSource = memoryHoldSource;
+        _emergencyCache = emergencyCache;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -129,6 +133,51 @@ public sealed class LineAlarmHostedService : BackgroundService
         var openSessions = OpenSessionRules.Due(listed, now);
         _status.ReplaceOpenSessions(openSessions);
         _status.ReplaceInProcessRecipes(InProcessRecipes.From(listed));
+        var memoryHolds = _memoryHoldSource?.SnapshotHeldPersistence()
+            .Select(held => new StationMemoryHoldNotice(
+                held.StationId,
+                held.StationCode,
+                held.SerialNo,
+                held.HeldSince,
+                held.Attempts,
+                held.FailureStage))
+            .ToList() ?? [];
+        var dualStorage = new List<StationDualStorageNotice>();
+        if (_emergencyCache is { IsConfigured: true })
+        {
+            try
+            {
+                var emergencyEntries = await _emergencyCache.ListEntriesAsync(cancellationToken).ConfigureAwait(false);
+                foreach (var group in emergencyEntries.GroupBy(entry => entry.StationId ?? 0))
+                {
+                    var first = group.OrderBy(entry => entry.SavedAtUtc).First();
+                    dualStorage.Add(new StationDualStorageNotice(
+                        group.Key,
+                        first.Request.Record.StationCode,
+                        group.Count(),
+                        first.SerialNo,
+                        first.Tier,
+                        "月库与本地 spool 同时失败，原始快照已落应急缓存，等待补传入库与人工核对"));
+                }
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+        foreach (var hold in memoryHolds)
+        {
+            if (dualStorage.All(item => item.StationId != hold.StationId))
+            {
+                dualStorage.Add(new StationDualStorageNotice(
+                    hold.StationId,
+                    hold.StationCode,
+                    1,
+                    hold.SerialNo,
+                    null,
+                    "月库与本地 spool 同时失败，且应急缓存不可用，原始请求仅在内存保护"));
+            }
+        }
+
         var active = LineAlarmRules.Evaluate(
             settings.CollectEnabled,
             _status.LastCollectorAt,
@@ -150,15 +199,8 @@ public sealed class LineAlarmHostedService : BackgroundService
             _collectorDiagnostics?.ActiveCollections,
             _collectorDiagnostics?.CollectionMaxAgeSeconds ?? 0,
             _capacityRegistry?.Snapshot(),
-            _memoryHoldSource?.SnapshotHeldPersistence()
-                .Select(held => new StationMemoryHoldNotice(
-                    held.StationId,
-                    held.StationCode,
-                    held.SerialNo,
-                    held.HeldSince,
-                    held.Attempts,
-                    held.FailureStage))
-                .ToList());
+            memoryHolds,
+            dualStorage);
         var custom = StationCustomAlarmRules.Evaluate(snapshot.Stations, _status.Stations);
         if (custom.Count > 0)
         {

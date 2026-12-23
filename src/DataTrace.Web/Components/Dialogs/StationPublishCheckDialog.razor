@@ -1,0 +1,454 @@
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@inject IConfigRepository Config
+@inject IConfigurationVersionService Versions
+@inject IStationPublishPlanStore Plans
+@inject AuthenticationStateProvider Auth
+@inject DtToast Toast
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">发布前检查与影响分析</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" />
+        }
+        else if (_fatal is not null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">@_fatal</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+                基于页面当前配置（含未保存改动）与在线配置做发布前检查：地址、数据类型、限值、报警依赖、型号覆盖、地址冲突与影响范围。检查只按本地配置与品牌规则计算，不依赖 PLC 在线连接。
+            </MudText>
+
+            <div class="d-flex flex-wrap gap-2 mb-2" role="status">
+                <MudChip T="string" Size="Size.Small" Color="@(_issues.Any(i => i.IsError) ? Color.Error : Color.Success)" Variant="Variant.Outlined">
+                    错误 @_issues.Count(i => i.IsError)
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Color="@(_issues.Any(i => i.Severity == StationIssueSeverity.Warning) ? Color.Warning : Color.Default)" Variant="Variant.Outlined">
+                    警告 @_issues.Count(i => i.Severity == StationIssueSeverity.Warning)
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">
+                    页面改动 @_preview.Changes.Count 项
+                </MudChip>
+            </div>
+
+            @if (_issues.Count == 0)
+            {
+                <MudAlert Severity="Severity.Success" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                    未发现阻止发布的地址、类型、限值或依赖问题。
+                </MudAlert>
+            }
+            else
+            {
+                <MudSimpleTable Dense="true" Hover="true" Class="mb-2">
+                    <thead>
+                        <tr>
+                            <th>级别</th>
+                            <th>类别</th>
+                            <th>工站</th>
+                            <th>说明</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var issue in _issues.OrderByDescending(i => i.IsError)
+                                     .ThenBy(i => i.Severity == StationIssueSeverity.Warning ? 1 : 0))
+                        {
+                            <tr>
+                                <td>
+                                    <MudChip T="string" Size="Size.Small"
+                                             Color="@(issue.IsError ? Color.Error : issue.Severity == StationIssueSeverity.Warning ? Color.Warning : Color.Info)">
+                                        @SeverityText(issue.Severity)
+                                    </MudChip>
+                                </td>
+                                <td>@issue.Category</td>
+                                <td>@issue.Scope</td>
+                                <td>@issue.Message</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2">影响分析 · @_candidate.Code @_candidate.Name</MudText>
+            <MudGrid Class="mt-1">
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.body2"><strong>受影响点位（@_impact.AffectedTags.Count）</strong></MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        @(_impact.AffectedTags.Count == 0 ? "无点位" : string.Join("、", _impact.AffectedTags))
+                    </MudText>
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <MudText Typo="Typo.body2"><strong>受影响型号配方</strong></MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        @(_impact.OverrideRecipes.Count == 0
+                            ? "无显式型号覆盖；点位默认限值对所有型号生效"
+                            : string.Join("、", _impact.OverrideRecipes))
+                    </MudText>
+                </MudItem>
+                <MudItem xs="12">
+                    <MudText Typo="Typo.body2"><strong>受影响报表范围</strong></MudText>
+                    <ul class="ma-0 pl-4">
+                        @foreach (var scope in _impact.ReportScopes)
+                        {
+                            <li>@scope</li>
+                        }
+                    </ul>
+                </MudItem>
+                <MudItem xs="12">
+                    @if (_preview.Impact.RequiresCollectionStop)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                            保存 / 发布需要先停止采集：@string.Join("；", _preview.Impact.CollectionStopReasons)
+                            @if (_preview.Impact.ActivePallets.Count > 0)
+                            {
+                                <span>（当前在制托盘：@string.Join("、", _preview.Impact.ActivePallets)）</span>
+                            }
+                        </MudAlert>
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined">
+                            当前改动不要求停止采集；若影响点位于采集周期内，建议在工站空闲时保存。
+                        </MudAlert>
+                    }
+                </MudItem>
+            </MudGrid>
+
+            @if (_preview.Changes.Count > 0)
+            {
+                <details class="mt-2">
+                    <summary>查看页面未保存改动（@_preview.Changes.Count 项）</summary>
+                    <MudSimpleTable Dense="true" Hover="true">
+                        <thead>
+                            <tr>
+                                <th>类别</th>
+                                <th>对象</th>
+                                <th>字段</th>
+                                <th>修改前</th>
+                                <th>修改后</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var change in _preview.Changes.Take(50))
+                            {
+                                <tr>
+                                    <td>@change.Category</td>
+                                    <td>@change.DisplayName</td>
+                                    <td>@change.Path</td>
+                                    <td>@(change.Before ?? "—")</td>
+                                    <td>@(change.After ?? "—")</td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                </details>
+            }
+
+            <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2">配置发布计划</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                把当前工站配置保存为已校验草稿，在指定窗口自动发布：工站空闲（无在制托盘）或换班时生效。系统要求完整配置发布时采集已停用；如启用双人审核，还需审核通过后才会生效。
+            </MudText>
+            <MudGrid>
+                <MudItem xs="12" md="4">
+                    <MudSelect T="StationPublishTrigger" @bind-Value="_planTrigger" Label="生效时机" aria-label="计划生效时机"
+                               ToStringFunc="@TriggerText">
+                        <MudSelectItem T="StationPublishTrigger" Value="StationPublishTrigger.StationIdle">工站空闲时</MudSelectItem>
+                        <MudSelectItem T="StationPublishTrigger" Value="StationPublishTrigger.ShiftChange">换班时</MudSelectItem>
+                        <MudSelectItem T="StationPublishTrigger" Value="StationPublishTrigger.ScheduledTime">指定时间</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    @if (_planTrigger == StationPublishTrigger.ScheduledTime)
+                    {
+                        <MudTextField T="string" @bind-Value="_scheduledLocal" Label="计划时间" Immediate="true"
+                                      aria-label="计划时间" Placeholder="yyyy-MM-dd HH:mm" HelperText="本地时间，例如 2026-12-21 20:00" />
+                    }
+                    else if (_planTrigger == StationPublishTrigger.ShiftChange)
+                    {
+                        <MudTextField T="string" Value="@NextShiftText" Label="下一个换班时刻" ReadOnly="true" aria-label="下一个换班时刻" />
+                    }
+                    else
+                    {
+                        <MudTextField T="string" Value="@("无在制托盘且采集已停用时发布")" Label="生效条件" ReadOnly="true" aria-label="生效条件" />
+                    }
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudTextField T="string" @bind-Value="_planReason" Label="发布原因" Immediate="true" aria-label="发布原因" />
+                </MudItem>
+            </MudGrid>
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" Class="mt-2"
+                       OnClick="CreatePlanAsync" Disabled="@(_planBusy || _issues.Any(i => i.IsError) || string.IsNullOrWhiteSpace(_planReason))">
+                @(_planBusy ? "正在准备发布计划…" : "创建发布计划")
+            </MudButton>
+            @if (_issues.Any(i => i.IsError))
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" Class="mt-1">存在阻止发布的错误，修正后才能创建发布计划。</MudText>
+            }
+            @if (_planError is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_planError</MudAlert>
+            }
+            @if (_planMessage is not null)
+            {
+                <MudAlert Severity="Severity.Success" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="status">@_planMessage</MudAlert>
+            }
+
+            @if (_plans.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Hover="true" Class="mt-2">
+                    <thead>
+                        <tr>
+                            <th>工站</th>
+                            <th>生效时机</th>
+                            <th>计划 / 窗口</th>
+                            <th>状态</th>
+                            <th>说明</th>
+                            <th>操作</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var plan in _plans)
+                        {
+                            <tr>
+                                <td>@plan.StationCode</td>
+                                <td>@TriggerText(plan.Trigger)</td>
+                                <td>@(plan.DueAt?.ToString("MM-dd HH:mm") ?? "按条件触发")</td>
+                                <td>@StatusText(plan.Status)</td>
+                                <td>@(plan.Message ?? plan.Reason)</td>
+                                <td>
+                                    @if (plan.Status is StationPublishPlanStatus.Pending or StationPublishPlanStatus.WaitingForCollectionStop)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                                   OnClick="@(() => CancelPlanAsync(plan))">取消</MudButton>
+                                    }
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Close" Disabled="_planBusy">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public Station Station { get; set; } = new();
+
+    [Parameter] public string? OccupiedAddress { get; set; }
+
+    private bool _loading = true;
+    private string? _fatal;
+    private Station _candidate = new();
+    private AppConfigurationSnapshot _snapshot = new();
+    private ConfigurationPreview _preview = new(
+        0, "", "", [], [], [], ConfigurationImpactScope.Empty, []);
+    private IReadOnlyList<StationConfigIssue> _issues = [];
+    private StationImpactAnalysis _impact = StationImpactAnalysis.Empty("");
+    private StationPublishTrigger _planTrigger = StationPublishTrigger.StationIdle;
+    private string _scheduledLocal = "";
+    private string _planReason = "";
+    private bool _planBusy;
+    private string? _planError;
+    private string? _planMessage;
+    private IReadOnlyList<StationPublishPlan> _plans = [];
+
+    private string NextShiftText
+        => $"计划将在 {StationPublishPlanRules.NextShiftBoundary(DateTime.Now, _snapshot.Settings):yyyy-MM-dd HH:mm} 换班后生效（且采集停用）";
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _candidate = ConfigChangeSummary.CloneEntity(Station);
+        if (_snapshot.Stations.All(station => station.Id != _candidate.Id))
+        {
+            _fatal = "当前工站尚未保存到在线配置，请先保存工站后再做发布前检查。";
+            _loading = false;
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(OccupiedAddress))
+        {
+            var position = _candidate.Positions.FirstOrDefault(item => item.Index == 1);
+            if (position is null)
+            {
+                position = new ProductPositionDefinition { Index = 1, Name = "产品" };
+                _candidate.Positions.Add(position);
+            }
+
+            position.OccupiedAddress = OccupiedAddress.Trim();
+        }
+
+        var candidateSnapshot = ConfigChangeSummary.WithStation(ConfigChangeSummary.Clone(_snapshot), _candidate);
+        _preview = await ConfigChangeSummary.PreviewAsync(Config, _snapshot, candidateSnapshot);
+        var inspected = StationConfigInspector.Inspect(
+            _candidate,
+            _snapshot.Stations,
+            _snapshot.PlcConnections,
+            _snapshot.Recipes,
+            OccupiedAddress,
+            ignoreStationId: _candidate.Id);
+        _impact = inspected.Impact;
+        var issues = inspected.Issues.ToList();
+        foreach (var error in _preview.ValidationErrors)
+        {
+            if (!issues.Any(issue => issue.IsError && string.Equals(issue.Message, error, StringComparison.Ordinal)))
+            {
+                issues.Add(new StationConfigIssue(
+                    StationIssueSeverity.Error, "配置校验", _candidate.Code, error));
+            }
+        }
+
+        _issues = issues;
+        _planReason = $"计划发布工站 {_candidate.Code} 配置";
+        _plans = (await Plans.ListAsync())
+            .OrderByDescending(plan => plan.CreatedAt)
+            .Take(10)
+            .ToList();
+        _loading = false;
+    }
+
+    private static string SeverityText(string severity) => severity switch
+    {
+        StationIssueSeverity.Error => "错误",
+        StationIssueSeverity.Warning => "警告",
+        _ => "提示"
+    };
+
+    private static string TriggerText(StationPublishTrigger trigger) => trigger switch
+    {
+        StationPublishTrigger.StationIdle => "工站空闲",
+        StationPublishTrigger.ShiftChange => "换班时",
+        _ => "指定时间"
+    };
+
+    private static string StatusText(StationPublishPlanStatus status) => status switch
+    {
+        StationPublishPlanStatus.Pending => "等待窗口",
+        StationPublishPlanStatus.WaitingForCollectionStop => "等待停用采集",
+        StationPublishPlanStatus.Published => "已发布",
+        StationPublishPlanStatus.Failed => "失败",
+        _ => "已取消"
+    };
+
+    private async Task CreatePlanAsync()
+    {
+        if (_planBusy || _issues.Any(issue => issue.IsError) || string.IsNullOrWhiteSpace(_planReason))
+        {
+            return;
+        }
+
+        _planError = null;
+        _planMessage = null;
+        DateTime? dueAt = null;
+        var now = DateTime.Now;
+        if (_planTrigger == StationPublishTrigger.ShiftChange)
+        {
+            dueAt = StationPublishPlanRules.NextShiftBoundary(now, _snapshot.Settings);
+        }
+        else if (_planTrigger == StationPublishTrigger.ScheduledTime)
+        {
+            if (!DateTime.TryParse(_scheduledLocal.Replace('T', ' ').Trim(), out var parsed))
+            {
+                _planError = "请输入有效的计划时间，例如 2026-12-21 20:00";
+                return;
+            }
+
+            if (parsed <= now)
+            {
+                _planError = "计划时间必须晚于当前时间";
+                return;
+            }
+
+            dueAt = parsed;
+        }
+
+        _planBusy = true;
+        try
+        {
+            var latest = await Config.GetSnapshotAsync();
+            if (latest.Stations.All(station => station.Id != Station.Id))
+            {
+                _planError = "工站已不在在线配置中，请刷新页面后重试";
+                return;
+            }
+
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var reason = _planReason.Trim();
+            var candidateSnapshot = ConfigChangeSummary.WithStation(ConfigChangeSummary.Clone(latest), _candidate);
+            var draft = await Versions.CreateDraftAsync(
+                candidateSnapshot,
+                new ConfigurationDraftRequest(
+                    actor,
+                    reason,
+                    "PublishStation",
+                    "Station",
+                    _candidate.Code,
+                    BaseVersion: latest.Version,
+                    RequireCollectionStopped: true));
+            var validated = await Versions.ValidateDraftAsync(draft.RevisionId, actor, reason);
+            var plan = new StationPublishPlan(
+                Guid.NewGuid().ToString("N"),
+                validated.RevisionId,
+                latest.Version,
+                _candidate.Code,
+                reason,
+                actor,
+                _planTrigger,
+                dueAt,
+                now,
+                StationPublishPlanStatus.Pending);
+            await Plans.SaveAsync(plan);
+            _planMessage = $"{TriggerText(_planTrigger)}发布计划已创建（草稿 #{validated.RevisionId}）。到达窗口且采集停用后自动发布。";
+            Toast.Add(_planMessage, Severity.Success);
+            _plans = (await Plans.ListAsync())
+                .OrderByDescending(item => item.CreatedAt)
+                .Take(10)
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _planError = $"创建发布计划失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _planBusy = false;
+        }
+    }
+
+    private async Task CancelPlanAsync(StationPublishPlan plan)
+    {
+        try
+        {
+            await Plans.SaveAsync(plan with
+            {
+                Status = StationPublishPlanStatus.Canceled,
+                Message = "已手动取消",
+                UpdatedAt = DateTime.Now
+            });
+            _plans = (await Plans.ListAsync())
+                .OrderByDescending(item => item.CreatedAt)
+                .Take(10)
+                .ToList();
+            Toast.Add($"已取消工站 {plan.StationCode} 的发布计划", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _planError = $"取消发布计划失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+    }
+
+    private void Close() => MudDialog?.Close();
+}

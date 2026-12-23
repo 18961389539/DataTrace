@@ -302,6 +302,14 @@ public static class FileSourceContentParser
         using (document)
         {
             var root = document.RootElement;
+            if (JsonFieldReader.TryFindDuplicateProperty(root, out var duplicatePointer, out var duplicateName))
+            {
+                return Failure(
+                    encoding,
+                    FileSourceReadStatus.FormatError,
+                    $"JSON 存在重复属性名「{duplicateName}」（{duplicatePointer}），无法确定唯一取值，请修正数据文件");
+            }
+
             string? eventIdentity = null;
             if (identityField.Length > 0)
             {

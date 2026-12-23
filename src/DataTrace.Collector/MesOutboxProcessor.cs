@@ -137,26 +137,38 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                         await queue.MarkSendingAsync(pending.Select(x => x.Id).ToList(), token).ConfigureAwait(false);
                     }
 
-                    var client = _httpFactory.CreateClient("mes");
-                    client.Timeout = TimeSpan.FromSeconds(Math.Max(3, config.Settings.MesTimeoutSeconds));
-                    var structured = config.Settings.MesReceiptMode == MesReceiptMode.Structured;
-                    var mapping = MesReceiptMapping.From(config.Settings);
+                    // 每条消息的超时取自其入队快照：按超时秒数复用 HttpClient，避免用当前配置统一覆盖历史超时。
+                    var clientsByTimeout = new Dictionary<int, HttpClient>();
+                    HttpClient ClientFor(MesDeliveryProfile profile)
+                    {
+                        if (clientsByTimeout.TryGetValue(profile.TimeoutSeconds, out var existing))
+                        {
+                            return existing;
+                        }
+
+                        var created = _httpFactory.CreateClient("mes");
+                        created.Timeout = TimeSpan.FromSeconds(profile.TimeoutSeconds);
+                        clientsByTimeout[profile.TimeoutSeconds] = created;
+                        return created;
+                    }
+
                     var interpreter = new MesResponseInterpreter();
 
                     foreach (var item in pending)
                     {
+                        // 兼容旧消息：没有完整快照的记录才回退到当前系统配置。
+                        var profile = ResolveProfile(item, config.Settings);
+                        var client = ClientFor(profile);
                         var attemptCount = item.AttemptCount + 1;
                         var attemptedAt = DateTime.Now;
                         var idempotencyKey = string.IsNullOrWhiteSpace(item.IdempotencyKey)
                             ? item.EventId
                             : item.IdempotencyKey;
-                        // 存量消息按入队时锁定的目标发送；切换新目标不改变已排队消息的发送对象。
-                        var endpoint = string.IsNullOrWhiteSpace(item.TargetEndpoint)
-                            ? config.Settings.MesEndpoint
-                            : item.TargetEndpoint;
                         try
                         {
-                            using var request = new HttpRequestMessage(HttpMethod.Post, endpoint)
+                            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+                            timeoutCts.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
+                            using var request = new HttpRequestMessage(HttpMethod.Post, profile.Endpoint)
                             {
                                 Content = JsonContent.Create(new
                                 {
@@ -182,14 +194,14 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 request.Headers.TryAddWithoutValidation("X-Message-Schema-Version", item.MessageSchemaVersion);
                             }
 
-                            using var response = await client.SendAsync(request, token)
+                            using var response = await client.SendAsync(request, timeoutCts.Token)
                                 .ConfigureAwait(false);
                             var statusCode = (int)response.StatusCode;
-                            var body = await ReadBodyAsync(response, token).ConfigureAwait(false);
+                            var body = await ReadBodyAsync(response, timeoutCts.Token).ConfigureAwait(false);
                             var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
-                            if (!structured)
+                            if (!profile.Structured)
                             {
-                                // 旧接口约定：HTTP 2xx 即完成，保持原有行为。
+                                // 旧接口约定：HTTP 2xx 即完成；历史消息即使当前已切换结构化模式也仍按旧协议确认。
                                 var succeeded = response.IsSuccessStatusCode;
                                 RecordAttempt(new MesOutboxAttempt
                                 {
@@ -201,8 +213,8 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                     ResponseStatusCode = statusCode,
                                     ResponseSummary = summary,
                                     FailureKind = succeeded ? MesOutboxFailureKind.None : ClassifyHttp(statusCode),
-                                    NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount),
-                                    ShouldDeadLetter = !succeeded && ShouldDeadLetter(item, attemptCount, attemptedAt)
+                                    NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds),
+                                    ShouldDeadLetter = !succeeded && ShouldDeadLetter(item, attemptCount, attemptedAt, profile)
                                 });
                             }
                             else
@@ -210,19 +222,21 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 var receipt = interpreter.InterpretStructured(
                                     statusCode,
                                     body,
-                                    mapping,
+                                    profile.Mapping,
                                     idempotencyKey: idempotencyKey,
                                     knownReceiptNo: item.CustomerReceiptNo,
                                     knownBusinessCode: item.BusinessCode);
                                 RecordAttempt(MapStructuredAttempt(
-                                    item, receipt, attemptCount, attemptedAt, summary));
+                                    item, receipt, attemptCount, attemptedAt, summary, profile));
                             }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
                         catch (Exception ex)
                         {
-                            var kind = ClassifyException(ex);
-                            var dead = ShouldDeadLetter(item, attemptCount, attemptedAt);
+                            var timedOut = ex is OperationCanceledException && !token.IsCancellationRequested;
+                            var kind = timedOut ? MesOutboxFailureKind.Timeout : ClassifyException(ex);
+                            var dead = ShouldDeadLetter(item, attemptCount, attemptedAt, profile);
+                            var error = timedOut ? $"MES 请求超时（{profile.TimeoutSeconds}s）" : ex.Message;
                             RecordAttempt(new MesOutboxAttempt
                             {
                                 Id = item.Id,
@@ -230,35 +244,37 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 AttemptedAt = attemptedAt,
                                 Succeeded = false,
                                 Outcome = dead ? MesOutboxAttemptOutcome.DeadLetter : MesOutboxAttemptOutcome.Retryable,
-                                Error = ex.Message,
-                                ResponseSummary = Truncate(ex.Message),
+                                Error = error,
+                                ResponseSummary = Truncate(error),
                                 FailureKind = kind,
-                                NextAttemptAt = dead ? null : NextAttemptAt(attemptedAt, attemptCount),
+                                NextAttemptAt = dead ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds),
                                 ShouldDeadLetter = dead
                             });
                             _logger.LogWarning(ex, "MES 推送失败 {Serial}", item.SerialNo);
                         }
                     }
 
-                    // 异步受理消息：有回查地址时主动补齐最终业务状态；再对逾期未回执的转人工核对。
-                    if (structured && !string.IsNullOrWhiteSpace(config.Settings.MesQueryEndpoint))
+                    // 异步受理消息：逐条按各自快照的回执模式/映射/回查地址补齐最终业务状态；
+                    // 即使当前配置已切到旧模式或新地址，历史已受理消息仍按原协议回查。
+                    var accepted = await queue.TakeAcceptedAsync(200, token).ConfigureAwait(false);
+                    foreach (var item in accepted)
                     {
-                        var accepted = await queue.TakeAcceptedAsync(100, token).ConfigureAwait(false);
-                        foreach (var item in accepted)
+                        var profile = ResolveProfile(item, config.Settings);
+                        if (!profile.Structured || string.IsNullOrWhiteSpace(profile.QueryEndpoint))
                         {
-                            await QueryAcceptedAsync(client, queue, config.Settings, mapping, interpreter, item, token)
-                                .ConfigureAwait(false);
+                            continue;
                         }
+
+                        await QueryAcceptedAsync(ClientFor(profile), queue, profile, interpreter, item, token)
+                            .ConfigureAwait(false);
                     }
 
-                    if (structured)
+                    // 逾期口径同样逐条按快照的已受理超时判断；旧消息没有快照时回退当前配置 cutoff。
+                    var cutoff = DateTime.Now.AddMinutes(-Math.Max(1, config.Settings.MesAcceptedTimeoutMinutes));
+                    var overdue = await queue.EscalateOverdueAcceptedAsync(cutoff, token).ConfigureAwait(false);
+                    if (overdue > 0)
                     {
-                        var cutoff = DateTime.Now.AddMinutes(-Math.Max(1, config.Settings.MesAcceptedTimeoutMinutes));
-                        var overdue = await queue.EscalateOverdueAcceptedAsync(cutoff, token).ConfigureAwait(false);
-                        if (overdue > 0)
-                        {
-                            _logger.LogWarning("MES 已受理逾期未回执/未回查 {Count} 条，已转人工核对", overdue);
-                        }
+                        _logger.LogWarning("MES 已受理逾期未回执/未回查 {Count} 条，已转人工核对", overdue);
                     }
 
                     await CommitAttemptsAsync(token).ConfigureAwait(false);
@@ -292,16 +308,68 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         }
     }
 
-    /// <summary>是否应进死信：超过最大重试次数，或消息已超过最大存活时间。</summary>
-    private static bool ShouldDeadLetter(MesOutboxPending item, int attemptCount, DateTime attemptedAt)
+    /// <summary>是否应进死信：超过该消息绑定策略的最大重试次数，或超过最大存活时间。</summary>
+    private static bool ShouldDeadLetter(MesOutboxPending item, int attemptCount, DateTime attemptedAt, MesDeliveryProfile profile)
     {
-        if (attemptCount >= SystemDefaults.MesOutboxMaxAttempts)
+        if (profile.MaxAttempts > 0 && attemptCount >= profile.MaxAttempts)
         {
             return true;
         }
 
-        return attemptedAt - item.CreatedAt > TimeSpan.FromHours(SystemDefaults.MesOutboxMaxAgeHours);
+        return attemptedAt - item.CreatedAt > TimeSpan.FromHours(Math.Max(1, profile.MaxAgeHours));
     }
+
+    /// <summary>
+    /// 解析单条消息的投递配置：优先使用入队时冻结的完整快照；只有升级前没有快照的旧消息才回退当前配置。
+    /// 快照中的回查地址不做当前配置回退，避免旧消息被新系统的回查地址串线。
+    /// </summary>
+    private static MesDeliveryProfile ResolveProfile(MesOutboxPending item, SystemSettings current)
+    {
+        var snapshot = MesInterfaceConfigSnapshot.TryParse(item.InterfaceConfigSnapshotJson);
+        if (snapshot is not null)
+        {
+            var mapping = snapshot.EffectiveMapping;
+            return new MesDeliveryProfile(
+                FirstNonEmpty(snapshot.Endpoint, item.TargetEndpoint, current.MesEndpoint) ?? "",
+                mapping.Mode == MesReceiptMode.Structured,
+                mapping,
+                FirstNonEmpty(snapshot.QueryEndpoint),
+                FloorTimeout(snapshot.TimeoutSeconds > 0 ? snapshot.TimeoutSeconds : current.MesTimeoutSeconds),
+                snapshot.AcceptedTimeoutMinutes > 0
+                    ? snapshot.AcceptedTimeoutMinutes
+                    : Math.Max(1, current.MesAcceptedTimeoutMinutes),
+                snapshot.MaxAttempts > 0 ? snapshot.MaxAttempts : SystemDefaults.MesOutboxMaxAttempts,
+                snapshot.MaxMessageAgeHours > 0 ? snapshot.MaxMessageAgeHours : SystemDefaults.MesOutboxMaxAgeHours,
+                snapshot.BackoffCapSeconds > 0 ? snapshot.BackoffCapSeconds : SystemDefaults.MesOutboxBackoffCapSeconds);
+        }
+
+        return new MesDeliveryProfile(
+            FirstNonEmpty(item.TargetEndpoint, current.MesEndpoint) ?? "",
+            current.MesReceiptMode == MesReceiptMode.Structured,
+            MesReceiptMapping.From(current),
+            FirstNonEmpty(current.MesQueryEndpoint),
+            FloorTimeout(current.MesTimeoutSeconds),
+            Math.Max(1, current.MesAcceptedTimeoutMinutes),
+            SystemDefaults.MesOutboxMaxAttempts,
+            SystemDefaults.MesOutboxMaxAgeHours,
+            SystemDefaults.MesOutboxBackoffCapSeconds);
+    }
+
+    private static string? FirstNonEmpty(params string?[] values)
+        => values.FirstOrDefault(value => !string.IsNullOrWhiteSpace(value))?.Trim();
+
+    private static int FloorTimeout(int seconds) => Math.Max(3, seconds);
+
+    private sealed record MesDeliveryProfile(
+        string Endpoint,
+        bool Structured,
+        MesReceiptMapping Mapping,
+        string? QueryEndpoint,
+        int TimeoutSeconds,
+        int AcceptedTimeoutMinutes,
+        int MaxAttempts,
+        int MaxAgeHours,
+        int BackoffCapSeconds);
 
     private static MesOutboxFailureKind ClassifyHttp(int statusCode) => statusCode switch
     {
@@ -349,9 +417,10 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         MesReceipt receipt,
         int attemptCount,
         DateTime attemptedAt,
-        string? summary)
+        string? summary,
+        MesDeliveryProfile profile)
     {
-        var dead = ShouldDeadLetter(item, attemptCount, attemptedAt);
+        var dead = ShouldDeadLetter(item, attemptCount, attemptedAt, profile);
         var outcome = receipt.Category switch
         {
             MesAckCategory.BusinessSuccess or MesAckCategory.DuplicateRequest => MesOutboxAttemptOutcome.Booked,
@@ -388,7 +457,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
             ResponseStatusCode = receipt.StatusCode,
             ResponseSummary = summary,
             FailureKind = failureKind,
-            NextAttemptAt = retryable ? NextAttemptAt(attemptedAt, attemptCount) : null,
+            NextAttemptAt = retryable ? NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds) : null,
             ShouldDeadLetter = dead && retryable
         };
     }
@@ -396,16 +465,20 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
     private async Task QueryAcceptedAsync(
         HttpClient client,
         IMesOutboxQueue queue,
-        SystemSettings settings,
-        MesReceiptMapping mapping,
+        MesDeliveryProfile profile,
         MesResponseInterpreter interpreter,
         MesOutboxPending item,
         CancellationToken token)
     {
+        if (string.IsNullOrWhiteSpace(profile.QueryEndpoint))
+        {
+            return;
+        }
+
         var idempotencyKey = string.IsNullOrWhiteSpace(item.IdempotencyKey)
             ? item.EventId ?? ""
             : item.IdempotencyKey;
-        var queryUrl = BuildQueryUrl(settings.MesQueryEndpoint!, idempotencyKey, item.CustomerReceiptNo);
+        var queryUrl = BuildQueryUrl(profile.QueryEndpoint, idempotencyKey, item.CustomerReceiptNo);
         if (queryUrl is null)
         {
             return;
@@ -413,20 +486,22 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
 
         try
         {
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(token);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(profile.TimeoutSeconds));
             using var request = new HttpRequestMessage(HttpMethod.Get, queryUrl);
             if (!string.IsNullOrWhiteSpace(idempotencyKey))
             {
                 request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
             }
 
-            using var response = await client.SendAsync(request, token).ConfigureAwait(false);
+            using var response = await client.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
             var statusCode = (int)response.StatusCode;
-            var body = await ReadBodyAsync(response, token).ConfigureAwait(false);
+            var body = await ReadBodyAsync(response, timeoutCts.Token).ConfigureAwait(false);
             var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
             var receipt = interpreter.InterpretStructured(
                 statusCode,
                 body,
-                mapping,
+                profile.Mapping,
                 idempotencyKey: idempotencyKey,
                 knownReceiptNo: item.CustomerReceiptNo,
                 knownBusinessCode: item.BusinessCode);
@@ -436,7 +511,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
             }
 
             var attemptedAt = DateTime.Now;
-            var mapped = MapStructuredAttempt(item, receipt, item.AttemptCount, attemptedAt, summary);
+            var mapped = MapStructuredAttempt(item, receipt, item.AttemptCount, attemptedAt, summary, profile);
             var attempt = new MesOutboxAttempt
             {
                 Id = mapped.Id,
@@ -548,6 +623,6 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         }
     }
 
-    private static DateTime NextAttemptAt(DateTime attemptedAt, int attemptCount)
-        => attemptedAt.AddSeconds(Math.Min(SystemDefaults.MesOutboxBackoffCapSeconds, Math.Pow(2, attemptCount)));
+    private static DateTime NextAttemptAt(DateTime attemptedAt, int attemptCount, int backoffCapSeconds)
+        => attemptedAt.AddSeconds(Math.Min(Math.Max(1, backoffCapSeconds), Math.Pow(2, attemptCount)));
 }

@@ -1,7 +1,5 @@
 using System.Globalization;
 using System.Text;
-using CsvHelper;
-using CsvHelper.Configuration;
 
 namespace DataTrace.Export;
 
@@ -66,28 +64,31 @@ public static class CsvExporter
 
     private static string WriteRecord(IEnumerable<string?> values)
     {
-        using var textWriter = new StringWriter(CultureInfo.InvariantCulture);
-        var configuration = new CsvConfiguration(CultureInfo.InvariantCulture)
+        // 逐行手写 RFC4180 转义：百万行级导出要遍历 120 万行，CsvHelper 每行重建配置与写入器的开销不可接受。
+        // 转义口径与原 CsvHelper 配置保持一致：仅字段包含逗号、引号或换行时加引号，引号内部翻倍。
+        var builder = new StringBuilder();
+        var first = true;
+        foreach (var value in values)
         {
-            Mode = CsvMode.RFC4180,
-            NewLine = "\n",
-            ShouldQuote = args => args.Field is not null && args.Field.IndexOfAny([',', '"', '\r', '\n']) >= 0
-        };
-        using (var csv = new CsvWriter(textWriter, configuration))
-        {
-            foreach (var value in values)
+            if (!first)
             {
-                var text = value ?? "";
-                // 统一公式注入防护：=、+、@、制表符、回车及非数值负号开头的内容前置单引号。
-                text = CsvFormulaGuard.Sanitize(text);
-
-                csv.WriteField(text);
+                builder.Append(',');
             }
 
-            csv.NextRecord();
+            first = false;
+            var text = value ?? "";
+            // 统一公式注入防护：=、+、@、制表符、回车及非数值负号开头的内容前置单引号。
+            text = CsvFormulaGuard.Sanitize(text);
+            if (text.IndexOfAny([',', '"', '\r', '\n']) >= 0)
+            {
+                builder.Append('"').Append(text.Replace("\"", "\"\"")).Append('"');
+            }
+            else
+            {
+                builder.Append(text);
+            }
         }
 
-        var record = textWriter.ToString();
-        return record.EndsWith('\n') ? record[..^1] : record;
+        return builder.ToString();
     }
 }

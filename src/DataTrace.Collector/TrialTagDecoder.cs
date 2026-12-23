@@ -21,7 +21,9 @@ public sealed record TrialTagDecodeResult(
     string StatusMessage,
     TagLimits Limits,
     string Display,
-    string LimitText);
+    string LimitText,
+    DataQuality Quality = DataQuality.Normal,
+    string? QualityReason = null);
 
 /// <summary>
 /// 试读解码器：把「原始字/文件字段 → 工程值 → 生效限值与判定」集中在一处。
@@ -75,6 +77,8 @@ public static class TrialTagDecoder
         double? rawNumeric = null;
         double? engineering = null;
         string? text = null;
+        var quality = DataQuality.Normal;
+        string? qualityReason = null;
         if (!readFailed)
         {
             if (tag.DataType == PlcDataType.String)
@@ -83,9 +87,13 @@ public static class TrialTagDecoder
             }
             else
             {
-                // 与 CollectEvaluator 一致：先解原始值，再按点位倍率/偏移换算。
-                rawNumeric = ValueCodec.DecodeRawNumeric(words, tag.DataType, connection.FloatWordOrder);
-                engineering = ValueCodec.ApplyConversion(rawNumeric.Value, tag.Scale, tag.Offset);
+                // 与正式采集一致：先解原始值，再走原始精度 → 多点标定/倍率偏移 → 存储精度 → 无效值识别。
+                var raw = ValueCodec.DecodeRawNumeric(words, tag.DataType, connection.FloatWordOrder);
+                var transform = TagSampleTransform.FromPlc(tag, raw);
+                rawNumeric = transform.Raw;
+                engineering = transform.Engineering;
+                quality = transform.Quality;
+                qualityReason = transform.Reason;
             }
         }
 
@@ -97,7 +105,9 @@ public static class TrialTagDecoder
             engineering,
             text,
             FormatRawWords(words),
-            recipe);
+            recipe,
+            quality,
+            qualityReason);
     }
 
     /// <summary>解码文件源点位；数值不经过倍率/偏移换算，文本只做必填校验。</summary>
@@ -110,7 +120,47 @@ public static class TrialTagDecoder
         var readFailed = tag.DataType == PlcDataType.String
             ? string.IsNullOrWhiteSpace(text)
             : numeric is null;
-        return Build(tag, fromFile: true, readFailed, numeric, numeric, text, "", recipe);
+        var transform = readFailed || tag.DataType == PlcDataType.String || numeric is null
+            ? new TagNumberTransform(numeric, numeric, false, null, null)
+            : TagSampleTransform.FromValue(tag, numeric);
+        return Build(
+            tag,
+            fromFile: true,
+            readFailed,
+            transform.Raw,
+            transform.Engineering,
+            text,
+            "",
+            recipe,
+            transform.Quality,
+            transform.Reason);
+    }
+
+    /// <summary>解码计算点位：数值来自表达式引擎，非法/除零等错误以数据无效质量标记返回。</summary>
+    public static TrialTagDecodeResult DecodeComputed(
+        TagDefinition tag,
+        ComputedTagValue computed,
+        Recipe? recipe)
+    {
+        if (!computed.Ok || computed.Value is not { } value)
+        {
+            var reason = computed.Error ?? "表达式求值失败";
+            return Build(tag, fromFile: false, readFailed: false, null, null, null, "", recipe,
+                DataQuality.Invalid, reason);
+        }
+
+        var transform = TagSampleTransform.FromValue(tag, value);
+        return Build(
+            tag,
+            fromFile: false,
+            readFailed: false,
+            transform.Raw,
+            transform.Engineering,
+            null,
+            "表达式计算",
+            recipe,
+            transform.Quality,
+            transform.Reason);
     }
 
     /// <summary>原始字转十六进制：最多展示 8 个字，带 0x 前缀，超出部分标注总字数。</summary>
@@ -139,46 +189,38 @@ public static class TrialTagDecoder
         double? engineeringValue,
         string? text,
         string rawText,
-        Recipe? recipe)
+        Recipe? recipe,
+        DataQuality quality = DataQuality.Normal,
+        string? qualityReason = null)
     {
+        var invalid = quality != DataQuality.Normal;
         // 没读到值不等于超限：一个说"采集坏了"，一个说"这件不合格"，混在一起会误导现场。
         var evaluation = readFailed
             ? new TagLimitEvaluation(LimitStatus.None, "未读到值，不做限值判定", RecipeLimitResolver.Resolve(tag, recipe))
-            : EvaluateLimits(tag, engineeringValue, recipe, text);
+            : invalid
+                ? new TagLimitEvaluation(LimitStatus.None, $"数据无效：{qualityReason ?? "无效数据"}", RecipeLimitResolver.Resolve(tag, recipe))
+                : EvaluateLimits(tag, engineeringValue, recipe, text);
         var display = readFailed
             ? "—"
-            : Display(tag.DataType == PlcDataType.String ? text : null, engineeringValue, tag.Unit);
+            : invalid
+                ? $"数据无效（{qualityReason ?? "无效数据"}）"
+                : TagSampleTransform.FormatDisplay(tag, tag.DataType == PlcDataType.String ? text : null, engineeringValue);
         return new TrialTagDecodeResult(
             fromFile,
             readFailed,
             rawNumeric,
             engineeringValue,
             text,
-            readFailed ? "" : rawText,
+            readFailed || invalid ? "" : rawText,
             evaluation.Status,
             evaluation.Message,
             evaluation.Limits,
             display,
             tag.EvaluationMode == TagEvaluationMode.NumericRange
                 ? DescribeLimits(evaluation.Limits)
-                : DescribeRule(tag));
-    }
-
-    private static string Display(string? text, double? numeric, string? unit)
-    {
-        if (text is not null)
-        {
-            return string.IsNullOrWhiteSpace(text) ? "（空）" : text;
-        }
-
-        if (numeric is not double value)
-        {
-            return "—";
-        }
-
-        return string.IsNullOrWhiteSpace(unit)
-            ? value.ToString("0.###", CultureInfo.InvariantCulture)
-            : $"{value.ToString("0.###", CultureInfo.InvariantCulture)} {unit}";
+                : DescribeRule(tag),
+            quality,
+            qualityReason);
     }
 
     private static string DescribeLimits(TagLimits limits)

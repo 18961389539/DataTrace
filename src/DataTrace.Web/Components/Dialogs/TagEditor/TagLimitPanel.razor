@@ -1,0 +1,275 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
+@using MudBlazor
+
+<section class="dt-tag-editor-card dt-tag-editor-limits" aria-label="质量判定">
+    <h3 class="dt-tag-editor-card-title">质量判定</h3>
+    <div class="dt-tag-editor-limit-grid">
+        @* 限值错误精确到字段：出错的输入框自身标红并在下方显示带数值的说明，不再只在区块顶部放一条统一提示。 *@
+        <MudNumericField @bind-Value="Owner._tag.LowerLimit" @bind-Value:after="OnSpecLimitChangedAsync" Label="规格下限"
+                         HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                         data-dt-validation="@TagEditDialog.LimitFieldKey(LimitField.SpecLower)"
+                         Error="@(Owner.LimitErrorFor(LimitField.SpecLower) is not null)"
+                         ErrorText="@Owner.LimitErrorFor(LimitField.SpecLower)"
+                         aria-label="规格下限" />
+        @if (Owner.ShowWarningLimits)
+        {
+            <MudNumericField @bind-Value="Owner._tag.WarningLowerLimit" @bind-Value:after="ValidateAsync" Label="预警下限"
+                             HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                             data-dt-validation="@TagEditDialog.LimitFieldKey(LimitField.WarningLower)"
+                             Error="@(Owner.LimitErrorFor(LimitField.WarningLower) is not null)"
+                             ErrorText="@Owner.LimitErrorFor(LimitField.WarningLower)"
+                             aria-label="预警下限" />
+            <MudNumericField @bind-Value="Owner._tag.TargetValue" @bind-Value:after="ValidateAsync" Label="目标值"
+                             HelperText="仅统计" Margin="Margin.Dense" Variant="Variant.Outlined"
+                             data-dt-validation="@TagEditDialog.LimitFieldKey(LimitField.TargetValue)"
+                             Error="@(Owner.LimitErrorFor(LimitField.TargetValue) is not null)"
+                             ErrorText="@Owner.LimitErrorFor(LimitField.TargetValue)"
+                             aria-label="目标值" />
+            <MudNumericField @bind-Value="Owner._tag.WarningUpperLimit" @bind-Value:after="ValidateAsync" Label="预警上限"
+                             HelperText="不判废" Margin="Margin.Dense" Variant="Variant.Outlined"
+                             data-dt-validation="@TagEditDialog.LimitFieldKey(LimitField.WarningUpper)"
+                             Error="@(Owner.LimitErrorFor(LimitField.WarningUpper) is not null)"
+                             ErrorText="@Owner.LimitErrorFor(LimitField.WarningUpper)"
+                             aria-label="预警上限" />
+        }
+        <MudNumericField @bind-Value="Owner._tag.UpperLimit" @bind-Value:after="OnSpecLimitChangedAsync" Label="规格上限"
+                         HelperText="留空不判定" Margin="Margin.Dense" Variant="Variant.Outlined"
+                         data-dt-validation="@TagEditDialog.LimitFieldKey(LimitField.SpecUpper)"
+                         Error="@(Owner.LimitErrorFor(LimitField.SpecUpper) is not null)"
+                         ErrorText="@Owner.LimitErrorFor(LimitField.SpecUpper)"
+                         aria-label="规格上限" />
+    </div>
+    @* 公差模式：工程师直接按图纸输入标称值与偏差，自动换算并填入规格上下限。 *@
+    <div class="dt-tag-editor-tolerance" aria-label="公差模式">
+        <div class="dt-tag-editor-tolerance-head">
+            <strong>公差模式</strong>
+            <span class="dt-tag-editor-tolerance-note">按图纸标称值与偏差自动换算规格上下限，支持对称/非对称/仅上限/仅下限/不限制</span>
+        </div>
+        <div class="dt-tag-editor-tolerance-row">
+            <MudSelect T="ToleranceMode" @bind-Value="Owner._toleranceMode" @bind-Value:after="OnToleranceModeChangedAsync"
+                       Label="公差模式" Margin="Margin.Dense" Variant="Variant.Outlined"
+                       aria-label="公差模式">
+                @foreach (var mode in Enum.GetValues<ToleranceMode>())
+                {
+                    <MudSelectItem Value="mode">@TagEditDialog.ToleranceModeText(mode)</MudSelectItem>
+                }
+            </MudSelect>
+            @if (Owner._toleranceMode != ToleranceMode.None)
+            {
+                <MudNumericField T="double?" @bind-Value="Owner._toleranceNominal" @bind-Value:after="RefreshAsync"
+                                 Label="标称值" Immediate="true"
+                                 Placeholder="如 5.00" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                 aria-label="标称值" />
+                @if (Owner._toleranceMode == ToleranceMode.Symmetric)
+                {
+                    <MudNumericField T="double?" @bind-Value="Owner._toleranceUpperDeviation" @bind-Value:after="RefreshAsync"
+                                     Label="对称偏差（±）" Immediate="true"
+                                     Placeholder="如 0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                     aria-label="对称偏差" />
+                }
+                else
+                {
+                    @if (Owner._toleranceMode is ToleranceMode.Asymmetric or ToleranceMode.UpperOnly)
+                    {
+                        <MudNumericField T="double?" @bind-Value="Owner._toleranceUpperDeviation" @bind-Value:after="RefreshAsync"
+                                         Label="上偏差" Immediate="true"
+                                         Placeholder="如 +0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="上偏差" />
+                    }
+                    @if (Owner._toleranceMode is ToleranceMode.Asymmetric or ToleranceMode.LowerOnly)
+                    {
+                        <MudNumericField T="double?" @bind-Value="Owner._toleranceLowerDeviation" @bind-Value:after="RefreshAsync"
+                                         Label="下偏差" Immediate="true"
+                                         Placeholder="如 -0.20" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                         aria-label="下偏差" />
+                    }
+                }
+            }
+        </div>
+        @if (Owner.ToleranceResult.Error is { } toleranceError)
+        {
+            <div class="dt-tag-editor-tolerance-error" role="alert">⚠ @toleranceError</div>
+        }
+        else if (Owner._toleranceMode == ToleranceMode.None)
+        {
+            <span class="dt-tag-editor-tolerance-hint">不限制：不设置规格上下限，判定不再按规格限判废。</span>
+        }
+        else if (Owner.ToleranceResult.CanApply)
+        {
+            <div class="dt-tag-editor-tolerance-result" aria-label="公差计算结果" role="status">
+                <span class="dt-tag-editor-tolerance-item">
+                    <span class="dt-tag-editor-tolerance-label">自动计算上限</span>
+                    <strong class="dt-tag-editor-tolerance-value">@Owner.ToleranceUpperDisplay</strong>
+                </span>
+                <span class="dt-tag-editor-tolerance-item">
+                    <span class="dt-tag-editor-tolerance-label">自动计算下限</span>
+                    <strong class="dt-tag-editor-tolerance-value">@Owner.ToleranceLowerDisplay</strong>
+                </span>
+                <code class="dt-tag-editor-tolerance-expression">@Owner.ToleranceExpression</code>
+            </div>
+        }
+        else
+        {
+            <span class="dt-tag-editor-tolerance-hint">填写标称值与偏差后自动计算规格上限与下限</span>
+        }
+        <div class="dt-tag-editor-tolerance-actions">
+            <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                       Disabled="@(!Owner.ToleranceResult.CanApply)" OnClick="ApplyToleranceAsync">@Owner.ApplyToleranceLabel</MudButton>
+            <span class="dt-tag-editor-tolerance-hint">应用后写入规格下限/规格上限，可继续手动微调</span>
+        </div>
+    </div>
+    @if (Owner.ShowWarningLimits)
+    {
+        <TagWarningPanel Owner="Owner" />
+    }
+    @if (Owner.ShowWarningLimits)
+    {
+        <div class="dt-tag-editor-zone" role="img" aria-label="判定分区：低于规格下限 NG，规格下限至预警下限为预警，预警限之间为正常，预警上限至规格上限为预警，高于规格上限 NG">
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                <span class="dt-tag-editor-zone-name">NG</span>
+                <span class="dt-tag-editor-zone-range">@Owner.LowNgZoneText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--warn">
+                <span class="dt-tag-editor-zone-name">预警</span>
+                <span class="dt-tag-editor-zone-range">@Owner.LowWarningZoneText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ok">
+                <span class="dt-tag-editor-zone-name">正常</span>
+                <span class="dt-tag-editor-zone-range">@Owner.NormalZoneText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--warn">
+                <span class="dt-tag-editor-zone-name">预警</span>
+                <span class="dt-tag-editor-zone-range">@Owner.HighWarningZoneText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                <span class="dt-tag-editor-zone-name">NG</span>
+                <span class="dt-tag-editor-zone-range">@Owner.HighNgZoneText</span>
+            </div>
+        </div>
+    }
+    else
+    {
+        @* 离散结果只按规格限判定，不展示不适用的预警带。 *@
+        <div class="dt-tag-editor-zone dt-tag-editor-zone--spec" role="img" aria-label="判定分区：低于规格下限 NG，规格限区间内合格，高于规格上限 NG">
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                <span class="dt-tag-editor-zone-name">NG</span>
+                <span class="dt-tag-editor-zone-range">@Owner.LowNgZoneText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ok">
+                <span class="dt-tag-editor-zone-name">合格</span>
+                <span class="dt-tag-editor-zone-range">@Owner.SpecRangeText</span>
+            </div>
+            <div class="dt-tag-editor-zone-seg dt-tag-editor-zone-seg--ng">
+                <span class="dt-tag-editor-zone-name">NG</span>
+                <span class="dt-tag-editor-zone-range">@Owner.HighNgZoneText</span>
+            </div>
+        </div>
+    }
+    @if (Owner.LimitAxis is { } axis)
+    {
+        @* 按当前限值等比例绘制的颜色区间：色带直接由正式判定逻辑取色，当前值以指示器标在刻度上。 *@
+        <div class="dt-tag-editor-limit-axis" aria-label="限值颜色区间与当前值指示器">
+            <div class="dt-tag-editor-limit-track" role="img" aria-label="@TagEditDialog.LimitAxisAriaLabel">
+                @foreach (var band in axis.Bands)
+                {
+                    <span class="dt-tag-editor-limit-band dt-tag-editor-limit-band--@band.CssClass"
+                          style="@TagEditDialog.AxisBandStyle(band)"></span>
+                }
+            </div>
+            @if (axis.CurrentLeft is double markerLeft)
+            {
+                <div class="dt-tag-editor-limit-marker" style="@TagEditDialog.AxisLeftStyle(markerLeft)"
+                     role="status" aria-label="当前值指示器">
+                    <span class="dt-tag-editor-limit-marker-pin" aria-hidden="true"></span>
+                    <span class="dt-tag-editor-limit-marker-label">当前值 @axis.CurrentLabel</span>
+                </div>
+            }
+            <div class="dt-tag-editor-limit-ticks">
+                @foreach (var tick in axis.Ticks)
+                {
+                    <span class="dt-tag-editor-limit-tick dt-tag-editor-limit-tick--@tick.CssClass"
+                          style="@TagEditDialog.AxisLeftStyle(tick.Left)">@tick.Label</span>
+                }
+            </div>
+        </div>
+    }
+    <MudText Typo="Typo.body2" Class="dt-tag-editor-limit-summary">@Owner.CurrentValueSummary</MudText>
+    <div class="dt-tag-editor-judgement-preview" aria-label="实时判定预览">
+        <div class="dt-tag-editor-judgement-head">
+            <h4 class="dt-tag-editor-subtitle">实时判定预览</h4>
+            <span class="dt-tag-editor-judgement-note">直接调用正式判定逻辑，边界值处理与采集判定完全一致</span>
+            <MudNumericField T="double?" @bind-Value="Owner._previewInput" @bind-Value:after="RefreshAsync"
+                             Label="自定义输入值" Immediate="true"
+                             Placeholder="如 4.00" Margin="Margin.Dense" Variant="Variant.Outlined"
+                             aria-label="自定义判定输入值" />
+        </div>
+        @if (Owner.JudgementPreviewRows.Count == 0)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                配置规格限后，这里会按当前限值实时列出典型输入值的判定结果。
+            </MudText>
+        }
+        else
+        {
+            <table class="dt-tag-editor-judgement-table" aria-label="实时判定预览表">
+                <thead>
+                    <tr><th>输入值</th><th>判定结果</th><th>原因</th></tr>
+                </thead>
+                <tbody>
+                    @foreach (var row in Owner.JudgementPreviewRows)
+                    {
+                        <tr class="@(row.IsCustom ? "dt-tag-editor-judgement-row--custom" : "")">
+                            <td>@TagEditDialog.FormatNumber(row.Input)@Owner.UnitSuffix@(row.IsCustom ? "（自定义）" : "")</td>
+                            <td class="dt-tag-editor-judgement-status dt-tag-editor-judgement-status--@row.StatusClass">@row.StatusText</td>
+                            <td>@row.Reason</td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        }
+    </div>
+    @if (Owner.ShowWarningLimits)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted d-block">
+            <b>规格限</b>是红线，超出即判废并让 PLC 收到 NG；<b>预警限</b>是黄线，落在黄区只在看板提示，不影响判定与响应码。
+        </MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted d-block">
+            离散结果只按<b>规格限</b>判定（红线，超出即判废）；预警限、目标值与 SPC 判异规则不适用于该用途。
+        </MudText>
+    }
+</section>
+
+@code {
+    [Parameter] public TagEditDialog Owner { get; set; } = default!;
+
+    private Task RefreshAsync() => Owner.RefreshAsync();
+
+    private async Task OnSpecLimitChangedAsync()
+    {
+        Owner.OnSpecLimitChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ValidateAsync()
+    {
+        Owner.Validate();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task OnToleranceModeChangedAsync()
+    {
+        Owner.OnToleranceModeChanged();
+        await Owner.RefreshAsync();
+    }
+
+    private async Task ApplyToleranceAsync()
+    {
+        Owner.ApplyTolerance();
+        await Owner.RefreshAsync();
+    }
+}

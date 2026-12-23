@@ -23,6 +23,7 @@ public sealed class RuntimeQueryService
     private readonly RuntimeDbFactory _factory;
     private readonly ILogger<RuntimeQueryService>? _logger;
     private readonly RuntimeQueryOptions _options;
+    private readonly SemaphoreSlim _monthReadGate;
 
     public RuntimeQueryService(
         RuntimeDbFactory factory,
@@ -32,6 +33,7 @@ public sealed class RuntimeQueryService
         _factory = factory;
         _logger = logger;
         _options = options ?? new RuntimeQueryOptions();
+        _monthReadGate = new SemaphoreSlim(Math.Max(1, _options.MaxConcurrentMonthReads));
     }
 
     public RuntimeQueryOptions Options => _options;
@@ -161,6 +163,7 @@ public sealed class RuntimeQueryService
         bool quarantineOnQueryCorruption = true)
         => ExecuteWithTimeoutAsync(operation, async token =>
         {
+            await _monthReadGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
                 await using var db = _factory.Open(monthKey);
@@ -175,6 +178,10 @@ public sealed class RuntimeQueryService
                 var info = TryQuarantine(monthKey, ex);
                 throw new MonthDatabaseCorruptException(monthKey, info?.Id, ex);
             }
+            finally
+            {
+                _monthReadGate.Release();
+            }
         }, callerToken);
 
     private async Task<IReadOnlyList<T>?> TryReadMonthAsync<T>(
@@ -184,6 +191,7 @@ public sealed class RuntimeQueryService
         List<MonthQueryIssue> issues,
         CancellationToken token)
     {
+        await _monthReadGate.WaitAsync(token).ConfigureAwait(false);
         RuntimeDbContext? db = null;
         try
         {
@@ -215,6 +223,8 @@ public sealed class RuntimeQueryService
             {
                 await db.DisposeAsync().ConfigureAwait(false);
             }
+
+            _monthReadGate.Release();
         }
     }
 
@@ -225,6 +235,7 @@ public sealed class RuntimeQueryService
         List<MonthQueryIssue> issues,
         CancellationToken token)
     {
+        await _monthReadGate.WaitAsync(token).ConfigureAwait(false);
         RuntimeDbContext? db = null;
         try
         {
@@ -254,6 +265,8 @@ public sealed class RuntimeQueryService
             {
                 await db.DisposeAsync().ConfigureAwait(false);
             }
+
+            _monthReadGate.Release();
         }
     }
 

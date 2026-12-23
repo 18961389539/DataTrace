@@ -722,6 +722,12 @@ else
         </MudChip>
         <MudButton Size="Size.Small" Variant="Variant.Text" Href="/alarms">设备报警</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" Href="/query">数据查询</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error"
+                   StartIcon="@Icons.Material.Filled.Download"
+                   OnClick="@(() => Js.InvokeVoidAsync("dtDownloadFile",
+                       $"待人工确认数据缺口清单_{DateTime.Now:yyyyMMdd_HHmmss}.csv", "/diagnostics/data-gaps/export"))">
+            生成数据缺口清单
+        </MudButton>
     </div>
 @if (_backlog is { } overview)
 {

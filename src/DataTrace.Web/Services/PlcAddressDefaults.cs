@@ -34,6 +34,7 @@ public static class PlcAddressDefaults
             PlcBrand.SiemensS7 => $"MW{wordOffset}",
             PlcBrand.ModbusTcp => (40001 + wordOffset).ToString(),
             PlcBrand.OmronFins => $"D{wordOffset}",
+            PlcBrand.KeyenceKv => $"DM{wordOffset}",
             _ => $"D{wordOffset}"
         };
 }

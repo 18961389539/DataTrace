@@ -6,6 +6,7 @@ using DataTrace.Application.Configuration;
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
@@ -101,7 +102,10 @@ public enum CollectCommitKind
     Spooled = 1,
 
     /// <summary>重复设备事件：未写新记录，返回已提交的原记录。</summary>
-    Duplicate = 2
+    Duplicate = 2,
+
+    /// <summary>月库与本地 spool 均失败，原始请求已写入预分配应急缓存（独立磁盘/备用网络存储）。</summary>
+    EmergencyCached = 3
 }
 
 /// <summary>阶段 10「写入运行库」的产物，携带是否已提交、索引阶段回执与待补偿的索引失败。</summary>
@@ -115,6 +119,10 @@ public sealed class CollectCommitOutcome
     public CollectDuplicateMatch? Duplicate { get; init; }
 
     public bool CommittedToDatabase => Kind == CollectCommitKind.Committed;
+
+    public bool IsEmergencyCached => Kind == CollectCommitKind.EmergencyCached;
+
+    public EmergencyCacheSaveResult? EmergencySave { get; init; }
 
     public static CollectCommitOutcome Committed(
         PersistedCollect result,
@@ -136,6 +144,18 @@ public sealed class CollectCommitOutcome
             Kind = CollectCommitKind.Spooled,
             Result = result,
             Request = request
+        };
+
+    public static CollectCommitOutcome EmergencyCached(
+        PersistedCollect result,
+        CollectSaveRequest request,
+        EmergencyCacheSaveResult emergencySave)
+        => new()
+        {
+            Kind = CollectCommitKind.EmergencyCached,
+            Result = result,
+            Request = request,
+            EmergencySave = emergencySave
         };
 
     public static CollectCommitOutcome DuplicateOutcome(
@@ -874,9 +894,48 @@ public sealed class CollectSessionCoordinator
             }
             catch (Exception spoolError) when (spoolError is not OperationCanceledException)
             {
+                var emergency = await TrySaveEmergencyAsync(scope.ServiceProvider, save, "collect_request", cancellationToken)
+                    .ConfigureAwait(false);
+                if (emergency.Result is { } emergencySave)
+                {
+                    save.RequiresManualReviewOnPersistence = true;
+                    PersistencePendingMetrics.Record("collect_request", "emergency_cached");
+                    _logger.LogCritical(
+                        spoolError,
+                        "工站 {Station} 月库与本地 spool 均失败（双重存储故障），原始请求已写入应急缓存（层 {Tier}，文件 {EmergencyId}，流水 {Serial}）",
+                        plan.Station.Code, emergencySave.Tier, emergencySave.Id, save.Record.SerialNo);
+                    await RaiseDualStorageFailureAlarmAsync(
+                        scope.ServiceProvider, save, plan.Station.Code, emergencySave.Tier, emergencySave.Id)
+                        .ConfigureAwait(false);
+                    save.Record.ResultCode = ResultCodes.DatabaseWriteFailed;
+                    save.Record.ErrorMessage = ex.Message;
+                    publisher.TryPublish(new CollectionFailedEvent
+                    {
+                        OccurredAtUtc = UtcOf(save.Record.CompleteTimeUtc),
+                        SiteId = save.Record.SiteId,
+                        Actor = "collector",
+                        RecordId = save.Record.Id > 0 ? save.Record.Id : null,
+                        SerialNo = save.Record.SerialNo,
+                        PalletCode = save.Record.PalletCode,
+                        StationId = save.Record.StationId,
+                        StationCode = save.Record.StationCode,
+                        ResultCode = ResultCodes.DatabaseWriteFailed,
+                        ErrorMessage = ex.Message,
+                        EventIdentity = save.Record.EventIdentity,
+                        ConfigurationRevisionId = plan.ConfigurationRevisionId
+                    });
+                    return CollectCommitOutcome.EmergencyCached(
+                        new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode),
+                        save,
+                        emergencySave);
+                }
+
                 PersistencePendingMetrics.Record("collect_request", "held_memory");
                 _logger.LogError(spoolError, "工站 {Station} 月库与 spool 持久化均失败（{Serial}）", plan.Station.Code, save.Record.SerialNo);
-                throw new CollectPersistenceUnavailableException(save, new AggregateException(ex, spoolError));
+                var failure = emergency.Error is null
+                    ? new AggregateException(ex, spoolError)
+                    : new AggregateException(ex, spoolError, emergency.Error);
+                throw new CollectPersistenceUnavailableException(save, failure);
             }
 
             PersistencePendingMetrics.Record("collect_request", "spooled");
@@ -961,10 +1020,89 @@ public sealed class CollectSessionCoordinator
         }
         catch (Exception spoolError) when (spoolError is not OperationCanceledException)
         {
+            var emergency = await TrySaveEmergencyAsync(scope.ServiceProvider, outcome.Request, "session_index", cancellationToken)
+                .ConfigureAwait(false);
+            if (emergency.Result is { } emergencySave)
+            {
+                PersistencePendingMetrics.Record("session_index", "emergency_cached");
+                _logger.LogCritical(
+                    spoolError,
+                    "工站 {Station} 记录已入库但索引修复转存失败，已写入应急缓存（层 {Tier}，文件 {EmergencyId}，流水 {Serial}）",
+                    outcome.Request.Record.StationCode, emergencySave.Tier, emergencySave.Id, outcome.Result.Record.SerialNo);
+                await RaiseDualStorageFailureAlarmAsync(
+                    scope.ServiceProvider, outcome.Request, outcome.Request.Record.StationCode, emergencySave.Tier, emergencySave.Id)
+                    .ConfigureAwait(false);
+                return;
+            }
+
             PersistencePendingMetrics.Record("session_index", "held_memory");
             _logger.LogError(spoolError, "工站 {Station} 月库提交后修复及 spool 持久化均失败（{Serial}）",
                 outcome.Request.Record.StationCode, outcome.Result.Record.SerialNo);
-            throw new CollectPersistenceUnavailableException(outcome.Request, new AggregateException(cause, spoolError));
+            var failure = emergency.Error is null
+                ? new AggregateException(cause, spoolError)
+                : new AggregateException(cause, spoolError, emergency.Error);
+            throw new CollectPersistenceUnavailableException(outcome.Request, failure);
+        }
+    }
+
+    /// <summary>
+    /// 三通道落盘：月库与 spool 之后尝试预分配应急缓存（独立磁盘 → 备用网络存储）。
+    /// 未配置应急缓存返回 (null, null)，保持原有双持久化失败语义与异常。
+    /// </summary>
+    private async Task<(EmergencyCacheSaveResult? Result, Exception? Error)> TrySaveEmergencyAsync(
+        IServiceProvider services,
+        CollectSaveRequest request,
+        string stage,
+        CancellationToken cancellationToken)
+    {
+        var emergency = services.GetService<IEmergencyCacheStore>();
+        if (emergency is null || !emergency.IsConfigured)
+        {
+            return (null, null);
+        }
+
+        try
+        {
+            var result = await emergency.SaveAsync(request, cancellationToken).ConfigureAwait(false);
+            return (result, null);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogCritical(ex, "应急缓存写入失败（阶段 {Stage}，流水 {Serial}），全部持久化通道均不可用",
+                stage, request.Record.SerialNo);
+            return (null, ex);
+        }
+    }
+
+    private async Task RaiseDualStorageFailureAlarmAsync(
+        IServiceProvider services,
+        CollectSaveRequest request,
+        string stationCode,
+        string emergencyTier,
+        string emergencyId)
+    {
+        try
+        {
+            var incidents = services.GetService<IAlarmIncidents>();
+            if (incidents is null)
+            {
+                return;
+            }
+
+            await incidents.RaiseAsync(new LineAlarm(
+                $"dual-storage:{request.Record.StationId}",
+                LineAlarmKind.DualStorageFailure,
+                $"工站 {stationCode} 月库与本地 spool 均失败（双重存储故障），流水 {request.Record.SerialNo} 已转存应急缓存 {emergencyTier}/{emergencyId}；需最高等级处理并人工核对。",
+                request.Record.StationId,
+                Severity: AlarmSeverity.Critical,
+                CollectRecordMonthKey: request.MonthKey,
+                CollectRecordId: request.Record.Id > 0 ? request.Record.Id : null),
+                DateTime.Now,
+                CancellationToken.None).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogCritical(ex, "工站 {Station} 双重存储故障最高等级报警写入失败", stationCode);
         }
     }
 
@@ -1032,6 +1170,21 @@ public sealed class CollectSessionCoordinator
             }
             catch (Exception spoolError) when (spoolError is not OperationCanceledException)
             {
+                var emergency = await TrySaveEmergencyAsync(scope.ServiceProvider, request, "held_request", cancellationToken)
+                    .ConfigureAwait(false);
+                if (emergency.Result is { } emergencySave)
+                {
+                    PersistencePendingMetrics.Record("held_request", "emergency_cached");
+                    _logger.LogCritical(
+                        spoolError,
+                        "原始采集请求持久化重试仍失败，已转存应急缓存（层 {Tier}，文件 {EmergencyId}，流水 {Serial}）；仍需人工核对设备事件身份",
+                        emergencySave.Tier, emergencySave.Id, request.Record.SerialNo);
+                    await RaiseDualStorageFailureAlarmAsync(
+                        scope.ServiceProvider, request, request.Record.StationCode, emergencySave.Tier, emergencySave.Id)
+                        .ConfigureAwait(false);
+                    return true;
+                }
+
                 PersistencePendingMetrics.Record("held_request", "still_held_memory");
                 _logger.LogError(new AggregateException(databaseError, spoolError),
                     "原始采集请求持久化重试仍失败，流水 {Serial} 保留在内存保护队列", request.Record.SerialNo);

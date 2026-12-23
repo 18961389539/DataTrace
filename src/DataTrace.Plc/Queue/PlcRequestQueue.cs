@@ -39,6 +39,8 @@ public sealed class PlcRequestQueue : IAsyncDisposable
     private int _activeEnqueues;
     private int _disposeStarted;
     private volatile bool _disposed;
+    private bool _linkUp;
+    private bool _everConnected;
 
     /// <param name="monotonicMs">
     /// 单调毫秒时钟，默认取 <see cref="Environment.TickCount64"/>。
@@ -137,7 +139,10 @@ public sealed class PlcRequestQueue : IAsyncDisposable
             {
                 Traffic.Record(new PlcExchange(
                     DateTime.Now, PlcExchangeKind.Read, address, wordCount,
-                    sw.ElapsedMilliseconds, false, ex.Message, []));
+                    sw.ElapsedMilliseconds, false, ex.Message, [])
+                {
+                    TimedOut = IsTimeout(ex)
+                });
                 throw;
             }
         }, PlcMetrics.OpRead, priority, timeout, traceId, cancellationToken);
@@ -171,7 +176,10 @@ public sealed class PlcRequestQueue : IAsyncDisposable
             {
                 Traffic.Record(new PlcExchange(
                     DateTime.Now, PlcExchangeKind.Write, address, words.Length,
-                    sw.ElapsedMilliseconds, false, ex.Message, PlcTrafficLog.Trim(words)));
+                    sw.ElapsedMilliseconds, false, ex.Message, PlcTrafficLog.Trim(words))
+                {
+                    TimedOut = IsTimeout(ex)
+                });
                 throw;
             }
         }, PlcMetrics.OpWrite, priority, timeout, traceId, cancellationToken);
@@ -213,7 +221,10 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                 {
                     Traffic.Record(new PlcExchange(
                         DateTime.Now, PlcExchangeKind.Read, Describe(item.Address), item.WordCount,
-                        sw.ElapsedMilliseconds, false, ex.Message, []));
+                        sw.ElapsedMilliseconds, false, ex.Message, [])
+                    {
+                        TimedOut = IsTimeout(ex)
+                    });
                     throw;
                 }
             }
@@ -423,6 +434,7 @@ public sealed class PlcRequestQueue : IAsyncDisposable
     {
         if (_driver.IsConnected)
         {
+            _linkUp = true;
             return;
         }
 
@@ -432,12 +444,28 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                 $"PLC 处于重连冷却期（{Math.Max(1, (int)Math.Ceiling(Breaker.CooldownRemainingMs / 1000.0))} 秒后重试）");
         }
 
+        if (_linkUp)
+        {
+            _linkUp = false;
+            Traffic.RecordDisconnect();
+        }
+
         Exception? last = null;
         for (var i = 0; i < 3; i++)
         {
             try
             {
                 await _driver.ConnectAsync(cancellationToken).ConfigureAwait(false);
+                if (_everConnected)
+                {
+                    Traffic.RecordReconnect();
+                }
+                else
+                {
+                    _everConnected = true;
+                }
+
+                _linkUp = true;
                 return;
             }
             catch (Exception ex)
@@ -450,6 +478,12 @@ public sealed class PlcRequestQueue : IAsyncDisposable
         Breaker.RecordFailure();
         throw new PlcDriverException("PLC 连接失败", last ?? new InvalidOperationException());
     }
+
+    private static bool IsTimeout(Exception ex)
+        => ex is PlcQueueTimeoutException or TimeoutException
+           || (!string.IsNullOrWhiteSpace(ex.Message)
+               && (ex.Message.Contains("超时", StringComparison.OrdinalIgnoreCase)
+                   || ex.Message.Contains("timeout", StringComparison.OrdinalIgnoreCase)));
 
     private bool IsDraining => _cts.IsCancellationRequested || _disposed;
 
@@ -621,6 +655,7 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                     PlcMetrics.RecordIo(ioSw.Elapsed.TotalMilliseconds, item.Op, plcTag);
                     if (_driver.IsConnected)
                     {
+                        _linkUp = true;
                         Breaker.RecordSuccess();
                     }
 
@@ -651,10 +686,24 @@ public sealed class PlcRequestQueue : IAsyncDisposable
                 }
                 catch (Exception ex)
                 {
-                    // 只在"连接确实断了"时熔断：地址写错之类的业务错误不该牵连整条链路。
-                    if (!_driver.IsConnected && !IsCoolingDown)
+                    if (!_driver.IsConnected)
                     {
-                        Breaker.RecordFailure();
+                        if (_linkUp)
+                        {
+                            _linkUp = false;
+                            Traffic.RecordDisconnect();
+                        }
+
+                        // 只在"连接确实断了"时熔断：地址写错之类的业务错误不该牵连整条链路。
+                        if (!IsCoolingDown)
+                        {
+                            Breaker.RecordFailure();
+                        }
+                    }
+
+                    if (ex is PlcQueueTimeoutException)
+                    {
+                        Traffic.RecordTimeout(DateTime.Now, ioSw.ElapsedMilliseconds, ex.Message);
                     }
 
                     Telemetry.Record(new PlcRequestTelemetry(
