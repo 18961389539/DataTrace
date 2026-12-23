@@ -88,7 +88,7 @@ public class StationsTrialTests : WebTestBase
     }
 
     [Fact]
-    public void Compact_station_picker_filters_options_and_focuses_the_selected_editor()
+    public async Task Compact_station_picker_filters_options_and_focuses_the_selected_editor()
     {
         var other = Station();
         other.Id = 20;
@@ -108,19 +108,19 @@ public class StationsTrialTests : WebTestBase
         TypeInto(cut, "搜索工站", "ST020");
         Assert.Contains("ST020", picker.TextContent);
 
-        picker.Change("20");
+        await picker.ChangeAsync("20");
 
         Assert.Equal("20", picker.GetAttribute("value"));
         Assert.Contains("ST020 检测工站", cut.Find(".dt-station-editor-heading").TextContent);
     }
 
     [Fact]
-    public void Trial_renders_the_values_it_read()
+    public async Task Trial_renders_the_values_it_read()
     {
         Trial.Result = Result();
         var cut = Render();
 
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
 
         Assert.Equal(1, Trial.CallCount);
         Assert.Contains("试读结果", cut.Markup);
@@ -131,7 +131,7 @@ public class StationsTrialTests : WebTestBase
     }
 
     [Fact]
-    public void Trigger_mismatch_and_unreadable_tag_are_called_out()
+    public async Task Trigger_mismatch_and_unreadable_tag_are_called_out()
     {
         Trial.Result = Result() with
         {
@@ -144,7 +144,7 @@ public class StationsTrialTests : WebTestBase
         };
 
         var cut = Render();
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
 
         // "不匹配"与"未读到"是两种不同的问题，页面必须分别说清楚。
         Assert.Contains("不匹配", cut.Markup);
@@ -164,24 +164,24 @@ public class StationsTrialTests : WebTestBase
     }
 
     [Fact]
-    public void Trial_failure_is_shown_instead_of_breaking_the_page()
+    public async Task Trial_failure_is_shown_instead_of_breaking_the_page()
     {
         Trial.Result = Result() with { Error = "点位地址非法: 这不是地址", Tags = [], Curves = [] };
         var cut = Render();
 
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
 
         Assert.Contains("点位地址非法", cut.Markup);
         Assert.Contains("试读结果", cut.Markup);
     }
 
     [Fact]
-    public void Trial_is_audited()
+    public async Task Trial_is_audited()
     {
         Trial.Result = Result();
         var cut = Render();
 
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
 
         Audit.Verify(
             a => a.WriteAsync(
@@ -199,9 +199,9 @@ public class StationsTrialTests : WebTestBase
         other.Sequence = 20;
         Trial.Result = Result();
         var cut = Render([Station(), other]);
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
 
-        await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[1].Click());
+        await cut.FindAll(".station-list-item-select")[1].ClickAsync();
 
         Assert.Contains("保存 ST020", cut.Markup);
         Assert.DoesNotContain("试读结果", cut.Markup);
@@ -224,9 +224,9 @@ public class StationsTrialTests : WebTestBase
         var cut = Render([Station(), other], reader.Object);
         var reading = cut.FindAll("button").Single(button => button.TextContent.Contains("试读一次")).ClickAsync();
         reader.Verify(service => service.ReadAsync(It.IsAny<Station>(), It.IsAny<PlcConnection>(), It.IsAny<CancellationToken>()), Times.Once);
-        await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[1].Click());
+        await cut.FindAll(".station-list-item-select")[1].ClickAsync();
         if (switchBack)
-            await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[0].Click());
+            await cut.FindAll(".station-list-item-select")[0].ClickAsync();
 
         await cut.InvokeAsync(() => pending.SetResult(Result()));
         await reading;
@@ -280,7 +280,7 @@ public class StationsTrialTests : WebTestBase
         reader.Setup(service => service.ReadAsync(It.IsAny<Station>(), It.IsAny<PlcConnection>(), It.IsAny<CancellationToken>()))
             .Callback<Station, PlcConnection, CancellationToken>((station, connection, token) => captured = station)
             .ReturnsAsync(Result());
-        ClickButton(cut, "试读一次");
+        await ClickButtonAsync(cut, "试读一次");
         Assert.Equal("D2010", captured.PalletCodeAddress);
         Assert.Equal("D2020", captured.Positions.First().OccupiedAddress);
         panel = cut.Find(".dt-trial-panel");

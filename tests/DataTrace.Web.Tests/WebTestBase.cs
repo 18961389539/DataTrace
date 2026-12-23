@@ -235,7 +235,16 @@ public abstract class WebTestBase : IAsyncLifetime
     {
         var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
         Assert.NotNull(button);
+        // 不用 ClickAsync：打开模态对话框的处理器会一直等到对话框关闭。
         button.Click();
+    }
+
+    /// <summary>按可见文字点击按钮并等待异步事件处理完成。</summary>
+    protected Task ClickButtonAsync(IRenderedFragment cut, string text)
+    {
+        var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
+        Assert.NotNull(button);
+        return button.ClickAsync();
     }
 
     /// <summary>向带 Label 的输入框打字。Immediate 的 MudInput 绑 oninput、其余绑 onchange，两种都照顾到。</summary>
@@ -244,11 +253,11 @@ public abstract class WebTestBase : IAsyncLifetime
         var input = InputForLabel(cut, label);
         try
         {
-            input.Input(value);
+            input.InputAsync(value).GetAwaiter().GetResult();
         }
         catch (MissingEventHandlerException)
         {
-            input.Change(value);
+            input.ChangeAsync(value).GetAwaiter().GetResult();
         }
     }
 
@@ -279,11 +288,11 @@ public abstract class WebTestBase : IAsyncLifetime
         var input = InputForAriaLabel(cut, label);
         try
         {
-            input.Input(value);
+            input.InputAsync(value).GetAwaiter().GetResult();
         }
         catch (MissingEventHandlerException)
         {
-            input.Change(value);
+            input.ChangeAsync(value).GetAwaiter().GetResult();
         }
     }
 
@@ -292,7 +301,7 @@ public abstract class WebTestBase : IAsyncLifetime
     {
         var switches = cut.FindAll("input[type=checkbox]");
         Assert.True(index < switches.Count, $"页面上只有 {switches.Count} 个开关，取不到第 {index} 个");
-        switches[index].Change(value);
+        switches[index].ChangeAsync(value).GetAwaiter().GetResult();
     }
 
     public Task InitializeAsync() => Task.CompletedTask;

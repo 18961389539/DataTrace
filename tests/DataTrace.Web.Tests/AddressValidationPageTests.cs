@@ -58,6 +58,9 @@ public class AddressValidationPageTests : WebTestBase
         return Context.Render<Stations>();
     }
 
+    private static Task ClickTabAsync(IRenderedFragment cut, string text)
+        => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains(text)).ClickAsync();
+
     private void SeedStationPage(PlcConnection? plc = null, params Station[] extraStations)
     {
         var connection = plc ?? Mitsubishi();
@@ -70,7 +73,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Bit_trigger_address_shows_error_and_blocks_saving()
+    public async Task Bit_trigger_address_shows_error_and_blocks_saving()
     {
         SeedStationPage();
         var cut = RenderStations();
@@ -82,32 +85,32 @@ public class AddressValidationPageTests : WebTestBase
         Assert.Contains("非 0 即 true", cut.Markup);
 
         // 保存按钮仍然可点，但点下去不能落库。
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
     [Fact]
-    public void Correct_trigger_address_saves()
+    public async Task Correct_trigger_address_saves()
     {
         SeedStationPage();
         var cut = RenderStations();
 
         TypeInto(cut, "触发 / 回写地址", "D1200");
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
 
         Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
         Assert.DoesNotContain("位地址暂不支持", cut.Markup);
     }
 
     [Fact]
-    public void Failed_save_opens_the_error_tab_and_focuses_the_first_invalid_field()
+    public async Task Failed_save_opens_the_error_tab_and_focuses_the_first_invalid_field()
     {
         SeedStationPage();
         Context.JSInterop.Setup<bool>("dtFocusValidation", _ => true).SetResult(true);
         var cut = RenderStations();
         TypeInto(cut, "触发 / 回写地址", "M100");
-        cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains("曲线")).Click();
-        ClickButton(cut, "保存");
+        await ClickTabAsync(cut, "曲线");
+        await ClickButtonAsync(cut, "保存");
         Assert.Contains("工站未保存：1 项需要修正", cut.Markup);
         Assert.Equal(0, cut.FindComponent<MudTabs>().Instance.ActivePanelIndex);
         Assert.Equal("trigger", Context.JSInterop.Invocations["dtFocusValidation"].Last().Arguments[0]);
@@ -115,16 +118,16 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Error_summary_links_focus_the_selected_field_and_disappear_after_correction()
+    public async Task Error_summary_links_focus_the_selected_field_and_disappear_after_correction()
     {
         SeedStationPage();
         Context.JSInterop.Setup<bool>("dtFocusValidation", _ => true).SetResult(true);
         var cut = RenderStations();
         TypeInto(cut, "触发 / 回写地址", "M100");
         TypeInto(cut, "托盘码地址", "M200");
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         cut.WaitForAssertion(() => Assert.Contains("工站未保存：2 项需要修正", cut.Markup));
-        cut.FindAll("button").Single(button => button.TextContent.Contains("托盘码地址：")).Click();
+        await cut.FindAll("button").Single(button => button.TextContent.Contains("托盘码地址：")).ClickAsync();
         cut.WaitForAssertion(() => Assert.Equal("pallet", Context.JSInterop.Invocations["dtFocusValidation"].Last().Arguments[0]));
         TypeInto(cut, "触发 / 回写地址", "D1000");
         TypeInto(cut, "托盘码地址", "D1010");
@@ -132,7 +135,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Bit_pallet_code_address_is_rejected()
+    public async Task Bit_pallet_code_address_is_rejected()
     {
         SeedStationPage();
         var cut = RenderStations();
@@ -140,12 +143,12 @@ public class AddressValidationPageTests : WebTestBase
         TypeInto(cut, "托盘码地址", "M200");
 
         Assert.Contains("位地址暂不支持", cut.Markup);
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
     [Fact]
-    public void Address_is_validated_against_the_brand_of_the_selected_plc()
+    public async Task Address_is_validated_against_the_brand_of_the_selected_plc()
     {
         var siemens = new PlcConnection
         {
@@ -166,12 +169,12 @@ public class AddressValidationPageTests : WebTestBase
 
         // 改好触发地址但托盘码还非法时仍不能保存。
         TypeInto(cut, "触发 / 回写地址", "DB1.DBW0");
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
 
         // 两个地址都改成西门子写法即可保存。
         TypeInto(cut, "托盘码地址", "DB1.DBW20");
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -194,7 +197,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Point_tab_says_what_a_file_source_point_does_not_affect()
+    public async Task Point_tab_says_what_a_file_source_point_does_not_affect()
     {
         // 有文件源点位时，这一页的说明必须点明"曲线仍按 PLC 地址读"，
         // 否则用户会以为整站都不读 PLC 了（托盘码与有料地址其实也还走 PLC）。
@@ -219,9 +222,9 @@ public class AddressValidationPageTests : WebTestBase
             Stations = [station]
         };
         var cut = RenderStations();
-        cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
+        await ClickTabAsync(cut, "点位");
+        cut.WaitForAssertion(() => Assert.Contains("曲线仍按 PLC 地址读取", cut.Markup));
 
-        Assert.Contains("曲线仍按 PLC 地址读取", cut.Markup);
         Assert.Contains("1 个取自 JSON 文件", cut.Markup);
         // 来源是按点位标的：同一张表里能看出哪些走文件、哪些走 PLC。
         Assert.Contains("JSON 文件", cut.Markup);
@@ -229,7 +232,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Trigger_value_cannot_be_a_write_back_code()
+    public async Task Trigger_value_cannot_be_a_write_back_code()
     {
         SeedStationPage();
         var cut = RenderStations();
@@ -238,12 +241,12 @@ public class AddressValidationPageTests : WebTestBase
         TypeInto(cut, "触发值", "2");
 
         Assert.Contains("响应码", cut.Markup);
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
     [Fact]
-    public void Duplicate_sequence_is_rejected_and_line_without_last_station_is_flagged()
+    public async Task Duplicate_sequence_is_rejected_and_line_without_last_station_is_flagged()
     {
         SeedStationPage(extraStations: Station(1, id: 11, code: "ST020", name: "压装工站", sequence: 20));
 
@@ -255,25 +258,26 @@ public class AddressValidationPageTests : WebTestBase
         TypeInto(cut, "产线顺序", "20");
 
         Assert.Contains("已被工站 ST020 占用", cut.Markup);
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
     [Fact]
-    public void Station_form_exposes_occupancy_and_tag_visibility()
+    public async Task Station_form_exposes_occupancy_and_tag_visibility()
     {
         SeedStationPage();
         var cut = RenderStations();
 
         // 有料地址：界面可配（留空即恒为有料），保存时随工站一起下发。
         TypeInto(cut, "有料地址", "D1099");
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
 
         var station = Assert.Single(Config.SavedStations);
         Assert.Equal("D1099", station.Positions.Single().OccupiedAddress);
 
         // 这条种子工站没有点位：列表要给"还没有点位"的出口，而不是留一片空白。
-        cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
+        await ClickTabAsync(cut, "点位");
+        cut.WaitForAssertion(() => Assert.Contains("还没有点位", cut.Markup));
         Assert.Contains("还没有点位", cut.Markup);
         Assert.Contains("新增点位", cut.Markup);
     }
@@ -286,7 +290,7 @@ public class AddressValidationPageTests : WebTestBase
     /// 用真 SQLite 配置库验证（替身不建真事务）。
     /// </remarks>
     [Fact]
-    public void Audit_failure_rolls_the_save_back_instead_of_keeping_an_untraced_change()
+    public async Task Audit_failure_rolls_the_save_back_instead_of_keeping_an_untraced_change()
     {
         SeedStationPage();
         Audit
@@ -297,7 +301,7 @@ public class AddressValidationPageTests : WebTestBase
             .ThrowsAsync(new InvalidOperationException("审计库不可用"));
 
         var cut = RenderStations();
-        ClickButton(cut, "保存");
+        await ClickButtonAsync(cut, "保存");
 
         Assert.Contains(Toast.Messages, m => m.Contains("审计库不可用"));
         // 报成功的话，现场会以为工站改动生效了，实际整笔回滚了。
@@ -305,12 +309,12 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void New_plc_connection_starts_without_a_heartbeat_address()
+    public async Task New_plc_connection_starts_without_a_heartbeat_address()
     {
         Context.Render<MudBlazor.MudPopoverProvider>();
         var cut = Context.Render<PlcConfig>();
 
-        ClickButton(cut, "新增连接");
+        await ClickButtonAsync(cut, "新增连接");
 
         // 心跳是写给某一台 PLC 的地址：预填 D0 换个品牌（西门子/Modbus）就是一条必然写不进去的配置。
         var (title, parameters) = Assert.Single(Dialogs.Shown);
@@ -319,7 +323,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     [Fact]
-    public void Read_test_opens_for_the_saved_connection()
+    public async Task Read_test_opens_for_the_saved_connection()
     {
         var plc = Mitsubishi();
         plc.Heartbeat = new HeartbeatSettings { Address = "D10", Enabled = true, IntervalMs = 1000 };
@@ -327,7 +331,7 @@ public class AddressValidationPageTests : WebTestBase
         Context.Render<MudBlazor.MudPopoverProvider>();
         var cut = Context.Render<PlcConfig>();
 
-        ClickButton(cut, "读取测试");
+        await ClickButtonAsync(cut, "读取测试");
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("读取测试", title);

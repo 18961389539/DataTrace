@@ -75,14 +75,17 @@ public class CurvePageTests : WebTestBase
         return Context.Render<Stations>();
     }
 
-    private static void OpenCurveTab(IRenderedFragment cut)
-        => cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线")).Click();
+    private static async Task OpenCurveTabAsync(IRenderedFragment cut)
+    {
+        await cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线")).ClickAsync();
+        cut.WaitForAssertion(() => Assert.Contains("新增曲线", cut.Markup));
+    }
 
     [Fact]
-    public void Curve_list_shows_only_a_summary()
+    public async Task Curve_list_shows_only_a_summary()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
         // 编码与名称合并成一行，点数与位置收成小字。
         Assert.Contains("ST010_PD", cut.Markup);
@@ -98,23 +101,23 @@ public class CurvePageTests : WebTestBase
     }
 
     [Fact]
-    public void Criteria_summary_says_so_when_none_are_configured()
+    public async Task Criteria_summary_says_so_when_none_are_configured()
     {
         var curve = Curve();
         curve.Criteria = [];
         var cut = RenderStations(curve);
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
         Assert.Contains("未配置", cut.Markup);
     }
 
     [Fact]
-    public void Add_curve_opens_the_dialog_with_the_brand_and_station_curves()
+    public async Task Add_curve_opens_the_dialog_with_the_brand_and_station_curves()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
-        ClickButton(cut, "新增曲线");
+        await ClickButtonAsync(cut, "新增曲线");
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("新增曲线", title);
@@ -128,12 +131,12 @@ public class CurvePageTests : WebTestBase
     }
 
     [Fact]
-    public void Edit_curve_opens_the_dialog_with_a_clone_carrying_both_series()
+    public async Task Edit_curve_opens_the_dialog_with_a_clone_carrying_both_series()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
-        ClickButton(cut, "编辑");
+        await ClickButtonAsync(cut, "编辑");
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("编辑曲线 · ST010_PD", title);
@@ -148,10 +151,10 @@ public class CurvePageTests : WebTestBase
     }
 
     [Fact]
-    public void Dialog_result_is_saved_with_audit()
+    public async Task Dialog_result_is_saved_with_audit()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
         Dialogs.DialogResult = DialogResult.Ok(new CurveDefinition
         {
             Id = 11,
@@ -167,7 +170,7 @@ public class CurvePageTests : WebTestBase
             ]
         });
 
-        ClickButton(cut, "编辑");
+        await ClickButtonAsync(cut, "编辑");
 
         var saved = Assert.Single(Config.SavedCurves);
         Assert.Equal(80, saved.PointCount);
@@ -178,13 +181,13 @@ public class CurvePageTests : WebTestBase
     }
 
     [Fact]
-    public void Enable_switch_saves_directly_from_the_list()
+    public async Task Enable_switch_saves_directly_from_the_list()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
         var toggle = cut.FindAll("input[type=checkbox]").First(i => i.GetAttribute("aria-label")?.Contains("ST010_PD") == true);
-        toggle.Change(false);
+        await toggle.ChangeAsync(false);
 
         var saved = Assert.Single(Config.SavedCurves);
         Assert.False(saved.Enabled);
@@ -195,12 +198,12 @@ public class CurvePageTests : WebTestBase
     }
 
     [Fact]
-    public void Waveform_criteria_button_still_opens_its_own_dialog()
+    public async Task Waveform_criteria_button_still_opens_its_own_dialog()
     {
         var cut = RenderStations();
-        OpenCurveTab(cut);
+        await OpenCurveTabAsync(cut);
 
-        ClickButton(cut, "波形判据");
+        await ClickButtonAsync(cut, "波形判据");
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Contains("波形判据", title);
