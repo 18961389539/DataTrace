@@ -5921,6 +5921,80 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     margin-top: -4px;
 }
 
+.dt-tag-editor-modebar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+}
+
+.dt-tag-editor-mode-hint {
+    margin-left: 4px;
+}
+
+.dt-tag-editor-summary {
+    padding: 8px 12px 8px;
+}
+
+.dt-tag-editor-summary-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-tag-editor-summary-name {
+    font-size: 1rem;
+    font-weight: 700;
+    overflow-wrap: anywhere;
+}
+
+.dt-tag-editor-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 4px 12px;
+    margin: 0;
+}
+
+.dt-tag-editor-summary-item {
+    min-width: 0;
+}
+
+.dt-tag-editor-summary-item dt {
+    color: var(--mud-palette-text-secondary);
+    font-size: var(--dt-text-caption);
+    font-weight: 600;
+}
+
+.dt-tag-editor-summary-item dd {
+    margin: 0;
+    font-size: 0.875rem;
+    font-weight: 600;
+    font-variant-numeric: tabular-nums;
+    overflow-wrap: anywhere;
+}
+
+.dt-tag-editor-summary-item--wide {
+    grid-column: span 2;
+}
+
+.dt-tag-editor-advanced-summary-list,
+.dt-tag-editor-advanced-summary-errors {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    margin: 0;
+    padding-left: 18px;
+    font-size: 0.8125rem;
+}
+
+@media (max-width: 760px) {
+    .dt-tag-editor-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
+
 .dt-tag-editor-columns {
     display: grid;
     grid-template-columns: repeat(2, minmax(0, 1fr));
@@ -7708,4 +7782,156 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 
 .dt-tagq-tr-hit td {
     background: color-mix(in srgb, var(--mud-palette-success) 12%, transparent);
+}
+
+/* ===== 内置 AI 助手（右侧可展开） ===== */
+.dt-ai {
+    position: fixed;
+    top: 72px;
+    right: 0;
+    bottom: 16px;
+    z-index: 1200;
+    display: flex;
+    flex-direction: row;
+    pointer-events: none;
+}
+
+.dt-ai-rail {
+    pointer-events: auto;
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 6px;
+    padding: 8px 4px;
+    background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-right: none;
+    border-radius: 8px 0 0 8px;
+    box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.12);
+}
+
+.dt-ai-rail-label {
+    writing-mode: vertical-rl;
+    font-size: 0.7rem;
+    letter-spacing: 0.2em;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-ai-panel {
+    pointer-events: auto;
+    width: min(420px, 92vw);
+    display: flex;
+    flex-direction: column;
+    background: var(--mud-palette-surface);
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px 0 0 8px;
+    box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.18);
+    max-height: calc(100vh - 100px);
+}
+
+.dt-ai-panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 12px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-ai-panel-meta {
+    padding: 6px 12px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dt-ai-suggestions {
+    padding: 8px 12px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-ai-chip {
+    text-align: left;
+    white-space: normal;
+    height: auto;
+    min-height: 32px;
+}
+
+.dt-ai-messages {
+    flex: 1;
+    overflow-y: auto;
+    padding: 10px 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+    min-height: 180px;
+}
+
+.dt-ai-message {
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-ai-message--user {
+    background: color-mix(in srgb, var(--mud-palette-primary) 10%, transparent);
+    align-self: flex-end;
+    max-width: 92%;
+}
+
+.dt-ai-message--assistant {
+    background: var(--mud-palette-background);
+    align-self: stretch;
+}
+
+.dt-ai-text {
+    white-space: pre-wrap;
+    word-break: break-word;
+}
+
+.dt-ai-evidence {
+    margin-top: 8px;
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+}
+
+.dt-ai-evidence-item {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+}
+
+.dt-ai-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    margin-top: 8px;
+}
+
+.dt-ai-input {
+    padding: 8px 12px 10px;
+    border-top: 1px solid var(--mud-palette-lines-default);
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+}
+
+.dt-ai-input-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+}
+
+@media (max-width: 600px) {
+    .dt-ai-panel {
+        width: 100vw;
+        border-radius: 0;
+    }
 }

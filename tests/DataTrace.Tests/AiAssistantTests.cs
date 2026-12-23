@@ -1,0 +1,173 @@
+using DataTrace.Application.AiAssistant;
+using Xunit;
+
+namespace DataTrace.Tests;
+
+/// <summary>
+/// 内置 AI 助手：页面上下文解析、意图分类、纯规则应答与权限边界。
+/// </summary>
+public class AiAssistantTests
+{
+    private static AiDataSnapshot Snapshot(
+        double today = 100,
+        double yesterday = 120,
+        double? fpy = 0.95,
+        double failRate = 0.01,
+        int tq = 0)
+        => new()
+        {
+            Page = AiPageContext.Unknown("/"),
+            GeneratedAt = new DateTime(2026, 12, 23, 12, 0, 0),
+            StationCount = 9,
+            EnabledTagCount = 80,
+            AlarmCount = 5,
+            UnacknowledgedAlarmCount = 2,
+            QualityIncidentOpenCount = 1,
+            MesPendingCount = 3,
+            MesDeadLetterCount = 1,
+            CollectFailureRate = failRate,
+            TagQualityActionableCount = tq,
+            TodayOutput = today,
+            YesterdayOutput = yesterday,
+            FirstPassYield = fpy,
+            TopStationsByAlarm = ["ST020", "ST030"],
+            Notes = []
+        };
+
+    [Theory]
+    [InlineData("/dashboard", AiPageKind.Dashboard)]
+    [InlineData("/alarms?station=1", AiPageKind.Alarms)]
+    [InlineData("/diagnostics/tag-quality", AiPageKind.TagQuality)]
+    [InlineData("/mes-reconciliation", AiPageKind.MesReconciliation)]
+    [InlineData("https://localhost/config/stations?stationId=3&tagId=11", AiPageKind.Stations)]
+    public void Resolver_Maps_Routes(string uri, AiPageKind expected)
+    {
+        var ctx = AiPageContextResolver.Resolve(uri);
+        Assert.Equal(expected, ctx.Page);
+    }
+
+    [Fact]
+    public void Resolver_Extracts_Ids_And_Refines_TagEdit()
+    {
+        var ctx = AiPageContextResolver.Resolve("/config/stations?stationId=20&tagId=10&tagName=测试压力&sn=ABC123");
+        Assert.Equal(20, ctx.StationId);
+        Assert.Equal(10, ctx.TagId);
+        Assert.Equal("测试压力", ctx.TagName);
+        Assert.Equal("ABC123", ctx.SerialNo);
+
+        var refined = AiPageContextResolver.Refine(ctx);
+        Assert.Equal(AiPageKind.TagEdit, refined.Page);
+    }
+
+    [Fact]
+    public void PageContext_Offers_Suggested_Questions()
+    {
+        var dashboard = AiPageContextResolver.Resolve("/dashboard");
+        Assert.Contains(dashboard.SuggestedQuestions, q => q.Contains("产量"));
+
+        var mes = AiPageContextResolver.Resolve("/mes-reconciliation");
+        Assert.Contains(mes.SuggestedQuestions, q => q.Contains("上传"));
+
+        var diag = AiPageContextResolver.Resolve("/diagnostics");
+        Assert.Contains(diag.SuggestedQuestions, q => q.Contains("优先"));
+    }
+
+    [Theory]
+    [InlineData("今天产量为什么下降？", AiIntent.ProductionDrop)]
+    [InlineData("这个工站配置有什么问题？", AiIntent.StationConfig)]
+    [InlineData("为什么这个点位读取的值不正常？", AiIntent.TagAbnormal)]
+    [InlineData("如何减少这台 PLC 的读取耗时？", AiIntent.PlcLatency)]
+    [InlineData("这几个报警是否有共同原因？", AiIntent.AlarmCorrelation)]
+    [InlineData("这个产品为什么不合格？", AiIntent.ProductNg)]
+    [InlineData("哪些参数正在逐渐恶化？", AiIntent.QualityTrend)]
+    [InlineData("哪些产品没有上传成功？", AiIntent.MesUpload)]
+    [InlineData("当前有哪些问题需要优先处理？", AiIntent.PriorityIssues)]
+    [InlineData("疑似倍率配置错误", AiIntent.ScaleIssue)]
+    public void Classify_Maps_Product_Questions(string question, AiIntent expected)
+    {
+        var intent = AiRuleEngine.Classify(question, AiPageContext.Unknown("/"));
+        Assert.Equal(expected, intent);
+    }
+
+    [Fact]
+    public void Rule_Answer_Includes_Evidence_And_Navigation_Actions()
+    {
+        var answer = AiRuleEngine.Answer(
+            AiIntent.ProductionDrop, Snapshot(), AiPageContext.Unknown("/dashboard"));
+
+        Assert.False(answer.UsedModel);
+        Assert.NotEmpty(answer.Evidence);
+        Assert.Contains(answer.Evidence, e => e.Source == "get_report" || e.Source == "get_line_status");
+        Assert.NotEmpty(answer.Actions);
+        Assert.Contains(answer.Actions, a => a.Kind == "navigate");
+        Assert.Contains("产量", answer.Text);
+    }
+
+    [Fact]
+    public void Rule_Answer_For_Scale_Mentions_Engineer_Confirm()
+    {
+        var answer = AiRuleEngine.Answer(
+            AiIntent.ScaleIssue,
+            Snapshot(tq: 3),
+            AiPageContext.Unknown("/diagnostics/tag-quality"));
+
+        Assert.Contains("工程师", answer.Text, StringComparison.Ordinal);
+        Assert.Contains(answer.Actions, a => a.ConfirmHint is not null || a.Draft is not null);
+        Assert.Contains(answer.Evidence, e => e.Source == "tag-quality");
+    }
+
+    [Fact]
+    public void High_FailRate_Adds_Caution()
+    {
+        var answer = AiRuleEngine.Answer(
+            AiIntent.PriorityIssues,
+            Snapshot(failRate: 0.2),
+            AiPageContext.Unknown("/diagnostics"));
+        Assert.NotNull(answer.Caution);
+        Assert.Contains("采集", answer.Caution!);
+    }
+
+    [Fact]
+    public void Permission_Policy_Allows_Query_Denies_Writes()
+    {
+        Assert.Contains(AiPermissionPolicy.CanQueryData, AiPermissionPolicy.Allowed);
+        Assert.Contains(AiPermissionPolicy.CanDraftConfig, AiPermissionPolicy.Allowed);
+        Assert.Contains(AiPermissionPolicy.DenyWritePlc, AiPermissionPolicy.Forbidden);
+        Assert.Contains(AiPermissionPolicy.DenyChangeJudgement, AiPermissionPolicy.Forbidden);
+        Assert.Contains(AiPermissionPolicy.DenyClearFault, AiPermissionPolicy.Forbidden);
+
+        Assert.True(AiPermissionPolicy.IsToolAllowed("query_records"));
+        Assert.True(AiPermissionPolicy.IsToolAllowed("list_alarms"));
+        Assert.False(AiPermissionPolicy.IsToolAllowed("acknowledge_alarms"));
+        Assert.False(AiPermissionPolicy.IsToolAllowed("create_quality_incident"));
+        Assert.False(AiPermissionPolicy.IsToolAllowed("write_plc"));
+    }
+
+    [Fact]
+    public void System_Prompt_Fragment_Mentions_All_Boundaries()
+    {
+        var text = AiPermissionPolicy.SystemPromptFragment();
+        Assert.Contains(AiPermissionPolicy.DenyWritePlc, text);
+        Assert.Contains(AiPermissionPolicy.DenyChangeJudgement, text);
+        Assert.Contains(AiPermissionPolicy.DenyClearFault, text);
+        Assert.Contains("证据", text);
+    }
+
+    [Fact]
+    public void ReadOnlyTools_Are_Unique_And_NonEmpty()
+    {
+        var tools = AiPermissionPolicy.ReadOnlyTools;
+        Assert.True(tools.Count >= 15);
+        Assert.Equal(tools.Count, tools.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        Assert.All(tools, t => Assert.False(t.StartsWith("ack", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [Fact]
+    public void Modes_Cover_Factory_Scenarios()
+    {
+        // 无网工厂 / 数据禁出厂 / 有授权联网
+        Assert.Equal(0, (int)AiAssistantMode.RulesOnly);
+        Assert.Equal(1, (int)AiAssistantMode.Local);
+        Assert.Equal(2, (int)AiAssistantMode.Cloud);
+    }
+}

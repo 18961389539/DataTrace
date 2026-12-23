@@ -61,6 +61,19 @@ CultureInfo.DefaultThreadCurrentUICulture = culture;
 var dataRoot = builder.Configuration["DataRoot"];
 builder.Services.Configure<McpOptions>(builder.Configuration.GetSection(McpOptions.SectionName));
 var mcpOptions = builder.Configuration.GetSection(McpOptions.SectionName).Get<McpOptions>() ?? new McpOptions();
+
+// 内置 AI 助手：三种模式（纯规则 / 本地 OpenAI 兼容 / 云端 OpenAI 兼容）。
+// 默认纯规则，无网工厂可直接用；配置 AiAssistant:Mode=Local/Cloud 并填 BaseUrl+Model 才外呼模型。
+var aiOptions = builder.Configuration.GetSection(DataTrace.Application.AiAssistant.AiAssistantOptions.SectionName)
+    .Get<DataTrace.Application.AiAssistant.AiAssistantOptions>()
+    ?? new DataTrace.Application.AiAssistant.AiAssistantOptions();
+builder.Services.AddSingleton(aiOptions);
+builder.Services.AddHttpClient<DataTrace.Application.AiAssistant.OpenAiCompatibleChatClient>();
+builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiChatClient>(sp =>
+    sp.GetRequiredService<DataTrace.Application.AiAssistant.OpenAiCompatibleChatClient>());
+builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiDataHub, DataTrace.Application.AiAssistant.AiDataHub>();
+builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiAssistantService, DataTrace.Application.AiAssistant.AiAssistantService>();
+
 var mcpPath = McpAuthentication.Path;
 if (string.IsNullOrWhiteSpace(dataRoot))
 {
@@ -241,6 +254,10 @@ builder.Services.AddDataTraceFileDialogs(
     Path.Combine(dataRoot, "uploads"),
     new JsonUploadOptions(AllowedExtensions: [".json", ".csv"]));
 builder.Services.AddScoped<DataTrace.Web.Services.IConfigDraftStore, DataTrace.Web.Services.BrowserConfigDraftStore>();
+// 点位导入的客户专属 Excel 列映射模板：按浏览器 localStorage 保存，不进入发布版本。
+builder.Services.AddScoped<DataTrace.Web.Services.ITagMappingTemplateStore, DataTrace.Web.Services.BrowserTagMappingTemplateStore>();
+// 点位编辑器上次使用的模式（简易 / 专业）：按浏览器 localStorage 记住，不进入发布版本。
+builder.Services.AddScoped<DataTrace.Web.Services.ITagEditorModeStore, DataTrace.Web.Services.BrowserTagEditorModeStore>();
 // HTTPS 证书到期自动监测/告警（日志 Warning/Error，同时进入 /metrics 与 /healthz）。
 builder.Services.AddSingleton<CertificateExpiryMonitor>();
 builder.Services.AddSingleton<ICertificateExpiryMonitor>(sp => sp.GetRequiredService<CertificateExpiryMonitor>());

@@ -3,6 +3,7 @@
 @using Microsoft.AspNetCore.Components.Authorization
 @using Microsoft.AspNetCore.Http
 @using DataTrace.Application.Identity
+@using DataTrace.Web.Components.AiAssistant
 @using DataTrace.Web.Components.Dialogs
 @using DataTrace.Web.Services
 @inject CustomerBrandingStore Branding
@@ -106,6 +107,12 @@
             </CascadingValue>
         </main>
     </MudMainContent>
+    <AuthorizeView>
+        <Authorized>
+            @* AI 助手固定在右侧，自动带页面上下文；只读分析，写操作一律人工确认。 *@
+            <AiAssistantPanel />
+        </Authorized>
+    </AuthorizeView>
     @if (_shopFloor)
     {
         @* 大屏模式下顶栏整条被隐藏，退出入口不能跟着消失：否则停在非看板页面就无路可退。 *@
