@@ -350,6 +350,12 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IDefectCauseAnalysisService>(sp => new DefectCauseAnalysisService(
             sp.GetRequiredService<IDefectAnalysisDataSource>(),
             sp.GetRequiredService<DefectCauseAnalysisOptions>()));
+        // 质量趋势预测与提前预警：只读趋势点 + 纯算法引擎（EWMA/CUSUM/线性回归/滑动标准差/变点检测）。
+        services.AddSingleton(new TrendPredictionOptions());
+        services.AddScoped<ITrendPredictionService>(sp => new TrendPredictionService(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetRequiredService<IRuntimeAnalytics>(),
+            sp.GetRequiredService<TrendPredictionOptions>()));
         services.AddScoped<ITraceRouteService, ConfigTraceRouteService>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         services.AddScoped<IUniversalLookupService, UniversalLookupService>();

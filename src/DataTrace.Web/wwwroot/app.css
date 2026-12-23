@@ -9238,3 +9238,286 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     padding-left: 18px;
     line-height: 1.7;
 }
+
+/* 质量趋势预测与提前预警：算法明细、趋势图与回测 */
+.dt-trend-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 14px;
+}
+
+.dt-trend-notes {
+    color: var(--mud-palette-warning-darken, #7a4b00);
+    font-size: 0.82rem;
+    line-height: 1.6;
+}
+
+.dt-trend-overview {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+}
+
+.dt-trend-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-trend-stat-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.78rem;
+}
+
+.dt-trend-stat strong {
+    font-size: 1.06rem;
+    line-height: 1.4;
+}
+
+.dt-trend-sub {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.76rem;
+    line-height: 1.45;
+    font-weight: 400;
+}
+
+.dt-trend-warning-list {
+    display: flex;
+    flex-direction: column;
+    gap: 10px;
+}
+
+.dt-trend-warning-card {
+    padding: 12px 14px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-left: 4px solid var(--mud-palette-info);
+    border-radius: 8px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-trend-warning-card.dt-trend-level-warning {
+    border-left-color: var(--mud-palette-warning);
+}
+
+.dt-trend-warning-card.dt-trend-level-critical {
+    border-left-color: var(--mud-palette-error);
+}
+
+.dt-trend-warning-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dt-trend-latest {
+    font-weight: 600;
+}
+
+.dt-trend-alert-message {
+    margin-top: 8px;
+    line-height: 1.65;
+}
+
+.dt-trend-metric-grid {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.dt-trend-metric {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 7px 9px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 6px;
+    background: var(--mud-palette-background);
+}
+
+.dt-trend-metric span {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.74rem;
+}
+
+.dt-trend-metric strong {
+    font-size: 0.92rem;
+}
+
+.dt-trend-metric small {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.72rem;
+    line-height: 1.4;
+}
+
+.dt-trend-triggered {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 6px;
+    margin-top: 10px;
+}
+
+.dt-trend-algo-chip {
+    display: inline-flex;
+    align-items: center;
+    padding: 1px 8px;
+    border: 1px solid var(--mud-palette-primary);
+    border-radius: 999px;
+    color: var(--mud-palette-primary);
+    font-size: 0.75rem;
+    line-height: 1.6;
+    white-space: nowrap;
+}
+
+.dt-trend-algo-chip.is-idle {
+    border-color: var(--mud-palette-lines-default);
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-trend-recommendation {
+    margin-top: 10px;
+    padding-top: 8px;
+    border-top: 1px dashed var(--mud-palette-lines-default);
+    font-size: 0.86rem;
+    line-height: 1.6;
+}
+
+.dt-trend-chart-wrap {
+    margin-top: 10px;
+    padding: 8px 10px 6px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-background);
+}
+
+.dt-trend-chart {
+    display: block;
+    width: 100%;
+    height: auto;
+    max-height: 230px;
+}
+
+.dt-trend-chart-line {
+    fill: none;
+    stroke: var(--mud-palette-primary);
+    stroke-width: 2.4;
+    stroke-linejoin: round;
+    stroke-linecap: round;
+}
+
+.dt-trend-chart-dot {
+    fill: var(--mud-palette-primary);
+}
+
+.dt-trend-chart-dot.is-latest {
+    fill: var(--mud-palette-warning);
+    stroke: var(--mud-palette-surface);
+    stroke-width: 1.2;
+}
+
+.dt-trend-chart-limit {
+    stroke-width: 1.2;
+    stroke-dasharray: 5 4;
+}
+
+.dt-trend-chart-upper {
+    stroke: var(--mud-palette-error);
+}
+
+.dt-trend-chart-lower {
+    stroke: var(--mud-palette-error);
+}
+
+.dt-trend-chart-label {
+    fill: var(--mud-palette-error);
+    font-size: 10px;
+}
+
+.dt-trend-chart-axis {
+    display: flex;
+    justify-content: space-between;
+    gap: 8px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.74rem;
+}
+
+.dt-trend-signals {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
+    gap: 8px;
+    margin-top: 10px;
+}
+
+.dt-trend-signal {
+    padding: 8px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 6px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-trend-signal.is-triggered {
+    border-color: var(--mud-palette-warning);
+}
+
+.dt-trend-signal-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-trend-signal-text {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.78rem;
+    line-height: 1.55;
+}
+
+.dt-trend-tag-backtest {
+    margin-top: 12px;
+    padding-top: 10px;
+    border-top: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-trend-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.dt-trend-table {
+    width: 100%;
+    min-width: 720px;
+    border-collapse: collapse;
+    font-size: 0.82rem;
+}
+
+.dt-trend-table th,
+.dt-trend-table td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    text-align: left;
+    vertical-align: top;
+}
+
+.dt-trend-table th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-trend-chart-legend {
+    display: flex;
+    justify-content: flex-end;
+    gap: 12px;
+    margin-top: 2px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.72rem;
+}

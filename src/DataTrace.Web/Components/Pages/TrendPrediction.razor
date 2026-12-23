@@ -1,0 +1,602 @@
+@page "/quality/trend-prediction"
+@attribute [Authorize]
+@using System.Globalization
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Quality
+@using DataTrace.Globalization
+@inject ITrendPredictionService Predictions
+@inject IConfigRepository Config
+
+@* 质量趋势预测与提前预警：只读分析历史时间桶，运行 EWMA、CUSUM、线性回归、滑动标准差与变点检测，
+   在同一批历史上滚动回测误报率与提前预警时间；不修改配置、不写 PLC、不改判定。 *@
+
+<PageHeader Title="@PageTitles.TrendPrediction" Description="@PageDescriptions.TrendPrediction"
+            HelpRoute="quality/trend-prediction" Busy="@_busy">
+    <ChildContent>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="trend-warning-chip"
+                     Color="@(_report.WarningCount > 0 ? Color.Warning : Color.Default)">
+                预警 @_report.WarningCount
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="trend-critical-chip"
+                     Color="@(_report.CriticalCount > 0 ? Color.Error : Color.Default)">
+                紧急 @_report.CriticalCount
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" data-testid="trend-watch-chip">
+                关注 @_report.WatchCount
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Troubleshoot"
+                   Href="/quality/defect-analysis">不良原因分析</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.QueryStats"
+                   Disabled="@_busy" OnClick="AnalyzeAsync">开始分析</MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3"
+          data-testid="trend-method-notice">
+    <div class="d-flex align-center flex-wrap gap-2">
+        <MudText Typo="Typo.body2">
+            只读趋势预测：先按时间桶聚合均值，再运行 <strong>EWMA、CUSUM、线性回归预测、滑动标准差、变点检测</strong> 五项算法，
+            并用同一批历史数据滚动回测<strong>误报率</strong>与<strong>提前预警时间</strong>。预警是统计提示，需结合现场工装、设备与来料确认。
+        </MudText>
+        <InfoHint Topic="HelpTexts.DefectAssociation" />
+        <InfoHint Topic="HelpTexts.BacktestScope" />
+    </div>
+</MudAlert>
+
+<div class="dt-trend-toolbar" aria-label="趋势预测筛选">
+    <MudSelect T="int" @bind-Value="_windowHours" Label="历史范围" Dense="true"
+               Style="min-width:140px" aria-label="选择历史范围">
+        <MudSelectItem T="int" Value="24">最近 24 小时</MudSelectItem>
+        <MudSelectItem T="int" Value="72">最近 3 天</MudSelectItem>
+        <MudSelectItem T="int" Value="168">最近 7 天</MudSelectItem>
+    </MudSelect>
+    <MudSelect T="int" @bind-Value="_bucketMinutes" Label="时间桶" Dense="true"
+               Style="min-width:130px" aria-label="选择时间桶">
+        <MudSelectItem T="int" Value="15">15 分钟</MudSelectItem>
+        <MudSelectItem T="int" Value="30">30 分钟</MudSelectItem>
+        <MudSelectItem T="int" Value="60">1 小时</MudSelectItem>
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_stationFilter" Label="工站" Clearable="true" Dense="true"
+               Style="min-width:175px" aria-label="按工站筛选">
+        <MudSelectItem T="string" Value="@(string.Empty)">全部工站</MudSelectItem>
+        @foreach (var station in _stations)
+        {
+            <MudSelectItem T="string" Value="@station.Code">@station.Label</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_recipeFilter" Label="产品型号" Clearable="true" Dense="true"
+               Style="min-width:170px" aria-label="按产品型号筛选">
+        <MudSelectItem T="string" Value="@(string.Empty)">全部型号</MudSelectItem>
+        @foreach (var recipe in _recipes)
+        {
+            <MudSelectItem T="string" Value="@recipe.Code">@recipe.Label</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="int" @bind-Value="_tagId" Label="点位" Dense="true"
+               Style="min-width:210px" aria-label="选择分析点位">
+        <MudSelectItem T="int" Value="0">全部启用的测量点位</MudSelectItem>
+        @foreach (var tag in _tags)
+        {
+            <MudSelectItem T="int" Value="@tag.Id">@tag.Label</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSpacer />
+    @if (_report is not null)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            @_report.From.ToString("yyyy-MM-dd HH:mm") ～ @_report.To.ToString("yyyy-MM-dd HH:mm")
+        </MudText>
+    }
+</div>
+
+@if (_busy && _report is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3" data-testid="trend-error">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled"
+                       OnClick="AnalyzeAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+@if (_report is null)
+{
+    <MudPaper Class="pa-6">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.QueryStats" Color="Color.Primary" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">尚未生成趋势分析</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                选择历史范围、时间桶、工站、型号或点位后开始分析；系统会在当前均值尚未越限时提示持续漂移、波动增大、均值突变与预计到限时间。
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="AnalyzeAsync"
+                       StartIcon="@Icons.Material.Filled.QueryStats">开始分析</MudButton>
+        </MudStack>
+    </MudPaper>
+}
+else
+{
+    <MudPaper Class="pa-4 mb-3" Elevation="0" data-testid="trend-summary">
+        <MudText Typo="Typo.subtitle1" Class="mb-1">自动分析摘要</MudText>
+        <MudText Typo="Typo.body1" data-testid="trend-summary-text">@_report.Summary</MudText>
+        @if (_report.Notes.Count > 0)
+        {
+            <div class="dt-trend-notes mt-2" data-testid="trend-notes">
+                @foreach (var note in _report.Notes)
+                {
+                    <div>@note</div>
+                }
+            </div>
+        }
+    </MudPaper>
+
+    <div class="dt-trend-overview mb-3" data-testid="trend-overview">
+        <div class="dt-trend-stat">
+            <span class="dt-trend-stat-label">扫描点位 / 有数据</span>
+            <strong>@_report.ScannedTagCount / @_report.TagsWithDataCount</strong>
+            <span class="dt-trend-sub">仅启用的质量测量点位；时间桶 @_report.BucketMinutes 分钟</span>
+        </div>
+        <div class="dt-trend-stat">
+            <span class="dt-trend-stat-label">进入预警窗口</span>
+            <strong>@_report.WarningCount 个点位</strong>
+            <span class="dt-trend-sub">紧急 @_report.CriticalCount · 关注 @_report.WatchCount</span>
+        </div>
+        <div class="dt-trend-stat">
+            <span class="dt-trend-stat-label">历史回测误报率</span>
+            <strong>@FormatPercent(_report.Backtest.FalseAlarmRate)</strong>
+            <span class="dt-trend-sub">@(_report.Backtest.Evaluated ? $"预警 {_report.Backtest.WarningCount} 次，误报 {_report.Backtest.FalseAlarms} 次" : "当前范围暂不可回测")</span>
+        </div>
+        <div class="dt-trend-stat">
+            <span class="dt-trend-stat-label">平均提前预警时间</span>
+            <strong>@FormatHours(_report.Backtest.AverageLeadTimeHours)</strong>
+            <span class="dt-trend-sub">@(_report.Backtest.Evaluated ? $"中位 {FormatHours(_report.Backtest.MedianLeadTimeHours)} · 检出率 {FormatPercent(_report.Backtest.DetectionRate)}" : "—")</span>
+        </div>
+    </div>
+
+    <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1">提前预警点位</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                统计提示，需现场确认
+            </MudChip>
+        </div>
+        @if (_report.Warnings.Count == 0)
+        {
+            <MudAlert Severity="Severity.Success" Variant="Variant.Outlined" Dense="true" data-testid="trend-no-warnings">
+                当前窗口没有点位进入预警窗口。@(_report.WatchCount > 0 ? $"有 {_report.WatchCount} 个点位波动增大，仅列为关注，可查看下方算法明细。" : "可继续按计划监控，或查看下方各算法明细。")
+            </MudAlert>
+        }
+        else
+        {
+            <div class="dt-trend-warning-list">
+                @foreach (var item in _report.Warnings)
+                {
+                    <div class="dt-trend-warning-card dt-trend-level-@item.AlertLevel.ToString().ToLowerInvariant()"
+                         data-testid="trend-warning-card" data-level="@item.AlertLevel" data-tag-id="@item.TagId">
+                        <div class="dt-trend-warning-head">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                     Color="@LevelColor(item.AlertLevel)" data-testid="trend-level-chip">
+                                @item.AlertLevel.Name()
+                            </MudChip>
+                            <MudText Typo="Typo.subtitle1">
+                                @item.StationCode @item.StationName · @item.TagName
+                            </MudText>
+                            <MudSpacer />
+                            <MudText Typo="Typo.body2" Class="dt-trend-latest" data-testid="trend-latest">
+                                当前均值 @FormatNumber(item.LatestValue) @item.Unit
+                            </MudText>
+                        </div>
+                        <MudText Typo="Typo.body1" Class="dt-trend-alert-message" data-testid="trend-alert-message">
+                            @item.AlertMessage
+                        </MudText>
+                        <div class="dt-trend-metric-grid">
+                            <div class="dt-trend-metric">
+                                <span>趋势方向</span>
+                                <strong>@item.Direction.Name()</strong>
+                                <small>@(item.LatestBucketTime?.ToString("MM-dd HH:mm") ?? "—")</small>
+                            </div>
+                            <div class="dt-trend-metric">
+                                <span>线性斜率</span>
+                                <strong>@FormatSlope(item.Forecast.SlopePerHour) @item.Unit/小时</strong>
+                                <small>R² = @FormatNumber(item.Forecast.RSquared, "0.000")</small>
+                            </div>
+                            <div class="dt-trend-metric">
+                                <span>预计到限</span>
+                                <strong data-testid="trend-eta">@FormatEta(item)</strong>
+                                <small>@FormatLimit(item)</small>
+                            </div>
+                            <div class="dt-trend-metric">
+                                <span>历史回测（本点位）</span>
+                                <strong>@(item.Backtest.Evaluated ? $"误报 {FormatPercent(item.Backtest.FalseAlarmRate)}" : "不可回测")</strong>
+                                <small>@(item.Backtest.Evaluated ? $"平均提前 {FormatHours(item.Backtest.AverageLeadTimeHours)}" : item.Backtest.Note)</small>
+                            </div>
+                        </div>
+                        <div class="dt-trend-triggered" data-testid="trend-triggered-algorithms">
+                            <span class="dt-trend-sub">触发算法：</span>
+                            @if (item.TriggeredAlgorithms.Count == 0)
+                            {
+                                <span class="dt-trend-sub">无</span>
+                            }
+                            else
+                            {
+                                @foreach (var algorithm in item.TriggeredAlgorithms)
+                                {
+                                    <span class="dt-trend-algo-chip" data-testid="trend-triggered-algo">@algorithm.Name()</span>
+                                }
+                            }
+                        </div>
+                        <div class="dt-trend-recommendation" data-testid="trend-recommendation">
+                            <strong>建议：</strong>@item.Recommendation
+                        </div>
+                    </div>
+                }
+            </div>
+        }
+    </MudPaper>
+
+    @if (_report.Tags.Any(item => item.Buckets.Count > 0))
+    {
+        var detail = DetailResult();
+        <MudPaper Class="pa-3 mb-3" Elevation="0" data-testid="trend-detail">
+            <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                <MudText Typo="Typo.subtitle1">算法明细与趋势图</MudText>
+                <MudSelect T="int" @bind-Value="_detailTagId" Label="查看点位" Dense="true"
+                           Style="min-width:240px" aria-label="选择查看点位">
+                    @foreach (var item in _report.Tags.Where(tag => tag.Buckets.Count > 0))
+                    {
+                        <MudSelectItem T="int" Value="@item.TagId">
+                            @item.StationCode @item.TagName（@item.AlertLevel.Name()）
+                        </MudSelectItem>
+                    }
+                </MudSelect>
+            </div>
+            @if (detail is not null)
+            {
+                var bounds = ChartBounds(detail);
+                <MudText Typo="Typo.subtitle2">
+                    @detail.StationCode @detail.StationName · @detail.TagName
+                    <span class="dt-trend-sub">(@detail.Buckets.Count 个时间桶，当前判断使用最近 @detail.AnalysisBucketCount 个)</span>
+                </MudText>
+                <MudText Typo="Typo.body2" Class="dt-trend-detail-message mt-1 mb-1" data-testid="trend-detail-message">
+                    @detail.AlertMessage
+                </MudText>
+                <div class="dt-trend-chart-wrap">
+                    <svg class="dt-trend-chart" viewBox="0 0 640 190" role="img"
+                         aria-label="@($"{detail.StationCode} {detail.TagName} 时间桶均值与规格限趋势图")" data-testid="trend-chart">
+                        @if (detail.UpperLimit is { } upperLimit && upperLimit >= bounds.Min && upperLimit <= bounds.Max)
+                        {
+                            <line x1="18" y1="@ChartY(upperLimit, bounds)" x2="622" y2="@ChartY(upperLimit, bounds)"
+                                  class="dt-trend-chart-limit dt-trend-chart-upper" />
+                        }
+                        @if (detail.LowerLimit is { } lowerLimit && lowerLimit >= bounds.Min && lowerLimit <= bounds.Max)
+                        {
+                            <line x1="18" y1="@ChartY(lowerLimit, bounds)" x2="622" y2="@ChartY(lowerLimit, bounds)"
+                                  class="dt-trend-chart-limit dt-trend-chart-lower" />
+                        }
+                        <polyline points="@ChartPoints(detail)" class="dt-trend-chart-line" />
+                        @foreach (var point in ChartDots(detail))
+                        {
+                            <circle cx="@point.X" cy="@point.Y" r="2.6" class="@(point.IsLatest ? "dt-trend-chart-dot is-latest" : "dt-trend-chart-dot")" />
+                        }
+                    </svg>
+                    <div class="dt-trend-chart-axis">
+                        <span>@detail.Buckets[0].Time.ToString("MM-dd HH:mm")</span>
+                        <span>当前 @(detail.LatestBucketTime?.ToString("MM-dd HH:mm") ?? "—") · @FormatNumber(detail.LatestValue) @detail.Unit</span>
+                        <span>@detail.Buckets[^1].Time.ToString("MM-dd HH:mm")</span>
+                    </div>
+                    <div class="dt-trend-chart-legend">
+                        <span>— 桶均值</span>
+                        <span>┄ 规格上限 / 下限</span>
+                    </div>
+                </div>
+
+                <div class="dt-trend-signals" data-testid="trend-signals">
+                    @foreach (var signal in detail.Signals)
+                    {
+                        <div class="dt-trend-signal @(signal.Triggered ? "is-triggered" : "")"
+                             data-testid="trend-signal" data-algorithm="@signal.Algorithm"
+                             data-triggered="@(signal.Triggered ? "true" : "false")">
+                            <div class="dt-trend-signal-head">
+                                <strong>@signal.Algorithm.Name()</strong>
+                                <span class="dt-trend-algo-chip @(signal.Triggered ? "is-triggered" : "is-idle")">@(signal.Triggered ? "已触发" : "未触发")</span>
+                            </div>
+                            <div class="dt-trend-signal-text">@signal.Summary</div>
+                        </div>
+                    }
+                </div>
+
+                <div class="dt-trend-tag-backtest" data-testid="trend-tag-backtest">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">本点位历史回测</MudText>
+                    @if (detail.Backtest.Evaluated)
+                    {
+                        <MudText Typo="Typo.body2">
+                            评估 @detail.Backtest.EvaluatedOrigins 个历史时刻；预警 @detail.Backtest.WarningCount 次（真预警 @detail.Backtest.TrueAlarms、误报 @detail.Backtest.FalseAlarms、漏报 @detail.Backtest.MissedEvents）；
+                            误报率 @FormatPercent(detail.Backtest.FalseAlarmRate)，检出率 @FormatPercent(detail.Backtest.DetectionRate)，平均提前 @FormatHours(detail.Backtest.AverageLeadTimeHours)，中位 @FormatHours(detail.Backtest.MedianLeadTimeHours)。
+                        </MudText>
+                        <MudText Typo="Typo.caption" Class="dt-muted">@detail.Backtest.Note</MudText>
+                        @if (detail.Backtest.Events.Count > 0)
+                        {
+                            <div class="dt-trend-table-wrap mt-2">
+                                <table class="dt-trend-table" data-testid="trend-backtest-events">
+                                    <thead>
+                                        <tr>
+                                            <th>历史时刻</th>
+                                            <th>当时桶均值</th>
+                                            <th>当时级别</th>
+                                            <th>触发算法</th>
+                                            <th>随后越限</th>
+                                            <th>提前时间</th>
+                                        </tr>
+                                    </thead>
+                                    <tbody>
+                                        @foreach (var item in detail.Backtest.Events.TakeLast(8).Reverse())
+                                        {
+                                            <tr data-testid="trend-backtest-event" data-warning="@(item.WarningRaised ? "true" : "false")">
+                                                <td>@item.Time.ToString("MM-dd HH:mm")</td>
+                                                <td>@FormatNumber(item.Value)</td>
+                                                <td>@item.AlertLevel.Name()</td>
+                                                <td>@(item.TriggeredAlgorithms.Count == 0 ? "—" : string.Join("、", item.TriggeredAlgorithms.Select(algorithm => algorithm.Name())))</td>
+                                                <td>@(item.ActualExceeded ? "是" : "否")</td>
+                                                <td>@(item.LeadTimeHours is { } lead ? $"{FormatNumber(lead, "0.0")} 小时" : "—")</td>
+                                            </tr>
+                                        }
+                                    </tbody>
+                                </table>
+                            </div>
+                        }
+                    }
+                    else
+                    {
+                        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" data-testid="trend-tag-backtest-unavailable">
+                            @detail.Backtest.Note
+                        </MudAlert>
+                    }
+                </div>
+            }
+        </MudPaper>
+    }
+
+    <MudPaper Class="pa-3" Elevation="0" data-testid="trend-backtest">
+        <MudText Typo="Typo.subtitle1" Class="mb-1">历史数据回测汇总</MudText>
+        @if (_report.Backtest.Evaluated)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2" data-testid="trend-backtest-note">@_report.Backtest.Note</MudText>
+            <div class="dt-trend-overview">
+                <div class="dt-trend-stat">
+                    <span class="dt-trend-stat-label">评估历史时刻</span>
+                    <strong>@_report.Backtest.EvaluatedOrigins</strong>
+                    <span class="dt-trend-sub">跳过起点已超限 @_report.Backtest.SkippedAlreadyOutOfSpec 个</span>
+                </div>
+                <div class="dt-trend-stat">
+                    <span class="dt-trend-stat-label">预警 / 真预警 / 误报 / 漏报</span>
+                    <strong>@_report.Backtest.WarningCount / @_report.Backtest.TrueAlarms / @_report.Backtest.FalseAlarms / @_report.Backtest.MissedEvents</strong>
+                    <span class="dt-trend-sub">真实越限起点 @_report.Backtest.ActualEvents 个</span>
+                </div>
+                <div class="dt-trend-stat">
+                    <span class="dt-trend-stat-label">误报率</span>
+                    <strong data-testid="trend-false-alarm-rate">@FormatPercent(_report.Backtest.FalseAlarmRate)</strong>
+                    <span class="dt-trend-sub">误报次数 / 全部预警次数（越低越好）</span>
+                </div>
+                <div class="dt-trend-stat">
+                    <span class="dt-trend-stat-label">提前预警时间</span>
+                    <strong data-testid="trend-lead-time">@FormatHours(_report.Backtest.AverageLeadTimeHours)</strong>
+                    <span class="dt-trend-sub">平均 · 中位 @FormatHours(_report.Backtest.MedianLeadTimeHours) · 检出率 @FormatPercent(_report.Backtest.DetectionRate)</span>
+                </div>
+            </div>
+        }
+        else
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" data-testid="trend-backtest-unavailable">
+                @_report.Backtest.Note
+            </MudAlert>
+        }
+    </MudPaper>
+}
+
+@code {
+    private TrendPredictionReport? _report;
+    private IReadOnlyList<(string Code, string Label)> _stations = [];
+    private IReadOnlyList<(string Code, string Label)> _recipes = [];
+    private IReadOnlyList<(int Id, string Label)> _tags = [];
+    private int _windowHours = 72;
+    private int _bucketMinutes = 60;
+    private string _stationFilter = "";
+    private string _recipeFilter = "";
+    private int _tagId;
+    private int _detailTagId;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var snapshot = await Config.GetSnapshotAsync();
+            _stations = snapshot.Stations
+                .Where(station => station.Enabled && !string.IsNullOrWhiteSpace(station.Code))
+                .OrderBy(station => station.Sequence)
+                .ThenBy(station => station.Code)
+                .Select(station => (station.Code, string.IsNullOrWhiteSpace(station.Name) ? station.Code : $"{station.Code} {station.Name}"))
+                .ToList();
+            _recipes = snapshot.Recipes
+                .Where(recipe => recipe.Enabled && !string.IsNullOrWhiteSpace(recipe.Code))
+                .OrderBy(recipe => recipe.Code)
+                .Select(recipe => (recipe.Code, string.IsNullOrWhiteSpace(recipe.Name) ? recipe.Code : $"{recipe.Code} {recipe.Name}"))
+                .ToList();
+            _tags = snapshot.Stations
+                .Where(station => station.Enabled)
+                .OrderBy(station => station.Sequence)
+                .SelectMany(station => station.Tags
+                    .Where(tag => tag.Enabled && tag.Purpose == DataTrace.Domain.Enums.TagPurpose.QualityMeasurement)
+                    .OrderBy(tag => tag.Id)
+                    .Select(tag => (tag.Id, $"{station.Code} {tag.Name}")))
+                .ToList();
+        }
+        catch
+        {
+            _stations = [];
+            _recipes = [];
+            _tags = [];
+        }
+
+        await AnalyzeAsync();
+    }
+
+    private async Task AnalyzeAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var to = DateTime.Now;
+            var from = to.AddHours(-Math.Max(1, _windowHours));
+            var maxBuckets = Math.Max(120, (int)Math.Ceiling((to - from).TotalMinutes / Math.Max(15, _bucketMinutes)) + 12);
+            _report = await Predictions.AnalyzeAsync(new TrendPredictionRequest
+            {
+                From = from,
+                To = to,
+                TagId = _tagId > 0 ? _tagId : null,
+                StationCode = string.IsNullOrWhiteSpace(_stationFilter) ? null : _stationFilter,
+                RecipeCode = string.IsNullOrWhiteSpace(_recipeFilter) ? null : _recipeFilter,
+                BucketMinutes = _bucketMinutes,
+                MaxBuckets = maxBuckets
+            });
+            var preferred = _report.Tags.FirstOrDefault(item => item.AlertLevel >= TrendAlertLevel.Warning && item.Buckets.Count > 0)
+                            ?? _report.Tags.FirstOrDefault(item => item.Buckets.Count > 0);
+            _detailTagId = preferred?.TagId ?? 0;
+        }
+        catch (Exception ex)
+        {
+            _error = "趋势分析失败：" + ErrorMessages.ToUserMessage(ex);
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private TrendPredictionResult? DetailResult()
+        => _report?.Tags.FirstOrDefault(item => item.TagId == _detailTagId && item.Buckets.Count > 0)
+           ?? _report?.Tags.FirstOrDefault(item => item.AlertLevel >= TrendAlertLevel.Warning && item.Buckets.Count > 0)
+           ?? _report?.Tags.FirstOrDefault(item => item.Buckets.Count > 0);
+
+    private static Color LevelColor(TrendAlertLevel level) => level switch
+    {
+        TrendAlertLevel.Critical => Color.Error,
+        TrendAlertLevel.Warning => Color.Warning,
+        TrendAlertLevel.Watch => Color.Info,
+        _ => Color.Default
+    };
+
+    private static string FormatNumber(double? value, string format = "0.###")
+        => value is { } number ? number.ToString(format, CultureInfo.InvariantCulture) : "—";
+
+    private static string FormatSlope(double value)
+        => (value >= 0 ? "+" : "") + value.ToString("0.###", CultureInfo.InvariantCulture);
+
+    private static string FormatPercent(double? rate)
+        => rate is { } value ? (value * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%" : "—";
+
+    private static string FormatHours(double? hours)
+        => hours is { } value ? value.ToString("0.0", CultureInfo.InvariantCulture) + " 小时" : "—";
+
+    private static string FormatEta(TrendPredictionResult result)
+    {
+        if (result.Forecast.HoursToLimit is not { } eta)
+        {
+            return "—";
+        }
+
+        if (result.LatestValue is { } latest && result.Forecast.LimitSide is "上限" or "下限" && result.Forecast.LimitValue is { } limit
+            && ((result.Forecast.LimitSide == "上限" && latest > limit) || (result.Forecast.LimitSide == "下限" && latest < limit)))
+        {
+            return "当前已越限";
+        }
+
+        return $"约 {eta.ToString("0.0", CultureInfo.InvariantCulture)} 小时";
+    }
+
+    private static string FormatLimit(TrendPredictionResult result)
+    {
+        var parts = new List<string>();
+        if (result.UpperLimit is { } upper)
+        {
+            parts.Add($"上限 {FormatNumber(upper)} {result.Unit}".Trim());
+        }
+
+        if (result.LowerLimit is { } lower)
+        {
+            parts.Add($"下限 {FormatNumber(lower)} {result.Unit}".Trim());
+        }
+
+        return parts.Count == 0 ? "未配置规格限" : string.Join(" / ", parts);
+    }
+
+    private static (double Min, double Max) ChartBounds(TrendPredictionResult result)
+    {
+        var values = result.Buckets.Select(bucket => bucket.Value).ToList();
+        if (result.UpperLimit is { } upper)
+        {
+            values.Add(upper);
+        }
+
+        if (result.LowerLimit is { } lower)
+        {
+            values.Add(lower);
+        }
+
+        var min = values.Min();
+        var max = values.Max();
+        var span = max - min;
+        if (span <= 1e-9)
+        {
+            var pad = Math.Max(Math.Abs(max) * 0.05, 1);
+            return (min - pad, max + pad);
+        }
+
+        var padding = span * 0.08;
+        return (min - padding, max + padding);
+    }
+
+    private static string ChartX(int index, int count)
+        => (18 + (count <= 1 ? 302 : (double)index / (count - 1) * 604)).ToString("0.#", CultureInfo.InvariantCulture);
+
+    private static string ChartY(double value, (double Min, double Max) bounds, double top = 14, double bottom = 166)
+    {
+        var span = bounds.Max - bounds.Min;
+        var ratio = span <= 1e-12 ? 0.5 : (value - bounds.Min) / span;
+        return (bottom - ratio * (bottom - top)).ToString("0.#", CultureInfo.InvariantCulture);
+    }
+
+    private static string ChartPoints(TrendPredictionResult result)
+    {
+        var bounds = ChartBounds(result);
+        return string.Join(" ", result.Buckets.Select((bucket, index) =>
+            $"{ChartX(index, result.Buckets.Count)},{ChartY(bucket.Value, bounds)}"));
+    }
+
+    private static IReadOnlyList<(string X, string Y, bool IsLatest)> ChartDots(TrendPredictionResult result)
+    {
+        var bounds = ChartBounds(result);
+        return result.Buckets
+            .Select((bucket, index) => (ChartX(index, result.Buckets.Count), ChartY(bucket.Value, bounds), index == result.Buckets.Count - 1))
+            .ToList();
+    }
+}
