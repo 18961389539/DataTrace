@@ -1,0 +1,422 @@
+@page "/quality/defect-analysis"
+@attribute [Authorize]
+@using System.Globalization
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Quality
+@using DataTrace.Globalization
+@inject IDefectCauseAnalysisService Analysis
+@inject IConfigRepository Config
+
+@* 智能不良原因分析：按多个维度比较当前组与同期其余样本的不良率。
+   全程只读；页面把统计关联与已关闭质量异常单里的已验证根因严格分开展示。 *@
+
+<PageHeader Title="@PageTitles.DefectCauseAnalysis" Description="@PageDescriptions.DefectCauseAnalysis"
+            HelpRoute="quality/defect-analysis" Busy="@_busy">
+    <ChildContent>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="defect-sample-chip">
+                样本 @_report.SampleSize 条
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" data-testid="defect-rate-chip">
+                不良 @_report.DefectCount 条 · @Pct(_report.DefectRate)
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
+                     Color="@(_report.HighPriorityCount > 0 ? Color.Error : Color.Default)"
+                     data-testid="defect-high-chip">
+                高优先级 @_report.HighPriorityCount
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Rule"
+                   Href="/quality/incidents">异常处置台</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   Disabled="@_busy" OnClick="AnalyzeAsync">开始分析</MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3"
+          data-testid="defect-association-notice">
+    <div class="d-flex align-center flex-wrap gap-2">
+        <MudText Typo="Typo.body2">
+            @DefectCauseAnalysisReport.AssociationDisclaimer
+            样本口径为<strong>判定记录</strong>（OK + NG 采集记录），同一件在多个工站会分别计入；分析全程只读。
+        </MudText>
+        <InfoHint Topic="HelpTexts.DefectAssociation" />
+        <InfoHint Topic="HelpTexts.DefectBaseline" />
+    </div>
+</MudAlert>
+
+<div class="dt-defect-toolbar" aria-label="不良原因分析筛选">
+    <MudSelect T="int" @bind-Value="_windowDays" Label="分析窗口" Dense="true"
+               Style="min-width:150px" aria-label="选择分析窗口">
+        <MudSelectItem T="int" Value="7">最近 7 天</MudSelectItem>
+        <MudSelectItem T="int" Value="14">最近 14 天</MudSelectItem>
+        <MudSelectItem T="int" Value="30">最近 30 天</MudSelectItem>
+        <MudSelectItem T="int" Value="90">最近 90 天</MudSelectItem>
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_stationFilter" Label="工站" Clearable="true" Dense="true"
+               Style="min-width:190px" aria-label="按工站筛选">
+        <MudSelectItem T="string" Value="@(string.Empty)">全部工站</MudSelectItem>
+        @foreach (var station in _stations)
+        {
+            <MudSelectItem T="string" Value="@station.Code">@station.Label</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="string" @bind-Value="_recipeFilter" Label="产品型号" Clearable="true" Dense="true"
+               Style="min-width:190px" aria-label="按产品型号筛选">
+        <MudSelectItem T="string" Value="@(string.Empty)">全部型号</MudSelectItem>
+        @foreach (var recipe in _recipes)
+        {
+            <MudSelectItem T="string" Value="@recipe.Code">@recipe.Label</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSpacer />
+    @if (_report is not null)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            @_report.From.ToString("yyyy-MM-dd HH:mm") ～ @_report.To.ToString("yyyy-MM-dd HH:mm")
+        </MudText>
+    }
+</div>
+
+@if (_busy && _report is null)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3" data-testid="defect-error">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled"
+                       OnClick="AnalyzeAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+@if (_report is null)
+{
+    <MudPaper Class="pa-6">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.Troubleshoot" Color="Color.Primary" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">尚未生成分析</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                选择时间窗口、工站或产品型号后开始分析；系统会从工站、型号、零部件批次、工单、班次、测试设备、校准状态、工艺参数、配置版本、报警记录和曲线特征比较不良率。
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="AnalyzeAsync"
+                       StartIcon="@Icons.Material.Filled.AutoAwesome">开始分析</MudButton>
+        </MudStack>
+    </MudPaper>
+}
+else
+{
+    <MudPaper Class="pa-4 mb-3" Elevation="0" data-testid="defect-summary">
+        <MudText Typo="Typo.subtitle1" Class="mb-1">自动分析摘要</MudText>
+        <MudText Typo="Typo.body1" data-testid="defect-summary-text">@_report.Summary</MudText>
+        @if (_report.RecommendedActions.Count > 0)
+        {
+            <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">建议优先核查</MudText>
+            <ul class="dt-defect-advice" data-testid="defect-actions">
+                @foreach (var action in _report.RecommendedActions)
+                {
+                    <li>@action</li>
+                }
+            </ul>
+        }
+    </MudPaper>
+
+    @if (_report.Warnings.Count > 0)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-3"
+                  data-testid="defect-warnings">
+            @foreach (var warning in _report.Warnings)
+            {
+                <div>@warning</div>
+            }
+        </MudAlert>
+    }
+
+    <div class="dt-defect-overview mb-3" data-testid="defect-overview">
+        <div class="dt-defect-stat">
+            <span class="dt-defect-stat-label">样本量（判定记录）</span>
+            <strong>@_report.SampleSize 条</strong>
+            <span class="dt-defect-sub">OK + NG；同一件多站分别计入</span>
+        </div>
+        <div class="dt-defect-stat">
+            <span class="dt-defect-stat-label">当前整体不良率</span>
+            <strong>@Pct(_report.DefectRate)</strong>
+            <span class="dt-defect-sub">@_report.DefectCount / @_report.SampleSize 条</span>
+        </div>
+        <div class="dt-defect-stat">
+            <span class="dt-defect-stat-label">上期同组整体不良率</span>
+            <strong>@(_report.PriorDefectRate is { } prior ? Pct(prior) : "—")</strong>
+            <span class="dt-defect-sub">
+                @(_report.PriorSampleSize is { } priorSize ? $"上期样本 {priorSize} 条 · 上期不良 {_report.PriorDefectCount ?? 0} 条" : "上期无可用数据")
+            </span>
+        </div>
+        <div class="dt-defect-stat">
+            <span class="dt-defect-stat-label">线索分布</span>
+            <strong>高 @_report.HighPriorityCount · 中 @_report.MediumPriorityCount · 低 @_report.LowPriorityCount</strong>
+            <span class="dt-defect-sub">全部为统计关联，需进一步验证</span>
+        </div>
+    </div>
+
+    <MudPaper Class="pa-3 mb-3" Elevation="0" data-testid="dimension-coverage">
+        <MudText Typo="Typo.subtitle1" Class="mb-2">分析维度覆盖</MudText>
+        <div class="dt-defect-coverage">
+            @foreach (var item in _report.DimensionCoverage)
+            {
+                <span class="dt-defect-coverage-item @CoverageClass(item.Status)"
+                      data-dimension="@item.Dimension" data-coverage-status="@item.Status"
+                      title="@item.Note">
+                    <strong>@item.DimensionName</strong> · @item.Status
+                    <small>@item.Note</small>
+                </span>
+            }
+        </div>
+    </MudPaper>
+
+    <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle1">统计关联线索（按排查优先级排序）</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                统计关联 ≠ 已验证根因
+            </MudChip>
+        </div>
+        <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2" data-testid="defect-baseline-note">
+            比较基准：对照组 = 同一分析窗口内除当前组以外的其余判定记录；上期同组 = 上一个等长周期内同一分组的记录，仅作趋势参照。
+            样本量按判定记录计（OK + NG）；z 值为双样本比例近似，仅表示差异强度，不表示因果关系。
+        </MudText>
+        @if (_report.Findings.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" data-testid="defect-no-findings">
+                没有满足最小样本量且不良率高于同期其余样本的线索。可以扩大分析窗口，或先补充零部件绑定、设备台账、报警、工艺参数与曲线数据。
+            </MudAlert>
+        }
+        else
+        {
+            <div class="dt-defect-table-wrap">
+                <table class="dt-defect-table" data-testid="defect-findings">
+                    <thead>
+                        <tr>
+                            <th>排查优先级</th>
+                            <th>分析维度</th>
+                            <th>当前组 / 特征</th>
+                            <th>当前组不良率</th>
+                            <th>对照组不良率</th>
+                            <th>样本量<br />当前 / 对照</th>
+                            <th>差异强度</th>
+                            <th>上期同组</th>
+                            <th>原始记录</th>
+                            <th>核查建议与判断依据</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var finding in _report.Findings)
+                        {
+                            <tr data-testid="defect-finding-row"
+                                data-dimension="@finding.Dimension"
+                                data-priority="@finding.Priority">
+                                <td>
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                                             Color="@PriorityColor(finding.Priority)" data-testid="finding-priority">
+                                        @finding.Priority.Name()
+                                    </MudChip>
+                                </td>
+                                <td>@finding.DimensionName</td>
+                                <td>
+                                    <strong>@finding.GroupLabel</strong>
+                                    <div class="dt-defect-sub">@finding.EvidenceType</div>
+                                </td>
+                                <td>
+                                    <strong>@Pct(finding.CurrentRate)</strong>
+                                    <div class="dt-defect-sub">@finding.DefectCount/@finding.SampleSize 条</div>
+                                </td>
+                                <td>
+                                    @Pct(finding.ControlRate)
+                                    <div class="dt-defect-sub">@finding.ControlDefectCount/@finding.ControlSampleSize 条</div>
+                                </td>
+                                <td>@finding.SampleSize / @finding.ControlSampleSize</td>
+                                <td>
+                                    z=@finding.ZScore.ToString("0.00", CultureInfo.InvariantCulture)
+                                    <div class="dt-defect-sub">
+                                        @(finding.RateRatio is { } ratio
+                                            ? $"约 {ratio.ToString("0.0", CultureInfo.InvariantCulture)} 倍"
+                                            : "对照组无不良")
+                                    </div>
+                                    <div class="dt-defect-sub">@(finding.IsStatisticallySignificant ? "差异显著" : "未达显著水平")</div>
+                                </td>
+                                <td>
+                                    @(finding.PriorRate is { } priorRate ? Pct(priorRate) : "—")
+                                    @if (finding.PriorSampleSize is { } priorSize)
+                                    {
+                                        <div class="dt-defect-sub">@(finding.PriorDefectCount ?? 0)/@priorSize 条</div>
+                                    }
+                                </td>
+                                <td>
+                                    <div class="dt-defect-links">
+                                        @foreach (var link in finding.RawRecords.Take(4))
+                                        {
+                                            <MudLink Href="@link.Url" Typo="Typo.caption" data-testid="raw-record-link">
+                                                @link.SerialNo · @link.StationCode
+                                            </MudLink>
+                                        }
+                                        @if (finding.RawRecords.Count > 4)
+                                        {
+                                            <span class="dt-defect-sub">等 @finding.RawRecords.Count 条不良原始记录</span>
+                                        }
+                                    </div>
+                                </td>
+                                <td>
+                                    <div>@finding.SuggestedAction</div>
+                                    <div class="dt-defect-rationale">@finding.PriorityRationale</div>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </MudPaper>
+
+    <MudPaper Class="pa-3" Elevation="0" data-testid="verified-root-causes">
+        <div class="d-flex align-center flex-wrap gap-2 mb-1">
+            <MudText Typo="Typo.subtitle1">已验证根因（来自已关闭质量异常单）</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">
+                已验证
+            </MudChip>
+        </div>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            只有已关闭且填写了根因分类或根因分析的质量异常单会出现在这里；上方表格的线索均为统计关联，不能自动当作根因。
+        </MudText>
+        @if (_report.VerifiedRootCauses.Count == 0)
+        {
+            <MudText Typo="Typo.body2" Class="mt-2" data-testid="no-verified-root-causes">
+                当前分析范围内没有已关闭并填写根因的质量异常单。
+            </MudText>
+        }
+        else
+        {
+            <div class="dt-defect-table-wrap mt-2">
+                <table class="dt-defect-table" data-testid="verified-root-cause-table">
+                    <thead>
+                        <tr>
+                            <th>异常单号</th>
+                            <th>标题</th>
+                            <th>根因分类</th>
+                            <th>根因分析</th>
+                            <th>效果验证</th>
+                            <th>关闭时间</th>
+                            <th>工站 / 型号</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var root in _report.VerifiedRootCauses)
+                        {
+                            <tr data-testid="verified-root-cause-row">
+                                <td><MudLink Href="@root.Url">@root.IncidentNumber</MudLink></td>
+                                <td>@root.Title</td>
+                                <td>@root.RootCauseCategory</td>
+                                <td>@root.RootCauseAnalysis</td>
+                                <td>@(string.IsNullOrWhiteSpace(root.VerificationResult) ? "—" : root.VerificationResult)</td>
+                                <td>@(root.ClosedAt?.ToString("yyyy-MM-dd HH:mm") ?? "—")</td>
+                                <td>@(string.Join(" / ", new[] { root.StationCode, root.RecipeCode }.Where(v => !string.IsNullOrWhiteSpace(v))))</td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+    </MudPaper>
+}
+
+@code {
+    private DefectCauseAnalysisReport? _report;
+    private IReadOnlyList<(string Code, string Label)> _stations = [];
+    private IReadOnlyList<(string Code, string Label)> _recipes = [];
+    private int _windowDays = 30;
+    private string _stationFilter = "";
+    private string _recipeFilter = "";
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var snapshot = await Config.GetSnapshotAsync();
+            _stations = snapshot.Stations
+                .Where(station => station.Enabled && !string.IsNullOrWhiteSpace(station.Code))
+                .OrderBy(station => station.Sequence)
+                .ThenBy(station => station.Code)
+                .Select(station => (station.Code, string.IsNullOrWhiteSpace(station.Name) ? station.Code : $"{station.Code} {station.Name}"))
+                .ToList();
+            _recipes = snapshot.Recipes
+                .Where(recipe => recipe.Enabled && !string.IsNullOrWhiteSpace(recipe.Code))
+                .OrderBy(recipe => recipe.Code)
+                .Select(recipe => (recipe.Code, string.IsNullOrWhiteSpace(recipe.Name) ? recipe.Code : $"{recipe.Code} {recipe.Name}"))
+                .ToList();
+        }
+        catch
+        {
+            // 筛选项加载失败不阻止分析；数据源仍会按时间窗口读取。
+            _stations = [];
+            _recipes = [];
+        }
+
+        await AnalyzeAsync();
+    }
+
+    private async Task AnalyzeAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var to = DateTime.Now;
+            var from = to.AddDays(-Math.Max(1, _windowDays));
+            _report = await Analysis.AnalyzeAsync(new DefectCauseAnalysisRequest
+            {
+                From = from,
+                To = to,
+                StationCode = string.IsNullOrWhiteSpace(_stationFilter) ? null : _stationFilter,
+                RecipeCode = string.IsNullOrWhiteSpace(_recipeFilter) ? null : _recipeFilter
+            });
+        }
+        catch (Exception ex)
+        {
+            _error = "分析失败：" + ErrorMessages.ToUserMessage(ex);
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string Pct(double rate)
+        => (rate * 100).ToString("0.0", CultureInfo.InvariantCulture) + "%";
+
+    private static Color PriorityColor(DefectRiskPriority priority) => priority switch
+    {
+        DefectRiskPriority.High => Color.Error,
+        DefectRiskPriority.Medium => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string CoverageClass(string status) => status switch
+    {
+        "已分析" => "dt-defect-coverage-ok",
+        "无可用数据" => "dt-defect-coverage-empty",
+        _ => "dt-defect-coverage-warn"
+    };
+}

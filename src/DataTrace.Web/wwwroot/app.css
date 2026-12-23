@@ -9114,3 +9114,127 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         grid-column: span 1;
     }
 }
+
+/* 智能不良原因分析：只读分组比较、线索表与已验证根因 */
+.dt-defect-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.dt-defect-overview {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
+    gap: 10px;
+}
+
+.dt-defect-stat {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    padding: 10px 12px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-defect-stat-label {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.78rem;
+}
+
+.dt-defect-stat strong {
+    font-size: 1.08rem;
+    line-height: 1.4;
+}
+
+.dt-defect-coverage {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+}
+
+.dt-defect-coverage-item {
+    display: inline-flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 4px 6px;
+    max-width: 100%;
+    padding: 4px 9px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    font-size: 0.82rem;
+    background: var(--mud-palette-background);
+}
+
+.dt-defect-coverage-item small {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.74rem;
+}
+
+.dt-defect-coverage-ok {
+    border-color: var(--mud-palette-success);
+}
+
+.dt-defect-coverage-warn {
+    border-color: var(--mud-palette-warning);
+}
+
+.dt-defect-coverage-empty {
+    border-style: dashed;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-defect-table-wrap {
+    width: 100%;
+    overflow-x: auto;
+}
+
+.dt-defect-table {
+    width: 100%;
+    min-width: 1080px;
+    border-collapse: collapse;
+    font-size: 0.86rem;
+}
+
+.dt-defect-table th,
+.dt-defect-table td {
+    padding: 8px 10px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    text-align: left;
+    vertical-align: top;
+}
+
+.dt-defect-table th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-defect-sub {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.76rem;
+    line-height: 1.45;
+}
+
+.dt-defect-links {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    white-space: nowrap;
+}
+
+.dt-defect-rationale {
+    margin-top: 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.76rem;
+    line-height: 1.5;
+}
+
+.dt-defect-advice {
+    margin: 0;
+    padding-left: 18px;
+    line-height: 1.7;
+}

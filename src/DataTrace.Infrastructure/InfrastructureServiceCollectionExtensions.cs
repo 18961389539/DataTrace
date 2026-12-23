@@ -344,6 +344,12 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
+        // 智能不良原因分析：只读取数 + 纯统计比较；阈值集中在一份配置里，页面与分析器同源。
+        services.AddSingleton(new DefectCauseAnalysisOptions());
+        services.AddScoped<IDefectAnalysisDataSource, DefectAnalysisDataSource>();
+        services.AddScoped<IDefectCauseAnalysisService>(sp => new DefectCauseAnalysisService(
+            sp.GetRequiredService<IDefectAnalysisDataSource>(),
+            sp.GetRequiredService<DefectCauseAnalysisOptions>()));
         services.AddScoped<ITraceRouteService, ConfigTraceRouteService>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         services.AddScoped<IUniversalLookupService, UniversalLookupService>();
