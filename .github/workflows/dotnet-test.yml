@@ -5,10 +5,15 @@ on:
     branches: [master]
   pull_request:
 
+concurrency:
+  group: test-${{ github.ref }}
+  cancel-in-progress: true
+
 jobs:
-  test:
+  unit:
+    name: unit
     runs-on: windows-2022
-    timeout-minutes: 60
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
 
@@ -25,17 +30,9 @@ jobs:
       - name: 还原并构建
         run: dotnet build DataTrace.sln -c Release --nologo
 
-      - name: 缓存锁定版本 Playwright Chromium
-        uses: actions/cache@v4
-        with:
-          path: ~\AppData\Local\ms-playwright
-          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tests/DataTrace.E2E.Tests/browser.lock.json') }}
-
-      - name: 安装并校验锁定版本 Chromium
-        run: pwsh tests\DataTrace.E2E.Tests\install-browsers.ps1 -Configuration Release
-
+      # 挂起诊断：单个用例超过 15 分钟就终止测试宿主并留下 Sequence 序列，避免整个 job 被超时吞掉而没有线索。
       - name: 单元与集成测试
-        run: dotnet test tests/DataTrace.Tests/DataTrace.Tests.csproj -c Release --no-build --nologo --filter "Category!=Performance" --logger "trx;LogFileName=unit.trx" --results-directory artifacts/test-results/unit
+        run: dotnet test tests/DataTrace.Tests/DataTrace.Tests.csproj -c Release --no-build --nologo --filter "Category!=Performance" --logger "trx;LogFileName=unit.trx" --results-directory artifacts/test-results/unit --blame-hang --blame-hang-timeout 15m --blame-hang-dump-type mini
 
       - name: 隔离合成数据备份停顿基准
         run: dotnet test tests/DataTrace.Tests/DataTrace.Tests.csproj -c Release --no-build --nologo --filter FullyQualifiedName~Synthetic_backup_records_real_maintenance_and_waiting_read_durations
@@ -44,12 +41,62 @@ jobs:
           DATATRACE_BACKUP_BENCHMARK_FILES: 4
           DATATRACE_BACKUP_BENCHMARK_OUTPUT: ${{ github.workspace }}\artifacts\backup-benchmark\measurement.json
 
-      - name: 查询规模性能基准
-        run: pwsh -File tests\benchmarks\run-query-performance.ps1 -RowsPerMonth 10000 -PageSize 500 -DeepSkip 10000
+      - name: 上传单元测试报告与挂起序列
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-diagnostics
+          path: |
+            artifacts/test-results/unit/**
+            artifacts/backup-benchmark/**
+            !artifacts/test-results/unit/**/*.dmp
+          if-no-files-found: ignore
+          retention-days: 7
 
+  components:
+    name: components
+    runs-on: windows-2022
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 .NET SDK（统一读取 global.json）
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: 还原并构建
+        run: dotnet build DataTrace.sln -c Release --nologo
       - name: 组件测试（bUnit）
-        run: dotnet test tests/DataTrace.Web.Tests/DataTrace.Web.Tests.csproj -c Release --no-build --nologo --logger "trx;LogFileName=components.trx" --results-directory artifacts/test-results/components
+        run: dotnet test tests/DataTrace.Web.Tests/DataTrace.Web.Tests.csproj -c Release --no-build --nologo --logger "trx;LogFileName=components.trx" --results-directory artifacts/test-results/components --blame-hang --blame-hang-timeout 5m --blame-hang-dump-type mini
+      - name: 上传组件测试报告与挂起序列
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: component-test-diagnostics
+          path: |
+            artifacts/test-results/components/**
+            !artifacts/test-results/components/**/*.dmp
+          if-no-files-found: ignore
+          retention-days: 7
 
+  e2e:
+    name: e2e
+    runs-on: windows-2022
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 .NET SDK（统一读取 global.json）
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: 还原并构建
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - name: 缓存锁定版本 Playwright Chromium
+        uses: actions/cache@v4
+        with:
+          path: ~\AppData\Local\ms-playwright
+          key: playwright-chromium-${{ runner.os }}-${{ hashFiles('tests/DataTrace.E2E.Tests/browser.lock.json') }}
+      - name: 安装并校验锁定版本 Chromium
+        run: pwsh tests\DataTrace.E2E.Tests\install-browsers.ps1 -Configuration Release
       # E2E 会自己拉起一个隔离的 DataTrace.Web 实例；默认只认 Debug 产物路径，
       # 所以这里显式告诉它用刚构建出来的 Release 应用。
       - name: E2E 全量稳定运行（固定 Chromium、失败自动重试一次、trace/截图）
@@ -59,12 +106,6 @@ jobs:
           DATATRACE_E2E_BROWSER: chromium
           DATATRACE_E2E_GOLDEN: compare
           DATATRACE_E2E_ARTIFACTS_DIR: ${{ github.workspace }}\artifacts\e2e
-
-      - name: 发布部署验收包
-        run: pwsh deploy\publish.ps1 -Output ${{ github.workspace }}\artifacts\deploy-publish
-
-      - name: 隔离部署、升级、备份与回滚验收
-        run: pwsh deploy\acceptance-isolated.ps1 -PublishDir ${{ github.workspace }}\artifacts\deploy-publish
 
       - name: 汇总视觉基线状态
         if: always()
@@ -83,15 +124,38 @@ jobs:
             }
           }
 
-      - name: 上传测试报告、截图与 Playwright trace
+      - name: 上传 E2E 截图、报告与 Playwright trace
         if: always()
         uses: actions/upload-artifact@v4
         with:
-          name: test-diagnostics
-          path: |
-            artifacts/test-results/**/*.trx
-            artifacts/backup-benchmark/**
-            artifacts/query-benchmark-result-*.txt
-            artifacts/e2e/**
+          name: e2e-diagnostics
+          path: artifacts/e2e/**
+          if-no-files-found: ignore
+          retention-days: 7
+
+  deploy-acceptance:
+    name: deploy-acceptance
+    runs-on: windows-2022
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: 安装 .NET SDK（统一读取 global.json）
+        uses: actions/setup-dotnet@v4
+        with:
+          global-json-file: global.json
+      - name: 还原并构建
+        run: dotnet build DataTrace.sln -c Release --nologo
+      - name: 查询规模性能基准
+        run: pwsh -File tests\benchmarks\run-query-performance.ps1 -RowsPerMonth 10000 -PageSize 500 -DeepSkip 10000
+      - name: 发布部署验收包
+        run: pwsh deploy\publish.ps1 -Output ${{ github.workspace }}\artifacts\deploy-publish
+      - name: 隔离部署、升级、备份与回滚验收
+        run: pwsh deploy\acceptance-isolated.ps1 -PublishDir ${{ github.workspace }}\artifacts\deploy-publish
+      - name: 上传性能基准结果
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: deploy-acceptance-diagnostics
+          path: artifacts/query-benchmark-result-*.txt
           if-no-files-found: ignore
           retention-days: 7
