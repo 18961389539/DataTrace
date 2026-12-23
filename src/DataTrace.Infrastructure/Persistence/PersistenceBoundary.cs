@@ -63,7 +63,9 @@ public static class PersistenceBoundary
         // 智能交接班：报告草稿、重点异常与交接事项
         "ShiftHandoverReports",
         "ShiftHandoverAnomalies",
-        "ShiftHandoverItems"
+        "ShiftHandoverItems",
+        // 设备故障知识库
+        "FaultKnowledgeCases"
     };
 
     /// <summary>运行库（每个月度库）拥有的表。</summary>

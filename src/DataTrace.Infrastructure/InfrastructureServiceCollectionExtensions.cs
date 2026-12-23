@@ -365,6 +365,12 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<IAuditLogger>(),
             sp.GetService<TimeProvider>()));
         services.AddHostedService<ShiftHandoverAutoDraftService>();
+        // 设备故障知识库：案例沉淀、已关闭质量异常单预填、相似故障匹配与配置对比。
+        services.AddScoped<IFaultKnowledgeService>(sp => new FaultKnowledgeService(
+            sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetRequiredService<IAuditLogger>(),
+            sp.GetService<TimeProvider>()));
         services.AddScoped<ITraceRouteService, ConfigTraceRouteService>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
         services.AddScoped<IUniversalLookupService, UniversalLookupService>();

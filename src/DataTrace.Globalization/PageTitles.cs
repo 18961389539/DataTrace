@@ -39,6 +39,7 @@ public static class PageTitles
     public const string DefectCauseAnalysis = "智能不良原因分析";
     public const string TrendPrediction = "质量趋势预测";
     public const string ShiftHandover = "智能交接班报告";
+    public const string FaultKnowledge = "设备故障知识库";
     public const string QualityIncidentDetail = "质量异常详情";
     public const string NewQualityIncident = "新建质量异常单";
     public const string QualityIncidentClosedReport = "结案报表";
@@ -102,6 +103,7 @@ public static class PageTitles
             "quality/defect-analysis" => DefectCauseAnalysis,
             "quality/trend-prediction" => TrendPrediction,
             "quality/shift-handover" => ShiftHandover,
+            "diagnostics/fault-knowledge" => FaultKnowledge,
             "not-found" => NotFound,
             _ => null
         };
@@ -134,6 +136,7 @@ public static class PageDescriptions
     public const string DefectCauseAnalysis = "只读分析判定记录的不良聚集特征：按工站、型号、零部件批次、工单、班次、测试设备、校准状态、工艺参数、配置版本、报警与曲线特征比较当前组和同期其余样本，给出样本量、优先级、原始记录链接与自动摘要，并与已验证根因分开呈现。";
     public const string TrendPrediction = "只读分析质量点位的时间序列：把历史样本按 15/30/60 分钟时间桶聚合成均值，运行 EWMA、CUSUM、线性回归预测、滑动标准差与变点检测，在尚未越限时提示缓慢漂移、微小均值偏移、波动增大、均值突变与预计到限时间；用同一批历史数据滚动回测误报率、检出率和提前预警时间。";
     public const string ShiftHandover = "每个班次结束后自动生成交接班报告草稿：汇总计划/实际产量、合格数量、不良数量、合格率、未解除报警与待上传 MES，自动归集报警、趋势预测、不良特征与质量异常重点线索及交接建议；支持人工补充、下一班确认接收、未完成事项自动延续、数据追溯和 PDF 导出。";
+    public const string FaultKnowledge = "把工程师处理完的设备故障沉淀为可复用案例：记录故障现象、设备和工站、PLC 品牌、报警代码、故障发生时数据、根本原因、解决方法、处理耗时、效果验证结果与配置修改记录；支持从已关闭质量异常单一键预填、当前报警自动匹配相似历史案例、对比案例登记时配置与当前配置，让交付设备经验持续积累为产品资产。";
     public const string Recipes = "同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。";
     public const string ConfigurationBacktest = "用最近 30 天历史数据比较配置修改前后的判定结果：上下限、倍率偏移、标定、状态码映射、型号配方、曲线判据与计算表达式。只读回测，不改历史数据，发布前仍需独立确认。";
     public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";

@@ -1,0 +1,438 @@
+@page "/diagnostics/fault-knowledge"
+@attribute [Authorize]
+@using DataTrace.Application.Diagnostics
+@using DataTrace.Globalization
+@using MudBlazor
+
+<PageHeader Title="@PageTitles.FaultKnowledge" Description="@PageDescriptions.FaultKnowledge"
+            HelpRoute="diagnostics/fault-knowledge" Busy="@_busy">
+    <ChildContent>
+        <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.MedicalServices" Href="/diagnostics/fault-analysis" data-testid="fault-analysis-link">
+            故障诊断助手
+        </MudButton>
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.Add" OnClick="NewCase" Disabled="@(!_canEdit)"
+                   data-testid="new-case-button">新增故障案例</MudButton>
+    </ChildContent>
+</PageHeader>
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3" data-testid="fault-knowledge-error">
+        @_error
+    </MudAlert>
+}
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3" data-testid="fault-knowledge-intro">
+    <div class="fault-intro">
+        <span>把每次处理完的设备故障沉淀为可复用案例：支持从已关闭质量异常单预填、当前报警自动匹配相似历史案例，并可对比登记时与当前配置。知识库只保存经验，不修改原始记录。</span>
+        <InfoHint Topic="HelpTexts.IncidentReview" />
+    </div>
+</MudAlert>
+
+@* 当前未解除报警自动匹配 *@
+<MudPaper Class="dt-section" data-testid="active-alarm-section">
+    <div class="fault-section-head">
+        <div>
+            <h3 class="fault-section-title">当前报警相似案例</h3>
+            <div class="fault-section-sub">读取当前未解除报警，自动匹配历史故障案例，处理前先看上次确认原因与处理措施。</div>
+        </div>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small" OnClick="LoadActiveAlarmMatchesAsync"
+                   data-testid="refresh-active-alarms-button">刷新报警匹配</MudButton>
+    </div>
+    @if (_activeAlarmMatches.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="mud-text-secondary" data-testid="active-alarms-empty">
+            当前没有未解除报警。可以在下方输入故障现象或报警代码手工匹配历史案例。
+        </MudText>
+    }
+    else
+    {
+        @foreach (var alarm in _activeAlarmMatches)
+        {
+            <div class="fault-alarm-card" data-testid="active-alarm-match">
+                <div class="fault-alarm-head">
+                    <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">@alarm.AlarmCode</MudChip>
+                    <strong>@alarm.Message</strong>
+                    <span class="fault-match-meta">@alarm.StationLabel · @alarm.RaisedAt.ToString("MM-dd HH:mm:ss")</span>
+                </div>
+                <FaultMatchSummary Result="alarm.Match" Title="@($"当前报警 {alarm.AlarmCode}")"
+                                   OnView="ShowCaseAsync" OnCompare="CompareCaseConfigAsync" />
+            </div>
+        }
+    }
+</MudPaper>
+
+@* 手工相似匹配 *@
+<MudPaper Class="dt-section fault-match-panel" data-testid="manual-match-panel">
+    <div class="fault-section-head">
+        <div>
+            <h3 class="fault-section-title">相似故障匹配</h3>
+            <div class="fault-section-sub">输入当前故障现象、工站、PLC 品牌或报警代码，按相似度查找历史案例。</div>
+        </div>
+    </div>
+    <div class="fault-form-grid">
+        <MudTextField T="string" Label="当前故障现象" @bind-Value="_mSymptom" Variant="Variant.Outlined"
+                      Placeholder="例如：轴 2 伺服报警，定位偏差超限" data-testid="match-symptom" />
+        <MudTextField T="string" Label="报警代码" @bind-Value="_mAlarmCode" Variant="Variant.Outlined"
+                      Placeholder="例如：E-ALM-204" data-testid="match-alarm-code" />
+        <MudSelect T="string" Label="工站" @bind-Value="_mStation" Variant="Variant.Outlined" data-testid="match-station">
+            <MudSelectItem T="string" Value="@("")">不限工站</MudSelectItem>
+            @foreach (var station in _stationOptions)
+            {
+                <MudSelectItem T="string" Value="@station.Code">@station.Label</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" Label="PLC 品牌" @bind-Value="_mBrand" Variant="Variant.Outlined" data-testid="match-brand">
+            @foreach (var brand in BrandChoices)
+            {
+                <MudSelectItem T="string" Value="@brand">@(brand == "" ? "不限品牌" : brand)</MudSelectItem>
+            }
+        </MudSelect>
+    </div>
+    <div class="fault-form-actions">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
+                   OnClick="MatchAsync" data-testid="match-button">匹配历史案例</MudButton>
+    </div>
+    @if (_match is not null)
+    {
+        <div class="fault-match-result" data-testid="manual-match-result">
+            <FaultMatchSummary Result="_match" Title="手工匹配结果"
+                               OnView="ShowCaseAsync" OnCompare="CompareCaseConfigAsync" />
+        </div>
+    }
+</MudPaper>
+
+@* 配置对比 *@
+@if (_comparison is { } comparison)
+{
+    <MudPaper Class="dt-section" data-testid="config-comparison">
+        <div class="fault-section-head">
+            <div>
+                <h3 class="fault-section-title">对比当前配置 · 案例 @comparison.CaseNumber</h3>
+                <div class="fault-section-sub">
+                    案例登记时：配置版本 @(comparison.CaseConfigVersion?.ToString() ?? "—")（修订 @(comparison.CaseRevisionId?.ToString() ?? "—")）
+                    → 当前：配置版本 @comparison.CurrentConfigVersion（修订 @(comparison.CurrentRevisionId?.ToString() ?? "—")）
+                </div>
+            </div>
+            <MudButton Variant="Variant.Text" Color="Color.Default" Size="Size.Small" OnClick="CloseComparison"
+                       data-testid="close-comparison-button">关闭对比</MudButton>
+        </div>
+
+        @if (!comparison.SnapshotAvailable)
+        {
+            <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" data-testid="comparison-unavailable">
+                该案例未保存登记时的配置快照，无法逐项对比当前配置；仍可参考下方配置修改记录。
+            </MudAlert>
+        }
+        else
+        {
+            <div class="fault-compare-table-wrap">
+                <table class="fault-compare-table" data-testid="comparison-table">
+                    <thead>
+                        <tr>
+                            <th>配置项</th>
+                            <th>案例登记时</th>
+                            <th>当前</th>
+                            <th>状态</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var item in comparison.Items)
+                        {
+                            <tr data-testid="comparison-row" data-field="@item.Field" class="@(item.Changed ? "config-diff-changed" : "")">
+                                <td>@item.Field</td>
+                                <td data-testid="case-config-value">@item.CaseValue</td>
+                                <td data-testid="current-config-value">@item.CurrentValue</td>
+                                <td>
+                                    <span data-testid="@(item.Changed ? "comparison-changed" : "comparison-same")">
+                                        @(item.Changed ? "已变化" : "一致")
+                                    </span>
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </table>
+            </div>
+        }
+
+        @if (!string.IsNullOrWhiteSpace(comparison.ConfigChangeRecord))
+        {
+            <div class="fault-detail-block" data-testid="comparison-config-change-record">
+                <div class="fault-detail-label">案例配置修改记录</div>
+                <div class="fault-pre">@comparison.ConfigChangeRecord</div>
+            </div>
+        }
+    </MudPaper>
+}
+
+@* 案例详情 *@
+@if (_selectedCase is { } detail)
+{
+    <MudPaper Class="dt-section" data-testid="case-detail">
+        <div class="fault-section-head">
+            <div>
+                <h3 class="fault-section-title">案例详情 · @detail.CaseNumber</h3>
+                <div class="fault-section-sub">@detail.Symptom</div>
+            </div>
+            <div class="fault-detail-actions">
+                <MudButton Variant="Variant.Outlined" Color="Color.Secondary" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.CompareArrows"
+                           OnClick="() => CompareCaseConfigAsync(detail.Id)" data-testid="detail-compare-button">对比当前配置</MudButton>
+                @if (_canEdit)
+                {
+                    <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                               StartIcon="@Icons.Material.Filled.Edit" OnClick="() => EditCase(detail)"
+                               data-testid="edit-case-button">编辑案例</MudButton>
+                }
+                <MudButton Variant="Variant.Text" Color="Color.Default" Size="Size.Small" OnClick="() => _selectedCase = null"
+                           data-testid="close-detail-button">关闭</MudButton>
+            </div>
+        </div>
+
+        <div class="fault-meta-grid">
+            <div><span class="fault-meta-label">设备名称</span><span data-testid="detail-equipment">@(string.IsNullOrWhiteSpace(detail.EquipmentName) ? "—" : detail.EquipmentName)</span></div>
+            <div><span class="fault-meta-label">工站</span><span data-testid="detail-station">@(string.IsNullOrWhiteSpace(detail.StationCode) ? "—" : detail.StationCode)</span></div>
+            <div><span class="fault-meta-label">PLC 品牌</span><span data-testid="detail-brand">@(string.IsNullOrWhiteSpace(detail.PlcBrand) ? "—" : detail.PlcBrand)</span></div>
+            <div><span class="fault-meta-label">报警代码</span><span data-testid="detail-alarm-code">@(string.IsNullOrWhiteSpace(detail.AlarmCode) ? "—" : detail.AlarmCode)</span></div>
+            <div><span class="fault-meta-label">处理耗时</span><span data-testid="detail-duration">@FaultKnowledgeLabels.FormatDuration(detail.HandlingDurationMinutes)</span></div>
+            <div><span class="fault-meta-label">故障发生时间</span><span>@detail.OccurredAt.ToString("yyyy-MM-dd HH:mm:ss")</span></div>
+            <div><span class="fault-meta-label">登记人 / 时间</span><span>@detail.CreatedBy · @detail.CreatedAt.ToString("yyyy-MM-dd HH:mm")</span></div>
+            <div><span class="fault-meta-label">最近更新</span><span>@detail.UpdatedBy · @detail.UpdatedAt.ToString("yyyy-MM-dd HH:mm")</span></div>
+        </div>
+
+        <div class="fault-detail-block" data-testid="detail-fault-data">
+            <div class="fault-detail-label">故障发生时数据</div>
+            <div class="fault-pre">@(string.IsNullOrWhiteSpace(detail.FaultData) ? "—" : detail.FaultData)</div>
+        </div>
+        <div class="fault-detail-block" data-testid="detail-root-cause">
+            <div class="fault-detail-label">根本原因</div>
+            <div class="fault-pre">@detail.RootCause</div>
+        </div>
+        <div class="fault-detail-block" data-testid="detail-solution">
+            <div class="fault-detail-label">解决方法</div>
+            <div class="fault-pre">@detail.Solution</div>
+        </div>
+        <div class="fault-detail-block" data-testid="detail-verification">
+            <div class="fault-detail-label">效果验证结果</div>
+            <div class="fault-pre">@(string.IsNullOrWhiteSpace(detail.VerificationResult) ? "—" : detail.VerificationResult)</div>
+        </div>
+        <div class="fault-detail-block" data-testid="detail-config-change-record">
+            <div class="fault-detail-label">配置修改记录</div>
+            <div class="fault-pre">@(string.IsNullOrWhiteSpace(detail.ConfigChangeRecord) ? "—" : detail.ConfigChangeRecord)</div>
+        </div>
+
+        <div class="fault-detail-links">
+            @if (detail.SourceIncidentId is { } sourceIncidentId)
+            {
+                <div>
+                    <span class="fault-detail-label">来源质量异常单：</span>
+                    <a href="/quality/incidents/@sourceIncidentId" data-testid="detail-source-incident">
+                        @(detail.SourceIncidentNumber ?? $"#{sourceIncidentId}") @detail.SourceIncidentTitle
+                    </a>
+                </div>
+            }
+            @if (detail.EvidenceLinks.Count > 0)
+            {
+                <div class="fault-evidence-links" data-testid="detail-evidence-links">
+                    <span class="fault-detail-label">证据与追溯链接：</span>
+                    @foreach (var link in detail.EvidenceLinks)
+                    {
+                        <a href="@link.Url" data-testid="case-evidence-link">@link.Label</a>
+                    }
+                </div>
+            }
+        </div>
+    </MudPaper>
+}
+
+@* 新增/编辑案例表单 *@
+@if (_showForm)
+{
+    <MudPaper Class="dt-section" data-testid="case-form">
+        <div class="fault-section-head">
+            <div>
+                <h3 class="fault-section-title">@(_editingId is null ? "新增故障案例" : "编辑故障案例")</h3>
+                <div class="fault-section-sub">记录故障现象、处理过程与效果验证；保存后可用于相似故障匹配与配置对比。</div>
+            </div>
+            <MudButton Variant="Variant.Text" Color="Color.Default" Size="Size.Small" OnClick="CancelForm"
+                       data-testid="cancel-form-button">收起</MudButton>
+        </div>
+
+        @if (!string.IsNullOrWhiteSpace(_formHint))
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3" data-testid="form-hint">@_formHint</MudAlert>
+        }
+
+        @if (_editingId is null)
+        {
+            <div class="fault-import-row">
+                <MudSelect T="long" Label="从已关闭质量异常单导入" @bind-Value="_importIncidentId" Variant="Variant.Outlined"
+                           data-testid="import-incident-select" Class="fault-import-select">
+                    <MudSelectItem T="long" Value="0L">不导入，手工填写</MudSelectItem>
+                    @foreach (var incident in _closedIncidents)
+                    {
+                        <MudSelectItem T="long" Value="@incident.Id">@SourceLabel(incident)</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Download"
+                           Disabled="@(_importIncidentId <= 0 || _busy)" OnClick="() => ImportIncidentAsync(_importIncidentId)"
+                           data-testid="import-incident-button">从异常单预填</MudButton>
+            </div>
+        }
+        else if (_fSourceIncidentId is { } sourceId)
+        {
+            <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-3" data-testid="form-source-incident">
+                来源质量异常单：
+                <a href="/quality/incidents/@sourceId">@(_fSourceIncidentNumber ?? $"#{sourceId}") @_fSourceIncidentTitle</a>
+            </MudAlert>
+        }
+
+        <div class="fault-form-grid">
+            <MudTextField T="string" Label="故障现象（必填）" @bind-Value="_fSymptom" Variant="Variant.Outlined"
+                          Lines="2" data-testid="form-symptom" />
+            <MudTextField T="string" Label="设备名称" @bind-Value="_fEquipment" Variant="Variant.Outlined"
+                          Placeholder="例如：1# 贴装机" data-testid="form-equipment" />
+            <MudTextField T="string" Label="工站编码" @bind-Value="_fStationCode" Variant="Variant.Outlined"
+                          Placeholder="例如：ST-01" data-testid="form-station-code" />
+            <MudSelect T="string" Label="PLC 品牌" @bind-Value="_fPlcBrand" Variant="Variant.Outlined" data-testid="form-brand">
+                @foreach (var brand in BrandChoices)
+                {
+                    <MudSelectItem T="string" Value="@brand">@(brand == "" ? "未指定" : brand)</MudSelectItem>
+                }
+            </MudSelect>
+            <MudTextField T="string" Label="报警代码" @bind-Value="_fAlarmCode" Variant="Variant.Outlined"
+                          data-testid="form-alarm-code" />
+            <MudNumericField T="int" Label="处理耗时（分钟）" @bind-Value="_fDuration" Variant="Variant.Outlined"
+                             Min="0" data-testid="form-duration" />
+        </div>
+
+        <div class="fault-form-grid">
+            <MudTextField T="string" Label="故障发生时数据" @bind-Value="_fFaultData" Variant="Variant.Outlined"
+                          Lines="5" data-testid="form-fault-data" />
+            <div>
+                <MudTextField T="string" Label="根本原因（必填）" @bind-Value="_fRootCause" Variant="Variant.Outlined"
+                              Lines="5" data-testid="form-root-cause" />
+            </div>
+            <MudTextField T="string" Label="解决方法（必填）" @bind-Value="_fSolution" Variant="Variant.Outlined"
+                          Lines="5" data-testid="form-solution" />
+            <MudTextField T="string" Label="效果验证结果" @bind-Value="_fVerification" Variant="Variant.Outlined"
+                          Lines="5" data-testid="form-verification" />
+        </div>
+
+        <MudTextField T="string" Label="配置修改记录" @bind-Value="_fConfigChanges" Variant="Variant.Outlined"
+                      Lines="4" Class="mt-3" data-testid="form-config-changes" />
+
+        @if (_fLinks.Count > 0)
+        {
+            <div class="fault-evidence-links" data-testid="form-evidence-links">
+                <span class="fault-detail-label">证据与追溯链接（随案例保存）：</span>
+                @foreach (var link in _fLinks)
+                {
+                    <a href="@link.Url">@link.Label</a>
+                }
+            </div>
+        }
+
+        <div class="fault-form-actions">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Save"
+                       Disabled="@(_saving || !_canEdit)" OnClick="SaveCaseAsync" data-testid="save-case-button">
+                @(_saving ? "保存中…" : "保存案例")
+            </MudButton>
+            <MudButton Variant="Variant.Text" Color="Color.Default" OnClick="CancelForm" data-testid="cancel-form-bottom-button">取消</MudButton>
+            @if (!_canEdit)
+            {
+                <span class="fault-match-meta">当前账号只能查看知识库，需管理员或工程师角色才能保存案例。</span>
+            }
+        </div>
+    </MudPaper>
+}
+
+@* 故障案例库 *@
+<MudPaper Class="dt-section" data-testid="case-library">
+    <div class="fault-section-head">
+        <div>
+            <h3 class="fault-section-title">故障案例库</h3>
+            <div class="fault-section-sub">共 @_cases.Count 条案例；点击「查看详情」复用根因、解决方法与证据链接。</div>
+        </div>
+    </div>
+    <div class="fault-form-grid fault-search-grid">
+        <MudTextField T="string" Label="关键字" @bind-Value="_searchKeyword" Variant="Variant.Outlined"
+                      Placeholder="案例编号、故障现象、原因、设备…" data-testid="search-keyword" />
+        <MudSelect T="string" Label="工站" @bind-Value="_searchStation" Variant="Variant.Outlined" data-testid="search-station">
+            <MudSelectItem T="string" Value="@("")">全部工站</MudSelectItem>
+            @foreach (var station in _stationOptions)
+            {
+                <MudSelectItem T="string" Value="@station.Code">@station.Label</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="string" Label="PLC 品牌" @bind-Value="_searchBrand" Variant="Variant.Outlined" data-testid="search-brand">
+            @foreach (var brand in BrandChoices)
+            {
+                <MudSelectItem T="string" Value="@brand">@(brand == "" ? "全部品牌" : brand)</MudSelectItem>
+            }
+        </MudSelect>
+        <div class="fault-search-action">
+            <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Search"
+                       OnClick="SearchAsync" data-testid="search-button">查询</MudButton>
+        </div>
+    </div>
+
+    @if (_cases.Count == 0)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mt-3" data-testid="library-empty">
+            暂无故障案例。点击「新增故障案例」，可从已关闭质量异常单预填，也可手工录入。
+        </MudAlert>
+    }
+    else
+    {
+        <div class="fault-table-wrap">
+            <table class="fault-table" data-testid="case-table">
+                <thead>
+                    <tr>
+                        <th>案例编号</th>
+                        <th>故障现象</th>
+                        <th>设备 / 工站</th>
+                        <th>PLC 品牌</th>
+                        <th>报警代码</th>
+                        <th>上次确认原因</th>
+                        <th>处理耗时</th>
+                        <th>来源</th>
+                        <th>操作</th>
+                    </tr>
+                </thead>
+                <tbody>
+                    @foreach (var item in _cases)
+                    {
+                        <tr data-testid="case-row" data-case-id="@item.Id">
+                            <td><strong>@item.CaseNumber</strong></td>
+                            <td>@Truncate(item.Symptom, 40)</td>
+                            <td>@Truncate(string.Join(" / ", new[] { item.EquipmentName, item.StationCode }.Where(part => !string.IsNullOrWhiteSpace(part))), 30)</td>
+                            <td>@(string.IsNullOrWhiteSpace(item.PlcBrand) ? "—" : item.PlcBrand)</td>
+                            <td>@(string.IsNullOrWhiteSpace(item.AlarmCode) ? "—" : item.AlarmCode)</td>
+                            <td>@Truncate(item.RootCause, 36)</td>
+                            <td>@FaultKnowledgeLabels.FormatDuration(item.HandlingDurationMinutes)</td>
+                            <td>
+                                @if (item.SourceIncidentId is { } sourceId)
+                                {
+                                    <a href="/quality/incidents/@sourceId">@(item.SourceIncidentNumber ?? $"异常单 #{sourceId}")</a>
+                                }
+                                else
+                                {
+                                    <span>手工录入</span>
+                                }
+                            </td>
+                            <td class="fault-row-actions">
+                                <MudButton Variant="Variant.Text" Color="Color.Primary" Size="Size.Small"
+                                           OnClick="() => ViewCaseAsync(item.Id)" data-testid="view-detail-button">查看详情</MudButton>
+                                <MudButton Variant="Variant.Text" Color="Color.Secondary" Size="Size.Small"
+                                           OnClick="() => CompareCaseConfigAsync(item.Id)" data-testid="compare-case-button">对比当前配置</MudButton>
+                            </td>
+                        </tr>
+                    }
+                </tbody>
+            </table>
+        </div>
+    }
+</MudPaper>

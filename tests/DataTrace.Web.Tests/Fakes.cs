@@ -156,7 +156,8 @@ public sealed class FakeConfigRepository : IConfigRepository
             Stations = Snapshot.Stations,
             Recipes = Snapshot.Recipes,
             ActiveRecipe = Snapshot.ActiveRecipe,
-            Version = Snapshot.Version
+            Version = Snapshot.Version,
+            ConfigurationRevisionId = Snapshot.ConfigurationRevisionId
         });
     }
 

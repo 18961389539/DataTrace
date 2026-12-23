@@ -74,6 +74,13 @@ else
         </ChildContent>
         <Actions>
             <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="/quality/incidents">返回列表</MudButton>
+            @if (_canManage && _details.Incident.Status == QualityIncidentStatus.Closed)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.MenuBook"
+                           Href="@($"/diagnostics/fault-knowledge?incidentId={_details.Incident.Id}")"
+                           data-testid="incident-to-fault-knowledge">沉淀为故障案例</MudButton>
+            }
             <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Print"
                        Class="dt-print-hide" OnClick="PrintAsync">打印</MudButton>
         </Actions>

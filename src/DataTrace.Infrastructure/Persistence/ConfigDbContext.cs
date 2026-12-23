@@ -46,6 +46,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<ShiftHandoverReport> ShiftHandoverReports => Set<ShiftHandoverReport>();
     public DbSet<ShiftHandoverAnomaly> ShiftHandoverAnomalies => Set<ShiftHandoverAnomaly>();
     public DbSet<ShiftHandoverItem> ShiftHandoverItems => Set<ShiftHandoverItem>();
+    public DbSet<FaultKnowledgeCase> FaultKnowledgeCases => Set<FaultKnowledgeCase>();
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -168,6 +169,28 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
                 .WithMany(x => x.Items)
                 .HasForeignKey(x => x.ReportId)
                 .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<FaultKnowledgeCase>(e =>
+        {
+            e.HasIndex(x => x.CaseNumber).IsUnique();
+            e.HasIndex(x => x.SourceIncidentId).IsUnique();
+            e.HasIndex(x => new { x.StationCode, x.AlarmCode });
+            e.HasIndex(x => x.UpdatedAt);
+            e.Property(x => x.CaseNumber).HasMaxLength(40).IsRequired();
+            e.Property(x => x.Symptom).HasMaxLength(300).IsRequired();
+            e.Property(x => x.EquipmentName).HasMaxLength(200).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(60).IsRequired();
+            e.Property(x => x.PlcBrand).HasMaxLength(60).IsRequired();
+            e.Property(x => x.AlarmCode).HasMaxLength(120).IsRequired();
+            e.Property(x => x.RootCause).HasMaxLength(4000).IsRequired();
+            e.Property(x => x.Solution).HasMaxLength(4000).IsRequired();
+            e.Property(x => x.VerificationResult).HasMaxLength(2000).IsRequired();
+            e.Property(x => x.ConfigChangeRecord).HasMaxLength(4000).IsRequired();
+            e.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            e.Property(x => x.UpdatedBy).HasMaxLength(128).IsRequired();
+            e.Property(x => x.SourceIncidentNumber).HasMaxLength(60);
+            e.Property(x => x.SourceIncidentTitle).HasMaxLength(300);
         });
 
         builder.Entity<QualityIncident>(e =>

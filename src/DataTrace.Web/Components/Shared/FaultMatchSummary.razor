@@ -1,0 +1,69 @@
+@using DataTrace.Application.Diagnostics
+@using MudBlazor
+
+@if (Result is not null)
+{
+    @if (Result.MostSimilar is { } top)
+    {
+        <div class="fault-match-summary" data-testid="match-summary">
+            <div class="fault-match-head">
+                <MudChip T="string" Color="Color.Warning" Variant="Variant.Outlined" Size="Size.Small"
+                         data-testid="match-count">发现 @Result.TotalSimilarCases 条相似历史案例</MudChip>
+                @if (!string.IsNullOrWhiteSpace(Title))
+                {
+                    <span class="fault-match-caption">@Title</span>
+                }
+            </div>
+            <div class="fault-match-line" data-testid="most-similar-title">
+                <strong>最相似案例：</strong>@top.Case.CaseNumber · @top.Case.Symptom
+                <span class="fault-match-meta">@top.Case.StationCode · 相似度 @(Math.Round(top.SimilarityScore * 100))%</span>
+            </div>
+            <div class="fault-match-line" data-testid="last-root-cause">
+                <strong>上次确认原因是</strong> @top.Case.RootCause
+            </div>
+            <div class="fault-match-line" data-testid="last-solution">
+                <strong>上次处理措施为</strong> @top.Case.Solution
+            </div>
+            @if (top.MatchReasons.Count > 0)
+            {
+                <div class="fault-match-reasons" data-testid="match-reasons">
+                    @foreach (var reason in top.MatchReasons)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">@reason</MudChip>
+                    }
+                </div>
+            }
+            @if (Result.Matches.Count > 1)
+            {
+                <div class="fault-match-others">
+                    <span>其他相似案例：</span>
+                    @foreach (var other in Result.Matches.Skip(1))
+                    {
+                        <button type="button" class="dt-link-button" @onclick="() => OnView.InvokeAsync(other.Case)">
+                            @other.Case.CaseNumber · @other.Case.Symptom（@(Math.Round(other.SimilarityScore * 100))%）
+                        </button>
+                    }
+                </div>
+            }
+            <div class="fault-match-actions">
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small" StartIcon="@Icons.Material.Filled.Article"
+                           OnClick="() => OnView.InvokeAsync(top.Case)" data-testid="view-case-button">查看历史案例</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Secondary" Size="Size.Small" StartIcon="@Icons.Material.Filled.CompareArrows"
+                           OnClick="() => OnCompare.InvokeAsync(top.Case.Id)" data-testid="compare-config-button">对比当前配置</MudButton>
+            </div>
+        </div>
+    }
+    else
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Class="mb-2" data-testid="match-empty">
+            未找到相似的历史案例。可先按现有流程处理，完成后把本次处理经验沉淀为新案例。
+        </MudAlert>
+    }
+}
+
+@code {
+    [Parameter] public FaultKnowledgeMatchResult? Result { get; set; }
+    [Parameter] public string? Title { get; set; }
+    [Parameter] public EventCallback<FaultKnowledgeCaseDetail> OnView { get; set; }
+    [Parameter] public EventCallback<long> OnCompare { get; set; }
+}

@@ -9692,3 +9692,244 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
         grid-template-columns: 1fr;
     }
 }
+
+/* 设备故障知识库 */
+.fault-intro {
+    display: flex;
+    align-items: center;
+    gap: 6px;
+    flex-wrap: wrap;
+}
+
+.fault-section-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    flex-wrap: wrap;
+    margin-bottom: 10px;
+}
+
+.fault-section-title {
+    margin: 0;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+.fault-section-sub {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.86rem;
+    margin-top: 2px;
+}
+
+.fault-form-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 12px;
+}
+
+.fault-import-row {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    margin-bottom: 12px;
+    flex-wrap: wrap;
+}
+
+.fault-import-select {
+    flex: 1 1 360px;
+}
+
+.fault-form-actions {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 14px;
+}
+
+.fault-alarm-card {
+    border: 1px solid var(--mud-palette-divider);
+    border-radius: 8px;
+    padding: 10px 12px;
+    margin-bottom: 10px;
+    background: var(--mud-palette-surface);
+}
+
+.fault-alarm-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 8px;
+}
+
+.fault-match-summary {
+    border-left: 3px solid var(--mud-palette-warning);
+    padding: 8px 12px;
+    border-radius: 4px;
+    background: var(--mud-palette-background-gray);
+}
+
+.fault-match-head {
+    display: flex;
+    align-items: center;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-bottom: 4px;
+}
+
+.fault-match-caption,
+.fault-match-meta {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.82rem;
+}
+
+.fault-match-line {
+    margin: 4px 0;
+    line-height: 1.55;
+}
+
+.fault-match-reasons {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px;
+    margin: 4px 0;
+}
+
+.fault-match-others {
+    font-size: 0.84rem;
+    margin: 6px 0;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+}
+
+.dt-link-button {
+    border: 0;
+    background: transparent;
+    color: var(--mud-palette-primary);
+    cursor: pointer;
+    padding: 0 2px;
+    font: inherit;
+    text-decoration: underline;
+}
+
+.fault-match-actions,
+.fault-detail-actions {
+    display: flex;
+    gap: 8px;
+    flex-wrap: wrap;
+    margin-top: 8px;
+}
+
+.fault-match-result {
+    margin-top: 12px;
+}
+
+.fault-compare-table-wrap,
+.fault-table-wrap {
+    overflow-x: auto;
+}
+
+.fault-compare-table,
+.fault-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.86rem;
+}
+
+.fault-compare-table th,
+.fault-compare-table td,
+.fault-table th,
+.fault-table td {
+    padding: 7px 8px;
+    border-bottom: 1px solid var(--mud-palette-divider);
+    text-align: left;
+    vertical-align: top;
+}
+
+.fault-compare-table th,
+.fault-table th {
+    font-weight: 600;
+    color: var(--mud-palette-text-secondary);
+    white-space: nowrap;
+}
+
+.fault-compare-table tr.config-diff-changed {
+    background: rgba(255, 152, 0, 0.12);
+}
+
+.fault-compare-table tr.config-diff-changed td:last-child {
+    color: var(--mud-palette-warning-darken);
+    font-weight: 600;
+}
+
+.fault-meta-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 8px 14px;
+    margin-bottom: 10px;
+    font-size: 0.88rem;
+}
+
+.fault-meta-label,
+.fault-detail-label {
+    display: block;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.8rem;
+    font-weight: 600;
+}
+
+.fault-detail-block {
+    margin-top: 10px;
+}
+
+.fault-pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    line-height: 1.6;
+    font-size: 0.9rem;
+}
+
+.fault-detail-links,
+.fault-evidence-links {
+    margin-top: 10px;
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px 12px;
+    align-items: center;
+    font-size: 0.86rem;
+}
+
+.fault-detail-links a,
+.fault-evidence-links a,
+.fault-table a {
+    color: var(--mud-palette-primary);
+}
+
+.fault-row-actions {
+    white-space: nowrap;
+}
+
+.fault-search-grid {
+    grid-template-columns: 2fr 1fr 1fr auto;
+    align-items: center;
+}
+
+.fault-search-action {
+    display: flex;
+    align-items: center;
+}
+
+@media (max-width: 900px) {
+    .fault-form-grid,
+    .fault-search-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .fault-meta-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+}
