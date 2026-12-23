@@ -10,7 +10,8 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $repoRoot = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..'))
-New-Item -ItemType Directory -Path (Join-Path $repoRoot $OutputDirectory) -Force | Out-Null
+if (-not [IO.Path]::IsPathRooted($OutputDirectory)) { $OutputDirectory = Join-Path $repoRoot $OutputDirectory }
+New-Item -ItemType Directory -Path $OutputDirectory -Force | Out-Null
 
 # 1) 工作区若存在迁移/模型快照改动但尚未提交，CI/门禁应提醒并失败。
 try {
@@ -31,7 +32,7 @@ $args = @(
     '-c', $Configuration, '--nologo',
     '--filter', 'FullyQualifiedName~UpgradeRegressionTests|FullyQualifiedName~PersistenceReviewTests',
     '--logger', 'trx;LogFileName=migrations.trx',
-    '--results-directory', (Join-Path $repoRoot $OutputDirectory)
+    '--results-directory', $OutputDirectory
 )
 if ($NoBuild) { $args += '--no-build' }
 & dotnet @args
