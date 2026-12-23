@@ -11,6 +11,7 @@ public static class PageTitles
     public const string Dashboard = "实时看板";
     public const string Alarms = "报警中心";
     public const string Query = "数据查询";
+    public const string UniversalLookup = "统一查询";
     public const string QueryDetail = "数据查询 / 记录明细";
     public const string ProductTrace = "产品数字档案";
     public const string Reports = "报表";
@@ -19,6 +20,7 @@ public static class PageTitles
     public const string CurveAnalysis = "曲线分析";
     public const string PlcConfig = "PLC 连接";
     public const string Stations = "工站配置";
+    public const string ConfigurationBacktest = "配置历史回测";
     public const string ProjectWizard = "新建采集项目";
     public const string Recipes = "产品型号";
     public const string WorkOrders = "工单管理";
@@ -28,7 +30,9 @@ public static class PageTitles
     public const string McpTokens = "MCP 令牌";
     public const string Diagnostics = "运行诊断";
     public const string TagQuality = "智能点位诊断";
+    public const string FaultAnalysis = "故障诊断助手";
     public const string PlcPerformance = "PLC 通信性能";
+    public const string PlcAddressMap = "PLC 地址内存地图";
     public const string Databases = "数据库清单";
     public const string RecordDetail = "记录明细";
     public const string QualityIncidents = "异常处置台";
@@ -68,12 +72,14 @@ public static class PageTitles
         return path switch
         {
             "trace" => ProductTrace,
+            "lookup" or "unified-query" => UniversalLookup,
             "reports" => Reports,
             "simulate" => Simulate,
             "curve-baseline" => CurveBaseline,
             "curve-analysis" => CurveAnalysis,
             "config/plc" => PlcConfig,
             "config/stations" => Stations,
+            "config/backtest" => ConfigurationBacktest,
             "config/wizard" => ProjectWizard,
             "config/recipes" => Recipes,
             "config/workorders" => WorkOrders,
@@ -84,7 +90,9 @@ public static class PageTitles
             "alarms" => "报警",
             "diagnostics" => Diagnostics,
             "diagnostics/tag-quality" => TagQuality,
+            "diagnostics/fault-analysis" => FaultAnalysis,
             "plc-performance" => PlcPerformance,
+            "plc-address-map" => PlcAddressMap,
             "databases" => Databases,
             "record" => RecordDetail,
             "quality/incidents" => QualityIncidents,
@@ -108,7 +116,9 @@ public static class PageDescriptions
     public const string CurveAnalysis = "多产品曲线叠加、OK/NG 对比与标准曲线自动生成，支持可拖动判定窗口、任意位置测量、局部放大、异常区段、特征自动计算、DTW/FFT/聚类与批量重新判定。";
     public const string Diagnostics = "看采集进程这一会儿在干什么：扫描慢在哪、PLC 在发什么、写库失败的件还堵在哪。数据只在内存里，重启即清空。";
     public const string TagQuality = "自动分析采集到的数据本身是否可信：长期不变、倍率跳变、类型/字序异常、周期丢失、重复配置、跳变、无效值、贴限与文件未更新。诊断建议默认只读，参数修改由工程师确认。";
+    public const string FaultAnalysis = "把报警证据、PLC 通信性能、采集耗时、失败留证与 MES 出站对账收成一份证据，按通信→握手→读取→数据保存→业务判定与回写的次序判定根因，给出优先排查方向与处置建议。全程只读。";
     public const string PlcPerformance = "按 PLC 汇总通信耗时、分位值、超时率、断线与重连，给出质量评分、读取优化建议，并支持一键批量测试整个工站地址。";
+    public const string PlcAddressMap = "把每台 PLC 的地址占用画成可筛选的内存地图：点位、曲线、握手/固定地址、心跳、保留区与空闲区间一目了然；支持查找连续空闲地址、对比修改前后变化、显示分块读取边界与导出地址分配表。软件未配置的地址不能直接认定为 PLC 实际空闲，请与 PLC 程序核对。";
     public const string Databases = "只读检查配置库与各月库的结构版本、文件大小、WAL、最早/最晚实际触发时间与待升级状态；检查不会修改数据库。";
     public const string McpTokens = "为 AI 客户端签发访问令牌。令牌只在创建时显示一次，请立即复制并通过安全渠道保存；绑定用户的角色、锁定状态变化会立即生效。";
     public const string NewQualityIncident = "异常单记录调查与处置，不会修改原始采集判定。";
@@ -116,11 +126,13 @@ public static class PageDescriptions
     public const string QualityIncidentDetail = "质量异常的证据、处理过程与复核结论。";
     public const string QualityIncidents = "从异常证据到复核关闭的处置记录。";
     public const string Recipes = "同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。";
+    public const string ConfigurationBacktest = "用最近 30 天历史数据比较配置修改前后的判定结果：上下限、倍率偏移、标定、状态码映射、型号配方、曲线判据与计算表达式。只读回测，不改历史数据，发布前仍需独立确认。";
     public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";
     public const string Stations = "先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。";
     public const string ProjectWizard = "9 步引导完成设备选型、PLC 连接测试、点表导入、握手设置、质量标准、联合试读、模拟运行与配置发布。";
     public const string WorkOrders = "维护生产工单档案：单号、型号、计划数量、状态与计划起止。工单不参与采集判定，也不会下发 PLC。";
     public const string ProductTrace = "输入产品 SN 统一查看基本生产信息、工站履历、关键测量、曲线与检测图片、报警异常、返工复测、MES 上传、物料批次、工艺参数快照与测试设备校准，支持正反向追溯和单件 PDF 质量报告。";
+    public const string UniversalLookup = "产品查询与追溯统一入口：直接扫描或输入产品 SN、托盘码、工单号、零部件序列号、零部件批次号、MES 回执号或质量异常单号，系统自动识别对象类型；多个匹配时由你选择，唯一命中直接进入产品档案或对应页面。";
 }
 
 /// <summary>导航分组、角标与底部提示文案。</summary>

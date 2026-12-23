@@ -1,20 +1,98 @@
 @page "/workbench"
 @attribute [Authorize]
+@using DataTrace.Application.Realtime
 @using DataTrace.Globalization
 @using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
 @inject RoleWorkspaceService Workspaces
+@inject IServiceProvider Services
+@inject IRuntimeStatusHub RuntimeStatus
+@inject AuthenticationStateProvider AuthState
+@implements IDisposable
 
 <PageTitle>@PageTitles.DocumentTitle("工作台")</PageTitle>
 
 <AuthorizeView>
     <Authorized>
         @{
-            var workspace = Workspaces.ForPrincipal(context.User);
+            var workspace = _workspace ?? Workspaces.ForPrincipal(context.User);
         }
         <div class="dt-page-header">
             <h1 class="dt-page-title">@workspace.Title</h1>
             <div class="dt-muted">@workspace.Subtitle</div>
         </div>
+
+        @if (_report is { } report)
+        {
+            <section class="dt-workbench-todo" data-role="@report.Role" aria-label="今日待办">
+                <div class="dt-workbench-todo-head">
+                    <div>
+                        <h2 class="dt-section-title">@report.Title</h2>
+                        <div class="dt-muted">@report.Subtitle</div>
+                    </div>
+                    <div class="dt-workbench-todo-meta">
+                        <span class="dt-workbench-total" data-testid="todo-total">共 @report.TotalCount 项待处理</span>
+                        <span class="dt-workbench-updated" data-testid="todo-updated">更新于 @report.GeneratedAt.ToString("HH:mm:ss")</span>
+                        <button type="button" class="dt-workbench-refresh" @onclick="RefreshAsync" disabled="@_loading">刷新</button>
+                    </div>
+                </div>
+
+                @if (report.Items.Count == 0)
+                {
+                    <div class="dt-workbench-empty">当前角色暂无待办事项，可从下方常用入口查看数据。</div>
+                }
+                else
+                {
+                    <div class="dt-table-wrap">
+                        <table class="dt-workbench-todo-table">
+                            <thead>
+                                <tr>
+                                    <th scope="col">待办事项</th>
+                                    <th scope="col">数量</th>
+                                    <th scope="col">快捷操作</th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var item in report.Items)
+                                {
+                                    <tr data-todo-key="@item.Key" class="@(item.Count > 0 ? "dt-todo-active" : "dt-todo-zero")">
+                                        <td>
+                                            <div class="dt-todo-title">@item.Title</div>
+                                            @if (!string.IsNullOrWhiteSpace(item.Description))
+                                            {
+                                                <div class="dt-todo-desc">@item.Description</div>
+                                            }
+                                        </td>
+                                        <td class="dt-todo-count-cell">
+                                            <span class="dt-todo-count @(item.Count > 0 ? "is-active" : "is-zero")" data-testid="todo-count-@item.Key">@item.Count</span>
+                                        </td>
+                                        <td class="dt-todo-action-cell">
+                                            <a class="dt-workbench-todo-action" href="@item.Href">@item.ActionLabel</a>
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </table>
+                    </div>
+                }
+
+                @if (report.Notes.Count > 0)
+                {
+                    <div class="dt-workbench-notes" role="status">
+                        @foreach (var note in report.Notes)
+                        {
+                            <div>@note</div>
+                        }
+                    </div>
+                }
+            </section>
+        }
+        else
+        {
+            <div class="dt-workbench-loading" role="status">正在汇总今日待办…</div>
+        }
+
+        <h2 class="dt-section-title mt-4">常用入口</h2>
         <div class="dt-workbench-grid">
             @foreach (var card in workspace.Cards)
             {
@@ -35,3 +113,84 @@
         </MudPaper>
     </Authorized>
 </AuthorizeView>
+
+@code {
+    private readonly RoleWorkspaceService _workspaces = new();
+    private RoleWorkspaceDefinition? _workspace;
+    private WorkbenchTodoReport? _report;
+    private string? _userName;
+    private bool _loading;
+    private bool _pendingReload;
+    private bool _disposed;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await AuthState.GetAuthenticationStateAsync();
+        _workspace = _workspaces.ForPrincipal(state.User);
+        _userName = state.User.Identity?.Name;
+        await LoadAsync();
+        RuntimeStatus.Changed += OnRuntimeChanged;
+    }
+
+    private async Task LoadAsync()
+    {
+        if (_loading)
+        {
+            _pendingReload = true;
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            do
+            {
+                _pendingReload = false;
+                if (_workspace is null || _disposed)
+                {
+                    return;
+                }
+
+                _report = await new WorkbenchTodoService(Services)
+                    .BuildAsync(_workspace.Role, _userName);
+            }
+            while (_pendingReload && !_disposed);
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void OnRuntimeChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        _ = InvokeAsync(async () =>
+        {
+            await LoadAsync();
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        });
+    }
+
+    private async Task RefreshAsync()
+    {
+        await LoadAsync();
+        if (!_disposed)
+        {
+            StateHasChanged();
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        RuntimeStatus.Changed -= OnRuntimeChanged;
+    }
+}

@@ -1,3 +1,4 @@
+using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
 
 namespace DataTrace.Collector;
@@ -176,7 +177,7 @@ public static class CollectStageCatalog
     [
         new(
             CollectStage.TriggerDetection,
-            "trigger_detection",
+            CollectStageKeys.TriggerDetection,
             "触发检测",
             TimeSpan.FromSeconds(10),
             CollectStageRetry.None,
@@ -191,7 +192,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.EventIdentityLock,
-            "event_identity_lock",
+            CollectStageKeys.EventIdentityLock,
             "事件身份锁定",
             TimeSpan.FromSeconds(10),
             CollectStageRetry.None,
@@ -206,7 +207,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.PlcRead,
-            "plc_read",
+            CollectStageKeys.PlcRead,
             "读取 PLC",
             TimeSpan.FromSeconds(10),
             CollectStageRetry.None,
@@ -221,7 +222,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.FileSourceRead,
-            "file_source_read",
+            CollectStageKeys.FileSourceRead,
             "读取文件或 JSON",
             TimeSpan.FromSeconds(5),
             CollectStageRetry.None,
@@ -236,7 +237,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.FieldDecode,
-            "field_decode",
+            CollectStageKeys.FieldDecode,
             "字段解码",
             TimeSpan.FromMilliseconds(500),
             CollectStageRetry.None,
@@ -251,7 +252,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.QualityEvaluation,
-            "quality_evaluation",
+            CollectStageKeys.QualityEvaluation,
             "质量判定",
             TimeSpan.FromSeconds(1),
             CollectStageRetry.None,
@@ -266,7 +267,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.CurveProcessing,
-            "curve_processing",
+            CollectStageKeys.CurveProcessing,
             "曲线处理",
             TimeSpan.FromSeconds(2),
             CollectStageRetry.None,
@@ -311,7 +312,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.RuntimeDbWrite,
-            "runtime_db_write",
+            CollectStageKeys.RuntimeDbWrite,
             "写入运行库",
             TimeSpan.FromSeconds(30),
             CollectStageRetry.None,
@@ -326,7 +327,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.SessionIndexWrite,
-            "session_index_write",
+            CollectStageKeys.SessionIndexWrite,
             "写入会话索引",
             TimeSpan.FromSeconds(5),
             CollectStageRetry.None,
@@ -341,7 +342,7 @@ public static class CollectStageCatalog
 
         new(
             CollectStage.PlcWriteBack,
-            "plc_write_back",
+            CollectStageKeys.PlcWriteBack,
             "PLC 回写确认",
             TimeSpan.FromSeconds(10),
             CollectStageRetry.None,

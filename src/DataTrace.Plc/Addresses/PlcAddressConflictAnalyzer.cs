@@ -53,7 +53,10 @@ public sealed record PlcAddressUsage(
     string Name,
     string? StationCode,
     bool IsWrite,
-    PlcAddressOccupancy Occupancy)
+    PlcAddressOccupancy Occupancy,
+    int? StationId = null,
+    int? TagId = null,
+    string? TypeText = null)
 {
     /// <summary>占用范围文本（如 D100～D101、D100）。</summary>
     public string RangeText => Occupancy.RangeText;
@@ -119,7 +122,7 @@ public static class PlcAddressConflictAnalyzer
                 continue;
             }
 
-            AddTagUsage(usages, brand, tag, stationCode: null);
+            AddTagUsage(usages, brand, tag, stationCode: null, stationId: currentStation?.Id);
         }
 
         // 2. 当前工站的其它固定地址：触发/响应、握手、托盘码、有料地址、曲线。
@@ -159,7 +162,7 @@ public static class PlcAddressConflictAnalyzer
                     continue;
                 }
 
-                AddTagUsage(usages, brand, tag, stationCode: peer.Code);
+                AddTagUsage(usages, brand, tag, stationCode: peer.Code, stationId: peer.Id);
             }
 
             AddStationFixedUsages(usages, brand, peer, stationCode: peer.Code, includeTags: false);
@@ -171,7 +174,8 @@ public static class PlcAddressConflictAnalyzer
         {
             AddUsage(
                 usages, brand, "PLC 心跳地址", connection.Name, stationCode: null,
-                isWrite: true, heartbeat.Address, PlcDataType.Int16, 0);
+                isWrite: true, heartbeat.Address, PlcDataType.Int16, 0,
+                typeText: "Int16");
         }
 
         return usages
@@ -242,7 +246,8 @@ public static class PlcAddressConflictAnalyzer
         List<PlcAddressUsage> usages,
         PlcBrand brand,
         TagDefinition tag,
-        string? stationCode)
+        string? stationCode,
+        int? stationId = null)
     {
         if (string.IsNullOrWhiteSpace(tag.Address))
         {
@@ -251,8 +256,16 @@ public static class PlcAddressConflictAnalyzer
 
         AddUsage(
             usages, brand, "点位", tag.Name ?? "", stationCode,
-            isWrite: false, tag.Address, tag.DataType, tag.Length);
+            isWrite: false, tag.Address, tag.DataType, tag.Length,
+            stationId: stationId, tagId: tag.Id > 0 ? tag.Id : null,
+            typeText: FormatTagType(tag.DataType, tag.Length));
     }
+
+    private static string FormatTagType(PlcDataType dataType, int length)
+        => dataType == PlcDataType.String && length > 0
+            ? $"String[{length}]"
+            : dataType.ToString();
+
 
     private static void AddStationFixedUsages(
         List<PlcAddressUsage> usages,
@@ -275,18 +288,22 @@ public static class PlcAddressConflictAnalyzer
         // 触发与回写/响应共用一个寄存器：采集端完成后会把结果码写回，属于高风险写入区域。
         AddUsage(
             usages, brand, "触发 / 响应地址", "", stationCode,
-            isWrite: true, station.TriggerAddress, PlcDataType.Int16, 0);
+            isWrite: true, station.TriggerAddress, PlcDataType.Int16, 0,
+            stationId: station.Id, typeText: "Int16");
 
         // 确认握手：确认请求由上位机写入（5 字），确认回执与事件号由 PLC 提供（只读）。
         AddUsageWords(
             usages, brand, "确认请求地址", "", stationCode,
-            isWrite: true, station.ConfirmationRequestAddress, 5);
+            isWrite: true, station.ConfirmationRequestAddress, 5,
+            stationId: station.Id, typeText: "握手区 5 字");
         AddUsageWords(
             usages, brand, "确认响应地址", "", stationCode,
-            isWrite: false, station.ConfirmationAckAddress, 5);
+            isWrite: false, station.ConfirmationAckAddress, 5,
+            stationId: station.Id, typeText: "握手区 5 字");
         AddUsageWords(
             usages, brand, "事件号地址", "", stationCode,
-            isWrite: false, station.EventIdAddress, 4);
+            isWrite: false, station.EventIdAddress, 4,
+            stationId: station.Id, typeText: "握手区 4 字");
 
         // 托盘码 / 有条码语义的读地址；长度按字符数换算成寄存器字数。
         if (!string.IsNullOrWhiteSpace(station.PalletCodeAddress))
@@ -294,7 +311,9 @@ public static class PlcAddressConflictAnalyzer
             AddUsage(
                 usages, brand, "托盘码地址", "", stationCode,
                 isWrite: false, station.PalletCodeAddress,
-                station.PalletCodeDataType, station.PalletCodeLength);
+                station.PalletCodeDataType, station.PalletCodeLength,
+                stationId: station.Id,
+                typeText: FormatTagType(station.PalletCodeDataType, station.PalletCodeLength));
         }
 
         // 产品位有料地址（只读）。
@@ -304,7 +323,8 @@ public static class PlcAddressConflictAnalyzer
             {
                 AddUsage(
                     usages, brand, "有料地址", $"产品位 {position.Index}", stationCode,
-                    isWrite: false, position.OccupiedAddress, PlcDataType.Int16, 0);
+                    isWrite: false, position.OccupiedAddress, PlcDataType.Int16, 0,
+                    stationId: station.Id, typeText: "Int16");
             }
         }
 
@@ -334,7 +354,9 @@ public static class PlcAddressConflictAnalyzer
                 AddUsageWords(
                     usages, brand, "曲线数据区域",
                     $"{(string.IsNullOrWhiteSpace(curve.Code) ? curve.Name : curve.Code)} / {series.Role}",
-                    stationCode, isWrite: false, series.StartAddress, wordCount);
+                    stationCode, isWrite: false, series.StartAddress, wordCount,
+                    stationId: station.Id,
+                    typeText: $"{series.DataType} × {curve.PointCount} 点");
             }
         }
     }
@@ -348,14 +370,19 @@ public static class PlcAddressConflictAnalyzer
         bool isWrite,
         string? address,
         PlcDataType dataType,
-        int stringLength)
+        int stringLength,
+        int? stationId = null,
+        int? tagId = null,
+        string? typeText = null)
     {
         if (!PlcAddressOccupancy.TryCompute(brand, address, dataType, stringLength, out var occupancy))
         {
             return;
         }
 
-        usages.Add(new PlcAddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
+        usages.Add(new PlcAddressUsage(
+            category, name ?? "", stationCode, isWrite, occupancy, stationId, tagId,
+            typeText ?? FormatTagType(dataType, stringLength)));
     }
 
     private static void AddUsageWords(
@@ -366,14 +393,19 @@ public static class PlcAddressConflictAnalyzer
         string? stationCode,
         bool isWrite,
         string? address,
-        int wordCount)
+        int wordCount,
+        int? stationId = null,
+        int? tagId = null,
+        string? typeText = null)
     {
         if (!PlcAddressOccupancy.TryComputeWords(brand, address, wordCount, out var occupancy))
         {
             return;
         }
 
-        usages.Add(new PlcAddressUsage(category, name ?? "", stationCode, isWrite, occupancy));
+        usages.Add(new PlcAddressUsage(
+            category, name ?? "", stationCode, isWrite, occupancy, stationId, tagId,
+            typeText ?? $"{wordCount} 字"));
     }
 
     private static string BuildMessage(

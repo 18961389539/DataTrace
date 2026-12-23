@@ -258,6 +258,9 @@ builder.Services.AddScoped<DataTrace.Web.Services.IConfigDraftStore, DataTrace.W
 builder.Services.AddScoped<DataTrace.Web.Services.ITagMappingTemplateStore, DataTrace.Web.Services.BrowserTagMappingTemplateStore>();
 // 点位编辑器上次使用的模式（简易 / 专业）：按浏览器 localStorage 记住，不进入发布版本。
 builder.Services.AddScoped<DataTrace.Web.Services.ITagEditorModeStore, DataTrace.Web.Services.BrowserTagEditorModeStore>();
+// PLC 地址保留区：落在 DataRoot/plc-address-reserves/，自动推荐地址与内存地图共用；不进入配置快照。
+builder.Services.AddSingleton<DataTrace.Web.Services.IPlcAddressReserveStore>(_ =>
+    new DataTrace.Web.Services.FilePlcAddressReserveStore(Path.Combine(dataRoot, "plc-address-reserves")));
 // HTTPS 证书到期自动监测/告警（日志 Warning/Error，同时进入 /metrics 与 /healthz）。
 builder.Services.AddSingleton<CertificateExpiryMonitor>();
 builder.Services.AddSingleton<ICertificateExpiryMonitor>(sp => sp.GetRequiredService<CertificateExpiryMonitor>());

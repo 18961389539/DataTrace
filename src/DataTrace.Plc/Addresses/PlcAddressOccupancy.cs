@@ -124,8 +124,8 @@ public sealed record PlcAddressOccupancy(
         PlcBrand brand,
         string area,
         int startOffset,
-        OffsetUnit offsetUnit,
         int wordCount,
+        OffsetUnit offsetUnit,
         string? template,
         out PlcAddressOccupancy occupancy)
     {
@@ -137,6 +137,62 @@ public sealed record PlcAddressOccupancy(
 
         var address = new PlcAddress(area, startOffset, -1, AddressKind.Word, template ?? "", offsetUnit);
         return TryBuild(brand, address, wordCount, out occupancy);
+    }
+
+    /// <summary>
+    /// 按起始/结束偏移构造占用范围（闭区间，结束偏移必须与起始偏移落在同一字边界）。
+    /// 供内存地图合并空闲区、保留区解析与分块读取边界展示使用。
+    /// </summary>
+    public static bool TryCreateSpan(
+        PlcBrand brand,
+        string area,
+        int startOffset,
+        int endOffset,
+        OffsetUnit offsetUnit,
+        string? template,
+        out PlcAddressOccupancy occupancy)
+    {
+        occupancy = null!;
+        if (string.IsNullOrWhiteSpace(area) || endOffset < startOffset)
+        {
+            return false;
+        }
+
+        var stride = offsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var span = endOffset - startOffset;
+        if (span % stride != 0)
+        {
+            return false;
+        }
+
+        var wordCount = span / stride + 1;
+        if (!PlcAddressRanges.TryValidate(brand, area, startOffset, wordCount, offsetUnit, -1, isBit: false, out _))
+        {
+            return false;
+        }
+
+        var address = new PlcAddress(area, startOffset, -1, AddressKind.Word, template ?? "", offsetUnit);
+        return TryBuild(brand, address, wordCount, out occupancy);
+    }
+
+    /// <summary>
+    /// 把区域内的某个偏移按品牌/区域习惯格式化为地址文本（如 D105、DB1.DBW100、40001），
+    /// 供内存地图的空闲区间与分块读取边界显示。
+    /// </summary>
+    public static string FormatOffset(
+        PlcBrand brand,
+        string area,
+        int offset,
+        OffsetUnit offsetUnit,
+        string? template = null)
+    {
+        if (string.IsNullOrWhiteSpace(area))
+        {
+            return "";
+        }
+
+        var address = new PlcAddress(area, offset, -1, AddressKind.Word, template ?? "", offsetUnit);
+        return Format(brand, address, offset);
     }
 
     private static bool TryBuild(
@@ -180,9 +236,16 @@ public sealed record PlcAddressOccupancy(
         PlcBrand.ModbusTcp => FormatModbus(address.Area, offset),
         PlcBrand.SiemensS7 => FormatSiemens(address, offset),
         PlcBrand.OmronFins => FormatOmron(address.Area, offset),
-        PlcBrand.KeyenceKv => $"{address.Area.ToUpperInvariant()}{offset.ToString(CultureInfo.InvariantCulture)}",
+        // 基恩士 KV 上位链路把 D 归一成 DM 才交给驱动；现场习惯仍写 D100，内存地图同样按 D 展示。
+        PlcBrand.KeyenceKv => FormatKeyence(address.Area, offset),
         _ => FormatMitsubishiLike(address.Area, offset)
     };
+
+    private static string FormatKeyence(string area, int offset)
+    {
+        var prefix = area.Equals("DM", StringComparison.OrdinalIgnoreCase) ? "D" : area.ToUpperInvariant();
+        return $"{prefix}{offset.ToString(CultureInfo.InvariantCulture)}";
+    }
 
     /// <summary>三菱（及模拟器的 D/W 等区）：W/X/Y/B/SB/SW 的偏移是十六进制，其余十进制。</summary>
     private static string FormatMitsubishiLike(string area, int offset)

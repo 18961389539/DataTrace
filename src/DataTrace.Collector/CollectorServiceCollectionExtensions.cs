@@ -33,6 +33,9 @@ public static class CollectorServiceCollectionExtensions
         services.AddSingleton(replayOptions);
         services.TryAddSingleton<PlcWriteGuardRegistry>();
         services.AddSingleton<ICollectFailureEvidenceStore, CollectFailureEvidenceStore>();
+        // 失败留证的窄投影：诊断服务要把它和月库、报警放在一起看，
+        // 但不能反向依赖采集器程序集，因此这里只暴露应用层定义的端口。
+        services.AddSingleton<ICollectFailureEvidenceSource, CollectFailureEvidenceSource>();
         services.AddSingleton<StationCollectPipeline>();
         services.AddSingleton<IMemoryHoldSource>(sp => sp.GetRequiredService<StationCollectPipeline>());
         services.AddScoped<IConfirmationRecoveryService, ConfirmationRecoveryService>();

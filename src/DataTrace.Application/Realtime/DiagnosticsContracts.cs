@@ -212,6 +212,18 @@ public interface ICollectorDiagnostics
     /// <summary>登记一次数据库写耗时样本（毫秒）。</summary>
     void RecordDbWriteMs(double milliseconds);
 
+    /// <summary>
+    /// 取某台 PLC 的读取耗时趋势：近窗口 P95 与紧邻的前一个等长窗口 P95 的对比。
+    /// </summary>
+    /// <param name="plcConnectionId">PLC 连接 Id。</param>
+    /// <param name="windowMinutes">窗口长度（分钟）。</param>
+    /// <remarks>
+    /// 默认返回空趋势：实现方没有该 PLC 的样本时，诊断页据实显示"无数据"，
+    /// 而不是拿 0 当成"耗时为零"。
+    /// </remarks>
+    Diagnostics.PlcReadLatencyTrend GetPlcReadTrend(int plcConnectionId, int windowMinutes)
+        => Diagnostics.PlcReadLatencyTrend.Empty;
+
     /// <summary>登记一次 MES 发送耗时样本（毫秒）。</summary>
     void RecordMesSendMs(double milliseconds);
 

@@ -1,0 +1,241 @@
+@page "/lookup"
+@page "/unified-query"
+@attribute [Authorize]
+@using DataTrace.Application.Traceability
+@using DataTrace.Globalization
+@inject IUniversalLookupService Lookup
+@inject NavigationManager Nav
+
+<PageTitle>@PageTitles.DocumentTitle(PageTitles.UniversalLookup)</PageTitle>
+
+<PageHeader Title="@PageTitles.UniversalLookup" Description="@PageDescriptions.UniversalLookup" Busy="@_loading">
+    <Actions>
+        <a class="dt-lookup-advanced-link" href="/query">记录 / 会话查询</a>
+        <a class="dt-lookup-advanced-link" href="/trace">产品数字档案 · 正反向追溯</a>
+    </Actions>
+</PageHeader>
+
+<MudPaper Class="dt-lookup-card mb-3" Outlined="true">
+    <form class="dt-lookup-form" role="search" @onsubmit="SubmitAsync" @onsubmit:preventDefault="true">
+        <label class="dt-lookup-label" for="universal-query-input">扫描或输入编号</label>
+        <div class="dt-lookup-input-row">
+            <input id="universal-query-input"
+                   class="dt-lookup-input"
+                   data-testid="lookup-input"
+                   @bind="_query"
+                   @bind:event="oninput"
+                   disabled="@_loading"
+                   autocomplete="off"
+                   spellcheck="false"
+                   placeholder="例如：产品 SN、PLT-0007、WO-2026-001、CMP-001、BATCH-A、MES 回执号、QI-2026-001" />
+            <button type="submit"
+                    class="dt-lookup-submit"
+                    data-testid="lookup-submit"
+                    disabled="@_loading"
+                    @onclick="SubmitAsync"
+                    @onclick:preventDefault="true">
+                @(_loading ? "识别中…" : "查询")
+            </button>
+        </div>
+    </form>
+
+    <div class="dt-lookup-kinds" aria-label="支持自动识别的对象类型">
+        @foreach (var kind in SupportedKinds)
+        {
+            <span class="dt-lookup-kind-chip" data-kind="@kind">@kind.DisplayName()</span>
+        }
+    </div>
+    <div class="dt-lookup-hint">
+        支持扫码枪直接扫描或键盘输入。系统自动识别可能的对象类型；存在多个匹配结果时由你选择，唯一命中会直接打开对应页面。
+        <span>底层记录查询与产品追溯能力完整保留，可从页头或下方高级入口进入。</span>
+    </div>
+</MudPaper>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" data-testid="lookup-error">@_error</MudAlert>
+}
+
+@if (_result is { } result)
+{
+    @if (result.Notes.Count > 0)
+    {
+        <div class="dt-lookup-notes mb-3" role="status" data-testid="lookup-notes">
+            @foreach (var note in result.Notes)
+            {
+                <div>@note</div>
+            }
+        </div>
+    }
+
+    @if (!result.HasMatches)
+    {
+        <section class="dt-lookup-empty" data-testid="lookup-empty">
+            <h2 class="dt-lookup-result-title">未找到匹配对象</h2>
+            <p>
+                没有识别到与「<strong>@result.Query</strong>」完全匹配的产品、托盘、工单、零部件、MES 回执或质量异常单。
+                请核对编号是否正确，或确认对应月库/配置仍在保留期内。
+            </p>
+            <p class="dt-muted">
+                仍可前往 <a href="/query">数据查询</a> 按流水号、托盘码、工单等条件检索，或到
+                <a href="/trace">产品数字档案</a> 使用零部件正向追溯、成品反向追溯与完整档案。
+            </p>
+        </section>
+    }
+    else if (result.NeedsDisambiguation)
+    {
+        <section class="dt-lookup-results" data-testid="lookup-candidates">
+            <div class="dt-lookup-results-head">
+                <div>
+                    <h2 class="dt-lookup-result-title">识别到 @result.Candidates.Count 个可能对象，请选择</h2>
+                    <div class="dt-muted">
+                        输入「@result.Query」 · 可能类型：@string.Join("、", result.DetectedKinds.Select(kind => kind.DisplayName()))
+                    </div>
+                </div>
+                <span class="dt-lookup-result-count">@result.Candidates.Count 项</span>
+            </div>
+
+            <div class="dt-lookup-candidate-list">
+                @for (var index = 0; index < result.Candidates.Count; index++)
+                {
+                    var candidate = result.Candidates[index];
+                    <a class="dt-lookup-candidate"
+                       href="@candidate.TargetUrl"
+                       data-testid="lookup-candidate-@index"
+                       data-candidate-kind="@candidate.Kind"
+                       data-candidate-url="@candidate.TargetUrl"
+                       @onclick:preventDefault="true"
+                       @onclick="() => OpenCandidate(candidate)">
+                        <span class="dt-lookup-candidate-kind" aria-hidden="true">@candidate.Kind.IconText()</span>
+                        <span class="dt-lookup-candidate-body">
+                            <span class="dt-lookup-candidate-top">
+                                <span class="dt-lookup-candidate-kind-name">@candidate.Kind.DisplayName()</span>
+                                <span class="dt-lookup-candidate-title">@candidate.Title</span>
+                            </span>
+                            <span class="dt-lookup-candidate-subtitle">@candidate.Subtitle</span>
+                        </span>
+                        <span class="dt-lookup-candidate-open">打开</span>
+                    </a>
+                }
+            </div>
+        </section>
+    }
+    else if (result.Unique is { } unique)
+    {
+        <section class="dt-lookup-single" data-testid="lookup-single">
+            <div>
+                <div class="dt-muted">已识别对象：@unique.Kind.DisplayName()</div>
+                <div class="dt-lookup-result-title">@unique.Title</div>
+                <div class="dt-muted">@unique.Subtitle</div>
+            </div>
+            <a class="dt-lookup-open-single" href="@unique.TargetUrl"
+               @onclick:preventDefault="true"
+               @onclick="() => OpenCandidate(unique)">打开 @unique.Kind.DisplayName()</a>
+        </section>
+    }
+}
+else if (!_loading && _error is null)
+{
+    <section class="dt-lookup-guide">
+        <h2 class="dt-lookup-result-title">一个入口，查清产品来龙去脉</h2>
+        <ul>
+            <li><strong>产品 SN</strong>：直接进入产品数字档案，首屏先看最终结论、首次异常工站、异常原因、实测/上限/超限比例、返工与 MES 状态。</li>
+            <li><strong>托盘码 / 工单号 / 零部件 SN / 批次号 / MES 回执号</strong>：自动找出对应产品，多个产品时由你选择要打开的档案。</li>
+            <li><strong>质量异常单号</strong>：直接打开质量异常详情，继续证据、处置与复核流程。</li>
+        </ul>
+        <p class="dt-muted">
+            需要按时间、工站、判定筛选原始记录？去 <a href="/query">数据查询</a>。
+            需要维护零部件绑定、登记返工复测、设备校准或导出 PDF 质量报告？进入档案后即可操作，也可直接打开
+            <a href="/trace">产品数字档案</a>。
+        </p>
+    </section>
+}
+
+@code {
+    private static readonly UniversalLookupKind[] SupportedKinds =
+    [
+        UniversalLookupKind.ProductSerial,
+        UniversalLookupKind.Pallet,
+        UniversalLookupKind.WorkOrder,
+        UniversalLookupKind.ComponentSerial,
+        UniversalLookupKind.ComponentBatch,
+        UniversalLookupKind.MesReceipt,
+        UniversalLookupKind.QualityIncident
+    ];
+
+    [SupplyParameterFromQuery(Name = "q")]
+    public string? Q { get; set; }
+
+    private string _query = "";
+    private string? _error;
+    private UniversalLookupResult? _result;
+    private bool _loading;
+    private string? _lastParameterQuery;
+
+    protected override async Task OnParametersSetAsync()
+    {
+        if (!string.IsNullOrWhiteSpace(Q))
+        {
+            var incoming = Q.Trim();
+            if (!string.Equals(incoming, _lastParameterQuery, StringComparison.Ordinal))
+            {
+                _lastParameterQuery = incoming;
+                _query = incoming;
+                await SearchAsync();
+            }
+        }
+    }
+
+    private async Task SubmitAsync()
+    {
+        _lastParameterQuery = _query?.Trim();
+        await SearchAsync();
+    }
+
+    private async Task SearchAsync()
+    {
+        if (_loading)
+        {
+            return;
+        }
+
+        var query = _query?.Trim() ?? "";
+        _error = null;
+        _result = null;
+        if (query.Length == 0)
+        {
+            _error = "请输入或扫描产品 SN、托盘码、工单号、零部件序列号、零部件批次号、MES 回执号或质量异常单号。";
+            return;
+        }
+
+        _loading = true;
+        try
+        {
+            var result = await Lookup.LookupAsync(query);
+            _result = result;
+            if (result.Unique is { } unique)
+            {
+                OpenCandidate(unique);
+            }
+        }
+        catch (Exception ex)
+        {
+            _result = null;
+            _error = $"统一查询失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private void OpenCandidate(UniversalLookupCandidate candidate)
+    {
+        if (string.IsNullOrWhiteSpace(candidate.TargetUrl))
+        {
+            return;
+        }
+
+        Nav.NavigateTo(candidate.TargetUrl);
+    }
+}

@@ -320,6 +320,10 @@ public interface IConfigRepository
     Task<IReadOnlyList<ConfigurationReviewRecord>> GetConfigurationReviewsByDraftAsync(long draftId, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<ConfigurationReviewRecord>>([]);
 
+    /// <summary>待审核的配置双人审核记录，供工作台待办中心汇总。</summary>
+    Task<IReadOnlyList<ConfigurationReviewRecord>> GetPendingConfigurationReviewsAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ConfigurationReviewRecord>>([]);
+
     /// <summary>持久化新增或更新配置双人审核记录。</summary>
     Task<ConfigurationReviewRecord> SaveConfigurationReviewAsync(
         ConfigurationReviewRecord record,

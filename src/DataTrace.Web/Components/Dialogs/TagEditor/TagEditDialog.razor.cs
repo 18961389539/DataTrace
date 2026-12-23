@@ -110,6 +110,9 @@ public partial class TagEditDialog
 
     protected override async Task OnInitializedAsync()
     {
+        // 恢复工程师上次使用的编辑模式；首次使用默认简易模式。
+        _editorMode = await ModeStore.LoadAsync();
+        _reservedAddressOccupancies = await LoadReservedOccupanciesAsync();
         _tag = Tag;
         _creating = IsNew;
         _original = IsNew ? null : Tag.Clone();
@@ -291,9 +294,32 @@ public partial class TagEditDialog
 
     internal async Task SubmitAsync()
     {
-        if (FileProbeBusy)
+        if (!PrepareForSubmit())
         {
             return;
+        }
+
+        await FinalizeForSubmitAsync();
+        MudDialog?.Close(DialogResult.Ok(_tag));
+    }
+
+    /// <summary>保存并新增下一点位：先完成同样校验，再把当前点位交给页面落库并自动带出下一个新增表单。</summary>
+    internal async Task SaveAndNewAsync()
+    {
+        if (!PrepareForSubmit())
+        {
+            return;
+        }
+
+        await FinalizeForSubmitAsync();
+        MudDialog?.Close(DialogResult.Ok(new TagSaveAndNextRequest(_tag)));
+    }
+
+    private bool PrepareForSubmit()
+    {
+        if (FileProbeBusy)
+        {
+            return false;
         }
 
         Validate();
@@ -304,7 +330,7 @@ public partial class TagEditDialog
         {
             // 限值错误已精确挂到对应输入框上；保存被拦下时把焦点移到第一个出错字段。
             RequestFocusFirstLimitIssue();
-            return;
+            return false;
         }
 
         // 地址冲突按分级处理：完全相同 / 部分重叠要求显式确认；与 PLC 写入区域重叠还要求管理员权限。
@@ -314,7 +340,7 @@ public partial class TagEditDialog
             if (!CanConfirmConflicts(conflicts) || !_conflictConfirmed)
             {
                 _conflictSubmitAttempted = true;
-                return;
+                return false;
             }
         }
 
@@ -322,15 +348,15 @@ public partial class TagEditDialog
         if (IgnoredConfigurations.Count > 0 && !_ignoredAcknowledged)
         {
             _ignoredSubmitAttempted = true;
-            return;
+            return false;
         }
 
         // 离散/状态码规则草稿回写并校验：状态码映射行不合法时拦下保存。
-        if (!CommitDiscreteConfiguration())
-        {
-            return;
-        }
+        return CommitDiscreteConfiguration();
+    }
 
+    private async Task FinalizeForSubmitAsync()
+    {
         var stoppedContinuous = _continuous;
         var summary = ContinuousStopSummary();
         StopContinuousCore();
@@ -346,8 +372,6 @@ public partial class TagEditDialog
         {
             await AuditTrialAsync(summary, true);
         }
-
-        MudDialog?.Close(DialogResult.Ok(_tag));
     }
 
     public void Dispose()

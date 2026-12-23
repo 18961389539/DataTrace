@@ -34,6 +34,17 @@ public class PalletSession
     /// <summary>Immutable rule snapshot created at the first station; retained after active index removal.</summary>
     public string? RecipeSnapshot { get; set; }
 
+    /// <summary>
+    /// 会话开始时固化的工艺路线快照（工站 Id/编码/名称/顺序的精简 JSON）。
+    /// </summary>
+    /// <remarks>
+    /// 事后查询历史产品时，用的是<b>当前</b>启用工站列表去比对 —— 12 月 20 日新增了 ST025，
+    /// 回头查 12 月 1 日的产品就会凭空多出一个"漏站"。这份快照是当时那条产线的真实路线，
+    /// 与配方快照分开存：配方快照的格式会随版本演进（v1 只有限值覆盖行），
+    /// 而"这条产线当时是哪几个站、按什么顺序"必须一直读得出来。
+    /// </remarks>
+    public string? RouteSnapshot { get; set; }
+
     /// <summary>首站精确绑定的工单稳定标识；台账模式下为空。</summary>
     public int? WorkOrderId { get; set; }
 

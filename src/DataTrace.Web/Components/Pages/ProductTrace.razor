@@ -221,6 +221,62 @@ else if (_mode == TraceMode.Backward)
 else if (_dossier is { } dossier)
 {
     <div id="trace-dossier">
+        @{
+            var summary = ProductDossierSummaryBuilder.Build(dossier);
+        }
+        <section class="dt-dossier-summary" data-testid="dossier-summary" aria-label="产品档案摘要">
+            <div class="dt-dossier-summary-head">
+                <div>
+                    <div class="dt-dossier-summary-serial">@dossier.SerialNo</div>
+                    <div class="dt-muted">
+                        @dossier.BasicInfo.StatusText
+                        · 型号 @ValueOrDash(string.IsNullOrWhiteSpace(dossier.BasicInfo.RecipeName) ? dossier.BasicInfo.RecipeCode : dossier.BasicInfo.RecipeName)
+                        · 工单 @ValueOrDash(dossier.BasicInfo.WorkOrderCode)
+                    </div>
+                </div>
+                <span class="dt-dossier-verdict @(summary.FinalJudgement == Judgement.Ng ? "is-ng" : summary.FinalJudgement == Judgement.Ok ? "is-ok" : "is-none")"
+                      data-testid="summary-verdict">@summary.FinalConclusionBadge</span>
+            </div>
+            <dl class="dt-dossier-summary-grid">
+                <div class="dt-summary-item" data-summary-field="final-conclusion">
+                    <dt>最终结论</dt>
+                    <dd>@summary.FinalConclusionBadge</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="first-abnormal-station">
+                    <dt>首次异常工站</dt>
+                    <dd>@summary.FirstAbnormalStationText</dd>
+                </div>
+                <div class="dt-summary-item dt-summary-wide" data-summary-field="abnormal-reason">
+                    <dt>异常原因</dt>
+                    <dd>@summary.AbnormalReason</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="actual-value">
+                    <dt>实际值</dt>
+                    <dd>@summary.ActualValueText</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="limit">
+                    <dt>@summary.LimitLabel</dt>
+                    <dd>@summary.LimitValueText</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="exceed-ratio">
+                    <dt>超出比例</dt>
+                    <dd>@summary.ExceedRatioText</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="rework">
+                    <dt>返工状态</dt>
+                    <dd>@summary.ReworkStatusText</dd>
+                </div>
+                <div class="dt-summary-item" data-summary-field="mes">
+                    <dt>MES 状态</dt>
+                    <dd>@summary.MesStatusText</dd>
+                </div>
+                <div class="dt-summary-item dt-summary-wide dt-summary-action" data-summary-field="suggested-action">
+                    <dt>建议操作</dt>
+                    <dd><a href="@summary.SuggestedActionHref" data-testid="summary-action">@summary.SuggestedActionText</a></dd>
+                </div>
+            </dl>
+        </section>
+
         <MudPaper Class="pa-3 mb-3" Elevation="0">
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
                 <MudText Typo="Typo.h6">@dossier.SerialNo</MudText>
@@ -263,7 +319,7 @@ else if (_dossier is { } dossier)
         </MudPaper>
 
         @* 2. 工站生产履历 *@
-        <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <MudPaper id="dossier-history" Class="pa-3 mb-3" Elevation="0">
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
                 <MudText Typo="Typo.subtitle1">2. 工站生产履历</MudText>
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.StationHistory.Count 条</MudChip>
@@ -323,7 +379,7 @@ else if (_dossier is { } dossier)
         }
 
         @* 3. 关键测量数据 *@
-        <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <MudPaper id="dossier-measurements" Class="pa-3 mb-3" Elevation="0">
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
                 <MudText Typo="Typo.subtitle1">3. 关键测量数据</MudText>
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@dossier.Measurements.Count 项</MudChip>
@@ -367,7 +423,7 @@ else if (_dossier is { } dossier)
         </MudPaper>
 
         @* 4. 曲线与检测图片 *@
-        <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <MudPaper id="dossier-curves" Class="pa-3 mb-3" Elevation="0">
             <MudText Typo="Typo.subtitle1" Class="mb-2">4. 曲线与检测图片</MudText>
             @if (dossier.Curves.Count == 0 && dossier.Attachments.Count == 0)
             {
@@ -422,7 +478,7 @@ else if (_dossier is { } dossier)
         </MudPaper>
 
         @* 5. 报警与异常 *@
-        <MudPaper Class="pa-3 mb-3" Elevation="0">
+        <MudPaper id="dossier-alarms" Class="pa-3 mb-3" Elevation="0">
             <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
                 <MudText Typo="Typo.subtitle1">5. 报警与异常</MudText>
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">报警 @dossier.Alarms.Count</MudChip>

@@ -231,6 +231,29 @@ public class ProductTracePageTests : WebTestBase
     }
 
     [Fact]
+    public async Task Dossier_starts_with_summary_of_verdict_abnormal_station_measurement_rework_and_mes()
+    {
+        var (cut, html) = await RenderWithDossierAsync();
+
+        var summary = cut.Find("[data-testid=dossier-summary]");
+        Assert.True(html.IndexOf("dossier-summary", StringComparison.Ordinal)
+                    < html.IndexOf("1. 基本生产信息", StringComparison.Ordinal));
+        Assert.Equal("🟢 OK", cut.Find("[data-testid=summary-verdict]").TextContent.Trim());
+        Assert.Contains("最终结论", summary.TextContent);
+        Assert.Equal("OP10 压装工站", cut.Find("[data-summary-field=first-abnormal-station] dd").TextContent.Trim());
+        Assert.Equal("压装工站压力超过上限", cut.Find("[data-summary-field=abnormal-reason] dd").TextContent.Trim());
+        Assert.Equal("12.50 kN", cut.Find("[data-summary-field=actual-value] dd").TextContent.Trim());
+        Assert.Equal("规格上限", cut.Find("[data-summary-field=limit] dt").TextContent.Trim());
+        Assert.Equal("12.00 kN", cut.Find("[data-summary-field=limit] dd").TextContent.Trim());
+        Assert.Equal("4.17%", cut.Find("[data-summary-field=exceed-ratio] dd").TextContent.Trim());
+        Assert.Equal("返工完成", cut.Find("[data-summary-field=rework] dd").TextContent.Trim());
+        Assert.Equal("已上传", cut.Find("[data-summary-field=mes] dd").TextContent.Trim());
+        Assert.Equal("查看异常曲线", cut.Find("[data-testid=summary-action]").TextContent.Trim());
+        Assert.Equal("#dossier-curves", cut.Find("[data-testid=summary-action]").GetAttribute("href"));
+        Assert.Equal(9, cut.FindAll("[data-summary-field]").Count);
+    }
+
+    [Fact]
     public async Task Forward_trace_lists_matching_products_and_opens_dossier()
     {
         RegisterService();

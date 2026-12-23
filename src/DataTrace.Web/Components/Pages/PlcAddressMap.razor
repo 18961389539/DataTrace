@@ -1,0 +1,305 @@
+@page "/plc-address-map"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Plc.Addresses
+@using DataTrace.Web.Services
+@inject IConfigRepository Config
+@inject IPlcAddressReserveStore Reserves
+@inject IJSRuntime Js
+@inject DtToast Toast
+
+<PageHeader Title="@PageTitles.PlcAddressMap" Description="@PageDescriptions.PlcAddressMap" Busy="@_busy">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">已使用 @(_map?.UsedCount ?? 0)</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@((_map?.OverlapCount ?? 0) > 0 ? Color.Error : Color.Default)">重叠 @(_map?.OverlapCount ?? 0)</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">空闲 @(_map?.FreeCount ?? 0)</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">保留 @(_map?.ReservedCount ?? 0)</MudChip>
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
+                   OnClick="LoadAsync" Disabled="_busy">刷新</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.FileDownload"
+                   OnClick="ExportAsync" Disabled="@(_map is null || _busy)">导出地址分配表</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Href="/plc-performance">查看读取性能</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="alert">@_error</MudAlert>
+}
+
+@if (_plcs.Count == 0 && !_busy)
+{
+    <MudPaper Class="pa-4">
+        <MudText Typo="Typo.body2" Class="dt-muted">还没有 PLC 连接配置，请先到「PLC 连接」页面添加。</MudText>
+    </MudPaper>
+}
+else
+{
+    <MudPaper Class="pa-3 mb-3" aria-label="地址内存地图筛选">
+        <div class="d-flex flex-wrap align-center gap-2">
+            <MudSelect T="int" Value="_selectedPlcId" ValueChanged="OnPlcChanged" Label="PLC 连接"
+                       Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="dt-address-map-plc"
+                       aria-label="选择 PLC">
+                @foreach (var plc in _plcs)
+                {
+                    <MudSelectItem T="int" Value="@plc.Id">@($"{plc.Name}（{BrandName(plc.Brand)}）")</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="string" Value="@_selectedArea" ValueChanged="OnAreaChanged" Label="存储区域"
+                       Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="dt-address-map-area"
+                       aria-label="存储区域筛选">
+                <MudSelectItem T="string" Value="@("")">全部区域</MudSelectItem>
+                @foreach (var area in AreaOptions)
+                {
+                    <MudSelectItem T="string" Value="@area.Area">@area.Display</MudSelectItem>
+                }
+            </MudSelect>
+            <MudSelect T="int" Value="_selectedStationId" ValueChanged="OnStationChanged" Label="工站"
+                       Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="dt-address-map-station"
+                       aria-label="工站筛选">
+                <MudSelectItem T="int" Value="0">全部工站</MudSelectItem>
+                @foreach (var station in StationsForSelectedPlc)
+                {
+                    <MudSelectItem T="int" Value="@station.Id">@($"{station.Code} {station.Name}")</MudSelectItem>
+                }
+            </MudSelect>
+            @if (_map is not null)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    读取分块 @_map.ReadBlockAnalysis.Blocks.Count 个 · 生成于 @_map.GeneratedAt.ToString("HH:mm:ss")
+                </MudText>
+            }
+        </div>
+    </MudPaper>
+
+    @if (_map is not null)
+    {
+        <MudPaper Class="pa-3 mb-3" aria-label="地址地图风险提示">
+            <ul class="dt-address-map-warnings">
+                @foreach (var warning in _map.Warnings)
+                {
+                    <li>@warning</li>
+                }
+            </ul>
+        </MudPaper>
+
+        <MudPaper Class="pa-3 mb-3" aria-label="PLC 地址保留区">
+            <MudText Typo="Typo.subtitle2" Class="mb-1">工程师保留区</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                把 PLC 程序自用、上位机预留或暂不分配的地址登记为保留区；自动推荐地址与「查找连续空闲地址」都会跳过这些区域。
+                保留区仅在本机配置中保存，不进入发布快照。
+            </MudText>
+            <div class="d-flex flex-wrap align-center gap-2">
+                <MudTextField T="string" @bind-Value="_reservationLabel" Label="保留区名称" Immediate="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense"
+                              aria-label="保留区名称" Class="dt-address-map-reserve-label" />
+                <MudTextField T="string" @bind-Value="_reservationRange" Label="地址范围" Immediate="true"
+                              HelperText="如 D200～D219 或 D300" Variant="Variant.Outlined"
+                              Margin="Margin.Dense" aria-label="保留区地址范围" Class="dt-address-map-reserve-range" />
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           OnClick="AddReservationAsync" aria-label="添加保留区">添加保留区</MudButton>
+            </div>
+            @if (_reservationError is not null)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block" role="alert">@_reservationError</MudText>
+            }
+            @if (_reservations.Count > 0)
+            {
+                <div class="d-flex flex-wrap gap-2 mt-2" aria-label="已登记保留区列表">
+                    @foreach (var reservation in _reservations)
+                    {
+                        var captured = reservation;
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined"
+                                 aria-label="@($"保留区 {captured.Label} {captured.RangeText}")">
+                            @captured.Label · @captured.RangeText
+                            <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                                           OnClick="@(() => RemoveReservationAsync(captured))"
+                                           aria-label="@($"删除保留区 {captured.Label}")" />
+                        </MudChip>
+                    }
+                </div>
+            }
+        </MudPaper>
+
+        <MudPaper Class="pa-3 mb-3" aria-label="自动查找连续空闲地址">
+            <MudText Typo="Typo.subtitle2" Class="mb-1">自动查找连续空闲地址</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                在排除点位、曲线、握手/固定地址、心跳与工程师保留区后查找连续空闲区间，供新建点位时参考；写入前请与 PLC 程序核对。
+            </MudText>
+            <div class="d-flex flex-wrap align-center gap-2">
+                <MudSelect T="string" Value="@_freeArea" ValueChanged="OnFreeAreaChanged" Label="存储区域"
+                           Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" aria-label="空闲区存储区域">
+                    @foreach (var area in AreaOptions)
+                    {
+                        <MudSelectItem T="string" Value="@area.Area">@area.Display</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudNumericField T="int?" @bind-Value="_freeRequiredWords" Label="需要连续字数" Min="1" Max="4096"
+                                 Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                 aria-label="需要连续字数" />
+                <MudTextField T="string" @bind-Value="_freeStartAddress" Label="起始地址（可留空）" Immediate="true"
+                              HelperText="留空=从已用/保留最大地址之后查找；填写如 D104 可查找空洞"
+                              Variant="Variant.Outlined" Margin="Margin.Dense"
+                              aria-label="空闲区起始地址" />
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           OnClick="FindFreeAsync" aria-label="查找连续空闲地址">查找连续空闲地址</MudButton>
+            </div>
+            @if (_freeError is not null)
+            {
+                <MudText Typo="Typo.caption" Color="Color.Warning" Class="d-block" role="status">@_freeError</MudText>
+            }
+            @if (_freeBlocks.Count > 0)
+            {
+                <ul class="dt-address-map-free-list" aria-label="连续空闲地址结果">
+                    @foreach (var block in _freeBlocks)
+                    {
+                        <li><strong>@block.RangeText</strong>（@block.AreaDisplayName · @block.WordCount 字）</li>
+                    }
+                </ul>
+            }
+        </MudPaper>
+
+        <section aria-label="PLC 地址内存地图">
+            <MudPaper Class="pa-3 mb-3">
+                <div class="d-flex flex-wrap align-center gap-2 mb-2">
+                    <MudText Typo="Typo.subtitle2">PLC 地址内存地图 · @_map.PlcName</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        按地址范围合并展示点位、曲线、握手/固定地址、心跳、保留区与空闲区间；点击地址或「打开配置」跳转到对应配置。
+                    </MudText>
+                </div>
+                <MudTable Items="VisibleRows" Dense="true" Hover="true" Breakpoint="Breakpoint.Md"
+                          Class="dt-list-table" aria-label="PLC 地址内存地图表">
+                    <HeaderContent>
+                        <MudTh>地址范围</MudTh>
+                        <MudTh>使用对象</MudTh>
+                        <MudTh>工站</MudTh>
+                        <MudTh>类型</MudTh>
+                        <MudTh>存储区域</MudTh>
+                        <MudTh>访问</MudTh>
+                        <MudTh>状态</MudTh>
+                        <MudTh>操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="地址范围" Class="dt-nowrap">
+                            @if (context.CanOpenConfig)
+                            {
+                                <MudLink Href="@context.TargetUrl" aria-label="@($"打开地址配置 {context.RangeText}")">@context.RangeText</MudLink>
+                            }
+                            else
+                            {
+                                @context.RangeText
+                            }
+                        </MudTd>
+                        <MudTd DataLabel="使用对象">@context.OwnerLabel</MudTd>
+                        <MudTd DataLabel="工站">@(context.StationCode ?? "—")</MudTd>
+                        <MudTd DataLabel="类型" Class="dt-nowrap">@context.TypeText</MudTd>
+                        <MudTd DataLabel="存储区域">@context.AreaDisplayName</MudTd>
+                        <MudTd DataLabel="访问">@context.AccessText</MudTd>
+                        <MudTd DataLabel="状态">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)">@context.StatusText</MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="操作">
+                            @if (context.CanOpenConfig)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Href="@context.TargetUrl"
+                                           aria-label="@($"打开配置 {context.OwnerLabel}")">打开配置</MudButton>
+                            }
+                            else
+                            {
+                                <span class="dt-muted">—</span>
+                            }
+                        </MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        <MudText Typo="Typo.body2" Class="dt-muted">当前筛选条件下没有地址记录。</MudText>
+                    </NoRecordsContent>
+                </MudTable>
+            </MudPaper>
+        </section>
+
+        <section aria-label="分块读取边界">
+            <MudPaper Class="pa-3 mb-3">
+                <div class="d-flex flex-wrap align-center gap-2 mb-2">
+                    <MudText Typo="Typo.subtitle2">分块读取边界</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        按当前合并间隙与单次最大字数切分的实际读取块；与上方地址地图对照可看出读取块覆盖范围。
+                    </MudText>
+                </div>
+                @if (_map.ReadBlockAnalysis.Errors.Count > 0)
+                {
+                    <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mb-1">
+                        部分工站读取计划无法分析：@string.Join("；", _map.ReadBlockAnalysis.Errors.Take(3))
+                    </MudText>
+                }
+                <MudTable Items="VisibleReadBlocks" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm"
+                          Class="dt-list-table" aria-label="分块读取边界表">
+                    <HeaderContent>
+                        <MudTh>工站</MudTh>
+                        <MudTh>读取块范围</MudTh>
+                        <MudTh>存储区域</MudTh>
+                        <MudTh>字数</MudTh>
+                        <MudTh>包含对象</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                        <MudTd DataLabel="读取块范围" Class="dt-nowrap">@context.RangeText</MudTd>
+                        <MudTd DataLabel="存储区域">@PlcAddressRanges.AreaDisplayName(_map.Brand, context.Area)</MudTd>
+                        <MudTd DataLabel="字数">@context.WordCount</MudTd>
+                        <MudTd DataLabel="包含对象">@context.RequestSummary</MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        <MudText Typo="Typo.body2" Class="dt-muted">当前筛选条件下没有分块读取记录。</MudText>
+                    </NoRecordsContent>
+                </MudTable>
+            </MudPaper>
+        </section>
+
+        <section aria-label="地址变化对比">
+            <MudPaper Class="pa-3 mb-3">
+                <div class="d-flex flex-wrap align-center gap-2 mb-2">
+                    <MudText Typo="Typo.subtitle2">地址变化对比（修改前 / 修改后）</MudText>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                               OnClick="RecordBaselineAsync" aria-label="记录当前为修改前基线">记录当前为修改前基线</MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearBaselineAsync"
+                               Disabled="@(!_hasBaseline)" aria-label="清除地址基线">清除基线</MudButton>
+                </div>
+                @if (_baselineInfo is not null)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">@_baselineInfo</MudText>
+                }
+                @if (!_hasBaseline)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">调整点位/曲线地址后点击刷新，或先记录修改前基线，即可在这里查看新增、移除、地址变化与类型变化。</MudText>
+                }
+                else if (_changes.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">与基线相比没有地址变化。</MudText>
+                }
+                else
+                {
+                    <MudTable Items="_changes" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm"
+                              Class="dt-list-table" aria-label="地址变化对比表">
+                        <HeaderContent>
+                            <MudTh>变化</MudTh>
+                            <MudTh>使用对象</MudTh>
+                            <MudTh>工站</MudTh>
+                            <MudTh>修改前</MudTh>
+                            <MudTh>修改后</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="变化">@context.KindText</MudTd>
+                            <MudTd DataLabel="使用对象">@context.OwnerLabel</MudTd>
+                            <MudTd DataLabel="工站">@(context.StationCode ?? "—")</MudTd>
+                            <MudTd DataLabel="修改前">@context.BeforeText</MudTd>
+                            <MudTd DataLabel="修改后">@context.AfterText</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </MudPaper>
+        </section>
+    }
+}

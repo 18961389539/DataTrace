@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using DataTrace.Application.Runtime;
 using System.Diagnostics.Metrics;
 
 namespace DataTrace.Collector;
@@ -50,7 +51,7 @@ public static class CollectMetrics
     public const string StageWriteBack = "writeback";
     public const string StageScheduleLateness = "schedule_lateness";
     public const string StageQueueWait = "queue_wait";
-    public const string StageDriver = "driver";
+    public const string StageDriver = CollectStageKeys.PlcDriverIo;
     public const string StageDeviceConfirm = "device_confirm";
 
     public static void RecordStage(string stage, Stopwatch stopwatch, string station, string? plc = null)

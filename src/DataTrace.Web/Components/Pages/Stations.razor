@@ -1,7 +1,9 @@
 @page "/config/stations"
 @attribute [Authorize(Roles = "Administrator,Engineer")]
+@implements IDisposable
 @using DataTrace.Application.Acquisition
 @using DataTrace.Application.Configuration
+@using DataTrace.Application.Realtime
 @using DataTrace.Domain.Acquisition
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
@@ -24,6 +26,9 @@
 @inject JsonUploadService JsonUploads
 @inject IJSRuntime Js
 @inject IConfigDraftStore Drafts
+@inject IPlcAddressReserveStore AddressReserves
+@inject NavigationManager Navigation
+@inject IRuntimeStatusHub RuntimeStatus
 @using System.Text.Json
 @using System.Text.Json.Serialization
 
@@ -84,6 +89,11 @@
                Disabled="@(_busy || _current is null || _current.Id <= 0)"
                StartIcon="@Icons.Material.Filled.FactCheck">
         发布前检查
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined"
+               Href="@(_current is null ? "/config/backtest" : $"/config/backtest?station={Uri.EscapeDataString(_current.Code ?? "")}")"
+               StartIcon="@Icons.Material.Filled.Replay">
+        历史数据回测
     </MudButton>
     <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenRevisionDialog"
                Disabled="@(_busy || _current is null || _current.Id <= 0)"
@@ -285,6 +295,10 @@
                 {
                     <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">@blockedReason</MudAlert>
                 }
+                @{
+                    var healthReport = BuildHealthReport();
+                }
+                <StationHealthPanel Report="healthReport" OnAction="HandleHealthActionAsync" />
                 @if (_trial is { } trial && _trialStation is { } trialStation)
                 {
                     <StationTrialResultsPanel Trial="trial" Station="trialStation" OccupiedAddress="@_trialOccupiedAddress"
@@ -691,6 +705,7 @@
     private IReadOnlyList<Station> _stations = [];
     private IReadOnlyList<PlcConnection> _plcs = [];
     private IReadOnlyList<Recipe> _recipes = [];
+    private SystemSettings _settings = new();
     /// <summary>当前生产型号（快照的 ActiveRecipe）：点位弹窗的「型号限值预览」默认展示它。</summary>
     private Recipe? _activeRecipe;
     /// <summary>本页读取配置时的版本号：保存时作为并发令牌。</summary>
@@ -754,12 +769,213 @@
         }
     }
 
+    [SupplyParameterFromQuery(Name = "station")] public int? StationQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tag")] public int? TagQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "tab")] public int? TabQuery { get; set; }
+
+    private int? _pendingQueryTagId;
+    private string? _appliedQueryKey;
+
+    private string QueryKey() => $"{StationQuery}|{TagQuery}|{TabQuery}";
+
     protected override async Task OnInitializedAsync()
     {
+        RuntimeStatus.Changed += OnRuntimeStatusChanged;
         await ReloadList();
-        if (_stations.Count > 0)
+        await ApplyQueryParametersAsync();
+        _appliedQueryKey = QueryKey();
+    }
+
+    private void OnRuntimeStatusChanged() => _ = InvokeAsync(StateHasChanged);
+
+    public void Dispose() => RuntimeStatus.Changed -= OnRuntimeStatusChanged;
+
+    /// <summary>实时健康检查报告：每次渲染按当前表单（含未保存改动）、保留区、试读结果与 PLC 通信状态重算。</summary>
+    private StationHealthReport BuildHealthReport()
+    {
+        if (_current is null)
+        {
+            return StationHealthReport.Empty;
+        }
+
+        var trial = _trial is not null && !TrialStale ? _trial : null;
+        try
+        {
+            return StationHealthInspector.Inspect(
+                _current,
+                _stations,
+                _plcs,
+                _recipes,
+                settings: _settings,
+                reservedOccupancies: _reservedAddressOccupancies,
+                plcStatuses: RuntimeStatus.Plcs,
+                trial: trial,
+                occupiedAddressOverride: _occupiedAddress,
+                ignoreStationId: _current.Id > 0 ? _current.Id : null);
+        }
+        catch (Exception)
+        {
+            return StationHealthReport.Empty;
+        }
+    }
+
+    /// <summary>执行健康检查发现上的定位/查看操作：聚焦字段、切页签、打开点位/曲线对话框、试读或跳转地址地图。</summary>
+    private async Task HandleHealthActionAsync(StationHealthAction action)
+    {
+        if (_current is null || action is null)
+        {
+            return;
+        }
+
+        switch (action.Kind)
+        {
+            case StationHealthActionKinds.LocateField:
+                if (action.Tab >= 0)
+                {
+                    _tab = action.Tab;
+                }
+
+                _pendingFocus = action.Target;
+                _focusAttempts = 0;
+                StateHasChanged();
+                break;
+
+            case StationHealthActionKinds.OpenTab:
+                if (action.Tab >= 0)
+                {
+                    _tab = action.Tab;
+                }
+
+                break;
+
+            case StationHealthActionKinds.EditTag:
+                _tab = 1;
+                var tag = action.EntityId is > 0
+                    ? _current.Tags.FirstOrDefault(item => item.Id == action.EntityId.Value)
+                    : null;
+                tag ??= _current.Tags.FirstOrDefault(item =>
+                    string.Equals(item.Name, action.Target, StringComparison.OrdinalIgnoreCase));
+                if (tag is not null)
+                {
+                    await EditTag(tag);
+                }
+
+                break;
+
+            case StationHealthActionKinds.EditCurve:
+                _tab = 2;
+                var curve = action.EntityId is > 0
+                    ? _current.Curves.FirstOrDefault(item => item.Id == action.EntityId.Value)
+                    : null;
+                curve ??= _current.Curves.FirstOrDefault(item =>
+                    string.Equals(item.Code, action.Target, StringComparison.OrdinalIgnoreCase));
+                curve ??= _current.Curves.FirstOrDefault(item =>
+                    string.Equals(item.Name, action.Target, StringComparison.OrdinalIgnoreCase));
+                if (curve is not null)
+                {
+                    await EditCurve(curve);
+                }
+
+                break;
+
+            case StationHealthActionKinds.TrialRead:
+                if (!_busy && !_trialBusy)
+                {
+                    await TrialStation();
+                }
+
+                break;
+
+            case StationHealthActionKinds.OpenUrl:
+                if (!string.IsNullOrWhiteSpace(action.Target))
+                {
+                    Navigation.NavigateTo(action.Target);
+                }
+
+                break;
+        }
+    }
+
+    protected override async Task OnParametersSetAsync()
+    {
+        // 同一页面内通过浏览器前进/后退或再次路由到带不同 station/tag/tab 的地址时，也要切到目标配置。
+        var key = QueryKey();
+        if (key == _appliedQueryKey)
+        {
+            return;
+        }
+
+        _appliedQueryKey = key;
+        await ApplyQueryParametersAsync();
+    }
+
+    private async Task ApplyQueryParametersAsync()
+    {
+        if (_stations.Count == 0)
+        {
+            return;
+        }
+
+        if (StationQuery is int stationId)
+        {
+            var target = _stations.FirstOrDefault(station => station.Id == stationId);
+            if (target is not null && _current?.Id != target.Id)
+            {
+                await Select(target);
+            }
+        }
+
+        if (_current is null)
         {
             await Select(_stations[0]);
+        }
+
+        if (_current is null)
+        {
+            return;
+        }
+
+        if (TabQuery is int tab && tab >= 0 && tab <= 3)
+        {
+            _tab = tab;
+        }
+
+        if (TagQuery is int tagId)
+        {
+            _tab = 1;
+            _pendingQueryTagId = tagId;
+        }
+    }
+
+    private IReadOnlyList<PlcAddressOccupancy> _reservedAddressOccupancies = [];
+
+    private async Task LoadReservedOccupanciesAsync(PlcConnection? plc)
+    {
+        if (plc is null || plc.Id <= 0)
+        {
+            _reservedAddressOccupancies = [];
+            return;
+        }
+
+        try
+        {
+            var reservations = await AddressReserves.ListAsync(plc.Id);
+            var list = new List<PlcAddressOccupancy>();
+            foreach (var reservation in reservations)
+            {
+                if (PlcAddressRanges.TryParseSpan(plc.Brand, reservation.RangeText, out var span, out _))
+                {
+                    list.Add(span.Occupancy);
+                }
+            }
+
+            _reservedAddressOccupancies = list;
+        }
+        catch (Exception)
+        {
+            _reservedAddressOccupancies = [];
         }
     }
 
@@ -850,6 +1066,19 @@
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
     {
+        // 从地址内存地图点击地址跳转（/config/stations?station=..&tag=..）时，渲染完成后直接打开点位的编辑对话框。
+        if (_pendingQueryTagId is int queryTagId)
+        {
+            _pendingQueryTagId = null;
+            var target = _current?.Tags.FirstOrDefault(tag => tag.Id == queryTagId);
+            if (target is not null)
+            {
+                await EditTag(target);
+            }
+
+            return;
+        }
+
         if (_pendingFocus is not { } field) return;
         _pendingFocus = null;
         try
@@ -1307,18 +1536,64 @@
         }
     }
 
-    /// <summary>新增点位：表单在对话框里，页面只负责下发默认值与落库。</summary>
-    private Task AddTag() => ShowTagDialog(
-        new TagDefinition
+    /// <summary>新增点位：表单在对话框里，页面只负责下发默认值（含自动推荐的下一个地址）与落库。</summary>
+    private Task AddTag()
+    {
+        var station = _current;
+        if (station is null)
         {
-            StationId = _current?.Id ?? 0,
+            return Task.CompletedTask;
+        }
+
+        var previous = station.Tags.OrderByDescending(t => t.Id).FirstOrDefault();
+        var addressAnchor = previous is { Source: TagDataSource.Plc }
+            ? previous
+            : station.Tags
+                .Where(t => t.Source == TagDataSource.Plc && !string.IsNullOrWhiteSpace(t.Address))
+                .OrderByDescending(t => t.Id)
+                .FirstOrDefault();
+        var tag = new TagDefinition
+        {
+            StationId = station.Id,
             DataType = PlcDataType.Float,
             Scale = 1,
             Offset = 0,
             IsRequired = true,
             PositionIndex = 1
-        },
-        isNew: true);
+        };
+        var nextAddress = RecommendNextAddressAfter(addressAnchor);
+        if (!string.IsNullOrWhiteSpace(nextAddress))
+        {
+            tag.Address = nextAddress;
+        }
+
+        return ShowTagDialog(tag, isNew: true, previousTag: previous);
+    }
+
+    /// <summary>按上一个点位（通常是刚保存的点位）的地址与数据类型推荐下一个可用地址；非 PLC 点位不推荐。</summary>
+    private string RecommendNextAddressAfter(TagDefinition? previous)
+    {
+        var station = _current;
+        if (station is null || previous is null
+            || previous.Source != TagDataSource.Plc
+            || string.IsNullOrWhiteSpace(previous.Address)
+            || CurrentPlc?.Brand is not { } brand)
+        {
+            return "";
+        }
+
+        int? excludeTagId = previous.Id > 0 ? previous.Id : null;
+        var peerStations = _stations
+            .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
+            .ToList();
+        return PlcAddressRecommender.TryRecommend(
+            brand, previous.DataType, previous.Length, previous.Address,
+            excludeTagId, station.Tags.ToList(), station, peerStations, CurrentPlc,
+            _reservedAddressOccupancies,
+            out var recommendation)
+            ? recommendation.Address
+            : "";
+    }
 
     /// <summary>编辑点位：传克隆体进对话框，取消时不会在跟踪上下文里留下脏实体。</summary>
     private Task EditTag(TagDefinition tag) => ShowTagDialog(tag.Clone(), isNew: false);
@@ -1331,7 +1606,7 @@
     /// 参数带上所属 PLC 品牌与工站的数据文件路径：对话框据此校验地址，
     /// 并在用户选了 JSON 来源而工站还没配路径时直接拦下（比落库时报错更早一步）。
     /// </remarks>
-    private async Task ShowTagDialog(TagDefinition tag, bool isNew)
+    private async Task ShowTagDialog(TagDefinition tag, bool isNew, TagDefinition? previousTag = null)
     {
         if (_current is null || _busy)
         {
@@ -1347,6 +1622,8 @@
             ["DataFilePath"] = station.DataFilePath ?? "",
             ["FileFormat"] = station.DataFileFormat,
             ["Siblings"] = station.Tags.ToList(),
+            // 新增时可一键复用最近一个点位（或刚保存的点位）的常用参数。
+            ["PreviousTag"] = previousTag ?? station.Tags.OrderByDescending(t => t.Id).FirstOrDefault(),
             // 同一 PLC 下其他工站：点位的地址冲突检测要跨工站比对点位/曲线/固定地址。
             ["PeerStations"] = _stations
                 .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
@@ -1362,13 +1639,30 @@
             parameters,
             new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
-        if (result is null || result.Canceled || result.Data is not TagDefinition edited)
+        if (result is null || result.Canceled)
+        {
+            return;
+        }
+
+        TagDefinition edited;
+        var saveAndNext = false;
+        if (result.Data is TagSaveAndNextRequest nextRequest)
+        {
+            edited = nextRequest.Tag;
+            saveAndNext = true;
+        }
+        else if (result.Data is TagDefinition savedTag)
+        {
+            edited = savedTag;
+        }
+        else
         {
             return;
         }
 
         // 弹窗里的「复制点位」会带着 Id=0 的副本回来：按新增走审核、审计与提示，而不是覆盖原点位。
         var creating = isNew || edited.Id <= 0;
+        var saved = false;
         await Run(creating ? "添加点位" : "保存点位", async () =>
         {
             edited.StationId = station.Id;
@@ -1387,7 +1681,24 @@
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);
             Toast.Add(creating ? $"点位 {edited.Name} 已添加" : $"点位 {edited.Name} 已保存", Severity.Success);
+            saved = true;
         });
+
+        if (!saved || !saveAndNext)
+        {
+            return;
+        }
+
+        // 保存并新增下一点位：带上一点位常用参数，并自动推荐下一个可用地址后立即打开新的新增表单。
+        var nextTag = TagEditDialog.BuildNextNewTag(edited);
+        nextTag.StationId = station.Id;
+        var nextAddress = RecommendNextAddressAfter(edited);
+        if (!string.IsNullOrWhiteSpace(nextAddress))
+        {
+            nextTag.Address = nextAddress;
+        }
+
+        await ShowTagDialog(nextTag, isNew: true, previousTag: edited);
     }
 
     /// <summary>批量编辑点位：弹窗返回已校验的候选点位，页面统一确认后逐项落库并写审计。</summary>
@@ -1451,7 +1762,11 @@
         var station = _current;
         var dialog = await DialogService.ShowAsync<TagImportPreviewDialog>(
             "Excel / CSV 点位导入预览",
-            new DialogParameters { ["Tags"] = station.Tags.OrderBy(t => t.Name).ToList() },
+            new DialogParameters
+            {
+                ["Tags"] = station.Tags.OrderBy(t => t.Name).ToList(),
+                ["Brand"] = CurrentPlc?.Brand
+            },
             new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
         if (result is null || result.Canceled || result.Data is not TagImportPreview preview || !preview.HasApplicableChanges)
@@ -1811,6 +2126,7 @@
         _plcs = snapshot.PlcConnections;
         _stations = snapshot.Stations;
         _recipes = snapshot.Recipes;
+        _settings = snapshot.Settings;
         _activeRecipe = snapshot.ActiveRecipe;
         _configVersion = snapshot.Version;
         _baseline = ConfigChangeSummary.Clone(snapshot);
@@ -1980,6 +2296,7 @@
         await Guard("读取工站", async () =>
         {
             _current = await Config.GetStationAsync(id);
+            await LoadReservedOccupanciesAsync(CurrentPlc);
             // 历史配置里可能已经存着采集读不到的地址（例如按别的品牌写的、或是位地址）。
             // 进页面就算一遍，别让用户非要去动一下那个输入框才看到红字。
             _occupiedAddress = _current?.Positions.FirstOrDefault()?.OccupiedAddress ?? "";

@@ -142,8 +142,38 @@ public partial class TagEditDialog
         }
     }
 
+    /// <summary>当前 PLC 的工程师保留区（已解析为占用区间）；自动推荐地址时必须避开。</summary>
+    internal IReadOnlyList<PlcAddressOccupancy> _reservedAddressOccupancies = [];
+
+    internal async Task<IReadOnlyList<PlcAddressOccupancy>> LoadReservedOccupanciesAsync()
+    {
+        if (Connection is not { Id: > 0 } connection || EffectiveBrand is not { } brand)
+        {
+            return [];
+        }
+
+        try
+        {
+            var reservations = await AddressReserves.ListAsync(connection.Id);
+            var list = new List<PlcAddressOccupancy>();
+            foreach (var reservation in reservations)
+            {
+                if (PlcAddressRanges.TryParseSpan(brand, reservation.RangeText, out var span, out _))
+                {
+                    list.Add(span.Occupancy);
+                }
+            }
+
+            return list;
+        }
+        catch (Exception)
+        {
+            return [];
+        }
+    }
+
     /// <summary>
-    /// 自动推荐下一个可用地址并填入地址框：避开当前工站/同 PLC 其他工站/固定地址/曲线/心跳占用的区域。
+    /// 自动推荐下一个可用地址并填入地址框：避开当前工站/同 PLC 其他工站/固定地址/曲线/心跳占用及工程师保留区。
     /// </summary>
     internal void RecommendAddress()
     {
@@ -156,6 +186,7 @@ public partial class TagEditDialog
         if (PlcAddressRecommender.TryRecommend(
                 brand, _tag.DataType, _tag.Length, _tag.Address,
                 excludeTagId, Siblings, Station, PeerStations, Connection,
+                _reservedAddressOccupancies,
                 out var recommendation))
         {
             _tag.Address = recommendation.Address;

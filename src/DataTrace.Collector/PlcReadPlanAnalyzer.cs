@@ -1,8 +1,39 @@
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
+using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Planning;
 
 namespace DataTrace.Collector;
+
+/// <summary>一个实际分块读取边界（按当前合并间隙与单次最大字数切分）：用于地址内存地图叠加展示。</summary>
+public sealed record PlcReadBlockBoundary(
+    int PlcConnectionId,
+    int StationId,
+    string StationCode,
+    string StationName,
+    string Area,
+    int StartOffset,
+    int EndOffset,
+    OffsetUnit OffsetUnit,
+    int WordCount,
+    string StartText,
+    string EndText,
+    string RangeText,
+    IReadOnlyList<string> RequestKeys)
+{
+    /// <summary>块内容摘要（按请求键，超长截断避免表格撑爆）。</summary>
+    public string RequestSummary => RequestKeys.Count == 0
+        ? "—"
+        : RequestKeys.Count <= 4
+            ? string.Join("、", RequestKeys)
+            : $"{string.Join("、", RequestKeys.Take(4))} 等 {RequestKeys.Count} 项";
+}
+
+/// <summary>分块读取边界分析结果；无法编译读取计划的工站进入 <see cref="Errors"/>，不影响其他工站。</summary>
+public sealed record PlcReadBlockAnalysis(
+    IReadOnlyList<PlcReadBlockBoundary> Blocks,
+    IReadOnlyList<string> Errors);
 
 /// <summary>单个工站在某条 PLC 连接上的读取方案成本评估与合并建议。</summary>
 public sealed record PlcReadCostAssessment(
@@ -138,6 +169,69 @@ public static class PlcReadPlanAnalyzer
             suggestion,
             assessments,
             errors);
+    }
+
+    /// <summary>
+    /// 按当前合并间隙与单次最大读取字数，列出每条工站在该 PLC 上实际形成的分块读取边界。
+    /// 与 <see cref="Assess"/> 使用同一套编译与分块逻辑，供地址内存地图展示"读取块覆盖到哪些地址"。
+    /// </summary>
+    public static PlcReadBlockAnalysis AnalyzeBlocks(PlcConnection connection, IEnumerable<Station> stations)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(stations);
+        var blocks = new List<PlcReadBlockBoundary>();
+        var errors = new List<string>();
+        var maxWords = Math.Max(1, PlcCapabilities.For(connection.Brand).MaxWordsPerRead);
+        var mergeGap = Math.Max(0, connection.MergeGapWords);
+
+        foreach (var station in stations
+                     .Where(station => station.PlcConnectionId == connection.Id)
+                     .OrderBy(station => station.Sequence)
+                     .ThenBy(station => station.Id))
+        {
+            try
+            {
+                var plan = StationAcquisitionPlanner.Compile(station, connection);
+                var requests = plan.Requests.Values.ToList();
+                var readPlan = ReadPlanBuilder.Build(requests, maxWords, mergeGap);
+                for (var blockIndex = 0; blockIndex < readPlan.Blocks.Count; blockIndex++)
+                {
+                    var block = readPlan.Blocks[blockIndex];
+                    var stride = block.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+                    var endOffset = block.StartOffset + Math.Max(0, block.WordCount - 1) * stride;
+                    var startText = PlcAddressOccupancy.FormatOffset(
+                        connection.Brand, block.Area, block.StartOffset, block.OffsetUnit);
+                    var endText = PlcAddressOccupancy.FormatOffset(
+                        connection.Brand, block.Area, endOffset, block.OffsetUnit);
+                    var rangeText = block.WordCount <= 1 ? startText : $"{startText}～{endText}";
+                    var keys = readPlan.Items
+                        .Where(item => item.Value.Any(slice => slice.BlockIndex == blockIndex))
+                        .Select(item => item.Key)
+                        .OrderBy(key => key, StringComparer.OrdinalIgnoreCase)
+                        .ToList();
+                    blocks.Add(new PlcReadBlockBoundary(
+                        connection.Id,
+                        station.Id,
+                        station.Code,
+                        station.Name,
+                        block.Area,
+                        block.StartOffset,
+                        endOffset,
+                        block.OffsetUnit,
+                        block.WordCount,
+                        startText,
+                        endText,
+                        rangeText,
+                        keys));
+                }
+            }
+            catch (Exception ex) when (ex is PlcDriverException or ArgumentException)
+            {
+                errors.Add($"{station.Code}: {ex.Message}");
+            }
+        }
+
+        return new PlcReadBlockAnalysis(blocks, errors);
     }
 
     /// <summary>纯请求级评估，供测试与离线分析直接使用，不依赖完整工站实体。</summary>

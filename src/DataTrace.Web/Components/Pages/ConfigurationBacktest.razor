@@ -1,0 +1,498 @@
+@page "/config/backtest"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Runtime
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Globalization
+
+<PageHeader Title="@PageTitles.ConfigurationBacktest" HelpRoute="config/backtest"
+            Description="@PageDescriptions.ConfigurationBacktest" Busy="@(_loading || _running)">
+    <Actions>
+        @if (_result is not null)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Description" Disabled="_exporting || _running"
+                       OnClick="@(() => ExportReportAsync(true))">导出 HTML 报告</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.TableChart" Disabled="_exporting || _running"
+                       OnClick="@(() => ExportReportAsync(false))">导出 CSV 明细</MudButton>
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.PlayArrow" Disabled="@(_loading || _running || _snapshot is null)"
+                   OnClick="RunAsync">开始回测</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_loadError is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_loadError</MudAlert>
+}
+@if (_loading)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (_snapshot is not null)
+{
+    <MudPaper Class="pa-4 mb-3">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+            <MudText Typo="Typo.subtitle1">回测条件</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">原始配置 v@(_snapshot.Version)</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">只读回测 · 不修改历史数据</MudChip>
+            <MudText Typo="Typo.caption" Class="dt-muted">支持：@string.Join("、", ConfigurationBacktestSupportedChanges.All)</MudText>
+        </MudStack>
+
+        <MudGrid Spacing="3">
+            <MudItem xs="12" md="6">
+                <MudSelect T="string" Label="候选配置来源" Value="_candidateMode"
+                           ValueChanged="@(v => _candidateMode = v)" Dense="true" Variant="Variant.Outlined"
+                           Disabled="_running" Class="mb-2">
+                    <MudSelectItem T="string" Value="@("quick")">快速调整当前配置（临时，不保存）</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("revision")">选择已保存的配置修订/草稿</MudSelectItem>
+                </MudSelect>
+
+                @if (IsRevisionMode)
+                {
+                    <MudSelect T="long?" Label="候选配置修订/草稿" Value="_selectedRevisionId"
+                               ValueChanged="@(v => _selectedRevisionId = v)" Dense="true"
+                               Variant="Variant.Outlined" Disabled="_running">
+                        @foreach (var revision in _revisions)
+                        {
+                            <MudSelectItem T="long?" Value="@((long?)revision.Id)">@RevisionLabel(revision)</MudSelectItem>
+                        }
+                    </MudSelect>
+                    @if (_revisions.Count == 0)
+                    {
+                        <MudText Typo="Typo.caption" Color="Color.Warning" Class="mt-1">
+                            暂无已保存的配置修订/草稿，可改用“快速调整当前配置”直接回测参数修改效果。
+                        </MudText>
+                    }
+                }
+                else
+                {
+                    <MudSelect T="string" Label="要调整的配置参数" Value="_selectedParameterKey"
+                               ValueChanged="SelectParameter" Dense="true" Variant="Variant.Outlined"
+                               Disabled="_running" Class="mb-2">
+                        @foreach (var parameter in _parameters)
+                        {
+                            <MudSelectItem T="string" Value="@parameter.Key">@parameter.DisplayName（当前：@parameter.CurrentValue）</MudSelectItem>
+                        }
+                    </MudSelect>
+                    @if (SelectedParameter is { } parameter)
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted mb-1">
+                            类别：@parameter.Category@(string.IsNullOrWhiteSpace(parameter.Hint) ? "" : $" · {parameter.Hint}")
+                        </MudText>
+                    }
+                    <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                        <MudTextField T="string" Label="调整后的新值" @bind-Value="_overrideValue"
+                                      Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="_running" Class="flex-grow-1"
+                                      Placeholder="例如 19；请按当前值格式填写" />
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                   Disabled="@(_running || SelectedParameter is null)" OnClick="AddOverride">添加调整</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                                   Disabled="@(_running || SelectedParameter is null || (SelectedParameter?.IsTextInput ?? true))"
+                                   OnClick="AddEmptyLimitOverride">设为空/清除限值</MudButton>
+                    </MudStack>
+                    @if (_quickError is not null)
+                    {
+                        <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-2">@_quickError</MudAlert>
+                    }
+                    @if (_pendingOverrides.Count > 0)
+                    {
+                        <MudTable T="ConfigurationBacktestOverride" Items="_pendingOverrides" Dense="true" Hover="true"
+                                  Class="mt-2" Breakpoint="Breakpoint.Sm">
+                            <HeaderContent>
+                                <MudTh>调整参数</MudTh>
+                                <MudTh>当前值</MudTh>
+                                <MudTh>回测新值</MudTh>
+                                <MudTh>操作</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd DataLabel="调整参数">@OverrideDisplayName(context.ParameterKey)</MudTd>
+                                <MudTd DataLabel="当前值">@OverrideCurrentValue(context.ParameterKey)</MudTd>
+                                <MudTd DataLabel="回测新值">@(string.IsNullOrEmpty(context.NewValue) ? "（清除/留空）" : context.NewValue)</MudTd>
+                                <MudTd DataLabel="操作">
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                                               OnClick="@(() => RemoveOverride(context.ParameterKey))">移除</MudButton>
+                                </MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    }
+                }
+            </MudItem>
+
+            <MudItem xs="12" md="6">
+                <MudText Typo="Typo.subtitle2" Class="mb-1">历史数据范围与筛选</MudText>
+                <DateRangeFilter @bind-From="_from" @bind-To="_to" Disabled="@_running" />
+                <MudGrid Spacing="2" Class="mt-2">
+                    <MudItem xs="12" sm="4">
+                        <MudSelect T="int" Label="工站" Value="_stationFilter" ValueChanged="@(v => _stationFilter = v)"
+                                   Dense="true" Variant="Variant.Outlined" Disabled="_running">
+                            <MudSelectItem T="int" Value="0">全部工站</MudSelectItem>
+                            @foreach (var station in _stations)
+                            {
+                                <MudSelectItem T="int" Value="@station.Id">@station.Code @station.Name</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="4">
+                        <MudSelect T="string" Label="型号" Value="_recipeFilter" ValueChanged="@(v => _recipeFilter = v)"
+                                   Dense="true" Variant="Variant.Outlined" Disabled="_running">
+                            <MudSelectItem T="string" Value="@AllRecipes">全部型号</MudSelectItem>
+                            <MudSelectItem T="string" Value="@("")">未选型号</MudSelectItem>
+                            @foreach (var recipeCode in _recipeCodes)
+                            {
+                                <MudSelectItem T="string" Value="@recipeCode">@recipeCode</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="12" sm="4">
+                        <MudSelect T="int" Label="工单" Value="_workOrderFilter" ValueChanged="@(v => _workOrderFilter = v)"
+                                   Dense="true" Variant="Variant.Outlined" Disabled="_running">
+                            <MudSelectItem T="int" Value="0">全部工单</MudSelectItem>
+                            @foreach (var workOrder in _workOrders)
+                            {
+                                <MudSelectItem T="int" Value="@workOrder.Id">@WorkOrderLabel(workOrder)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                </MudGrid>
+                <MudCheckBox T="bool" @bind-Value="_useCapturedRevision" Dense="true" Color="Color.Primary" Class="mt-1"
+                             Label="原始配置优先按每条记录采集时绑定的配置修订还原（缺失时回退基准快照）" />
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    未指定时间时默认最近 30 天；单次最多读取 @DefaultMaxRecords 条记录，超出会提示缩小筛选范围。
+                </MudText>
+            </MudItem>
+        </MudGrid>
+
+        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+            @ConfigurationBacktestText.Disclaimer
+        </MudAlert>
+        @if (_runError is not null)
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2">@_runError</MudAlert>
+        }
+    </MudPaper>
+
+    @if (_running)
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+            <MudText Typo="Typo.body2">正在按原配置与新配置逐条复算历史记录，请稍候……</MudText>
+        </MudPaper>
+    }
+
+    @if (_result is { } result)
+    {
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle1">回测结果</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
+                    原配置 v@(result.BaseVersion) · @ShortHash(result.BaseContentHash)
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                    候选 v@(result.CandidateVersion) · @ShortHash(result.CandidateContentHash)@(result.CandidateDraftId is { } draftId ? $" · 修订 #{draftId}" : "")
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">
+                    历史数据未修改
+                </MudChip>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    @result.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss") · @result.FilterSummary
+                </MudText>
+            </MudStack>
+
+            @foreach (var warning in result.Warnings)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">@warning</MudAlert>
+            }
+            @if (result.ValidationErrors.Count > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                    <MudText Typo="Typo.body2">候选配置校验问题（@result.ValidationErrors.Count 项）：@string.Join("；", result.ValidationErrors.Take(3))</MudText>
+                </MudAlert>
+            }
+
+            <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">指标对比</MudText>
+            <div class="dt-backtest-table-wrap">
+                <table class="dt-backtest-table">
+                    <thead>
+                        <tr>
+                            <th>指标</th>
+                            <th>原配置</th>
+                            <th>新配置</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr><td>样本数量</td><td>@result.Metrics.SampleCount</td><td>@result.Metrics.SampleCount</td></tr>
+                        <tr><td>可回测数量</td><td>@result.Metrics.EvaluatedCount</td><td>@result.Metrics.EvaluatedCount</td></tr>
+                        <tr><td>无法回测数量</td><td>@result.Metrics.UnbacktestableCount</td><td>@result.Metrics.UnbacktestableCount</td></tr>
+                        <tr><td>合格数量</td><td>@result.Metrics.OriginalPassCount</td><td>@result.Metrics.NewPassCount</td></tr>
+                        <tr><td>不合格数量</td><td>@result.Metrics.OriginalFailCount</td><td>@result.Metrics.NewFailCount</td></tr>
+                        <tr><td>合格率</td><td>@Percent(result.Metrics.OriginalPassRate)</td><td>@Percent(result.Metrics.NewPassRate)</td></tr>
+                        <tr><td>新增不良</td><td>—</td><td>@result.Metrics.NewDefects</td></tr>
+                        <tr><td>修复不良</td><td>@result.Metrics.FixedDefects</td><td>—</td></tr>
+                        <tr><td>判定变化数量</td><td>—</td><td>@result.Metrics.VerdictChangedCount</td></tr>
+                        <tr><td>判定变化比例</td><td>—</td><td>@Percent(result.Metrics.VerdictChangedRate)</td></tr>
+                        <tr><td>原配置回测与实际判定一致率</td><td>@Percent(result.Metrics.OriginalConsistencyRate)</td><td>差异 @result.Metrics.OriginalMismatchCount 条</td></tr>
+                    </tbody>
+                </table>
+            </div>
+            @if (result.Metrics.UnbacktestableReasons.Count > 0)
+            {
+                <MudStack Row="true" Spacing="1" Class="mt-2 flex-wrap">
+                    <MudText Typo="Typo.caption" Class="dt-muted">无法回测原因：</MudText>
+                    @foreach (var reason in result.Metrics.UnbacktestableReasons.OrderBy(p => p.Key))
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                            @UnbacktestableReasonText(reason.Key)：@reason.Value 条
+                        </MudChip>
+                    }
+                </MudStack>
+            }
+            <MudText Typo="Typo.caption" Class="dt-muted mt-2">
+                原始配置口径：按记录绑定修订还原 @result.RecordsUsingCapturedRevision 条，回退基准快照 @result.RecordsUsingBaseSnapshot 条。
+                判定变化比例 =（新增不良 + 修复不良）/ 可回测数量。
+            </MudText>
+        </MudPaper>
+
+        @if (result.Changes.Count > 0)
+        {
+            <MudPaper Class="pa-4 mb-3">
+                <MudText Typo="Typo.subtitle2" Class="mb-2">配置变更项（@result.Changes.Count）</MudText>
+                <MudTable T="ConfigurationBacktestChange" Items="result.Changes" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+                    <HeaderContent>
+                        <MudTh>类别</MudTh>
+                        <MudTh>变更</MudTh>
+                        <MudTh>对象</MudTh>
+                        <MudTh>字段</MudTh>
+                        <MudTh>原值</MudTh>
+                        <MudTh>新值</MudTh>
+                        <MudTh>可回测</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="类别">@context.CategoryLabel</MudTd>
+                        <MudTd DataLabel="变更">@(context.ChangeKind == "Added" ? "新增" : context.ChangeKind == "Removed" ? "删除" : "修改")</MudTd>
+                        <MudTd DataLabel="对象">@context.DisplayName</MudTd>
+                        <MudTd DataLabel="字段">@(context.FieldLabel ?? context.Field ?? "")</MudTd>
+                        <MudTd DataLabel="原值">@(context.Before ?? "—")</MudTd>
+                        <MudTd DataLabel="新值">@(context.After ?? "—")</MudTd>
+                        <MudTd DataLabel="可回测">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@(context.Supported ? Color.Success : Color.Warning)">
+                                @(context.Supported ? "支持" : "部分/不支持")
+                            </MudChip>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            </MudPaper>
+        }
+
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">判定发生变化的记录（@result.ChangedRecords.Count）</MudText>
+                <MudSpacer />
+                <MudSelect T="string" Label="变化方向" Value="_changedDirectionFilter"
+                           ValueChanged="@(v => _changedDirectionFilter = v)" Dense="true"
+                           Variant="Variant.Outlined" Style="max-width: 190px;">
+                    <MudSelectItem T="string" Value="@("all")">全部变化</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("okToNg")">合格→不合格</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("ngToOk")">不合格→合格</MudSelectItem>
+                </MudSelect>
+            </MudStack>
+            @if (result.ChangedRecords.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有记录的判定结果发生变化。</MudText>
+            }
+            else
+            {
+                <MudTable T="ConfigurationBacktestRecordResult" Items="ChangedRecords" Dense="true" Hover="true" Breakpoint="Breakpoint.Lg">
+                    <HeaderContent>
+                        <MudTh>触发时间</MudTh>
+                        <MudTh>记录 / SN</MudTh>
+                        <MudTh>工站 / 型号 / 工单</MudTh>
+                        <MudTh>实际判定</MudTh>
+                        <MudTh>原配置</MudTh>
+                        <MudTh>新配置</MudTh>
+                        <MudTh>变化方向</MudTh>
+                        <MudTh>变化原因</MudTh>
+                        <MudTh>操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="记录 / SN">#@context.RecordId<span class="dt-muted"> · @context.SerialNo</span></MudTd>
+                        <MudTd DataLabel="工站 / 型号 / 工单">@context.StationCode / @(string.IsNullOrEmpty(context.RecipeCode) ? "—" : context.RecipeCode) / @(context.WorkOrderCode ?? "—")</MudTd>
+                        <MudTd DataLabel="实际判定">@JudgementText(context.ActualJudgement)</MudTd>
+                        <MudTd DataLabel="原配置">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@VerdictColor(context.OriginalVerdict)">@ConfigurationBacktestText.VerdictText(context.OriginalVerdict)</MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="新配置">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@VerdictColor(context.NewVerdict)">@ConfigurationBacktestText.VerdictText(context.NewVerdict)</MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="变化方向">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="@OutcomeColor(context.Outcome)">@OutcomeText(context.Outcome)</MudChip>
+                        </MudTd>
+                        <MudTd DataLabel="变化原因">@context.ChangeReason</MudTd>
+                        <MudTd DataLabel="操作">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                       OnClick="@(() => SelectRecord(context))">查看明细</MudButton>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        @if (_selectedRecord is { } selected)
+        {
+            <MudPaper Class="pa-4 mb-3">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                    <MudText Typo="Typo.subtitle2">记录明细 #@selected.RecordId · @selected.SerialNo</MudText>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@OutcomeColor(selected.Outcome)">@OutcomeText(selected.Outcome)</MudChip>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        @selected.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss") · @selected.StationCode · 型号 @(string.IsNullOrEmpty(selected.RecipeCode) ? "—" : selected.RecipeCode)
+                        · 工单 @(selected.WorkOrderCode ?? "—") · 月库 @selected.MonthKey
+                        @(selected.OriginalConfigurationRevisionId is { } revisionId ? $" · 原配置修订 #{revisionId}" : "")
+                    </MudText>
+                    <MudSpacer />
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => _selectedRecord = null)">关闭</MudButton>
+                </MudStack>
+                <MudText Typo="Typo.body2" Class="mb-2">
+                    实际判定：@JudgementText(selected.ActualJudgement)；原配置复测：@ConfigurationBacktestText.VerdictText(selected.OriginalVerdict)；新配置复测：@ConfigurationBacktestText.VerdictText(selected.NewVerdict)；@selected.ChangeReason
+                </MudText>
+                @if (selected.OriginalMatchesActual == false && !string.IsNullOrWhiteSpace(selected.ActualMismatchReason))
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                        原配置复测与实际判定差异：@selected.ActualMismatchReason
+                    </MudAlert>
+                }
+                @if (selected.UnbacktestableDetails.Count > 0)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                        @string.Join("；", selected.UnbacktestableDetails)
+                    </MudAlert>
+                }
+                @if (selected.Tags.Count > 0)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">点位判定明细</MudText>
+                    <MudTable T="ConfigurationBacktestTagResult" Items="selected.Tags" Dense="true" Hover="true" Breakpoint="Breakpoint.Md">
+                        <HeaderContent>
+                            <MudTh>点位</MudTh>
+                            <MudTh>原值 / 原判定</MudTh>
+                            <MudTh>新值 / 新判定</MudTh>
+                            <MudTh>原限值</MudTh>
+                            <MudTh>新限值</MudTh>
+                            <MudTh>说明</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="点位">@context.TagName</MudTd>
+                            <MudTd DataLabel="原值 / 原判定">@context.OldValue / <span style="color:@TokenCssColor(context.OldVerdict)">@TokenText(context.OldVerdict)</span></MudTd>
+                            <MudTd DataLabel="新值 / 新判定">@context.NewValue / <span style="color:@TokenCssColor(context.NewVerdict)">@TokenText(context.NewVerdict)</span></MudTd>
+                            <MudTd DataLabel="原限值">@(context.OldLimits ?? "—")</MudTd>
+                            <MudTd DataLabel="新限值">@(context.NewLimits ?? "—")</MudTd>
+                            <MudTd DataLabel="说明">@(context.Detail ?? "")</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+                @if (selected.Curves.Count > 0)
+                {
+                    <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">曲线判据明细</MudText>
+                    <MudTable T="ConfigurationBacktestCurveResult" Items="selected.Curves" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                        <HeaderContent>
+                            <MudTh>曲线 / 序列</MudTh>
+                            <MudTh>原判定</MudTh>
+                            <MudTh>新判定</MudTh>
+                            <MudTh>原因</MudTh>
+                        </HeaderContent>
+                        <RowTemplate>
+                            <MudTd DataLabel="曲线 / 序列">@context.CurveCode / @context.SeriesName</MudTd>
+                            <MudTd DataLabel="原判定">@TokenText(context.OldVerdict)</MudTd>
+                            <MudTd DataLabel="新判定">@TokenText(context.NewVerdict)</MudTd>
+                            <MudTd DataLabel="原因">@(string.Join("；", new[] { context.OldReason, context.NewReason }.Where(x => !string.IsNullOrWhiteSpace(x)).Distinct()))</MudTd>
+                        </RowTemplate>
+                    </MudTable>
+                }
+            </MudPaper>
+        }
+
+        <MudPaper Class="pa-4 mb-3">
+            <MudText Typo="Typo.subtitle2" Class="mb-2">无法回测的记录（@result.UnbacktestableRecords.Count）</MudText>
+            @if (result.UnbacktestableRecords.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">没有无法回测的记录。</MudText>
+            }
+            else
+            {
+                <MudTable T="ConfigurationBacktestRecordResult" Items="result.UnbacktestableRecords" Dense="true" Hover="true" Breakpoint="Breakpoint.Lg">
+                    <HeaderContent>
+                        <MudTh>触发时间</MudTh>
+                        <MudTh>记录 / SN</MudTh>
+                        <MudTh>工站 / 型号 / 工单</MudTh>
+                        <MudTh>原因分类</MudTh>
+                        <MudTh>原因明细</MudTh>
+                        <MudTh>操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="记录 / SN">#@context.RecordId<span class="dt-muted"> · @context.SerialNo</span></MudTd>
+                        <MudTd DataLabel="工站 / 型号 / 工单">@context.StationCode / @(string.IsNullOrEmpty(context.RecipeCode) ? "—" : context.RecipeCode) / @(context.WorkOrderCode ?? "—")</MudTd>
+                        <MudTd DataLabel="原因分类">
+                            @foreach (var reason in context.UnbacktestableReasons)
+                            {
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Warning">@UnbacktestableReasonText(reason)</MudChip>
+                            }
+                        </MudTd>
+                        <MudTd DataLabel="原因明细">@string.Join("；", context.UnbacktestableDetails)</MudTd>
+                        <MudTd DataLabel="操作">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                       OnClick="@(() => SelectRecord(context))">查看明细</MudButton>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+
+        <MudPaper Class="pa-4 mb-3">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap" Spacing="2">
+                <MudText Typo="Typo.subtitle2">原配置复测与实际判定差异（@result.OriginalMismatchRecords.Count）</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">用于验证原配置复算与实际判定一致；差异逐条可追查。</MudText>
+            </MudStack>
+            @if (result.OriginalMismatchRecords.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">原配置复测结果与实际判定一致。</MudText>
+            }
+            else
+            {
+                <MudTable T="ConfigurationBacktestRecordResult" Items="result.OriginalMismatchRecords" Dense="true" Hover="true" Breakpoint="Breakpoint.Lg">
+                    <HeaderContent>
+                        <MudTh>触发时间</MudTh>
+                        <MudTh>记录 / SN</MudTh>
+                        <MudTh>工站 / 型号</MudTh>
+                        <MudTh>实际判定 / 结果码</MudTh>
+                        <MudTh>原配置复测</MudTh>
+                        <MudTh>差异原因</MudTh>
+                        <MudTh>操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+                        <MudTd DataLabel="记录 / SN">#@context.RecordId<span class="dt-muted"> · @context.SerialNo</span></MudTd>
+                        <MudTd DataLabel="工站 / 型号">@context.StationCode / @(string.IsNullOrEmpty(context.RecipeCode) ? "—" : context.RecipeCode)</MudTd>
+                        <MudTd DataLabel="实际判定 / 结果码">@JudgementText(context.ActualJudgement) <span class="dt-muted">@context.ResultCode</span></MudTd>
+                        <MudTd DataLabel="原配置复测">@ConfigurationBacktestText.VerdictText(context.OriginalVerdict)</MudTd>
+                        <MudTd DataLabel="差异原因">@(context.ActualMismatchReason ?? "")</MudTd>
+                        <MudTd DataLabel="操作">
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                       OnClick="@(() => SelectRecord(context))">查看明细</MudButton>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+    }
+}
+
+<style>
+    .dt-backtest-table-wrap { overflow-x: auto; }
+    .dt-backtest-table { width: 100%; border-collapse: collapse; font-size: 13px; background: var(--mud-palette-surface); }
+    .dt-backtest-table th, .dt-backtest-table td { border: 1px solid var(--mud-palette-lines-default); padding: 6px 10px; text-align: left; }
+    .dt-backtest-table th { background: var(--mud-palette-background-gray); font-weight: 600; }
+</style>

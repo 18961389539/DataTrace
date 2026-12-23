@@ -34,6 +34,17 @@ partial class ConfigRepository
         return entries.Select(ToReviewRecord).ToList();
     }
 
+    public async Task<IReadOnlyList<ConfigurationReviewRecord>> GetPendingConfigurationReviewsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var entries = await _db.ConfigurationReviewEntries.AsNoTracking()
+            .Where(x => x.Decision == (int)ConfigurationReviewDecision.Pending)
+            .OrderBy(x => x.SubmittedAt)
+            .ThenBy(x => x.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        return entries.Select(ToReviewRecord).ToList();
+    }
+
     public async Task<ConfigurationReviewRecord> SaveConfigurationReviewAsync(
         ConfigurationReviewRecord record,
         string? draftSnapshotJson = null,

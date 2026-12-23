@@ -206,6 +206,16 @@ public static class HelpTexts
         "六态：正常/降级/阻塞/恢复中/已停止/未知，含原因与是否阻止采集。",
         "心跳正常不等于业务在采：进程、线程、PLC、库、补传、MES 与数据新鲜度分开看。");
 
+    public static readonly HelpTopic FaultTriageOrder = new(
+        "排查次序",
+        "通信→握手→读取→数据保存→业务判定与回写，最早出问题的一段就是根因。",
+        "后段异常常常只是前段异常的后果；按次序看能少走弯路。");
+
+    public static readonly HelpTopic FaultEvidenceScope = new(
+        "证据口径",
+        "证据取自报警事件、PLC 通信流水、采集耗时、失败留证与补传积压，均为只读快照。",
+        "失败留证只在采集进程内存里，重启即清；跨重启的结论请查审计日志与月库记录。");
+
     public static readonly HelpTopic AlarmCall = new(
         "异常呼叫",
         $"心跳、故障、磁盘不足、补传、连续 {SystemDefaults.ConsecutiveNgAlarmCount} 件预警或不合格、漂移、在制超时都会响铃，直到有人接手。",
@@ -529,6 +539,11 @@ public static class HelpTexts
         "事件身份由站点编号、设备编号、事件号与采集批次组成；支持时优先取设备侧稳定事件号。",
         "不只依赖时间、序号或托盘号；设备更换或旧会话关闭后，旧结果不会确认到新托盘。");
 
+    public static readonly HelpTopic BacktestScope = new(
+        "回测口径",
+        "用历史已存原始值与当时限值按原配置、候选配置各复算一次，只读不改历史记录。",
+        "缺原始值或依赖点位的记录单列无法回测；候选结果需独立确认，不自动发布。");
+
     // ---------- 页面 → 详解的映射 ----------
 
     /// <summary>某一页挂了哪些详解 —— 供页头的「本页说明」入口使用。</summary>
@@ -550,10 +565,12 @@ public static class HelpTexts
             "config/plc" => [Heartbeat, PlcEnabled, MergeGap, SimulatorBrand],
             "config/stations" => [TriggerValue, TagDataSource, BoolAddress, FirstLastStation],
             "config/recipes" => [RecipeCode, RecipeModel, RecipeEnabled, RecipeCopy, LimitMergeRule, TargetValue, LimitEffect, CoverablePoints],
+            "config/backtest" => [BacktestScope, JudgementThreeState, RecipeScope],
             "config/workorders" => [WorkOrderScope, WorkOrderProgress, RecipeMismatch],
             "config/settings" => [SaveToDispatch, ScanInterval, WriteRetry, ShiftWindow, ConfigSource, Retention, MesOutbox, MesDeadLetter, MesAtLeastOnce, AlarmCall],
             "alarms" => [AlarmCall, AlarmLifecycle, AlarmScope],
             "diagnostics" => [CollectorLoop, PlcTraffic, SpoolQueue, SessionRecoveryBarrier, CollectorHealth, MesOutbox],
+            "diagnostics/fault-analysis" => [FaultTriageOrder, FaultEvidenceScope],
             "plc-performance" => [PlcPerformance, PlcTraffic, MergeGap],
             "simulate" => [SimAutoRun, SimPalletInterval, SimNgPercent, SimRunLine, SimLastWriteBack],
             "users" => [Lockout, RoleScope, DeleteUser, UserNameImmutable, DisplayName],
@@ -623,6 +640,21 @@ public static class HelpTexts
                 Section("地址批量测试",
                     "每台 PLC 下的工站都可以点“批量测试整站”，复用采集器现有连接按当前读取计划把所有点位、曲线、触发与托盘地址读一遍，并列出成功、失败与超差点位。测试只读，不写回、不建会话、不推送 MES，也不会改动生产数据。",
                     "失败时先看错误信息：地址非法、连接未启动或超时都会直接显示在结果里。若批量测试正常但生产仍异常，再检查握手回写、限值与型号配置。")
+            ],
+            "diagnostics/fault-analysis" =>
+            [
+                Section("页面用途",
+                    "这一页回答的是“这一站为什么没采上、或者为什么变慢了”。它把平时散在几个页面里的证据收成一份：报警中心的未关闭事件、PLC 通信流水与耗时、站级采集耗时、采集失败留证、补传与内存保护积压、MES 出站对账状态，然后按固定次序判定根因，给出优先排查方向与处置建议。",
+                    "诊断全程只读：它不写 PLC、不改限值与判定标准、不清故障、不放行产品。所有结论都能追到原始证据条目，页面上每条证据后面都带着具体数字。"),
+                Section("排查次序",
+                    "判定按通信、握手、读取、数据保存、业务判定与回写五段依次进行，最早出现异常的那一段被定为主方向。这个次序不是分类学，而是因果链：通信断了，读取必然失败，落库也会跟着积压；反过来先看后面的段，只会得到一串连带现象。",
+                    "因此主方向下方仍会列出后面几段各自的判定与说明，让你能确认“这一段确实正常”，而不是只看到一个孤零零的结论。若五段都没有异常，页面会直接写明未发现异常。"),
+                Section("证据口径",
+                    "证据全部来自只读来源：PLC 通信流水与最近若干次请求、站级采集耗时的分位统计、采集失败留证的阶段与错误分类、补传队列与内存保护件数、未关闭与近期关闭的报警事件、MES 出站的待投与死信计数。",
+                    "读取耗时的“变慢”判断用近窗口与紧邻的前一个等长窗口对比，而不是跟开机以来的平均值比 —— 后者会把一次历史故障永久摊在今天的基线里，让人看不出刚刚才变慢。失败留证只存在于采集进程内存，重启即清；需要跨重启的结论请查审计日志与月库记录。"),
+                Section("怎么用",
+                    "默认诊断全部启用工站；只想看一个工站时在上方选择它，回看窗口决定取证的时长。结论卡片下方给出该工站通往运行诊断与工站配置的直接入口 —— 诊断负责指方向，改配置仍要由工程师在工站页确认后保存。",
+                    "若结论与现场感受对不上，先看该段判定写的是“异常”还是“无数据”：无数据说明这段时间没有相关样本（例如这一站根本没触发过采集），这时应该先确认采集本身在不在运行，而不是按结论去改配置。")
             ],
             "query" =>
             [
@@ -765,6 +797,21 @@ public static class HelpTexts
                 Section("上线前检查",
                     "核对编码唯一性、型号启用状态、目标型号是否已设为当前，以及覆盖后的有效值是否符合工艺要求。对一个字段留空时，务必确认继承的默认值符合该型号要求。",
                     "型号限值影响后续判定，建议在切换前确认在制品策略，并通过一条代表性记录检查实际生效限值。")
+            ],
+            "config/backtest" =>
+            [
+                Section("页面用途",
+                    "配置历史回测直接回答“改这个参数，之前生产的产品有多少件会改变判定结果”。默认使用最近 30 天历史采集记录，分别按原配置和候选配置复算合格与不合格，给出样本数量、合格数量、合格率、新增不良和判定变化比例。回测全程只读，不会改写任何历史生产记录，也不会自动保存或发布配置。",
+                    "候选配置有两种来源：一是“快速调整当前配置”，选择点位上下限、倍率/偏移、标定配置、状态码映射、计算表达式、型号限值覆盖或曲线判据，填写新值后加入调整列表，这些修改只在本次回测内存快照中生效；二是“选择已保存的配置修订/草稿”，从配置版本历史里挑选要评估的快照。"),
+                Section("回测口径与筛选",
+                    "每条历史记录优先用采集时绑定的不可变配置修订还原原配置，修订不可用时才回退当前基准快照；原配置复算结果会与实际落库判定逐条比对，差异单独列出并写明结果码、复算判定和原因，便于确认例外（例如流程异常或历史数据口径差异）。判定变化比例按（新增不良 + 修复不良）÷ 可回测数量计算。",
+                    "可按时间范围、工站、型号和工单筛选。型号选“全部型号”时不限制；“未选型号”只查没有绑定型号的记录。单次最多处理两万条匹配记录，超出时会只处理最近部分并明确提示，缩小时间或筛选条件后可分批回测。"),
+                Section("无法回测与结果查看",
+                    "历史原始值缺失且新配置改变了倍率、偏移或标定，无法按新配置重算工程值时，记录标为“历史原始值缺失”；计算点位表达式引用的依赖点位在历史记录中缺失时，标为“依赖点位缺失”；历史曲线特征缺失或新配置引用了新增点位而历史记录没有采集数据时，同样单独列为无法回测。它们不混入合格/不合格统计，在页面上按原因分类展示。",
+                    "判定发生变化的记录逐条列出，点击“查看明细”可展开点位级对比（原值/新值、原判定/新判定、原限值/新限值、规则说明）和曲线判据对比。右侧可切换变化方向筛选。导出按钮生成 HTML 可读报告或 CSV 明细，包含汇总指标、配置变更项、判定变化记录、无法回测记录以及原配置差异记录。"),
+                Section("发布边界",
+                    "回测结果用于评估影响与风险，不能替代实际验证；页面与报告都会保留“历史数据未修改”和“需独立确认”的声明。即使回测显示合格率提升或变化比例为 0，实际发布前仍应由工程师或管理员独立确认，并按配置校验与发布流程执行。",
+                    "快速调整的临时参数不会写入在线配置；确认要发布的参数仍需在工站、型号等配置页面按原流程修改、校验并发布。若候选配置存在校验问题，回测仍会尝试计算供参考，但页面会提示校验问题清单，发布前必须修正。")
             ],
             "config/workorders" =>
             [

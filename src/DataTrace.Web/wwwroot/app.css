@@ -5714,6 +5714,157 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     min-height: 150px;
 }
 
+/* 工作台待办中心：按角色汇总业务待办数量与快捷操作 */
+.dt-workbench-todo {
+    margin-bottom: 16px;
+    padding: 16px;
+    border: 1px solid var(--mud-palette-lines-default, #e0e0e0);
+    border-radius: 12px;
+    background: var(--mud-palette-surface, #fff);
+}
+
+.dt-workbench-todo-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.dt-section-title {
+    margin: 0 0 4px;
+    font-size: 1.1rem;
+    font-weight: 600;
+}
+
+.dt-workbench-todo-meta {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    font-size: 0.875rem;
+    color: var(--mud-palette-text-secondary, #666);
+}
+
+.dt-workbench-refresh {
+    min-height: 36px;
+    padding: 0 14px;
+    border: 1px solid var(--mud-palette-primary, #1976d2);
+    border-radius: 8px;
+    background: transparent;
+    color: var(--mud-palette-primary, #1976d2);
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.dt-workbench-refresh:disabled {
+    opacity: 0.6;
+    cursor: default;
+}
+
+.dt-table-wrap {
+    overflow-x: auto;
+}
+
+.dt-workbench-todo-table {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.9rem;
+}
+
+.dt-workbench-todo-table th,
+.dt-workbench-todo-table td {
+    padding: 10px 8px;
+    border-bottom: 1px solid var(--mud-palette-lines-default, #e8e8e8);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.dt-workbench-todo-table th {
+    font-weight: 600;
+    color: var(--mud-palette-text-secondary, #666);
+    white-space: nowrap;
+}
+
+.dt-workbench-todo-table tr:last-child td {
+    border-bottom: 0;
+}
+
+.dt-todo-title {
+    font-weight: 600;
+}
+
+.dt-todo-desc {
+    margin-top: 2px;
+    font-size: 0.8rem;
+    color: var(--mud-palette-text-secondary, #666);
+    word-break: break-word;
+}
+
+.dt-todo-count-cell {
+    width: 72px;
+    white-space: nowrap;
+}
+
+.dt-todo-count {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    min-width: 34px;
+    min-height: 28px;
+    padding: 0 9px;
+    border-radius: 999px;
+    font-weight: 700;
+    font-variant-numeric: tabular-nums;
+}
+
+.dt-todo-count.is-active {
+    background: var(--mud-palette-warning-lighten, #fff3cd);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+}
+
+.dt-todo-count.is-zero {
+    background: var(--mud-palette-action-default-hover, #f0f0f0);
+    color: var(--mud-palette-text-secondary, #888);
+}
+
+.dt-todo-action-cell {
+    width: 1%;
+    white-space: nowrap;
+}
+
+.dt-workbench-todo-action {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 12px;
+    border: 1px solid var(--mud-palette-primary, #1976d2);
+    border-radius: 8px;
+    color: var(--mud-palette-primary, #1976d2);
+    text-decoration: none;
+    touch-action: manipulation;
+}
+
+.dt-workbench-todo-action:hover {
+    background: var(--mud-palette-primary-hover, rgba(25, 118, 210, 0.08));
+}
+
+.dt-workbench-notes {
+    margin-top: 10px;
+    padding: 8px 12px;
+    border-radius: 8px;
+    background: var(--mud-palette-warning-lighten, #fff8e1);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+    font-size: 0.85rem;
+}
+
+.dt-workbench-empty,
+.dt-workbench-loading {
+    padding: 14px 4px;
+    color: var(--mud-palette-text-secondary, #666);
+}
+
 .dt-touch-target {
     min-height: var(--dt-touch-min);
     min-width: var(--dt-touch-min);
@@ -5933,7 +6084,11 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 }
 
 .dt-tag-editor-summary {
+    position: sticky;
+    top: 0;
+    z-index: 4;
     padding: 8px 12px 8px;
+    box-shadow: 0 2px 6px color-mix(in srgb, var(--mud-palette-text-primary) 8%, transparent);
 }
 
 .dt-tag-editor-summary-head {
@@ -7780,6 +7935,96 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     border-top: 1px solid var(--mud-palette-lines-default);
 }
 
+/* ===== 故障诊断助手 ===== */
+.dt-fault-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.dt-fault-list {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+}
+
+.dt-fault-card {
+    border-left: 4px solid var(--mud-palette-lines-default);
+    padding: 12px 16px;
+}
+
+.dt-fault-card--abnormal {
+    border-left-color: var(--mud-palette-error);
+}
+
+.dt-fault-card-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+    margin-bottom: 4px;
+}
+
+.dt-fault-title {
+    font-weight: 600;
+}
+
+.dt-fault-evidence {
+    margin: 4px 0 0;
+    padding-left: 20px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+}
+
+.dt-fault-evidence li {
+    font-size: 0.875rem;
+    line-height: 1.5;
+}
+
+/* 逐段判定：一眼看清哪一段断了、哪一段只是"没数据" */
+.dt-fault-checks {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+    padding: 8px 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 4px;
+}
+
+.dt-fault-check {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 8px;
+}
+
+.dt-fault-check-stage {
+    min-width: 7.5em;
+    font-size: 0.8125rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-fault-check-note {
+    font-size: 0.8125rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-fault-check--abnormal .dt-fault-check-note {
+    color: var(--mud-palette-text-primary);
+}
+
+.dt-fault-card-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 12px;
+    padding-top: 8px;
+    border-top: 1px solid var(--mud-palette-lines-default);
+}
+
 .dt-tagq-tr-hit td {
     background: color-mix(in srgb, var(--mud-palette-success) 12%, transparent);
 }
@@ -7933,5 +8178,645 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     .dt-ai-panel {
         width: 100vw;
         border-radius: 0;
+    }
+}
+
+/* 工站配置实时健康检查 */
+.dt-station-health {
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-health-checks td,
+.dt-health-checks th {
+    vertical-align: middle;
+}
+
+.dt-health-check-name {
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-health-check-summary {
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-health-status-text {
+    white-space: nowrap;
+    font-weight: 600;
+}
+
+.dt-health-group {
+    border-left: 3px solid var(--mud-palette-lines-default);
+    padding-left: 10px;
+}
+
+.dt-health-group--must-fix {
+    border-left-color: var(--mud-palette-error);
+}
+
+.dt-health-group--suggestion {
+    border-left-color: var(--mud-palette-warning);
+}
+
+.dt-health-group--unverified {
+    border-left-color: var(--mud-palette-info);
+}
+
+.dt-health-group--verified {
+    border-left-color: var(--mud-palette-success);
+}
+
+.dt-health-heading {
+    font-weight: 600;
+    margin-bottom: 4px;
+}
+
+.dt-health-heading--must-fix {
+    color: var(--mud-palette-error);
+}
+
+.dt-health-heading--suggestion {
+    color: var(--mud-palette-warning);
+}
+
+.dt-health-heading--unverified {
+    color: var(--mud-palette-info);
+}
+
+.dt-health-heading--verified {
+    color: var(--mud-palette-success);
+}
+
+.dt-health-finding {
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 6px;
+    background: var(--mud-palette-background);
+}
+
+.dt-health-finding--must-fix {
+    border-color: color-mix(in srgb, var(--mud-palette-error) 45%, transparent);
+}
+
+.dt-health-finding--suggestion {
+    border-color: color-mix(in srgb, var(--mud-palette-warning) 45%, transparent);
+}
+
+.dt-health-finding--unverified {
+    border-color: color-mix(in srgb, var(--mud-palette-info) 45%, transparent);
+}
+
+.dt-health-reason,
+.dt-health-suggestion {
+    overflow-wrap: anywhere;
+}
+
+.dt-health-verified-list {
+    padding-left: 20px;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-health-header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+    margin-bottom: 8px;
+}
+
+.dt-health-title {
+    margin: 0;
+    font-size: 0.95rem;
+    font-weight: 600;
+}
+
+.dt-health-caption,
+.dt-health-empty {
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.78rem;
+}
+
+.dt-health-grades {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-bottom: 10px;
+}
+
+.dt-health-chip {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    padding: 2px 10px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-health-chip--must-fix.is-active {
+    color: var(--mud-palette-error);
+    border-color: var(--mud-palette-error);
+}
+
+.dt-health-chip--suggestion.is-active {
+    color: var(--mud-palette-warning);
+    border-color: var(--mud-palette-warning);
+}
+
+.dt-health-chip--unverified.is-active {
+    color: var(--mud-palette-info);
+    border-color: var(--mud-palette-info);
+}
+
+.dt-health-chip--verified.is-active {
+    color: var(--mud-palette-success);
+    border-color: var(--mud-palette-success);
+}
+
+.dt-health-checks {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 0.85rem;
+}
+
+.dt-health-checks th,
+.dt-health-checks td {
+    padding: 6px 8px;
+    border-bottom: 1px solid var(--mud-palette-lines-default);
+    text-align: left;
+    vertical-align: middle;
+}
+
+.dt-health-checks th {
+    color: var(--mud-palette-text-secondary);
+    font-weight: 600;
+    white-space: nowrap;
+}
+
+.dt-health-status-button {
+    border: 0;
+    background: transparent;
+    padding: 0 2px;
+    font: inherit;
+    font-weight: 600;
+    cursor: pointer;
+    text-decoration: underline dotted;
+}
+
+.dt-health-status-text {
+    font-weight: 600;
+}
+
+.dt-health-status-button--must-fix,
+.dt-health-status-text--must-fix {
+    color: var(--mud-palette-error);
+}
+
+.dt-health-status-button--suggestion,
+.dt-health-status-text--suggestion {
+    color: var(--mud-palette-warning);
+}
+
+.dt-health-status-button--unverified,
+.dt-health-status-text--unverified {
+    color: var(--mud-palette-info);
+}
+
+.dt-health-status-button--passed,
+.dt-health-status-text--passed {
+    color: var(--mud-palette-success);
+}
+
+.dt-health-status-text--not-enabled {
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-health-status-button:focus-visible,
+.dt-health-action:focus-visible {
+    outline: 2px solid var(--mud-palette-primary);
+    outline-offset: 2px;
+}
+
+.dt-health-finding-title {
+    font-weight: 600;
+}
+
+.dt-health-actions {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 6px;
+}
+
+.dt-health-action {
+    display: inline-flex;
+    align-items: center;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 4px;
+    padding: 2px 10px;
+    font: inherit;
+    font-size: 0.78rem;
+    color: var(--mud-palette-primary);
+    background: var(--mud-palette-surface);
+    text-decoration: none;
+    cursor: pointer;
+}
+
+.dt-health-action:hover {
+    border-color: var(--mud-palette-primary);
+    text-decoration: none;
+}
+
+/* 统一查询入口：产品 SN / 托盘码 / 工单号 / 零部件 / MES 回执 / 质量异常单号 */
+.dt-lookup-advanced-link {
+    display: inline-flex;
+    align-items: center;
+    min-height: 36px;
+    padding: 0 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 8px;
+    color: var(--mud-palette-primary);
+    text-decoration: none;
+    font-size: 0.85rem;
+    white-space: nowrap;
+}
+
+.dt-lookup-advanced-link:hover {
+    border-color: var(--mud-palette-primary);
+    text-decoration: none;
+}
+
+.dt-lookup-card {
+    padding: 20px;
+}
+
+.dt-lookup-label {
+    display: block;
+    margin-bottom: 8px;
+    font-weight: 600;
+    font-size: 0.95rem;
+}
+
+.dt-lookup-input-row {
+    display: flex;
+    gap: 10px;
+    align-items: stretch;
+}
+
+.dt-lookup-input {
+    flex: 1 1 auto;
+    min-width: 0;
+    min-height: 46px;
+    padding: 0 14px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 10px;
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+    font-size: 1rem;
+    outline: none;
+}
+
+.dt-lookup-input:focus {
+    border-color: var(--mud-palette-primary);
+    box-shadow: 0 0 0 2px rgba(25, 118, 210, 0.16);
+}
+
+.dt-lookup-submit {
+    flex: 0 0 auto;
+    min-width: 108px;
+    min-height: 46px;
+    padding: 0 20px;
+    border: 0;
+    border-radius: 10px;
+    background: var(--mud-palette-primary);
+    color: #fff;
+    font-weight: 600;
+    font-size: 0.95rem;
+    cursor: pointer;
+    touch-action: manipulation;
+}
+
+.dt-lookup-submit:disabled {
+    opacity: 0.65;
+    cursor: default;
+}
+
+.dt-lookup-kinds {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    margin-top: 14px;
+}
+
+.dt-lookup-kind-chip {
+    display: inline-flex;
+    align-items: center;
+    min-height: 28px;
+    padding: 0 10px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 999px;
+    font-size: 0.8rem;
+    color: var(--mud-palette-text-secondary);
+    background: var(--mud-palette-background);
+}
+
+.dt-lookup-hint {
+    margin-top: 12px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.85rem;
+    line-height: 1.6;
+}
+
+.dt-lookup-hint span {
+    display: inline-block;
+    margin-left: 6px;
+}
+
+.dt-lookup-notes {
+    padding: 10px 14px;
+    border-radius: 8px;
+    background: var(--mud-palette-warning-lighten, #fff8e1);
+    color: var(--mud-palette-warning-darken, #7a4b00);
+    font-size: 0.85rem;
+}
+
+.dt-lookup-results,
+.dt-lookup-empty,
+.dt-lookup-single,
+.dt-lookup-guide {
+    padding: 18px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 12px;
+    background: var(--mud-palette-surface);
+}
+
+.dt-lookup-results-head {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 12px;
+}
+
+.dt-lookup-result-title {
+    margin: 0 0 4px;
+    font-size: 1.05rem;
+    font-weight: 600;
+}
+
+.dt-lookup-result-count {
+    flex: 0 0 auto;
+    padding: 3px 10px;
+    border-radius: 999px;
+    background: var(--mud-palette-primary-hover, rgba(25, 118, 210, 0.08));
+    color: var(--mud-palette-primary);
+    font-size: 0.8rem;
+    white-space: nowrap;
+}
+
+.dt-lookup-candidate-list {
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+}
+
+.dt-lookup-candidate {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 10px;
+    color: inherit;
+    text-decoration: none;
+    background: var(--mud-palette-surface);
+    transition: border-color 0.15s ease, background 0.15s ease;
+}
+
+.dt-lookup-candidate:hover {
+    border-color: var(--mud-palette-primary);
+    background: var(--mud-palette-primary-hover, rgba(25, 118, 210, 0.05));
+    text-decoration: none;
+}
+
+.dt-lookup-candidate-kind {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: 0 0 auto;
+    min-width: 52px;
+    min-height: 36px;
+    padding: 0 8px;
+    border-radius: 8px;
+    background: var(--mud-palette-primary-hover, rgba(25, 118, 210, 0.1));
+    color: var(--mud-palette-primary);
+    font-size: 0.78rem;
+    font-weight: 700;
+}
+
+.dt-lookup-candidate-body {
+    display: flex;
+    flex-direction: column;
+    flex: 1 1 auto;
+    min-width: 0;
+}
+
+.dt-lookup-candidate-top {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: baseline;
+    gap: 8px;
+}
+
+.dt-lookup-candidate-kind-name {
+    font-size: 0.76rem;
+    color: var(--mud-palette-text-secondary);
+}
+
+.dt-lookup-candidate-title {
+    font-weight: 600;
+    word-break: break-word;
+}
+
+.dt-lookup-candidate-subtitle {
+    margin-top: 2px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.82rem;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.dt-lookup-candidate-open {
+    flex: 0 0 auto;
+    color: var(--mud-palette-primary);
+    font-size: 0.85rem;
+    font-weight: 600;
+}
+
+.dt-lookup-empty p,
+.dt-lookup-guide p {
+    margin: 8px 0 0;
+    line-height: 1.65;
+}
+
+.dt-lookup-guide ul {
+    margin: 10px 0 0;
+    padding-left: 20px;
+    line-height: 1.75;
+}
+
+.dt-lookup-single {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 16px;
+    flex-wrap: wrap;
+}
+
+.dt-lookup-open-single {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 8px;
+    background: var(--mud-palette-primary);
+    color: #fff;
+    text-decoration: none;
+    font-weight: 600;
+}
+
+.dt-lookup-open-single:hover {
+    color: #fff;
+    text-decoration: none;
+    opacity: 0.92;
+}
+
+/* 产品数字档案首屏摘要：先结论、异常原因与实测/上限/超限比例，再展开详细区块 */
+.dt-dossier-summary {
+    margin-bottom: 16px;
+    padding: 18px;
+    border: 1px solid var(--mud-palette-lines-default);
+    border-radius: 12px;
+    background: var(--mud-palette-surface);
+    box-shadow: var(--mud-elevation-1);
+}
+
+.dt-dossier-summary-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 14px;
+}
+
+.dt-dossier-summary-serial {
+    font-size: 1.25rem;
+    font-weight: 700;
+    line-height: 1.3;
+}
+
+.dt-dossier-verdict {
+    display: inline-flex;
+    align-items: center;
+    min-height: 40px;
+    padding: 0 16px;
+    border-radius: 999px;
+    font-size: 1.05rem;
+    font-weight: 700;
+    white-space: nowrap;
+}
+
+.dt-dossier-verdict.is-ng {
+    background: var(--mud-palette-error-hover, rgba(211, 47, 47, 0.1));
+    color: var(--mud-palette-error);
+    border: 1px solid var(--mud-palette-error);
+}
+
+.dt-dossier-verdict.is-ok {
+    background: var(--mud-palette-success-hover, rgba(46, 125, 50, 0.1));
+    color: var(--mud-palette-success);
+    border: 1px solid var(--mud-palette-success);
+}
+
+.dt-dossier-verdict.is-none {
+    background: var(--mud-palette-action-default-hover, #f0f0f0);
+    color: var(--mud-palette-text-secondary);
+    border: 1px solid var(--mud-palette-lines-default);
+}
+
+.dt-dossier-summary-grid {
+    display: grid;
+    grid-template-columns: repeat(4, minmax(0, 1fr));
+    gap: 10px 14px;
+    margin: 0;
+}
+
+.dt-summary-item {
+    min-width: 0;
+    padding: 10px 12px;
+    border-radius: 8px;
+    background: var(--mud-palette-background);
+}
+
+.dt-summary-item dt {
+    margin-bottom: 4px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.78rem;
+    font-weight: 500;
+}
+
+.dt-summary-item dd {
+    margin: 0;
+    font-size: 0.98rem;
+    font-weight: 600;
+    line-height: 1.45;
+    word-break: break-word;
+}
+
+.dt-summary-wide {
+    grid-column: span 2;
+}
+
+.dt-summary-action a {
+    color: var(--mud-palette-primary);
+    font-weight: 700;
+    text-decoration: underline;
+    text-underline-offset: 2px;
+}
+
+@media (max-width: 960px) {
+    .dt-dossier-summary-grid {
+        grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .dt-summary-wide {
+        grid-column: span 2;
+    }
+}
+
+@media (max-width: 600px) {
+    .dt-lookup-input-row {
+        flex-direction: column;
+    }
+
+    .dt-lookup-submit {
+        width: 100%;
+    }
+
+    .dt-lookup-hint span {
+        display: block;
+        margin-left: 0;
+    }
+
+    .dt-dossier-summary-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .dt-summary-wide {
+        grid-column: span 1;
     }
 }

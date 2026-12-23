@@ -1,5 +1,6 @@
 @namespace DataTrace.Web.Components.Dialogs
 @using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Forms
 @using MudBlazor
@@ -10,10 +11,10 @@
     </TitleContent>
     <DialogContent>
         <MudText Typo="Typo.caption" Class="dt-muted mb-2">
-            支持 .xlsx 与 .csv（UTF-8）。表头至少包含「名称」，可选列：地址、数据类型、长度、倍率、偏移、单位、用途、判定模式、
-            规格下限、规格上限、预警下限、预警上限、目标值、必填、启用、来源、表达式、条件采集、多点标定、无效值、原始/存储/显示精度、操作（新增/修改/删除）。
+            支持 .xlsx 与 .csv（UTF-8）：自动识别非首行表头、合并单元格与多个工作表，给出列映射建议与置信度；
+            低置信度或高风险字段（规格上下限、倍率、判定方式等）需勾选确认后才能应用。支持保存并复用客户专属映射模板。
         </MudText>
-        <div class="d-flex align-center gap-2 mb-3">
+        <div class="d-flex align-center flex-wrap gap-2 mb-3">
             <InputFile OnChange="OnFileSelected" accept=".xlsx,.csv" aria-label="选择Excel或CSV导入文件" />
             @if (_fileName is not null)
             {
@@ -35,10 +36,106 @@
         }
         @if (_error is not null)
         {
-            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">@_error</MudAlert>
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert" Class="mb-2">@_error</MudAlert>
         }
+
         @if (_preview is not null)
         {
+            <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                @if (_preview.SheetNames.Count > 1)
+                {
+                    <MudSelect T="string" Value="@(_selectedSheet ?? "")" ValueChanged="OnSheetChanged" Label="工作表"
+                               Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="dt-import-sheet"
+                               aria-label="选择工作表">
+                        @foreach (var sheet in _preview.SheetNames)
+                        {
+                            <MudSelectItem T="string" Value="@sheet">@sheet</MudSelectItem>
+                        }
+                    </MudSelect>
+                }
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    已识别表头：第 @_preview.HeaderRowNumber 行@(string.IsNullOrWhiteSpace(_preview.SelectedSheetName) ? "" : $"；当前工作表：{_preview.SelectedSheetName}")@(_preview.MergedCellCount > 0 ? $"；已展开合并单元格 {_preview.MergedCellCount} 处" : "")
+                </MudText>
+            </div>
+
+            @if (_preview.ColumnMappings.Count > 0)
+            {
+                <MudText Typo="Typo.subtitle2" Class="mb-2">列映射识别结果（可手动调整）</MudText>
+                <MudTable Items="_preview.ColumnMappings" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="列映射识别结果" Class="mb-2">
+                    <HeaderContent>
+                        <MudTh>原始列</MudTh>
+                        <MudTh>推荐映射</MudTh>
+                        <MudTh>置信程度</MudTh>
+                        <MudTh>识别依据</MudTh>
+                        <MudTh>需确认</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.RawHeader</MudTd>
+                        <MudTd>
+                            <MudSelect T="string" Value="@ToSelectValue(context.CanonicalField)"
+                                       ValueChanged="@(value => OnMappingChanged(context, value))"
+                                       Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                       aria-label="@($"映射列 {context.RawHeader}")">
+                                @foreach (var option in TagSmartMapper.AvailableFields)
+                                {
+                                    <MudSelectItem T="string" Value="@ToSelectValue(option.Field)">@option.Label</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudTd>
+                        <MudTd>
+                            <MudChip T="string" Size="Size.Small" Color="@ConfidenceColor(context.Confidence)" Variant="Variant.Outlined">
+                                @TagSmartMapper.ConfidenceLabel(context.Confidence)
+                            </MudChip>
+                        </MudTd>
+                        <MudTd>@context.Reason</MudTd>
+                        <MudTd>
+                            @if (context.RequiresConfirmation)
+                            {
+                                <span class="text-warning">需确认</span>
+                            }
+                            else
+                            {
+                                <span class="dt-muted">—</span>
+                            }
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+
+            @if (_preview.ColumnMappings.Any(m => m.RequiresConfirmation))
+            {
+                @if (_preview.HasUnconfirmedRiskyMappings)
+                {
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-2" role="alert">
+                        存在需人工确认的低置信度/高风险映射（如规格上下限、倍率、判定方式）。请核对上方映射，确认无误后勾选下方确认项再应用。
+                    </MudAlert>
+                }
+                <MudCheckBox T="bool" Value="_confirmLowConfidence" ValueChanged="OnConfirmChanged"
+                             Label="我已核对并确认以上低置信度/高风险映射（含上下限、倍率、判定方式）"
+                             aria-label="确认低置信度映射" Class="mb-2" />
+            }
+
+            <div class="d-flex align-center flex-wrap gap-2 mb-3">
+                <MudSelect T="string" Value="@_selectedTemplateName" ValueChanged="OnTemplateSelected" Label="客户映射模板"
+                           Dense="true" Variant="Variant.Outlined" Margin="Margin.Dense" Class="dt-import-template"
+                           aria-label="选择客户映射模板">
+                    <MudSelectItem T="string" Value="@("")">（不使用模板）</MudSelectItem>
+                    @foreach (var template in _templates)
+                    {
+                        <MudSelectItem T="string" Value="@template.Name">@template.Name</MudSelectItem>
+                    }
+                </MudSelect>
+                <MudTextField T="string" @bind-Value="_templateName" Label="模板名称" Immediate="true"
+                              Variant="Variant.Outlined" Margin="Margin.Dense"
+                              aria-label="映射模板名称" Class="dt-import-template-name" />
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                           OnClick="SaveTemplate" Disabled="@(!CanSaveTemplate)">保存为模板</MudButton>
+                @if (_templateMessage is not null)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">@_templateMessage</MudText>
+                }
+            </div>
+
             @if (!string.IsNullOrWhiteSpace(_preview.ParseError))
             {
                 <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">@_preview.ParseError</MudAlert>
@@ -76,27 +173,61 @@
     <DialogActions>
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
-                   Disabled="@(_preview?.HasApplicableChanges != true)">应用到点位配置</MudButton>
+                   Disabled="@(_preview?.HasApplicableChanges != true || _loading)">应用到点位配置</MudButton>
     </DialogActions>
 </MudDialog>
 
 @code {
+    private const string IgnoreField = "__ignore__";
+    private const long MaxFileBytes = 2 * 1024 * 1024;
+
     [Parameter] public IReadOnlyList<TagDefinition> Tags { get; set; } = [];
+    [Parameter] public PlcBrand? Brand { get; set; }
 
     [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+    [Inject] private ITagMappingTemplateStore TemplateStore { get; set; } = default!;
 
     private TagImportPreview? _preview;
     private string? _fileName;
+    private byte[]? _content;
     private string? _error;
     private bool _loading;
+    private string? _selectedSheet;
+    private bool _confirmLowConfidence;
+    private readonly Dictionary<string, string> _overrides = new(StringComparer.OrdinalIgnoreCase);
+    private IReadOnlyList<TagMappingTemplate> _templates = [];
+    private string _selectedTemplateName = "";
+    private string _templateName = "";
+    private string? _templateMessage;
 
-    private const long MaxFileBytes = 2 * 1024 * 1024;
+    private bool CanSaveTemplate => _preview is not null
+                                    && _preview.ColumnMappings.Count > 0
+                                    && !_preview.HasUnconfirmedRiskyMappings
+                                    && !string.IsNullOrWhiteSpace(_templateName);
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            _templates = await TemplateStore.ListAsync();
+        }
+        catch (Exception)
+        {
+            _templates = [];
+        }
+    }
 
     private async Task OnFileSelected(InputFileChangeEventArgs e)
     {
         _error = null;
         _preview = null;
+        _content = null;
         _fileName = e.File.Name;
+        _selectedSheet = null;
+        _confirmLowConfidence = false;
+        _overrides.Clear();
+        _selectedTemplateName = "";
+        _templateMessage = null;
         if (e.File.Size > MaxFileBytes)
         {
             _error = $"导入文件超过大小上限（{MaxFileBytes / 1024} KB）";
@@ -109,19 +240,146 @@
             await using var stream = e.File.OpenReadStream(MaxFileBytes);
             using var memory = new MemoryStream();
             await stream.CopyToAsync(memory);
-            _preview = TagImportService.BuildPreview(Tags, e.File.Name, memory.ToArray());
-            if (!string.IsNullOrWhiteSpace(_preview.ParseError))
-            {
-                _error = _preview.ParseError;
-            }
+            _content = memory.ToArray();
+            RebuildPreview();
         }
-        catch (Exception ex)
+        catch (Exception)
         {
-            _error = $"读取导入文件失败：{ex.Message}";
+            _error = "读取导入文件失败，请确认文件可访问、未损坏且格式受支持后重试。";
         }
         finally
         {
             _loading = false;
+        }
+    }
+
+    private void RebuildPreview()
+    {
+        if (_content is null || _fileName is null)
+        {
+            return;
+        }
+
+        var options = new TagImportOptions
+        {
+            SheetName = string.IsNullOrWhiteSpace(_selectedSheet) ? null : _selectedSheet,
+            Brand = Brand,
+            ColumnOverrides = _overrides.Count == 0
+                ? null
+                : new Dictionary<string, string>(_overrides, StringComparer.OrdinalIgnoreCase),
+            ConfirmLowConfidence = _confirmLowConfidence
+        };
+        _preview = TagImportService.BuildPreview(Tags, _fileName, _content, options);
+        if (string.IsNullOrWhiteSpace(_selectedSheet) && !string.IsNullOrWhiteSpace(_preview.SelectedSheetName))
+        {
+            _selectedSheet = _preview.SelectedSheetName;
+        }
+    }
+
+    private void OnSheetChanged(string? sheet)
+    {
+        _selectedSheet = sheet;
+        _overrides.Clear();
+        _confirmLowConfidence = false;
+        _selectedTemplateName = "";
+        _templateMessage = null;
+        RebuildPreview();
+    }
+
+    private static string ToSelectValue(string? canonicalField)
+        => string.IsNullOrEmpty(canonicalField) ? IgnoreField : canonicalField;
+
+    private void OnMappingChanged(TagColumnMapping mapping, string? value)
+    {
+        _overrides[mapping.RawHeader] = value == IgnoreField ? "" : (value ?? "");
+        _confirmLowConfidence = false;
+        _selectedTemplateName = "";
+        _templateMessage = null;
+        RebuildPreview();
+    }
+
+    private void OnConfirmChanged(bool value)
+    {
+        _confirmLowConfidence = value;
+        RebuildPreview();
+    }
+
+    private void OnTemplateSelected(string? name)
+    {
+        _selectedTemplateName = name ?? "";
+        if (_selectedTemplateName.Length == 0 || _preview is null)
+        {
+            return;
+        }
+
+        var template = _templates.FirstOrDefault(t => string.Equals(t.Name, _selectedTemplateName, StringComparison.OrdinalIgnoreCase));
+        if (template is null)
+        {
+            _templateMessage = $"模板「{_selectedTemplateName}」不存在";
+            return;
+        }
+
+        _overrides.Clear();
+        foreach (var mapping in _preview.ColumnMappings)
+        {
+            if (TryGetTemplateField(template, mapping.RawHeader, out var field))
+            {
+                _overrides[mapping.RawHeader] = field;
+            }
+        }
+
+        _confirmLowConfidence = false;
+        _templateName = template.Name;
+        _templateMessage = $"已应用模板「{template.Name}」";
+        RebuildPreview();
+    }
+
+    private static bool TryGetTemplateField(TagMappingTemplate template, string rawHeader, out string field)
+    {
+        if (template.ColumnMappings.TryGetValue(rawHeader, out var direct))
+        {
+            field = direct ?? "";
+            return true;
+        }
+
+        foreach (var (key, value) in template.ColumnMappings)
+        {
+            if (string.Equals(key?.Trim(), rawHeader, StringComparison.OrdinalIgnoreCase))
+            {
+                field = value ?? "";
+                return true;
+            }
+        }
+
+        field = "";
+        return false;
+    }
+
+    private async Task SaveTemplate()
+    {
+        if (!CanSaveTemplate || _preview is null)
+        {
+            return;
+        }
+
+        var name = _templateName.Trim();
+        var mappings = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var mapping in _preview.ColumnMappings)
+        {
+            mappings[mapping.RawHeader] = mapping.CanonicalField;
+        }
+
+        try
+        {
+            await TemplateStore.SaveAsync(new TagMappingTemplate(name, mappings, DateTime.Now));
+            _templates = await TemplateStore.ListAsync();
+            _selectedTemplateName = name;
+            _templateName = name;
+            _templateMessage = $"已保存模板「{name}」";
+        }
+        catch (Exception)
+        {
+            _templateMessage = "保存模板失败，请检查浏览器本地存储是否可用后重试。";
         }
     }
 
@@ -142,6 +400,13 @@
         TagImportAction.Delete => Color.Error,
         TagImportAction.Conflict => Color.Warning,
         _ => Color.Default
+    };
+
+    private static Color ConfidenceColor(MappingConfidence confidence) => confidence switch
+    {
+        MappingConfidence.High => Color.Success,
+        MappingConfidence.Medium => Color.Warning,
+        _ => Color.Error
     };
 
     private void Cancel() => MudDialog?.Cancel();

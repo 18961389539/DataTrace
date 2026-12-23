@@ -44,6 +44,26 @@ public static class PlcAddressRecommender
         IReadOnlyList<Station>? peerStations,
         PlcConnection? connection,
         out PlcAddressRecommendation recommendation)
+        => TryRecommend(
+            brand, dataType, stringLength, currentAddress, excludeTagId,
+            currentStationTags, currentStation, peerStations, connection,
+            reservedOccupancies: null, out recommendation);
+
+    /// <summary>
+    /// 同上，并额外跳过工程师定义的地址保留区（<paramref name="reservedOccupancies"/>）。
+    /// </summary>
+    public static bool TryRecommend(
+        PlcBrand brand,
+        PlcDataType dataType,
+        int stringLength,
+        string? currentAddress,
+        int? excludeTagId,
+        IReadOnlyList<TagDefinition>? currentStationTags,
+        Station? currentStation,
+        IReadOnlyList<Station>? peerStations,
+        PlcConnection? connection,
+        IReadOnlyList<PlcAddressOccupancy>? reservedOccupancies,
+        out PlcAddressRecommendation recommendation)
     {
         recommendation = null!;
 
@@ -129,13 +149,14 @@ public static class PlcAddressRecommender
         }
 
         return TryScan(
-            brand, usages, area, unit, template, stride, wordCount, baseline,
+            brand, usages, reservedOccupancies, area, unit, template, stride, wordCount, baseline,
             fromCurrent: hasCurrent, maxUsage, out recommendation);
     }
 
     private static bool TryScan(
         PlcBrand brand,
         IReadOnlyList<PlcAddressUsage> usages,
+        IReadOnlyList<PlcAddressOccupancy>? reservedOccupancies,
         string area,
         OffsetUnit unit,
         string template,
@@ -150,17 +171,20 @@ public static class PlcAddressRecommender
 
         var candidateOffset = baseline;
         var skipped = 0;
+        var skippedReserved = 0;
         while (true)
         {
             // 超出驱动地址空间或写法不被解析器接受：当前区域已经没有足够空间。
             if (!PlcAddressOccupancy.TryComputeAt(
-                    brand, area, candidateOffset, unit, wordCount, template, out var occupancy))
+                    brand, area, candidateOffset, wordCount, unit, template, out var occupancy))
             {
                 return false;
             }
 
             // 遇到重叠就整段跳到该占用之后；可能有多个占用叠在一起，循环直到落点空闲。
+            // 工程师定义的保留区同样视为不可占用。
             PlcAddressOccupancy? blocker = null;
+            var blockerIsReserved = false;
             foreach (var usage in usages)
             {
                 if (!occupancy.Overlaps(usage.Occupancy))
@@ -171,17 +195,40 @@ public static class PlcAddressRecommender
                 if (blocker is null || usage.Occupancy.EndOffset > blocker.EndOffset)
                 {
                     blocker = usage.Occupancy;
+                    blockerIsReserved = false;
+                }
+            }
+
+            if (reservedOccupancies is not null)
+            {
+                foreach (var reserved in reservedOccupancies)
+                {
+                    if (!occupancy.Overlaps(reserved))
+                    {
+                        continue;
+                    }
+
+                    if (blocker is null || reserved.EndOffset > blocker.EndOffset)
+                    {
+                        blocker = reserved;
+                        blockerIsReserved = true;
+                    }
                 }
             }
 
             if (blocker is null)
             {
                 recommendation = new PlcAddressRecommendation(
-                    occupancy.StartText, occupancy, BuildReason(fromCurrent, skipped, maxUsage));
+                    occupancy.StartText, occupancy, BuildReason(fromCurrent, skipped, maxUsage, skippedReserved));
                 return true;
             }
 
             skipped++;
+            if (blockerIsReserved)
+            {
+                skippedReserved++;
+            }
+
             candidateOffset = blocker.EndOffset + stride;
         }
     }
@@ -190,13 +237,15 @@ public static class PlcAddressRecommender
         => string.Equals(occupancy.Area, area, StringComparison.OrdinalIgnoreCase)
            && occupancy.OffsetUnit == unit;
 
-    private static string BuildReason(bool fromCurrent, int skipped, PlcAddressUsage? maxUsage)
+    private static string BuildReason(bool fromCurrent, int skipped, PlcAddressUsage? maxUsage, int skippedReserved)
     {
         if (fromCurrent)
         {
             return skipped == 0
                 ? "紧接当前地址之后"
-                : $"紧接当前地址之后，已跳过 {skipped} 处已占用区域";
+                : skippedReserved > 0
+                    ? $"紧接当前地址之后，已跳过 {skipped} 处已占用/保留区域"
+                    : $"紧接当前地址之后，已跳过 {skipped} 处已占用区域";
         }
 
         if (maxUsage is not null)

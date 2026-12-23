@@ -12,26 +12,52 @@ namespace DataTrace.Application.Traceability;
 public static class ProductTraceAnalyzer
 {
     /// <summary>
-    /// 检测一次生产会话（一组记录）相对当前工艺路线的序列异常：
-    /// 缺站且后续工站已有记录 = 跳站；路线内无记录 = 漏站；同站多条记录 = 重复过站。
+    /// 按给定工艺路线判定一次会话的工站覆盖情况。
     /// </summary>
-    public static IReadOnlyList<TraceAnomaly> DetectStationAnomalies(
+    /// <remarks>
+    /// 判定口径（四态）：
+    /// <list type="bullet">
+    /// <item><b>已过站</b>：该工站有且只有一次生产记录；</item>
+    /// <item><b>待过站</b>：会话仍在进行中，该工站还没到（不能算漏站）；</item>
+    /// <item><b>跳站</b>：后面的工站已经有生产记录，唯独它没有 —— 路线确实被跳过；</item>
+    /// <item><b>漏站</b>：会话已结束，这条路线上的工站全程没有生产记录。</item>
+    /// </list>
+    /// 另有两类非异常状态：<b>正常返工</b>（同一工站二次过站，且有对应的返工/复测登记）与
+    /// <b>路线外工站</b>（生产当时该工站还不在路线里，例如之后才新增或才启用）。
+    /// 路线无法还原时既不判漏站也不判跳站，只给"无法确认"。
+    /// </remarks>
+    /// <param name="records">该会话的采集记录。</param>
+    /// <param name="route">还原出来的工艺路线（不可信时由 IsHistorical 表明）。</param>
+    /// <param name="sessionInProgress">会话是否仍在进行中（进行中的产品不能按漏站判）。</param>
+    /// <param name="reworkStationCodes">已登记返工/复测的工站编码：这些工站的重复过站属正常返工。</param>
+    /// <param name="monthKey">月库键（用于异常归属）。</param>
+    /// <param name="sessionId">会话 Id（用于异常归属）。</param>
+    public static TraceRouteAssessment AnalyzeRoute(
         IReadOnlyList<CollectRecord> records,
-        IReadOnlyList<TraceRouteStation> route,
+        TraceRouteResolution route,
+        bool sessionInProgress,
+        IReadOnlyCollection<string>? reworkStationCodes = null,
         string? monthKey = null,
         long? sessionId = null)
     {
-        if (records.Count == 0 || route.Count == 0)
+        var anomalies = new List<TraceAnomaly>();
+        var assessments = new List<TraceStationAssessment>();
+        if (records.Count == 0)
         {
-            return [];
+            return new TraceRouteAssessment(route, assessments, anomalies);
         }
 
-        var anomalies = new List<TraceAnomaly>();
-        var orderedRoute = route.OrderBy(x => x.Sequence).ThenBy(x => x.Id).ToList();
-        var sequenceByStation = orderedRoute.ToDictionary(x => x.Id, x => x.Sequence);
         var visited = records
             .GroupBy(x => x.StationId)
             .ToDictionary(g => g.Key, g => g.Count());
+        var reworkCodes = new HashSet<string>(
+            reworkStationCodes ?? [],
+            StringComparer.OrdinalIgnoreCase);
+        var orderedRoute = route.Stations
+            .OrderBy(x => x.Sequence)
+            .ThenBy(x => x.Id)
+            .ToList();
+        var sequenceByStation = orderedRoute.ToDictionary(x => x.Id, x => x.Sequence);
         var maxVisitedSequence = records
             .Where(x => sequenceByStation.ContainsKey(x.StationId))
             .Select(x => sequenceByStation[x.StationId])
@@ -40,50 +66,133 @@ public static class ProductTraceAnalyzer
 
         foreach (var station in orderedRoute)
         {
-            if (!visited.TryGetValue(station.Id, out var count))
+            var count = visited.TryGetValue(station.Id, out var visits) ? visits : 0;
+            if (count > 0)
             {
-                var hasLaterRecord = maxVisitedSequence > station.Sequence;
-                anomalies.Add(new TraceAnomaly(
-                    hasLaterRecord ? TraceAnomalyKind.SkippedStation : TraceAnomalyKind.MissingStation,
-                    station.Code,
-                    station.Name,
-                    hasLaterRecord
-                        ? $"跳站：{station.Code} {station.Name} 无记录，但后续工站已有生产记录"
-                        : $"漏站：缺少 {station.Code} {station.Name} 的生产记录",
-                    monthKey,
-                    sessionId));
+                if (count > 1)
+                {
+                    if (reworkCodes.Contains(station.Code))
+                    {
+                        assessments.Add(new TraceStationAssessment(
+                            station.Id, station.Code, station.Name, station.Sequence,
+                            TraceStationStatus.Rework, count,
+                            $"正常返工：{station.Code} {station.Name} 在同一会话内过站 {count} 次（已登记返工/复测）"));
+                        continue;
+                    }
+
+                    anomalies.Add(new TraceAnomaly(
+                        TraceAnomalyKind.DuplicateStation,
+                        station.Code,
+                        station.Name,
+                        $"重复过站：{station.Code} {station.Name} 在同一会话内出现 {count} 条记录",
+                        monthKey,
+                        sessionId));
+                }
+
+                assessments.Add(new TraceStationAssessment(
+                    station.Id, station.Code, station.Name, station.Sequence,
+                    TraceStationStatus.Visited, count,
+                    $"已过站：{station.Code} {station.Name}"));
                 continue;
             }
 
-            if (count > 1)
+            if (!route.CanJudgeCoverage)
+            {
+                assessments.Add(new TraceStationAssessment(
+                    station.Id, station.Code, station.Name, station.Sequence,
+                    TraceStationStatus.Unconfirmed, 0,
+                    $"无法确认：{station.Code} {station.Name}（{route.Description}）"));
+                continue;
+            }
+
+            if (maxVisitedSequence > station.Sequence)
+            {
+                anomalies.Add(new TraceAnomaly(
+                    TraceAnomalyKind.SkippedStation,
+                    station.Code,
+                    station.Name,
+                    $"跳站：{station.Code} {station.Name} 无记录，但后续工站已有生产记录",
+                    monthKey,
+                    sessionId));
+                assessments.Add(new TraceStationAssessment(
+                    station.Id, station.Code, station.Name, station.Sequence,
+                    TraceStationStatus.Skipped, 0,
+                    $"跳站：{station.Code} {station.Name} 无记录，但后续工站已有生产记录"));
+                continue;
+            }
+
+            if (sessionInProgress)
+            {
+                assessments.Add(new TraceStationAssessment(
+                    station.Id, station.Code, station.Name, station.Sequence,
+                    TraceStationStatus.Pending, 0,
+                    $"待过站：{station.Code} {station.Name}（会话进行中，尚未到达）"));
+                continue;
+            }
+
+            anomalies.Add(new TraceAnomaly(
+                TraceAnomalyKind.MissingStation,
+                station.Code,
+                station.Name,
+                $"漏站：缺少 {station.Code} {station.Name} 的生产记录",
+                monthKey,
+                sessionId));
+            assessments.Add(new TraceStationAssessment(
+                station.Id, station.Code, station.Name, station.Sequence,
+                TraceStationStatus.Missing, 0,
+                $"漏站：缺少 {station.Code} {station.Name} 的生产记录"));
+        }
+
+        // 路线外工站：生产当时它还不在路线里（之后才新增或才启用），本身不算异常。
+        foreach (var group in records
+                     .Where(x => !sequenceByStation.ContainsKey(x.StationId))
+                     .GroupBy(x => x.StationId))
+        {
+            var first = group.OrderBy(x => x.TriggerTime).ThenBy(x => x.Id).First();
+            assessments.Add(new TraceStationAssessment(
+                first.StationId,
+                first.StationCode,
+                first.StationCode,
+                int.MaxValue,
+                TraceStationStatus.OutsideRoute,
+                group.Count(),
+                $"路线外工站：{first.StationCode}（生产当时的工艺路线里没有它）"));
+            if (group.Count() > 1)
             {
                 anomalies.Add(new TraceAnomaly(
                     TraceAnomalyKind.DuplicateStation,
-                    station.Code,
-                    station.Name,
-                    $"重复过站：{station.Code} {station.Name} 在同一会话内出现 {count} 条记录",
+                    first.StationCode,
+                    first.StationCode,
+                    $"重复过站：{first.StationCode} 在同一会话内出现 {group.Count()} 条记录",
                     monthKey,
                     sessionId));
             }
         }
 
-        // 路线外工站也可能重复过站；没有配置路线名时用记录里的工站编码。
-        foreach (var group in records
-                     .Where(x => !sequenceByStation.ContainsKey(x.StationId))
-                     .GroupBy(x => x.StationId)
-                     .Where(g => g.Count() > 1))
-        {
-            var first = group.OrderBy(x => x.TriggerTime).ThenBy(x => x.Id).First();
-            anomalies.Add(new TraceAnomaly(
-                TraceAnomalyKind.DuplicateStation,
-                first.StationCode,
-                first.StationCode,
-                $"重复过站：{first.StationCode} 在同一会话内出现 {group.Count()} 条记录",
-                monthKey,
-                sessionId));
-        }
+        return new TraceRouteAssessment(route, assessments, anomalies);
+    }
 
-        return anomalies;
+    /// <summary>
+    /// 检测一次生产会话（一组记录）相对当前工艺路线的序列异常：
+    /// 缺站且后续工站已有记录 = 跳站；路线内无记录 = 漏站；同站多条记录 = 重复过站。
+    /// </summary>
+    /// <remarks>
+    /// 历史保留入口：这里的路线由调用方给定且视为可信。需要区分待过站/正常返工/无法确认的场合，
+    /// 请改用 <see cref="AnalyzeRoute"/>。
+    /// </remarks>
+    public static IReadOnlyList<TraceAnomaly> DetectStationAnomalies(
+        IReadOnlyList<CollectRecord> records,
+        IReadOnlyList<TraceRouteStation> route,
+        string? monthKey = null,
+        long? sessionId = null)
+    {
+        var resolution = new TraceRouteResolution(
+            route,
+            TraceRouteBasis.CurrentConfiguration,
+            null,
+            IsHistorical: true,
+            "按调用方给定的工艺路线判定");
+        return AnalyzeRoute(records, resolution, sessionInProgress: false, monthKey: monthKey, sessionId: sessionId).Anomalies;
     }
 
     /// <summary>首次合格结果与最终合格结果（含返工/复测登记影响）。</summary>

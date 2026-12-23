@@ -1,0 +1,165 @@
+@using DataTrace.Web.Services
+
+@if (Report is not null)
+{
+<section class="dt-station-health mb-3" aria-label="工站配置实时健康检查">
+    <div class="dt-health-header">
+        <h3 class="dt-health-title">工站配置实时健康检查</h3>
+        <span class="dt-health-caption">
+            随编辑实时更新，不依赖保存或发布；结果分为必须修复、建议优化、尚未验证、已验证通过四类，不使用单一健康评分。
+        </span>
+    </div>
+
+    <div class="dt-health-grades" role="status" aria-label="健康检查分级汇总">
+        <span class="dt-health-chip dt-health-chip--must-fix @(Report.MustFixCount > 0 ? "is-active" : "")">
+            @($"必须修复 {Report.MustFixCount}")
+        </span>
+        <span class="dt-health-chip dt-health-chip--suggestion @(Report.SuggestionCount > 0 ? "is-active" : "")">
+            @($"建议优化 {Report.SuggestionCount}")
+        </span>
+        <span class="dt-health-chip dt-health-chip--unverified @(Report.UnverifiedCount > 0 ? "is-active" : "")">
+            @($"尚未验证 {Report.UnverifiedCount}")
+        </span>
+        <span class="dt-health-chip dt-health-chip--verified @(Report.VerifiedCount > 0 ? "is-active" : "")">
+            @($"已验证通过 {Report.VerifiedCount}")
+        </span>
+    </div>
+
+    <table class="dt-health-checks mb-3" aria-label="工站配置健康检查项目">
+        <thead>
+            <tr>
+                <th>检查项目</th>
+                <th>状态</th>
+                <th>说明</th>
+            </tr>
+        </thead>
+        <tbody>
+            @foreach (var check in Report.Checks)
+            {
+                <tr data-health-check="@check.Key" data-health-state="@check.State">
+                    <td class="dt-health-check-name">@check.Name</td>
+                    <td class="dt-health-check-status">
+                        @if (check.PrimaryAction is { } primary)
+                        {
+                            <button type="button"
+                                    class="dt-health-status-button dt-health-status-button--@StateKey(check.State)"
+                                    aria-label="@($"定位 {check.Name} 异常")"
+                                    @onclick="() => OnAction.InvokeAsync(primary)">@check.StatusText</button>
+                        }
+                        else
+                        {
+                            <span class="dt-health-status-text dt-health-status-text--@StateKey(check.State)">@check.StatusText</span>
+                        }
+                    </td>
+                    <td class="dt-health-check-summary">@check.Summary</td>
+                </tr>
+            }
+        </tbody>
+    </table>
+
+    <div class="dt-health-groups" aria-label="工站健康检查分级详情">
+        @foreach (var grade in new[] { StationHealthGrade.MustFix, StationHealthGrade.Suggestion, StationHealthGrade.Unverified })
+        {
+            var findings = Report.OfGrade(grade);
+            <div class="dt-health-group dt-health-group--@GradeKey(grade) mb-2" data-health-grade="@GradeKey(grade)"
+                 aria-label="@($"{GradeTitle(grade)}详情")">
+                <div class="dt-health-heading dt-health-heading--@GradeKey(grade)">
+                    @($"{GradeTitle(grade)}（{findings.Count}）")
+                </div>
+                @if (findings.Count == 0)
+                {
+                    <div class="dt-health-empty">@GradeEmptyText(grade)</div>
+                }
+                else
+                {
+                    @foreach (var finding in findings)
+                    {
+                        <div class="dt-health-finding dt-health-finding--@GradeKey(grade) mb-2"
+                             data-health-check="@finding.CheckKey" data-health-grade="@GradeKey(grade)">
+                            <div class="dt-health-finding-title">@finding.Title</div>
+                            <div class="dt-health-reason">@($"原因：{finding.Reason}")</div>
+                            <div class="dt-health-suggestion">@($"建议：{finding.Suggestion}")</div>
+                            @if (finding.SafeActions.Count > 0)
+                            {
+                                <div class="dt-health-actions">
+                                    @foreach (var action in finding.SafeActions)
+                                    {
+                                        @if (action.Kind == StationHealthActionKinds.OpenUrl && !string.IsNullOrWhiteSpace(action.Target))
+                                        {
+                                            <a class="dt-health-action" href="@action.Target"
+                                               aria-label="@action.Label">@action.Label</a>
+                                        }
+                                        else
+                                        {
+                                            <button type="button" class="dt-health-action"
+                                                    aria-label="@action.Label"
+                                                    @onclick="() => OnAction.InvokeAsync(action)">@action.Label</button>
+                                        }
+                                    }
+                                </div>
+                            }
+                        </div>
+                    }
+                }
+            </div>
+        }
+
+        <div class="dt-health-group dt-health-group--verified" data-health-grade="verified" aria-label="已验证通过详情">
+            <div class="dt-health-heading dt-health-heading--verified">
+                @($"已验证通过（{Report.VerifiedChecks.Count}）")
+            </div>
+            @if (Report.VerifiedChecks.Count == 0)
+            {
+                <div class="dt-health-empty">暂无已验证通过的检查项。</div>
+            }
+            else
+            {
+                <ul class="dt-health-verified-list mb-0">
+                    @foreach (var check in Report.VerifiedChecks)
+                    {
+                        <li>@($"{check.Name}：{check.Summary}")</li>
+                    }
+                </ul>
+            }
+        </div>
+    </div>
+</section>
+}
+
+@code {
+    [Parameter] public StationHealthReport? Report { get; set; }
+
+    [Parameter] public EventCallback<StationHealthAction> OnAction { get; set; }
+
+    private static string GradeKey(StationHealthGrade grade) => grade switch
+    {
+        StationHealthGrade.MustFix => "must-fix",
+        StationHealthGrade.Suggestion => "suggestion",
+        StationHealthGrade.Unverified => "unverified",
+        _ => "verified"
+    };
+
+    private static string GradeTitle(StationHealthGrade grade) => grade switch
+    {
+        StationHealthGrade.MustFix => "必须修复",
+        StationHealthGrade.Suggestion => "建议优化",
+        StationHealthGrade.Unverified => "尚未验证",
+        _ => "已验证通过"
+    };
+
+    private static string GradeEmptyText(StationHealthGrade grade) => grade switch
+    {
+        StationHealthGrade.MustFix => "无必须修复项。",
+        StationHealthGrade.Suggestion => "无建议优化项。",
+        _ => "无待验证项。"
+    };
+
+    private static string StateKey(StationHealthCheckState state) => state switch
+    {
+        StationHealthCheckState.MustFix => "must-fix",
+        StationHealthCheckState.Suggestion => "suggestion",
+        StationHealthCheckState.Unverified => "unverified",
+        StationHealthCheckState.Passed => "passed",
+        _ => "not-enabled"
+    };
+}

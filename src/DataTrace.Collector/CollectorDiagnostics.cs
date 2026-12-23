@@ -41,6 +41,19 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
     private readonly Queue<double> _dbWriteMs = new(MetricSampleCapacity);
     private readonly Queue<double> _mesSendMs = new(MetricSampleCapacity);
     private readonly Queue<TimeSpan> _alarmRecovery = new(64);
+
+    /// <summary>
+    /// 带时间戳的 PLC 读取耗时样本：按 PLC 分桶，用于"最近窗口 vs 基线窗口"的对比。
+    /// </summary>
+    /// <remarks>
+    /// 只保留最近 <see cref="PlcReadSampleRetention"/>，且每桶最多
+    /// <see cref="PlcReadSampleCapacity"/> 条 —— 诊断要的是"趋势"，不是全量历史，
+    /// 留太多反而让每次对比都要扫很多条。
+    /// </remarks>
+    private const int PlcReadSampleCapacity = 512;
+    private const int PlcReadSampleConnectionCapacity = 64;
+    private static readonly TimeSpan PlcReadSampleRetention = TimeSpan.FromMinutes(30);
+    private readonly Dictionary<int, Queue<(DateTime At, double Ms)>> _plcReadSamples = new();
     private long _collectOk;
     private long _collectFailed;
     private int _backfillBacklog;
@@ -79,6 +92,7 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
             string? station = null;
             string? stage = null;
             string? plcText = null;
+            string? op = null;
             foreach (var tag in tags)
             {
                 switch (tag.Key)
@@ -91,6 +105,9 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
                         break;
                     case "plc":
                         plcText = tag.Value?.ToString();
+                        break;
+                    case "op":
+                        op = tag.Value?.ToString();
                         break;
                 }
             }
@@ -120,6 +137,13 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
             else if (instrument.Name == "dt.plc.io_duration")
             {
                 RecordStageTiming(CollectMetrics.StageDriver, "-", plc, value, DateTime.Now);
+
+                // 只留读操作的样本：诊断要回答的是"读取变慢了没有"，
+                // 把回写耗时的抖动混进来会让 P95 看不出读取的真实变化。
+                if (plc is { } plcId && string.Equals(op, PlcMetrics.OpRead, StringComparison.Ordinal))
+                {
+                    RecordPlcReadSample(plcId, DateTime.Now, value);
+                }
             }
         });
         _meterListener.Start();
@@ -313,6 +337,108 @@ public sealed class CollectorDiagnostics : ICollectorDiagnostics, IDisposable
     public void RecordDbWriteMs(double milliseconds) => RecordMetric(_dbWriteMs, milliseconds, PublishMetricsLocked);
 
     public void RecordMesSendMs(double milliseconds) => RecordMetric(_mesSendMs, milliseconds, PublishMetricsLocked);
+
+    /// <summary>
+    /// 登记一次 PLC 读取耗时（带 PLC 与时间戳）。
+    /// </summary>
+    /// <remarks>
+    /// 与 <see cref="RecordPlcReadMs"/> 分开：那一路只留"最近若干次"的无时间样本，
+    /// 算不出"比刚才那段时间变慢了多少"。诊断要回答的正是后一个问题，
+    /// 所以这里额外留一份带时间戳的样本，按 PLC 分桶。
+    /// </remarks>
+    public void RecordPlcReadSample(int plcConnectionId, DateTime at, double milliseconds)
+    {
+        if (!double.IsFinite(milliseconds) || milliseconds < 0)
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (!_plcReadSamples.TryGetValue(plcConnectionId, out var samples))
+            {
+                if (_plcReadSamples.Count >= PlcReadSampleConnectionCapacity)
+                {
+                    _plcReadSamples.Remove(_plcReadSamples.Keys.MinBy(key => _plcReadSamples[key].LastOrDefault().At));
+                }
+
+                samples = new Queue<(DateTime At, double Ms)>();
+                _plcReadSamples[plcConnectionId] = samples;
+            }
+
+            samples.Enqueue((at, milliseconds));
+            while (samples.Count > PlcReadSampleCapacity)
+            {
+                samples.Dequeue();
+            }
+
+            PrunePlcReadSamples(at);
+        }
+    }
+
+    public DataTrace.Application.Diagnostics.PlcReadLatencyTrend GetPlcReadTrend(int plcConnectionId, int windowMinutes)
+    {
+        if (windowMinutes <= 0)
+        {
+            return DataTrace.Application.Diagnostics.PlcReadLatencyTrend.Empty;
+        }
+
+        lock (_gate)
+        {
+            if (!_plcReadSamples.TryGetValue(plcConnectionId, out var samples) || samples.Count == 0)
+            {
+                return DataTrace.Application.Diagnostics.PlcReadLatencyTrend.Empty;
+            }
+
+            var now = DateTime.Now;
+            var window = TimeSpan.FromMinutes(windowMinutes);
+            var recent = new List<double>();
+            var baseline = new List<double>();
+            foreach (var (at, ms) in samples)
+            {
+                if (at >= now - window)
+                {
+                    recent.Add(ms);
+                }
+                else if (at >= now - window - window)
+                {
+                    baseline.Add(ms);
+                }
+            }
+
+            if (recent.Count == 0 && baseline.Count == 0)
+            {
+                return DataTrace.Application.Diagnostics.PlcReadLatencyTrend.Empty;
+            }
+
+            return new DataTrace.Application.Diagnostics.PlcReadLatencyTrend
+            {
+                WindowMinutes = windowMinutes,
+                RecentSampleCount = recent.Count,
+                BaselineSampleCount = baseline.Count,
+                RecentP95Ms = recent.Count == 0 ? null : Percentile(recent.Order().ToArray(), .95),
+                BaselineP95Ms = baseline.Count == 0 ? null : Percentile(baseline.Order().ToArray(), .95)
+            };
+        }
+    }
+
+    private void PrunePlcReadSamples(DateTime now)
+    {
+        var cutoff = now - PlcReadSampleRetention;
+        foreach (var key in _plcReadSamples.Keys.ToList())
+        {
+            var samples = _plcReadSamples[key];
+            while (samples.Count > 0 && samples.Peek().At < cutoff)
+            {
+                samples.Dequeue();
+            }
+
+            if (samples.Count == 0)
+            {
+                _plcReadSamples.Remove(key);
+            }
+        }
+    }
 
     public void RecordCollectOutcome(bool succeeded)
     {

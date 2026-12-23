@@ -18,15 +18,18 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly ICollectQuery _runtime;
     private readonly IAuditLogger? _audit;
+    private readonly ITraceRouteService _routes;
 
     public ProductTraceabilityService(
         IDbContextFactory<ConfigDbContext> factory,
         ICollectQuery runtime,
-        IAuditLogger? audit = null)
+        IAuditLogger? audit = null,
+        ITraceRouteService? routes = null)
     {
         _factory = factory;
         _runtime = runtime;
         _audit = audit;
+        _routes = routes ?? new ConfigTraceRouteService(new ConfigRepository(factory.CreateDbContext(), factory));
     }
 
     public async Task<ProductDigitalDossier?> GetDossierAsync(string serialNo, CancellationToken cancellationToken = default)
@@ -424,6 +427,39 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             $"kind={record.Kind};station={record.StationCode};reason={record.Reason};result={record.Result}",
             cancellationToken).ConfigureAwait(false);
         return record;
+    }
+
+    public async Task<IReadOnlyList<ProductReworkRecord>> ListPendingRetestAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        return await db.ProductReworkRecords.AsNoTracking()
+            .Where(x => x.Result == ProductReworkResult.Pending)
+            .OrderByDescending(x => x.OccurredAt)
+            .ThenByDescending(x => x.Id)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<string>> ListSuspectComponentBatchesAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var pendingSerials = await db.ProductReworkRecords.AsNoTracking()
+            .Where(x => x.Result == ProductReworkResult.Pending)
+            .Select(x => x.ProductSerialNo)
+            .Distinct()
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
+        if (pendingSerials.Count == 0)
+        {
+            return [];
+        }
+
+        return await db.ProductGenealogyBindings.AsNoTracking()
+            .Where(x => x.IsActive
+                        && x.ComponentBatchNo != ""
+                        && pendingSerials.Contains(x.ProductSerialNo))
+            .Select(x => x.ComponentBatchNo)
+            .Distinct()
+            .OrderBy(x => x)
+            .ToListAsync(cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<IReadOnlyList<TestEquipment>> ListEquipmentAsync(string? stationCode = null, CancellationToken cancellationToken = default)

@@ -26,8 +26,7 @@
     }
 
     <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupProduction</MudText>
-    <MudNavLink Href="/query" Icon="@Icons.Material.Filled.Search" OnClick="OnNavClick">@PageTitles.Query</MudNavLink>
-    <MudNavLink Href="/trace" Icon="@Icons.Material.Filled.Fingerprint" OnClick="OnNavClick">@PageTitles.ProductTrace</MudNavLink>
+    <MudNavLink Href="/lookup" Icon="@Icons.Material.Filled.Search" OnClick="OnNavClick">@PageTitles.UniversalLookup</MudNavLink>
     <MudNavLink Href="/quality/incidents" Icon="@Icons.Material.Filled.Rule" OnClick="OnNavClick">
         <span class="dt-nav-item">
             <span>@NavigationTexts.QualityNav</span>
@@ -54,6 +53,7 @@
             <MudNavLink Href="/config/plc" Icon="@Icons.Material.Filled.SettingsInputComponent" OnClick="OnNavClick">@PageTitles.PlcConfig</MudNavLink>
             <MudNavLink Href="/config/stations" Icon="@Icons.Material.Filled.PrecisionManufacturing" OnClick="OnNavClick">@PageTitles.Stations</MudNavLink>
             <MudNavLink Href="/config/recipes" Icon="@Icons.Material.Filled.Category" OnClick="OnNavClick">@PageTitles.Recipes</MudNavLink>
+            <MudNavLink Href="/config/backtest" Icon="@Icons.Material.Filled.Replay" OnClick="OnNavClick">@PageTitles.ConfigurationBacktest</MudNavLink>
             <MudNavLink Href="/config/settings" Icon="@Icons.Material.Filled.Tune" OnClick="OnNavClick">@PageTitles.Settings</MudNavLink>
             <AuthorizeView Roles="Administrator" Context="adminCtx">
                 <Authorized>
@@ -75,7 +75,9 @@
                 </span>
             </MudNavLink>
             <MudNavLink Href="/diagnostics/tag-quality" Icon="@Icons.Material.Filled.Troubleshoot" OnClick="OnNavClick">@PageTitles.TagQuality</MudNavLink>
+            <MudNavLink Href="/diagnostics/fault-analysis" Icon="@Icons.Material.Filled.MedicalServices" OnClick="OnNavClick">@PageTitles.FaultAnalysis</MudNavLink>
             <MudNavLink Href="/plc-performance" Icon="@Icons.Material.Filled.Speed" OnClick="OnNavClick">@PageTitles.PlcPerformance</MudNavLink>
+            <MudNavLink Href="/plc-address-map" Icon="@Icons.Material.Filled.Map" OnClick="OnNavClick">@PageTitles.PlcAddressMap</MudNavLink>
             <MudNavLink Href="/databases" Icon="@Icons.Material.Filled.Storage" OnClick="OnNavClick">@PageTitles.Databases</MudNavLink>
             <MudNavLink Href="/simulate" Icon="@Icons.Material.Filled.Science" OnClick="OnNavClick">@PageTitles.Simulate</MudNavLink>
             <MudNavLink Href="/logs" Icon="@Icons.Material.Filled.History" OnClick="OnNavClick">@PageTitles.Logs</MudNavLink>

@@ -20,7 +20,7 @@ public sealed class RoleWorkspaceService
         new("stations", "当前工站状态", "查看产线工站实时状态与节拍", "/", "现场"),
         new("throughput", "生产节拍", "查看当前班次产出与节拍", "/reports", "现场"),
         new("quality", "质量异常处理", "处理待办质量异常与现场记录", "/quality/incidents", "质量"),
-        new("trace", "托盘查询", "按托盘/序列号追溯生产记录", "/query", "追溯")
+        new("trace", "统一查询", "扫描或输入 SN、托盘、工单、零部件、MES 回执或质量单号，自动进入档案或对应页面", "/lookup", "追溯")
     ];
 
     private static readonly WorkspaceCard[] EngineerCards =
@@ -43,6 +43,16 @@ public sealed class RoleWorkspaceService
         new("security", "系统安全", "安全状态、诊断与告警", "/diagnostics", "安全")
     ];
 
+    private static readonly WorkspaceCard[] QualityCards =
+    [
+        new("quality", "质量异常", "登记、推进与复核质量异常单", "/quality/incidents", "质量"),
+        new("closed-report", "质量异常结案报表", "查看原因分类、纠正措施与结案时长", "/quality/incidents/closed-report", "质量"),
+        new("tag-quality", "点位数据诊断", "查看数据质量诊断与过程漂移提示", "/diagnostics/tag-quality", "质量"),
+        new("reports", "质量与 SPC 报表", "查看良率、趋势与过程能力报表", "/reports", "质量"),
+        new("trace", "统一查询", "按 SN/托盘/工单/零部件/回执/质量单号查询产品档案与追溯", "/lookup", "追溯"),
+        new("alarms", "当前报警", "查看并处理与质量相关的当前报警", "/alarms", "现场")
+    ];
+
     private static readonly WorkspaceCard[] ViewerCards =
     [
         new("dashboard", "看板", "查看产线看板", "/", "只读"),
@@ -50,12 +60,25 @@ public sealed class RoleWorkspaceService
         new("reports", "报表", "查看生产报表", "/reports", "只读")
     ];
 
+    private static readonly HashSet<string> QualityRoleAliases = new(StringComparer.OrdinalIgnoreCase)
+    {
+        AppRoles.QualityEngineer, "Quality", "QualityManager", "质量工程师"
+    };
+
+    public bool IsQualityEngineer(IEnumerable<string>? roles)
+        => (roles ?? []).Any(role => !string.IsNullOrWhiteSpace(role) && QualityRoleAliases.Contains(role.Trim()));
+
     public RoleWorkspaceDefinition ForRoles(IEnumerable<string>? roles)
     {
         var set = new HashSet<string>((roles ?? []).Where(r => !string.IsNullOrWhiteSpace(r)), StringComparer.OrdinalIgnoreCase);
         if (set.Contains(AppRoles.Administrator))
         {
             return new RoleWorkspaceDefinition(AppRoles.Administrator, "管理员工作台", "配置发布、权限、备份恢复与系统安全", AdminCards);
+        }
+
+        if (IsQualityEngineer(set))
+        {
+            return new RoleWorkspaceDefinition(AppRoles.QualityEngineer, "质量工程师工作台", "质量异常、连续不良、过程能力、纠正措施与复发提醒", QualityCards);
         }
 
         if (set.Contains(AppRoles.Engineer))

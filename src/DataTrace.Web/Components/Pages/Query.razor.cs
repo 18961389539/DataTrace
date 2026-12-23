@@ -438,6 +438,10 @@ public partial class Query
             }
             else if (_workOrderId is { } selected)
             {
+                var selectedOrder = _workOrders.FirstOrDefault(order => order.Id == selected);
+                _workOrderMatchMode = selectedOrder?.BindingMode == WorkOrderBindingMode.Exact
+                    ? WorkOrderMatchMode.Bound
+                    : WorkOrderMatchMode.Inferred;
                 ApplyWorkOrderFilters(selected, toast: false);
             }
         }

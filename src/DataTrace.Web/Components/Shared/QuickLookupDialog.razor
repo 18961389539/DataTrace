@@ -6,20 +6,19 @@
     </TitleContent>
     <DialogContent>
         <MudTextField @ref="_input" @bind-Value="_value" @bind-Value:after="StateHasChanged"
-                      Label="流水号或托盘码" Placeholder="扫码枪扫描后回车"
+                      Label="统一查询" Placeholder="扫描或输入编号后回车"
                       Immediate="true" Clearable="true" Variant="Variant.Outlined"
                       Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.QrCodeScanner"
                       OnKeyDown="OnKeyDown" />
         <MudText Typo="Typo.caption" Class="dt-muted mt-2">
-            回车自动识别：形如 20261012-002061 按流水号查询，其余按托盘码查询。
-            结果会打开「数据查询」并保留条件，可直接继续核对。
+            支持产品 SN、托盘码、工单号、零部件 SN、零部件批次号、MES 回执号、质量异常单号。
+            回车后自动识别对象类型；多个匹配结果时在统一查询页选择。
         </MudText>
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Cancel">取消</MudButton>
-        <MudButton Disabled="@(string.IsNullOrWhiteSpace(_value))" OnClick="@(() => Submit(serial: false))">按托盘码</MudButton>
         <MudButton Disabled="@(string.IsNullOrWhiteSpace(_value))" Variant="Variant.Filled" Color="Color.Primary"
-                   OnClick="@(() => Submit(serial: null))">
+                   OnClick="Submit">
             查询
         </MudButton>
     </DialogActions>
@@ -49,14 +48,13 @@
     {
         if (args.Key == "Enter")
         {
-            Submit(serial: null);
+            Submit();
         }
     }
 
     private void Cancel() => MudDialog?.Cancel();
 
-    /// <param name="serial">null = 按格式自动识别；true/false = 用户明确指定。</param>
-    private void Submit(bool? serial)
+    private void Submit()
     {
         var value = _value?.Trim();
         if (string.IsNullOrEmpty(value))
@@ -64,6 +62,7 @@
             return;
         }
 
-        MudDialog?.Close(DialogResult.Ok(new LookupRequest(value, serial ?? SerialPattern.IsMatch(value))));
+        // IsSerial 仅为兼容旧调用方保留；统一查询页会重新识别所有对象类型。
+        MudDialog?.Close(DialogResult.Ok(new LookupRequest(value, SerialPattern.IsMatch(value))));
     }
 }

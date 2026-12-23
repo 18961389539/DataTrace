@@ -15,6 +15,66 @@ public sealed record TraceAnomaly(
     string? MonthKey = null,
     long? SessionId = null);
 
+/// <summary>单个工站在一次会话中的实际状态。</summary>
+public enum TraceStationStatus
+{
+    /// <summary>已过站（只有一次记录）。</summary>
+    Visited = 0,
+
+    /// <summary>待过站：会话仍在进行中，该工站尚未到达。</summary>
+    Pending = 1,
+
+    /// <summary>跳站：后续工站已有生产记录，本工站没有。</summary>
+    Skipped = 2,
+
+    /// <summary>漏站：会话已结束，该工站全程没有生产记录。</summary>
+    Missing = 3,
+
+    /// <summary>正常返工：返工/复测导致的重复过站，不算异常。</summary>
+    Rework = 4,
+
+    /// <summary>路线外工站：生产时该工站不在当时的路线里（后来新增或才启用）。</summary>
+    OutsideRoute = 5,
+
+    /// <summary>无法确认：历史工艺路线无法还原，既不能判漏站也不能判正常。</summary>
+    Unconfirmed = 6
+}
+
+/// <summary>一次会话的工站路线判定结果。</summary>
+public sealed record TraceStationAssessment(
+    int StationId,
+    string Code,
+    string Name,
+    int Sequence,
+    TraceStationStatus Status,
+    int VisitCount,
+    string Description);
+
+/// <summary>一次会话的完整路线判定：还原出来的路线 + 逐工站状态 + 异常清单。</summary>
+public sealed record TraceRouteAssessment(
+    TraceRouteResolution Route,
+    IReadOnlyList<TraceStationAssessment> Stations,
+    IReadOnlyList<TraceAnomaly> Anomalies);
+
+/// <summary>产品档案里的单个工站路线状态。</summary>
+public sealed record ProductStationRouteItem(
+    int StationId,
+    string Code,
+    string Name,
+    int Sequence,
+    TraceStationStatus Status,
+    int VisitCount,
+    string Description);
+
+/// <summary>产品档案里的单次会话路线判定（含路线依据）。</summary>
+public sealed record ProductSessionRoute(
+    string? MonthKey,
+    long? SessionId,
+    string RouteSourceText,
+    bool RouteConfirmed,
+    IReadOnlyList<ProductStationRouteItem> Stations,
+    IReadOnlyList<TraceAnomaly> Anomalies);
+
 /// <summary>首次合格结果与最终合格结果汇总，附返工次数与原因。</summary>
 public sealed record ProductJudgementSummary(
     Judgement FirstPass,
@@ -286,6 +346,15 @@ public interface IProductTraceabilityService
     Task UnbindComponentAsync(UnbindComponentRequest request, CancellationToken cancellationToken = default);
     Task<ProductGenealogyBinding> ReplaceComponentAsync(ReplaceComponentRequest request, CancellationToken cancellationToken = default);
     Task<ProductReworkRecord> AddReworkAsync(AddProductReworkRequest request, CancellationToken cancellationToken = default);
+
+    /// <summary>待复测/返工结论仍为 Pending 的产品登记，供工作台待办汇总。</summary>
+    Task<IReadOnlyList<ProductReworkRecord>> ListPendingRetestAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ProductReworkRecord>>([]);
+
+    /// <summary>有待复测/返工产品的在装零部件批次，供质量工作台提示异常批次。</summary>
+    Task<IReadOnlyList<string>> ListSuspectComponentBatchesAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
+
     Task<IReadOnlyList<TestEquipment>> ListEquipmentAsync(string? stationCode = null, CancellationToken cancellationToken = default);
     Task<TestEquipment> SaveEquipmentAsync(SaveTestEquipmentRequest request, CancellationToken cancellationToken = default);
 }

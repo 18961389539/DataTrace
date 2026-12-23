@@ -536,6 +536,33 @@ public sealed class ProductTraceabilityTests : IDisposable
     }
 
     [Fact]
+    public async Task Workbench_queries_return_pending_retests_and_only_suspect_active_batches()
+    {
+        var (factory, _) = await CreateConfigDbAsync();
+        await SeedStationsAsync(factory);
+        var service = new ProductTraceabilityService(factory, new FakeCollectQuery(_ => []));
+
+        await service.BindComponentAsync(new BindComponentRequest(
+            "P-101", "CMP-101", "BATCH-A", "PART-01", "压力传感器", "供应商甲", "OP10", null, "admin"));
+        await service.BindComponentAsync(new BindComponentRequest(
+            "P-102", "CMP-102", "BATCH-B", "PART-01", "压力传感器", "供应商甲", "OP10", null, "admin"));
+        await service.BindComponentAsync(new BindComponentRequest(
+            "P-103", "CMP-103", "BATCH-C", "PART-01", "压力传感器", "供应商甲", "OP10", null, "admin"));
+
+        await service.AddReworkAsync(new AddProductReworkRequest(
+            "P-101", ProductReworkKind.Rework, "OP10", "待复测", "admin", T0, ProductReworkResult.Pending));
+        await service.AddReworkAsync(new AddProductReworkRequest(
+            "P-102", ProductReworkKind.Rework, "OP10", "待复测", "admin", T0.AddMinutes(1), ProductReworkResult.Pending));
+        await service.AddReworkAsync(new AddProductReworkRequest(
+            "P-103", ProductReworkKind.Rework, "OP10", "已合格", "admin", T0.AddMinutes(2), ProductReworkResult.Ok));
+
+        var pending = await service.ListPendingRetestAsync();
+        Assert.Equal(["P-102", "P-101"], pending.Select(x => x.ProductSerialNo).ToArray());
+        var batches = await service.ListSuspectComponentBatchesAsync();
+        Assert.Equal(["BATCH-A", "BATCH-B"], batches.ToArray());
+    }
+
+    [Fact]
     public async Task Dossier_returns_null_for_unknown_serial_and_validates_inputs()
     {
         var (factory, _) = await CreateConfigDbAsync();

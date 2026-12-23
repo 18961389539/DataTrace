@@ -1,4 +1,5 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Acquisition;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
@@ -19,6 +20,7 @@ using DataTrace.Infrastructure.Reporting;
 using DataTrace.Infrastructure.Seeding;
 using DataTrace.Application.Backup;
 using DataTrace.Infrastructure.Backup;
+using DataTrace.Infrastructure.Diagnostics;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Events;
 using DataTrace.Domain.Validation;
@@ -265,6 +267,15 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetService<IDataMaintenanceBarrier>(),
             sp.GetRequiredService<IServiceScopeFactory>()));
         services.AddScoped<IMesReconciliationService, MesReconciliationService>();
+        // 故障诊断助手：证据收集 → 规则判定 → 建议。规则引擎与建议服务是纯逻辑，
+        // 放单例；收集器要读月库与配置库，跟随作用域。
+        services.AddSingleton<DiagnosticRuleEngine>();
+        services.AddSingleton<IFaultSuggestionService, RuleBasedFaultSuggestionService>();
+        services.AddSingleton(new FaultDiagnosisOptions());
+        services.AddScoped<IFaultTopologyReader, FaultTopologyReader>();
+        services.AddScoped<IFaultAlarmReader, FaultAlarmReader>();
+        services.AddScoped<IFaultEvidenceCollector, FaultEvidenceCollector>();
+        services.AddScoped<IFaultAnalysisService, FaultAnalysisService>();
         // 在制索引意图对账：启动对账 + 周期兜底（见 SessionIndexReconciler）。
         // 必须是 Scoped：它依赖 Scoped 的 IActiveSessionStore（持 ConfigDbContext），
         // 注册成 Singleton 会在 Development 的 ValidateScopes 下直接让 builder.Build() 失败。
@@ -334,12 +345,16 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
         services.AddScoped<IProductTraceabilityService, ProductTraceabilityService>();
+        services.AddScoped<IUniversalLookupService, UniversalLookupService>();
         // 应用服务模块增强：配置仿真/双人审核、报警风暴与屏蔽、采集回放、恢复操作台、MES 适配器。
         services.AddSingleton<ConfigurationSafetyAnalyzer>();
         services.AddSingleton<IConfigurationSimulationService, ConfigurationSimulationService>();
         services.AddScoped<IRecipeRecalculationService>(sp => new RecipeRecalculationService(
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetService<IRuntimeStore>()));
+        services.AddScoped<IConfigurationBacktestService>(sp => new ConfigurationBacktestService(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetService<IRuntimeAnalytics>()));
         services.AddScoped<IConfigurationDualReviewService>(sp => new ConfigurationDualReviewService(
             sp.GetRequiredService<IConfigurationVersionService>(),
             sp.GetRequiredService<ConfigurationDualReviewPolicy>(),

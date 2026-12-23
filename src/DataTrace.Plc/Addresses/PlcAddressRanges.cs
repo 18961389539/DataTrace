@@ -58,6 +58,185 @@ public static class PlcAddressRanges
         _ => []
     };
 
+    /// <summary>存储区域的可读名称（供地址内存地图筛选与表格展示）。</summary>
+    public static string AreaDisplayName(PlcBrand brand, string area)
+    {
+        if (string.IsNullOrWhiteSpace(area))
+        {
+            return "未知区域";
+        }
+
+        var key = area.Trim().ToUpperInvariant();
+        return brand switch
+        {
+            PlcBrand.ModbusTcp => key switch
+            {
+                "HOLDING" => "保持寄存器",
+                "INPUT" => "输入寄存器",
+                "COIL" => "线圈",
+                "DISCRETE" => "离散输入",
+                _ => key
+            },
+            PlcBrand.SiemensS7 => key switch
+            {
+                "M" => "M 标志位",
+                "I" => "I 输入",
+                "Q" => "Q 输出",
+                "V" => "V 数据块",
+                _ when key.StartsWith("DB", StringComparison.Ordinal) => $"{key} 数据块",
+                _ => key
+            },
+            _ => key switch
+            {
+                "D" or "DM" => "D 数据寄存器",
+                "W" => "W 链接寄存器",
+                "R" => "R 文件寄存器",
+                "ZR" => "ZR 文件寄存器",
+                "SD" => "SD 特殊寄存器",
+                "SW" => "SW 特殊链接寄存器",
+                "EM" => "EM 扩展寄存器",
+                "FM" => "FM 文件寄存器",
+                "WR" => "WR 链接寄存器",
+                "HR" => "HR 保持继电器",
+                "AR" => "AR 辅助继电器",
+                "CIO" => "CIO 输入输出",
+                _ => $"{key} 区"
+            }
+        };
+    }
+
+    /// <summary>工程师定义的地址保留区范围（闭区间，单位由 <see cref="OffsetUnit"/> 决定）。</summary>
+    public sealed record PlcAddressSpan(
+        PlcBrand Brand,
+        string Area,
+        int StartOffset,
+        int EndOffset,
+        OffsetUnit OffsetUnit,
+        string StartText,
+        string EndText,
+        string RangeText,
+        int WordCount,
+        PlcAddressOccupancy Occupancy);
+
+    /// <summary>
+    /// 解析「D200～D219」「D200-D219」「D200」等地址范围写法为占用区间。
+    /// 仅支持字地址；两端必须位于同一存储区域。
+    /// </summary>
+    public static bool TryParseSpan(PlcBrand brand, string? rangeText, out PlcAddressSpan span, out string? error)
+    {
+        span = null!;
+        error = null;
+        var text = (rangeText ?? "").Trim().TrimStart('\uFEFF');
+        if (text.Length == 0)
+        {
+            error = "地址范围不能为空";
+            return false;
+        }
+
+        string? endToken = null;
+        var startToken = text;
+        var separatorIndex = -1;
+        for (var i = 0; i < text.Length - 1; i++)
+        {
+            if (text[i] == '.' && text[i + 1] == '.')
+            {
+                separatorIndex = i;
+                endToken = text[(i + 2)..].Trim();
+                break;
+            }
+        }
+
+        if (separatorIndex < 0)
+        {
+            separatorIndex = text.IndexOfAny(['~', '～', '-', '–', '—', '至']);
+            if (separatorIndex >= 0)
+            {
+                endToken = text[(separatorIndex + 1)..].Trim();
+            }
+        }
+
+        if (separatorIndex >= 0)
+        {
+            startToken = text[..separatorIndex].Trim();
+        }
+
+        var parser = AddressParsers.For(brand);
+        if (startToken.Length == 0 || !parser.TryParse(startToken, out var start) || start.IsBit)
+        {
+            error = $"无法解析起始字地址：{startToken}";
+            return false;
+        }
+
+        if (!TryValidate(brand, start.Area, start.Offset, 1, start.OffsetUnit, -1, isBit: false, out var startError))
+        {
+            error = startError;
+            return false;
+        }
+
+        var endOffset = start.Offset;
+        if (!string.IsNullOrWhiteSpace(endToken))
+        {
+            PlcAddress? end = null;
+            if (parser.TryParse(endToken, out var parsedEnd) && !parsedEnd.IsBit)
+            {
+                end = parsedEnd;
+            }
+            else if (int.TryParse(endToken, out var numericEnd))
+            {
+                end = new PlcAddress(start.Area, numericEnd, -1, AddressKind.Word, $"{start.Area}{numericEnd}", start.OffsetUnit);
+            }
+
+            if (end is null)
+            {
+                error = $"无法解析结束字地址：{endToken}";
+                return false;
+            }
+
+            if (!string.Equals(end.Area, start.Area, StringComparison.OrdinalIgnoreCase)
+                || end.OffsetUnit != start.OffsetUnit)
+            {
+                error = "起始地址与结束地址必须位于同一存储区域";
+                return false;
+            }
+
+            endOffset = end.Offset;
+        }
+
+        if (endOffset < start.Offset)
+        {
+            error = "结束地址不能小于起始地址";
+            return false;
+        }
+
+        var stride = start.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+        var delta = endOffset - start.Offset;
+        if (delta % stride != 0)
+        {
+            error = "地址范围未按字边界对齐";
+            return false;
+        }
+
+        var wordCount = delta / stride + 1;
+        if (!TryValidate(brand, start.Area, start.Offset, wordCount, start.OffsetUnit, -1, isBit: false, out var spanError))
+        {
+            error = spanError;
+            return false;
+        }
+
+        if (!PlcAddressOccupancy.TryCreateSpan(
+                brand, start.Area, start.Offset, endOffset, start.OffsetUnit, template: null, out var occupancy))
+        {
+            error = "地址范围无法构造占用区间";
+            return false;
+        }
+
+        var range = wordCount <= 1 ? occupancy.StartText : $"{occupancy.StartText}～{occupancy.EndText}";
+        span = new PlcAddressSpan(
+            brand, start.Area, start.Offset, endOffset, start.OffsetUnit,
+            occupancy.StartText, occupancy.EndText, range, wordCount, occupancy);
+        return true;
+    }
+
     public static PlcAddressRange? For(PlcBrand brand, string area)
     {
         if (string.IsNullOrWhiteSpace(area))

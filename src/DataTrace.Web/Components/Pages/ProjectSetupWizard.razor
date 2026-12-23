@@ -905,10 +905,20 @@
                 Purpose = t.Purpose
             }).ToList();
 
-            var preview = TagImportService.BuildPreview(existing, file.Name, ms.ToArray());
+            var preview = TagImportService.BuildPreview(existing, file.Name, ms.ToArray(),
+                new TagImportOptions { Brand = CurrentPlcEntity().Brand });
             if (preview.ParseError is not null)
             {
                 _error = $"点表解析失败：{preview.ParseError}";
+                return;
+            }
+
+            if (preview.HasUnconfirmedRiskyMappings)
+            {
+                var pending = preview.ColumnMappings
+                    .Where(m => m.RequiresConfirmation)
+                    .Select(m => $"{m.RawHeader} → {m.DisplayLabel}（置信度{TagSmartMapper.ConfidenceLabel(m.Confidence)}）");
+                _importSummary = $"点表「{file.Name}」识别到需人工确认的列映射：{string.Join("、", pending)}。本次未自动应用，请到工站点位页使用「导入点位」预览核对确认后再应用。";
                 return;
             }
 

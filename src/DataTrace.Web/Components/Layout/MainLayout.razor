@@ -195,7 +195,7 @@
 
     private async Task QuickLookupAsync()
     {
-        var dialog = await DialogService.ShowAsync<QuickLookupDialog>("快速查找",
+        var dialog = await DialogService.ShowAsync<QuickLookupDialog>("统一查询",
             new DialogOptions { MaxWidth = MaxWidth.ExtraSmall, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
         if (result is null || result.Canceled
@@ -204,32 +204,7 @@
             return;
         }
 
-        var parts = new List<string>();
-        if (request.IsSerial)
-        {
-            parts.Add($"serial={Uri.EscapeDataString(request.Value)}");
-            // 流水号前缀就是日期：直接把区间收到那一天，跨月查历史件也不会得到「0 条」。
-            if (request.Value.Length >= 8
-                && DateTime.TryParseExact(request.Value[..8], "yyyyMMdd",
-                    System.Globalization.CultureInfo.InvariantCulture,
-                    System.Globalization.DateTimeStyles.None, out var day))
-            {
-                parts.Add($"from={day:yyyy-MM-dd}");
-                parts.Add($"to={day:yyyy-MM-dd}");
-            }
-            else
-            {
-                parts.Add("days=31");
-            }
-        }
-        else
-        {
-            parts.Add($"pallet={Uri.EscapeDataString(request.Value)}");
-            parts.Add("days=31");
-        }
-
-        parts.Add("scan=1");
-        Nav.NavigateTo($"query?{string.Join("&", parts)}");
+        Nav.NavigateTo($"lookup?q={Uri.EscapeDataString(request.Value.Trim())}");
     }
 
     /// <summary>

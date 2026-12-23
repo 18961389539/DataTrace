@@ -43,11 +43,12 @@ public sealed class QuickLookupDialogTests : WebTestBase
     }
 
     [Fact]
-    public async Task Explicit_pallet_choice_wins_over_the_serial_shape()
+    public async Task Any_supported_identifier_is_returned_for_unified_lookup()
     {
-        var request = await SubmitAsync("20261012-002061", "按托盘码");
+        var request = await SubmitAsync("CMP-001", "查询");
 
         Assert.NotNull(request);
+        Assert.Equal("CMP-001", request.Value);
         Assert.False(request.IsSerial);
     }
 }

@@ -22,7 +22,21 @@ public class ProductReworkRecord
     /// <summary>登记人。</summary>
     public string Operator { get; set; } = "";
 
+    /// <summary>
+    /// 实际发生时间（产线上真正发生返工/复测的时刻）。
+    /// </summary>
+    /// <remarks>
+    /// 与 <see cref="RegisteredAt"/> 分开：补录一条早上的返工时，
+    /// 发生时间是 08:00，登记时间是下午 15:00。两者混用会把补录排到所有真实记录之后，
+  /// 从而改写产品的最终判定。
+    /// </remarks>
     public DateTime OccurredAt { get; set; } = DateTime.Now;
+
+    /// <summary>登记时间（这条记录被录入系统的时间）。历史数据可能为空。</summary>
+    public DateTime? RegisteredAt { get; set; }
+
+    /// <summary>关联的生产会话 Id（可空）：返工/复测发生在哪一次生产过程中。</summary>
+    public long? SessionId { get; set; }
 
     /// <summary>返工/复测结论：待复测、合格或不合格。</summary>
     public ProductReworkResult Result { get; set; } = ProductReworkResult.Pending;

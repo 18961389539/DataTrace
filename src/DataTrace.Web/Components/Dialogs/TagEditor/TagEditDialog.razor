@@ -19,10 +19,12 @@
 @inject IRuntimeStatusHub RuntimeStatus
 @inject IJSRuntime Js
 @inject NavigationManager Navigation
+@inject ITagEditorModeStore ModeStore
+@inject IPlcAddressReserveStore AddressReserves
 
 <MudDialog Class="dt-tag-editor-dialog">
     <DialogContent>
-        <div class="dt-tag-editor">
+        <div class="dt-tag-editor @(IsSimpleMode ? "dt-tag-editor--simple" : "dt-tag-editor--professional")">
             @* 上下文：一眼看清正在改哪台工站、哪条 PLC 连接、当前是否在线。 *@
             <div class="dt-tag-editor-context" role="group" aria-label="当前工站与 PLC">
                 <span class="dt-tag-editor-context-item">
@@ -40,6 +42,59 @@
                 </span>
             </div>
             <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-hint">@SourceHint</MudText>
+
+            @* 模式切换只改变显示范围，不清空任何已填配置；上次选择按浏览器本地偏好恢复。 *@
+            <div class="dt-tag-editor-modebar" role="group" aria-label="编辑模式">
+                <MudButton Size="Size.Small" Color="Color.Primary"
+                           Variant="@(IsSimpleMode ? Variant.Filled : Variant.Outlined)"
+                           OnClick="SwitchToSimpleAsync" aria-label="简易模式">简易模式</MudButton>
+                <MudButton Size="Size.Small" Color="Color.Primary"
+                           Variant="@(IsProfessionalMode ? Variant.Filled : Variant.Outlined)"
+                           OnClick="SwitchToProfessionalAsync" aria-label="专业模式">专业模式</MudButton>
+                <MudText Typo="Typo.caption" Class="dt-muted dt-tag-editor-mode-hint">@ModeHintText</MudText>
+            </div>
+
+            @* 始终可见的实时结果摘要：两种模式下都展示当前点位、读数、工程量、规格、判定、质量与生效配置。 *@
+            <section class="dt-tag-editor-card dt-tag-editor-summary" aria-label="实时结果摘要">
+                <div class="dt-tag-editor-summary-head">
+                    <h3 class="dt-tag-editor-card-title">实时结果摘要</h3>
+                    <strong class="dt-tag-editor-summary-name">@SummaryTagName</strong>
+                    @if (_sampleStale)
+                    {
+                        <span class="dt-tag-editor-stale-badge" role="status">已过期</span>
+                    }
+                </div>
+                <dl class="dt-tag-editor-summary-grid">
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>@AddressLabel</dt>
+                        <dd>@AddressDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>原始读数</dt>
+                        <dd>@RawDecimalDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>工程量</dt>
+                        <dd>@ConvertedDisplay</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>规格范围</dt>
+                        <dd>@SummarySpecRangeText</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>当前判定</dt>
+                        <dd class="@SummaryVerdictClass">@SummaryVerdictText</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item">
+                        <dt>数据质量</dt>
+                        <dd>@SummaryDataQualityText</dd>
+                    </div>
+                    <div class="dt-tag-editor-summary-item dt-tag-editor-summary-item--wide">
+                        <dt>生效配置</dt>
+                        <dd>@EffectiveConfigSummary</dd>
+                    </div>
+                </dl>
+            </section>
 
             <div class="dt-tag-editor-columns">
                 <TagBasicPanel Owner="this" />
@@ -122,32 +177,53 @@
                             <MudTextField @bind-Value="_tag.Unit" Label="@Units.Label" Margin="Margin.Dense"
                                           Variant="Variant.Outlined" aria-label="单位" />
                         }
-                        @if (IsNumeric && !IsFileSource && !IsComputed)
+                        @if (!IsSimpleMode && IsNumeric && !IsFileSource && !IsComputed)
                         {
                             <MudNumericField @bind-Value="_tag.Offset" Label="偏移" HelperText="默认 0"
                                              Immediate="true"
                                              Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="偏移" />
                         }
-                        <div>
-                            <MudSelect T="TagEvaluationMode" @bind-Value="_tag.EvaluationMode"
-                                       @bind-Value:after="OnEvaluationModeChanged"
-                                       Label="判定模式" HelperText="@EvaluationModeHelperText"
-                                       Margin="Margin.Dense" Variant="Variant.Outlined"
-                                       aria-label="判定模式">
-                                @foreach (var mode in Enum.GetValues<TagEvaluationMode>())
+                        @if (!IsSimpleMode)
+                        {
+                            <div>
+                                <MudSelect T="TagEvaluationMode" @bind-Value="_tag.EvaluationMode"
+                                           @bind-Value:after="OnEvaluationModeChanged"
+                                           Label="判定模式" HelperText="@EvaluationModeHelperText"
+                                           Margin="Margin.Dense" Variant="Variant.Outlined"
+                                           aria-label="判定模式">
+                                    @foreach (var mode in Enum.GetValues<TagEvaluationMode>())
+                                    {
+                                        <MudSelectItem Value="mode">@EvaluationModeText(mode)</MudSelectItem>
+                                    }
+                                </MudSelect>
+                            </div>
+                        }
+                        else if (_tag.EvaluationMode != TagEvaluationMode.NumericRange)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted" role="status">
+                                判定模式：@EvaluationModeText(_tag.EvaluationMode)（高级判定请在专业模式中编辑）
+                            </MudText>
+                        }
+                        @if (IsSimpleMode && ConversionIssues.Count > 0)
+                        {
+                            <div class="dt-tag-editor-conversion-issues" aria-label="换算参数校验">
+                                @foreach (var issue in ConversionIssues)
                                 {
-                                    <MudSelectItem Value="mode">@EvaluationModeText(mode)</MudSelectItem>
+                                    <div class="dt-tag-editor-conversion-issue @TagEditDialog.IssueClass(issue)"
+                                         role="@(issue.BlocksSave ? "alert" : "status")">
+                                        @TagEditDialog.IssuePrefix(issue)@issue.Message
+                                    </div>
                                 }
-                            </MudSelect>
-                        </div>
+                            </div>
+                        }
                         <div class="dt-tag-editor-switch">
                             <MudSwitch @bind-Value="_tag.Enabled" Label="启用" Color="Color.Primary" aria-label="启用点位" />
                         </div>
                     </div>
                 </section>
 
-                @* 离散/状态码判定规则：等于/不等于/集合/状态码映射/仅记录的专属配置。 *@
-                @if (_tag.EvaluationMode != TagEvaluationMode.NumericRange)
+                @* 离散/状态码判定规则：等于/不等于/集合/状态码映射/仅记录的专属配置（专业模式）。 *@
+                @if (!IsSimpleMode && _tag.EvaluationMode != TagEvaluationMode.NumericRange)
                 {
                     <section class="dt-tag-editor-card" aria-label="判定规则">
                         <h3 class="dt-tag-editor-card-title">判定规则</h3>
@@ -264,14 +340,60 @@
                 }
             </div>
 
-            @if (!IsFileSource && IsNumeric && !IsComputed)
+            @if (IsSimpleMode && (AdvancedSummaryItems.Count > 0 || AdvancedValidationErrors.Count > 0))
+            {
+                @* 高级参数仍在点位配置里生效，简易模式只给摘要并保留进入专业模式的入口。 *@
+                <section class="dt-tag-editor-card dt-tag-editor-advanced-summary" aria-label="高级参数摘要">
+                    <h3 class="dt-tag-editor-card-title">高级参数摘要（已生效，可在专业模式中编辑）</h3>
+                    @if (AdvancedSummaryItems.Count > 0)
+                    {
+                        <ul class="dt-tag-editor-advanced-summary-list">
+                            @foreach (var item in AdvancedSummaryItems)
+                            {
+                                <li>@item</li>
+                            }
+                        </ul>
+                    }
+                    @if (AdvancedValidationErrors.Count > 0)
+                    {
+                        <ul class="dt-tag-editor-advanced-summary-errors" role="alert" aria-label="高级参数校验错误">
+                            @foreach (var error in AdvancedValidationErrors)
+                            {
+                                <li class="text-error">⚠ @error</li>
+                            }
+                        </ul>
+                    }
+                </section>
+            }
+
+            @if (!IsSimpleMode && !IsFileSource && IsNumeric && !IsComputed)
             {
                 <TagConversionPanel Owner="this" />
             }
 
             <TagAddressPanel Owner="this" />
 
-            <TagComputationPanel Owner="this" />
+            @if (!IsSimpleMode)
+            {
+                <TagComputationPanel Owner="this" />
+            }
+            else if (IsComputed)
+            {
+                @* 计算点位在简易模式下也必须能填写数学表达式，否则无法保存。 *@
+                <section class="dt-tag-editor-card" aria-label="计算点位">
+                    <h3 class="dt-tag-editor-card-title">计算点位</h3>
+                    <div class="dt-tag-editor-fields">
+                        <MudTextField @bind-Value="_tag.Expression" @bind-Value:after="OnSimpleExpressionChangedAsync"
+                                      Label="数学表达式" Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                      HelperText="点位名称直接作为变量，例如：入口压力 - 出口压力"
+                                      Error="@(_expressionError is not null)" ErrorText="@_expressionError"
+                                      aria-label="数学表达式" />
+                        <MudText Typo="Typo.caption" Class="dt-muted">
+                            条件采集、无效值、精度与多点标定请在专业模式中配置。
+                        </MudText>
+                    </div>
+                </section>
+            }
 
             @if (IsFileSource && !StationHasFilePath)
             {
@@ -343,16 +465,18 @@
 
             @if (ShowSpecLimits)
             {
-                <TagLimitPanel Owner="this" />
+                <TagLimitPanel Owner="this" Simple="@IsSimpleMode" />
             }
 
-            @if (ShowSpecLimits && (_tag.Id > 0 || Recipes.Count > 0))
+            @if (!IsSimpleMode && ShowSpecLimits && (_tag.Id > 0 || Recipes.Count > 0))
             {
                 <TagRecipePanel Owner="this" />
             }
-            }
 
-            <TagAdvancedPanel Owner="this" />
+            @if (!IsSimpleMode)
+            {
+                <TagAdvancedPanel Owner="this" />
+            }
         </div>
     </DialogContent>
     <DialogActions>
@@ -360,12 +484,20 @@
             <div class="dt-tag-editor-actions-left">
                 <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
                            StartIcon="@Icons.Material.Filled.ContentCopy" OnClick="CopyTag">复制点位</MudButton>
+                @if (PreviousTag is not null)
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                               OnClick="CopyPreviousCommonParametersAsync" Disabled="@(!CanCopyPreviousCommon)"
+                               aria-label="复制上一点位常用参数">复制上一点位常用参数</MudButton>
+                }
                 <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="RestoreOriginal"
                            Disabled="@(!CanRestore)">恢复原值</MudButton>
             </div>
             <span class="dt-tag-editor-actions-note">保存后立即下发采集器</span>
             <div class="dt-tag-editor-actions-right">
                 <MudButton OnClick="CancelAsync">取消</MudButton>
+                <MudButton Color="Color.Primary" Variant="Variant.Outlined" OnClick="SaveAndNewAsync"
+                           Disabled="@FileProbeBusy">保存并新增下一点位</MudButton>
                 <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SubmitAsync">保存并下发</MudButton>
             </div>
         </div>

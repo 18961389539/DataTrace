@@ -23,6 +23,10 @@ public interface IConfigDraftStore
 
     /// <summary>是否存在指定前缀（如 plc:、recipe:）的本机草稿，用于页面发布状态提示。</summary>
     Task<bool> HasAnyAsync(string keyPrefix, CancellationToken cancellationToken = default);
+
+    /// <summary>列出指定前缀的本机草稿键（不带前缀存储键），供工作台待办中心统计未完成草稿。</summary>
+    Task<IReadOnlyList<string>> ListKeysAsync(string keyPrefix, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
 }
 
 public sealed class BrowserConfigDraftStore : IConfigDraftStore
@@ -73,15 +77,20 @@ public sealed class BrowserConfigDraftStore : IConfigDraftStore
     }
 
     public async Task<bool> HasAnyAsync(string keyPrefix, CancellationToken cancellationToken = default)
+        => (await ListKeysAsync(keyPrefix, cancellationToken).ConfigureAwait(false)).Count > 0;
+
+    public async Task<IReadOnlyList<string>> ListKeysAsync(string keyPrefix, CancellationToken cancellationToken = default)
     {
         try
         {
             var keys = await _js.InvokeAsync<string[]?>("dtConfigDraftKeys", cancellationToken);
-            return keys?.Any(key => key.StartsWith(keyPrefix, StringComparison.Ordinal)) == true;
+            return (keys ?? [])
+                .Where(key => string.IsNullOrEmpty(keyPrefix) || key.StartsWith(keyPrefix, StringComparison.Ordinal))
+                .ToList();
         }
         catch (Exception)
         {
-            return false;
+            return [];
         }
     }
 }

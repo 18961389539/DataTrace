@@ -54,7 +54,13 @@ public sealed class FakeConfigRepository : IConfigRepository
 
     public List<ConfigurationRevisionSummary> RevisionHistory { get; } = [];
 
+    public List<ConfigurationReviewRecord> PendingReviews { get; } = [];
+
     public Dictionary<long, ConfigurationRevision> RevisionDetails { get; } = [];
+
+    public Task<IReadOnlyList<ConfigurationReviewRecord>> GetPendingConfigurationReviewsAsync(
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<ConfigurationReviewRecord>>(PendingReviews.ToList());
 
     /// <summary>置为异常工厂即可让读取/保存失败，用于验证页面的降级分支。</summary>
     public Func<Exception>? FailWith { get; set; }

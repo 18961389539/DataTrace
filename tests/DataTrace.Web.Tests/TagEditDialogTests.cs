@@ -7,6 +7,7 @@ using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Web.Components.Dialogs;
+using DataTrace.Web.Services;
 using Microsoft.AspNetCore.Components;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
@@ -86,6 +87,22 @@ public partial class TagEditDialogTests : WebTestBase
         return tag;
     }
 
+    /// <summary>测试用固定模式偏好：既有用例针对完整专业模式表单，新模式用例可显式传入简易模式或共享存储。</summary>
+    private sealed class FixedTagEditorModeStore : ITagEditorModeStore
+    {
+        public TagEditorMode Mode { get; set; }
+
+        public FixedTagEditorModeStore(TagEditorMode mode) => Mode = mode;
+
+        public Task<TagEditorMode> LoadAsync(CancellationToken cancellationToken = default) => Task.FromResult(Mode);
+
+        public Task SaveAsync(TagEditorMode mode, CancellationToken cancellationToken = default)
+        {
+            Mode = mode;
+            return Task.CompletedTask;
+        }
+    }
+
     /// <summary>打开真对话框：返回它的宿主（供断言渲染内容）与结果句柄（供断言是否已交回）。</summary>
     private async Task<(IRenderedComponent<MudDialogProvider> Provider, IDialogReference Reference)> OpenAsync(
         TagDefinition tag,
@@ -97,8 +114,12 @@ public partial class TagEditDialogTests : WebTestBase
         IReadOnlyList<Recipe>? recipes = null,
         IReadOnlyList<TagDefinition>? siblings = null,
         IReadOnlyList<Station>? peerStations = null,
-        Recipe? activeRecipe = null)
+        Recipe? activeRecipe = null,
+        TagEditorMode mode = TagEditorMode.Professional,
+        ITagEditorModeStore? modeStore = null,
+        TagDefinition? previousTag = null)
     {
+        Context.Services.AddSingleton<ITagEditorModeStore>(modeStore ?? new FixedTagEditorModeStore(mode));
         Context.Services.AddSingleton<IDialogService, DialogService>();
         RenderPopoverHost();
         var provider = Context.Render<MudDialogProvider>();
@@ -134,6 +155,11 @@ public partial class TagEditDialogTests : WebTestBase
         if (activeRecipe is not null)
         {
             parameters["ActiveRecipe"] = activeRecipe;
+        }
+
+        if (previousTag is not null)
+        {
+            parameters["PreviousTag"] = previousTag;
         }
 
         var reference = await dialogs.ShowAsync<TagEditDialog>("点位", parameters);

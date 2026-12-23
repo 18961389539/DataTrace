@@ -28,8 +28,8 @@ partial class RuntimeStore
         CancellationToken cancellationToken = default)
     {
         var maxRecords = query.MaxRecords <= 0 ? 20000 : query.MaxRecords;
-        var fromMonth = query.From.ToString("yyyy-MM");
-        var toMonth = query.To.ToString("yyyy-MM");
+        var fromMonth = query.From.ToString("yyyyMM");
+        var toMonth = query.To.ToString("yyyyMM");
         var aggregation = await _queries.AggregateAsync<ConfigurationBacktestRecordRow>(
             "config.backtest.records",
             async (db, month, ct) =>

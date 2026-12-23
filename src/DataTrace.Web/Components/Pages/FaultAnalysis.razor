@@ -1,0 +1,264 @@
+@page "/diagnostics/fault-analysis"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Diagnostics
+@using DataTrace.Globalization
+@inject IFaultAnalysisService Analysis
+@inject IConfigRepository Config
+@inject NavigationManager Nav
+
+@* 故障诊断助手：把报警证据、通信性能、采集耗时、失败留证与 MES 对账收成一份证据，
+   按通信→握手→读取→数据保存→业务判定与回写的次序判定根因。
+   全程只读：诊断不写 PLC、不改判定标准、不清故障。 *@
+
+<PageHeader Title="@PageTitles.FaultAnalysis" Description="@PageDescriptions.FaultAnalysis"
+            HelpRoute="diagnostics/fault-analysis" Busy="@_busy">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(_report?.AbnormalStationCount > 0 ? Color.Warning : Color.Default)">
+            异常工站 @(_report?.AbnormalStationCount ?? 0)
+        </MudChip>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">
+                @_report.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss")
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.History"
+                   Href="/diagnostics">运行诊断</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@_busy" OnClick="AnalyzeAsync">开始诊断</MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+    <div class="d-flex align-center flex-wrap gap-2">
+        <MudText Typo="Typo.body2">
+            诊断全程<strong>只读</strong>：不写 PLC、不改限值与判定标准、不清故障、不放行产品。
+            结论按<strong>通信 → 握手 → 读取 → 数据保存 → 业务判定与回写</strong>的次序给出，
+            最早出问题的那一段就是根因，后面的多半是连带现象。
+        </MudText>
+        <InfoHint Topic="HelpTexts.FaultTriageOrder" />
+        <InfoHint Topic="HelpTexts.FaultEvidenceScope" />
+    </div>
+</MudAlert>
+
+@if (_busy)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_error))
+{
+    <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3">
+        <div class="d-flex align-center flex-wrap gap-2">
+            <span>@_error</span>
+            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Filled"
+                       OnClick="AnalyzeAsync">重试</MudButton>
+        </div>
+    </MudAlert>
+}
+
+<div class="dt-fault-toolbar" aria-label="诊断筛选">
+    <MudSelect T="string" @bind-Value="_stationFilter" Label="工站" Clearable="true" Dense="true"
+               Style="min-width:200px" aria-label="按工站筛选">
+        <MudSelectItem T="string" Value="@(string.Empty)">全部工站</MudSelectItem>
+        @foreach (var station in _stations)
+        {
+            <MudSelectItem T="string" Value="@station.Code">@station.Code @station.Name</MudSelectItem>
+        }
+    </MudSelect>
+    <MudSelect T="int" @bind-Value="_lookbackMinutes" Label="回看窗口" Dense="true"
+               Style="min-width:150px" aria-label="选择回看窗口">
+        <MudSelectItem T="int" Value="15">最近 15 分钟</MudSelectItem>
+        <MudSelectItem T="int" Value="30">最近 30 分钟</MudSelectItem>
+        <MudSelectItem T="int" Value="60">最近 1 小时</MudSelectItem>
+        <MudSelectItem T="int" Value="240">最近 4 小时</MudSelectItem>
+    </MudSelect>
+    <MudSpacer />
+    @if (_report is not null)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">@_report.Summary</MudText>
+    }
+</div>
+
+@if (_report is null)
+{
+    <MudPaper Class="pa-6">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.MedicalServices" Color="Color.Primary" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">尚未诊断</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                点「开始诊断」把当前的报警证据、PLC 通信性能、采集耗时与失败留证收成一份结论。
+            </MudText>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="AnalyzeAsync"
+                       StartIcon="@Icons.Material.Filled.Refresh">开始诊断</MudButton>
+        </MudStack>
+    </MudPaper>
+}
+else if (_report.Stations.Count == 0)
+{
+    <MudPaper Class="pa-6">
+        <MudStack AlignItems="AlignItems.Center" Spacing="2">
+            <MudIcon Icon="@Icons.Material.Filled.Inbox" Color="Color.Default" Size="Size.Large" />
+            <MudText Typo="Typo.subtitle1">没有可诊断的工站</MudText>
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                所选工站未启用或不存在；请先到工站配置确认。
+            </MudText>
+        </MudStack>
+    </MudPaper>
+}
+else
+{
+    <div class="dt-fault-list" role="list" aria-label="故障诊断结论">
+        @foreach (var station in _report.Stations)
+        {
+            var advice = _report.AdviceFor(station.StationCode);
+            <MudPaper Class="@CardClass(station)" role="listitem" aria-label="@station.Title">
+                <div class="dt-fault-card-head">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                             Color="@DirectionColor(station)">
+                        @(station.PrimaryDirection ?? "无异常")
+                    </MudChip>
+                    <MudText Typo="Typo.subtitle1" Class="dt-fault-title">@station.Title</MudText>
+                    <MudSpacer />
+                    @if (!string.IsNullOrWhiteSpace(station.PlcName))
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@station.PlcName</MudChip>
+                    }
+                </div>
+
+                @if (station.Evaluation.PrimaryStage is not null)
+                {
+                    <MudText Typo="Typo.body2" Class="mt-2">@station.PrimaryConclusion</MudText>
+
+                    <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">证据</MudText>
+                    <ul class="dt-fault-evidence">
+                        @foreach (var line in station.EvidenceLines)
+                        {
+                            <li>@line</li>
+                        }
+                    </ul>
+
+                    @if (!string.IsNullOrWhiteSpace(advice))
+                    {
+                        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mt-2">
+                            <MudText Typo="Typo.body2">@advice</MudText>
+                        </MudAlert>
+                    }
+
+                    <div class="dt-fault-checks mt-3">
+                        @foreach (var check in station.Evaluation.Checks)
+                        {
+                            <div class="dt-fault-check dt-fault-check--@check.Status.ToString().ToLowerInvariant()">
+                                <span class="dt-fault-check-stage">@check.Stage.DisplayName()</span>
+                                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                         Color="@CheckColor(check.Status)">@check.Status.StatusText()</MudChip>
+                                <span class="dt-fault-check-note">@check.Note</span>
+                            </div>
+                        }
+                    </div>
+
+                    <div class="dt-fault-card-actions">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.MonitorHeart"
+                                   Href="@("/diagnostics?station=" + Uri.EscapeDataString(station.StationCode))">
+                            到运行诊断
+                        </MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                   StartIcon="@Icons.Material.Filled.Settings"
+                                   Href="@("/config/stations?stationId=" + station.StationId)">
+                            工站配置
+                        </MudButton>
+                    </div>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="mt-2">
+                        未发现异常：通信、握手、读取、落库与判定各环节均未见失败证据。
+                    </MudText>
+                }
+            </MudPaper>
+        }
+    </div>
+}
+
+@code {
+    private FaultDiagnosisReport? _report;
+    private IReadOnlyList<(int Id, string Code, string Name)> _stations = [];
+    private string _stationFilter = "";
+    private int _lookbackMinutes = 30;
+    private bool _busy;
+    private string? _error;
+
+    protected override async Task OnInitializedAsync()
+    {
+        try
+        {
+            var stations = await Config.GetStationsAsync();
+            _stations = stations
+                .Where(station => station.Enabled)
+                .OrderBy(station => station.Sequence)
+                .Select(station => (station.Id, station.Code, station.Name))
+                .ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = $"加载工站列表失败：{ex.Message}";
+        }
+
+        await AnalyzeAsync();
+    }
+
+    private async Task AnalyzeAsync()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            _report = await Analysis.DiagnoseAsync(new FaultDiagnosisRequest
+            {
+                StationCode = string.IsNullOrWhiteSpace(_stationFilter) ? null : _stationFilter,
+                LookbackMinutes = _lookbackMinutes
+            });
+        }
+        catch (Exception ex)
+        {
+            _error = $"诊断失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+            StateHasChanged();
+        }
+    }
+
+    private static string CardClass(FaultStationDiagnosis station)
+        => station.Evaluation.PrimaryStage is null ? "dt-fault-card" : "dt-fault-card dt-fault-card--abnormal";
+
+    private static Color DirectionColor(FaultStationDiagnosis station)
+        => station.Evaluation.PrimaryStage switch
+        {
+            FaultStage.PlcCommunication => Color.Error,
+            FaultStage.PlcHandshake => Color.Error,
+            FaultStage.DataRead => Color.Warning,
+            FaultStage.DataPersistence => Color.Warning,
+            FaultStage.BusinessJudgement => Color.Info,
+            _ => Color.Success
+        };
+
+    private static Color CheckColor(FaultStageStatus status) => status switch
+    {
+        FaultStageStatus.Normal => Color.Success,
+        FaultStageStatus.Abnormal => Color.Error,
+        _ => Color.Default
+    };
+}

@@ -145,4 +145,55 @@ public static class StationAddressConflictScanner
             .ThenBy(x => x.Message, StringComparer.Ordinal)
             .ToList();
     }
+
+    /// <summary>
+    /// 收集一条 PLC 连接下全部工站（点位、曲线、握手/固定地址）与连接级心跳的地址占用，
+    /// 口径与冲突检测完全一致，供地址内存地图与连续空闲区查找使用。
+    /// </summary>
+    public static IReadOnlyList<PlcAddressUsage> CollectPlcUsages(
+        PlcConnection connection,
+        IReadOnlyList<Station> stations)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        ArgumentNullException.ThrowIfNull(stations);
+        var usages = new List<PlcAddressUsage>();
+        foreach (var station in stations.Where(station => station.PlcConnectionId == connection.Id))
+        {
+            // 作为 peer 传入才会带上工站编码（StationCode），内存地图按工站筛选与展示都依赖它。
+            usages.AddRange(PlcAddressConflictAnalyzer.CollectUsages(
+                connection.Brand, excludeTagId: null, currentStationTags: null,
+                currentStation: null, peerStations: [station], connection: null));
+        }
+
+        usages.AddRange(PlcAddressConflictAnalyzer.CollectUsages(
+            connection.Brand, excludeTagId: null, currentStationTags: [],
+            currentStation: null, peerStations: [], connection: connection));
+
+        return usages
+            .OrderBy(usage => usage.Occupancy.Area, StringComparer.OrdinalIgnoreCase)
+            .ThenBy(usage => usage.Occupancy.StartOffset)
+            .ThenBy(usage => usage.Occupancy.EndOffset)
+            .ThenBy(usage => usage.Category, StringComparer.Ordinal)
+            .ThenBy(usage => usage.Name, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    /// <summary>构建 PLC 地址可视化内存地图（含空闲区间、保留区、重叠标记与分块读取边界）。</summary>
+    public static PlcAddressMemoryMap BuildMemoryMap(
+        PlcConnection connection,
+        IReadOnlyList<Station> stations,
+        IReadOnlyList<PlcAddressReservation>? reservations = null)
+        => PlcAddressMemoryMapBuilder.Build(connection, stations, reservations);
+
+    /// <summary>在排除点位、曲线、握手、心跳与工程师保留区后，查找连续空闲地址。</summary>
+    public static PlcAddressFreeSearchResult FindContiguousFree(
+        PlcConnection connection,
+        IReadOnlyList<Station> stations,
+        IReadOnlyList<PlcAddressReservation>? reservations,
+        string? area,
+        int requiredWords,
+        string? startAddressText = null,
+        int maxResults = 10)
+        => PlcAddressMemoryMapBuilder.FindContiguousFree(
+            connection, stations, reservations, area, requiredWords, startAddressText, maxResults);
 }

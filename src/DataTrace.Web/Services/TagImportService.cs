@@ -39,6 +39,7 @@ public sealed class TagImportPreview
     public IReadOnlyList<string> SheetNames { get; init; } = [];
     public string? SelectedSheetName { get; init; }
     public int HeaderRowNumber { get; init; } = 1;
+    public int MergedCellCount { get; init; }
     public bool HasUnconfirmedRiskyMappings { get; init; }
     public int AddCount => Rows.Count(r => r.Action == TagImportAction.Add);
     public int ModifyCount => Rows.Count(r => r.Action == TagImportAction.Modify);
@@ -86,7 +87,8 @@ public static class TagImportService
                 ParseError = "导入文件没有数据行",
                 SheetNames = table.SheetNames ?? [],
                 SelectedSheetName = table.SelectedSheetName,
-                HeaderRowNumber = table.HeaderRowNumber
+                HeaderRowNumber = table.HeaderRowNumber,
+                MergedCellCount = table.MergedCellCount
             };
         }
 
@@ -97,7 +99,8 @@ public static class TagImportService
             options,
             table.SheetNames,
             table.SelectedSheetName,
-            table.HeaderRowNumber);
+            table.HeaderRowNumber,
+            table.MergedCellCount);
     }
 
     public static TagImportPreview BuildPreview(
@@ -113,7 +116,8 @@ public static class TagImportService
         TagImportOptions? options,
         IReadOnlyList<string>? sheetNames = null,
         string? selectedSheetName = null,
-        int headerRowNumber = 1)
+        int headerRowNumber = 1,
+        int mergedCellCount = 0)
     {
         var mappings = TagSmartMapper.MapColumns(headers, rows, options?.ColumnOverrides);
         var canonicalHeaders = mappings.Select(m => m.CanonicalField).ToList();
@@ -129,6 +133,7 @@ public static class TagImportService
                 SheetNames = sheetNames ?? [],
                 SelectedSheetName = selectedSheetName,
                 HeaderRowNumber = headerRowNumber,
+                MergedCellCount = mergedCellCount,
                 HasUnconfirmedRiskyMappings = hasUnconfirmedRisky,
                 ParseError = "导入表头缺少「名称 / 变量名」列（支持中文表头、英文 name/address/datatype 或通过映射下拉框手动指定）"
             };
@@ -278,7 +283,8 @@ public static class TagImportService
         // 将删除行从现有集合剔除；新增/修改以导入行为准。
         var baseSet = existingTags
             .Where(t => !previewRows.Any(r => r.Action == TagImportAction.Delete && r.Tag?.Id == t.Id))
-            .Where(t => !finalCandidates.Any(c => string.Equals(c.Name, t.Name, StringComparison.OrdinalIgnoreCase)))
+            .Where(t => !finalCandidates.Any(c => string.Equals(c.Name, t.Name, StringComparison.OrdinalIgnoreCase)
+                                                   || c.Id != 0 && c.Id == t.Id))
             .Select(t => t.Clone())
             .ToList();
         var allCandidates = baseSet.Concat(finalCandidates).ToList();
@@ -348,6 +354,7 @@ public static class TagImportService
             SheetNames = sheetNames ?? [],
             SelectedSheetName = selectedSheetName,
             HeaderRowNumber = headerRowNumber,
+            MergedCellCount = mergedCellCount,
             HasUnconfirmedRiskyMappings = hasUnconfirmedRisky,
             Rows = resultRows
         };
@@ -631,20 +638,7 @@ public static class TagImportService
     }
 
     private static bool TryParseDataType(string? text, out PlcDataType dataType)
-    {
-        var normalized = text?.Trim().ToLowerInvariant();
-        dataType = normalized switch
-        {
-            "bool" or "bit" or "x" or "m" or "布尔" or "开关" or "开关量" => PlcDataType.Bool,
-            "int16" or "int" or "short" or "word" or "sint" or "uint16" or "16位整数" or "整数" or "单字" => PlcDataType.Int16,
-            "int32" or "dint" or "udint" or "dword" or "long" or "32位整数" or "双字整数" or "双字" => PlcDataType.Int32,
-            "float" or "real" or "float32" or "浮点" or "单精度" or "浮点数" => PlcDataType.Float,
-            "double" or "lreal" or "float64" or "双精度" or "数值" => PlcDataType.Double,
-            "string" or "str" or "char[]" or "ascii" or "字符串" or "文本" => PlcDataType.String,
-            _ => (PlcDataType)(-1)
-        };
-        return dataType != (PlcDataType)(-1);
-    }
+        => TagSmartMapper.TryParseDataType(text, out dataType);
 
     private static bool HasChanges(TagDefinition a, TagDefinition b)
     {
@@ -703,7 +697,13 @@ public static class TagImportService
         IReadOnlyList<IReadOnlyList<string>> Rows,
         IReadOnlyList<string>? SheetNames = null,
         string? SelectedSheetName = null,
-        int HeaderRowNumber = 1);
+        int HeaderRowNumber = 1,
+        int MergedCellCount = 0);
+
+    private sealed record SheetGrid(List<List<string>> Grid, int MergedCellCount)
+    {
+        public bool HasContent => Grid.Any(row => row.Any(cell => !string.IsNullOrWhiteSpace(cell)));
+    }
 
     private static ParsedTable ParseCsv(byte[] content)
     {
@@ -798,18 +798,7 @@ public static class TagImportService
         try
         {
             using var archive = new ZipArchive(new MemoryStream(content), ZipArchiveMode.Read);
-            var sharedStrings = new List<string>();
-            var sharedEntry = archive.GetEntry("xl/sharedStrings.xml");
-            if (sharedEntry is not null)
-            {
-                using var stream = sharedEntry.Open();
-                var doc = XDocument.Load(stream);
-                foreach (var si in doc.Descendants().Where(e => e.Name.LocalName == "si"))
-                {
-                    sharedStrings.Add(string.Concat(si.Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value)));
-                }
-            }
-
+            var sharedStrings = ReadSharedStrings(archive);
             var sheets = DiscoverWorkbookSheets(archive);
             if (sheets.Count == 0)
             {
@@ -817,158 +806,237 @@ public static class TagImportService
             }
 
             var sheetNames = sheets.Select(s => s.Name).ToList();
-            var selectedIndex = !string.IsNullOrWhiteSpace(requestedSheetName)
-                ? sheets.FindIndex(s => string.Equals(s.Name, requestedSheetName, StringComparison.OrdinalIgnoreCase))
-                : -1;
-            var selected = selectedIndex >= 0 ? sheets[selectedIndex] : sheets[0];
-
-            var sheetEntry = archive.GetEntry(selected.EntryPath);
-            if (sheetEntry is null)
+            var requestedIndex = -1;
+            if (!string.IsNullOrWhiteSpace(requestedSheetName))
             {
-                return new ParsedTable($"工作表「{selected.Name}」不存在", [], [], sheetNames, selected.Name);
-            }
-
-            using var sheetStream = sheetEntry.Open();
-            var sheet = XDocument.Load(sheetStream);
-            var sparseRows = new Dictionary<int, Dictionary<int, string>>();
-            var maxRow = -1;
-            var maxCol = 0;
-            var fallbackRow = 0;
-
-            foreach (var rowElement in sheet.Descendants().Where(e => e.Name.LocalName == "row"))
-            {
-                var rowIdx = int.TryParse(rowElement.Attribute("r")?.Value, out var rNum) && rNum > 0
-                    ? rNum - 1
-                    : fallbackRow;
-                fallbackRow = rowIdx + 1;
-                maxRow = Math.Max(maxRow, rowIdx);
-
-                if (!sparseRows.TryGetValue(rowIdx, out var cells))
+                requestedIndex = sheets.FindIndex(s => string.Equals(s.Name, requestedSheetName.Trim(), StringComparison.OrdinalIgnoreCase));
+                if (requestedIndex < 0)
                 {
-                    cells = new Dictionary<int, string>();
-                    sparseRows[rowIdx] = cells;
-                }
-
-                foreach (var cellElement in rowElement.Descendants().Where(e => e.Name.LocalName == "c"))
-                {
-                    var reference = cellElement.Attribute("r")?.Value ?? "";
-                    var col = ColumnIndex(reference);
-                    maxCol = Math.Max(maxCol, col);
-                    var type = cellElement.Attribute("t")?.Value ?? "";
-                    var rawValue = cellElement.Descendants().FirstOrDefault(e => e.Name.LocalName == "v")?.Value ?? "";
-                    string value;
-                    if (type == "s")
-                    {
-                        value = int.TryParse(rawValue, out var index) && index >= 0 && index < sharedStrings.Count
-                            ? sharedStrings[index]
-                            : "";
-                    }
-                    else if (type == "inlineStr")
-                    {
-                        value = string.Concat(cellElement.Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value));
-                    }
-                    else if (type == "b")
-                    {
-                        value = rawValue == "1" ? "是" : "否";
-                    }
-                    else
-                    {
-                        value = cellElement.Descendants().FirstOrDefault(e => e.Name.LocalName == "t")?.Value ?? rawValue;
-                    }
-
-                    cells[col] = value;
+                    return new ParsedTable($"工作表「{requestedSheetName}」不存在", [], [], sheetNames, requestedSheetName);
                 }
             }
 
-            if (maxRow < 0)
+            var loaded = new List<(string Name, SheetGrid Data, int HeaderIndex, int Score, bool HasName, bool HasDataRows)>();
+            foreach (var sheet in sheets)
             {
-                return new ParsedTable("xlsx 工作表为空", [], [], sheetNames, selected.Name);
+                var data = LoadSheetGrid(archive, sheet.EntryPath, sharedStrings);
+                var headerIndex = data.Grid.Count == 0 ? -1 : TagSmartMapper.DetectHeaderRowIndex(data.Grid);
+                var score = 0;
+                var hasName = false;
+                if (headerIndex >= 0 && data.Grid.Count > 0)
+                {
+                    score = TagSmartMapper.EvaluateHeaderRow(data.Grid[headerIndex], out hasName);
+                }
+
+                var hasDataRows = headerIndex >= 0
+                                  && data.Grid.Skip(headerIndex + 1).Any(r => r.Any(cell => !string.IsNullOrWhiteSpace(cell)));
+                loaded.Add((sheet.Name, data, headerIndex, score, hasName, hasDataRows));
             }
 
-            // 展开合并单元格（仅填充空单元格，保留左上角主值）
-            foreach (var merge in sheet.Descendants().Where(e => e.Name.LocalName == "mergeCell"))
+            int selectedIndex;
+            if (requestedIndex >= 0)
             {
-                var rangeRef = merge.Attribute("ref")?.Value;
-                if (string.IsNullOrWhiteSpace(rangeRef))
+                selectedIndex = requestedIndex;
+            }
+            else
+            {
+                // 多工作表默认选第一张带「名称」列且表头可识别的数据表，跳过封面/说明页。
+                var preferred = loaded.FindIndex(s => s.HeaderIndex >= 0 && s.Score > 0 && s.HasName && s.HasDataRows);
+                if (preferred < 0)
                 {
-                    continue;
+                    preferred = loaded.FindIndex(s => s.Data.HasContent && s.HeaderIndex >= 0 && s.Score > 0);
                 }
 
-                var parts = rangeRef.Split(':');
-                if (parts.Length != 2)
+                if (preferred < 0)
                 {
-                    continue;
+                    preferred = loaded.FindIndex(s => s.Data.HasContent);
                 }
 
-                var (r1, c1) = ParseCellRef(parts[0]);
-                var (r2, c2) = ParseCellRef(parts[1]);
-                if (r1 < 0 || c1 < 0 || r2 < r1 || c2 < c1)
-                {
-                    continue;
-                }
-
-                var topLeft = sparseRows.TryGetValue(r1, out var firstRow) && firstRow.TryGetValue(c1, out var v)
-                    ? v
-                    : "";
-                if (string.IsNullOrWhiteSpace(topLeft))
-                {
-                    continue;
-                }
-
-                maxRow = Math.Max(maxRow, r2);
-                maxCol = Math.Max(maxCol, c2);
-                for (var r = r1; r <= r2; r++)
-                {
-                    if (!sparseRows.TryGetValue(r, out var targetRow))
-                    {
-                        targetRow = new Dictionary<int, string>();
-                        sparseRows[r] = targetRow;
-                    }
-                    for (var c = c1; c <= c2; c++)
-                    {
-                        if (!targetRow.TryGetValue(c, out var existingVal) || string.IsNullOrWhiteSpace(existingVal))
-                        {
-                            targetRow[c] = topLeft;
-                        }
-                    }
-                }
+                selectedIndex = preferred >= 0 ? preferred : 0;
             }
 
-            var grid = new List<List<string>>(maxRow + 1);
-            for (var r = 0; r <= maxRow; r++)
+            var selected = loaded[selectedIndex];
+            if (selected.HeaderIndex < 0 || !selected.Data.HasContent)
             {
-                var line = new List<string>(maxCol + 1);
-                sparseRows.TryGetValue(r, out var cells);
-                for (var c = 0; c <= maxCol; c++)
-                {
-                    line.Add(cells is not null && cells.TryGetValue(c, out var val) ? val : "");
-                }
-
-                if (line.Any(cell => !string.IsNullOrWhiteSpace(cell)))
-                {
-                    grid.Add(line);
-                }
+                return new ParsedTable("xlsx 工作表为空", [], [], sheetNames, selected.Name, 1, selected.Data.MergedCellCount);
             }
 
-            if (grid.Count == 0)
-            {
-                return new ParsedTable("xlsx 工作表为空", [], [], sheetNames, selected.Name);
-            }
-
-            var headerIndex = TagSmartMapper.DetectHeaderRowIndex(grid);
-            var headers = grid[headerIndex].Select(c => c.Trim()).ToList();
+            var headers = selected.Data.Grid[selected.HeaderIndex].Select(c => c.Trim()).ToList();
             return new ParsedTable(
                 null,
                 headers,
-                grid.Skip(headerIndex + 1).ToList(),
+                selected.Data.Grid.Skip(selected.HeaderIndex + 1).ToList(),
                 sheetNames,
                 selected.Name,
-                headerIndex + 1);
+                selected.HeaderIndex + 1,
+                selected.Data.MergedCellCount);
         }
         catch (Exception ex) when (ex is InvalidDataException or IOException or System.Xml.XmlException)
         {
             return new ParsedTable($"xlsx 文件解析失败：{ex.Message}", [], []);
         }
+    }
+
+    private static List<string> ReadSharedStrings(ZipArchive archive)
+    {
+        var sharedStrings = new List<string>();
+        var sharedEntry = archive.GetEntry("xl/sharedStrings.xml");
+        if (sharedEntry is null)
+        {
+            return sharedStrings;
+        }
+
+        using var stream = sharedEntry.Open();
+        var doc = XDocument.Load(stream);
+        foreach (var si in doc.Descendants().Where(e => e.Name.LocalName == "si"))
+        {
+            sharedStrings.Add(string.Concat(si.Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value)));
+        }
+
+        return sharedStrings;
+    }
+
+    /// <summary>
+    /// 读取单张工作表为网格：保留原始行号（空行不压缩），并展开合并单元格。
+    /// 返回网格与展开的合并区域数量。
+    /// </summary>
+    private static SheetGrid LoadSheetGrid(ZipArchive archive, string entryPath, IReadOnlyList<string> sharedStrings)
+    {
+        var sheetEntry = archive.GetEntry(entryPath);
+        if (sheetEntry is null)
+        {
+            return new SheetGrid([], 0);
+        }
+
+        using var sheetStream = sheetEntry.Open();
+        var sheet = XDocument.Load(sheetStream);
+        var sparseRows = new Dictionary<int, Dictionary<int, string>>();
+        var maxRow = -1;
+        var maxCol = 0;
+        var fallbackRow = 0;
+
+        foreach (var rowElement in sheet.Descendants().Where(e => e.Name.LocalName == "row"))
+        {
+            var rowIdx = int.TryParse(rowElement.Attribute("r")?.Value, out var rNum) && rNum > 0
+                ? rNum - 1
+                : fallbackRow;
+            fallbackRow = rowIdx + 1;
+            maxRow = Math.Max(maxRow, rowIdx);
+
+            if (!sparseRows.TryGetValue(rowIdx, out var cells))
+            {
+                cells = new Dictionary<int, string>();
+                sparseRows[rowIdx] = cells;
+            }
+
+            foreach (var cellElement in rowElement.Descendants().Where(e => e.Name.LocalName == "c"))
+            {
+                var reference = cellElement.Attribute("r")?.Value ?? "";
+                var col = ColumnIndex(reference);
+                maxCol = Math.Max(maxCol, col);
+                var type = cellElement.Attribute("t")?.Value ?? "";
+                var rawValue = cellElement.Descendants().FirstOrDefault(e => e.Name.LocalName == "v")?.Value ?? "";
+                string value;
+                if (type == "s")
+                {
+                    value = int.TryParse(rawValue, out var index) && index >= 0 && index < sharedStrings.Count
+                        ? sharedStrings[index]
+                        : "";
+                }
+                else if (type == "inlineStr")
+                {
+                    value = string.Concat(cellElement.Descendants().Where(e => e.Name.LocalName == "t").Select(e => e.Value));
+                }
+                else if (type == "b")
+                {
+                    value = rawValue == "1" ? "是" : "否";
+                }
+                else
+                {
+                    value = cellElement.Descendants().FirstOrDefault(e => e.Name.LocalName == "t")?.Value ?? rawValue;
+                }
+
+                cells[col] = value;
+            }
+        }
+
+        if (maxRow < 0)
+        {
+            return new SheetGrid([], 0);
+        }
+
+        // 展开合并单元格（仅填充空单元格，保留左上角主值）。
+        var mergedCount = 0;
+        foreach (var merge in sheet.Descendants().Where(e => e.Name.LocalName == "mergeCell"))
+        {
+            var rangeRef = merge.Attribute("ref")?.Value;
+            if (string.IsNullOrWhiteSpace(rangeRef))
+            {
+                continue;
+            }
+
+            var parts = rangeRef.Split(':');
+            if (parts.Length != 2)
+            {
+                continue;
+            }
+
+            var (r1, c1) = ParseCellRef(parts[0]);
+            var (r2, c2) = ParseCellRef(parts[1]);
+            if (r1 < 0 || c1 < 0 || r2 < r1 || c2 < c1)
+            {
+                continue;
+            }
+
+            var topLeft = sparseRows.TryGetValue(r1, out var firstRow) && firstRow.TryGetValue(c1, out var v)
+                ? v
+                : "";
+            if (string.IsNullOrWhiteSpace(topLeft))
+            {
+                continue;
+            }
+
+            maxRow = Math.Max(maxRow, r2);
+            maxCol = Math.Max(maxCol, c2);
+            mergedCount++;
+            for (var r = r1; r <= r2; r++)
+            {
+                if (!sparseRows.TryGetValue(r, out var targetRow))
+                {
+                    targetRow = new Dictionary<int, string>();
+                    sparseRows[r] = targetRow;
+                }
+
+                for (var c = c1; c <= c2; c++)
+                {
+                    if (!targetRow.TryGetValue(c, out var existingVal) || string.IsNullOrWhiteSpace(existingVal))
+                    {
+                        targetRow[c] = topLeft;
+                    }
+                }
+            }
+        }
+
+        // 保留空行以维持与 Excel 一致的行号，尾部空行裁掉。
+        var grid = new List<List<string>>(maxRow + 1);
+        for (var r = 0; r <= maxRow; r++)
+        {
+            var line = new List<string>(maxCol + 1);
+            sparseRows.TryGetValue(r, out var cells);
+            for (var c = 0; c <= maxCol; c++)
+            {
+                line.Add(cells is not null && cells.TryGetValue(c, out var val) ? val : "");
+            }
+
+            grid.Add(line);
+        }
+
+        while (grid.Count > 0 && grid[^1].All(string.IsNullOrWhiteSpace))
+        {
+            grid.RemoveAt(grid.Count - 1);
+        }
+
+        return new SheetGrid(grid, mergedCount);
     }
 
     private static List<(string Name, string EntryPath)> DiscoverWorkbookSheets(ZipArchive archive)
