@@ -1,0 +1,324 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">型号限值覆盖 · @Station?.Code @Station?.Name</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else if (_station is null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">未找到工站信息。</MudAlert>
+        }
+        else if (_recipes.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">当前还没有配置产品型号（Recipe），请先到「型号配置」页面创建。</MudAlert>
+        }
+        else if (_matrixRows.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">本工站暂无支持数值限值的点位（Bool/String 点位不参与限值覆写）。</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                从当前工站视角查看并编辑各产品型号对点位限值的覆写；留空字段自动继承点位默认限值，保存时不影响其他工站的型号覆写。
+            </MudText>
+
+            <MudTabs Elevation="0" Rounded="true" PanelClass="pt-3" @bind-ActivePanelIndex="_tab">
+                <MudTabPanel Text="覆盖矩阵总览">
+                    <div class="dt-scroll-x">
+                        <MudSimpleTable Dense="true" Hover="true">
+                            <thead>
+                                <tr>
+                                    <th>点位</th>
+                                    <th>默认规格限</th>
+                                    @foreach (var recipe in _recipes)
+                                    {
+                                        <th>
+                                            @recipe.Code
+                                            @if (recipe.Id == _activeRecipeId)
+                                            {
+                                                <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">当前</MudChip>
+                                            }
+                                            @if (!recipe.Enabled)
+                                            {
+                                                <span class="dt-muted"> (停用)</span>
+                                            }
+                                        </th>
+                                    }
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in _matrixRows)
+                                {
+                                    <tr>
+                                        <td>
+                                            <strong>@row.Tag.Name</strong>
+                                            @if (!row.Tag.Enabled)
+                                            {
+                                                <span class="dt-muted"> (已停用)</span>
+                                            }
+                                        </td>
+                                        <td>@row.DefaultSummary</td>
+                                        @foreach (var cell in row.Cells)
+                                        {
+                                            <td>
+                                                <MudButton Size="Size.Small"
+                                                           Variant="@(cell.IsOverridden ? Variant.Outlined : Variant.Text)"
+                                                           Color="@(cell.IsOverridden ? Color.Primary : Color.Default)"
+                                                           OnClick="@(() => JumpToEditRecipe(cell.RecipeId))">
+                                                    @cell.SummaryText
+                                                </MudButton>
+                                            </td>
+                                        }
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                    </div>
+                </MudTabPanel>
+
+                <MudTabPanel Text="按型号编辑覆写">
+                    <div class="d-flex align-center flex-wrap gap-3 mb-3">
+                        <MudSelect T="int" @bind-Value="_selectedRecipeId" @bind-Value:after="OnSelectedRecipeChanged"
+                                   Label="选择产品型号" aria-label="选择产品型号" Dense="true"
+                                   ToStringFunc="@RecipeLabel">
+                            @foreach (var recipe in _recipes)
+                            {
+                                <MudSelectItem T="int" Value="recipe.Id">@RecipeLabel(recipe.Id)</MudSelectItem>
+                            }
+                        </MudSelect>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                            已覆写 @_editableRows.Count(r => r.IsOverridden) / @_editableRows.Count 项
+                        </MudChip>
+                    </div>
+
+                    <div class="dt-scroll-x">
+                        <MudSimpleTable Dense="true" Hover="true">
+                            <thead>
+                                <tr>
+                                    <th>点位</th>
+                                    <th>默认限值</th>
+                                    <th>规格下限</th>
+                                    <th>规格上限</th>
+                                    <th>预警下限</th>
+                                    <th>预警上限</th>
+                                    <th>目标值</th>
+                                    <th>生效预览 / 校验</th>
+                                    <th></th>
+                                </tr>
+                            </thead>
+                            <tbody>
+                                @foreach (var row in _editableRows)
+                                {
+                                    var err = row.ValidationError;
+                                    <tr>
+                                        <td>
+                                            <strong>@row.Tag.Name</strong>
+                                            @if (!string.IsNullOrWhiteSpace(row.Tag.Unit))
+                                            {
+                                                <span class="dt-muted"> (@row.Tag.Unit)</span>
+                                            }
+                                        </td>
+                                        <td class="dt-nowrap">@StationRecipeLimitService.FormatRange(row.Tag.LowerLimit, row.Tag.UpperLimit, row.Tag.Unit)</td>
+                                        <td>
+                                            <MudNumericField T="double?" @bind-Value="row.LowerLimit" Margin="Margin.Dense"
+                                                             Immediate="true" HideSpinButtons="true"
+                                                             aria-label="@($"{row.Tag.Name} 规格下限")" />
+                                        </td>
+                                        <td>
+                                            <MudNumericField T="double?" @bind-Value="row.UpperLimit" Margin="Margin.Dense"
+                                                             Immediate="true" HideSpinButtons="true"
+                                                             aria-label="@($"{row.Tag.Name} 规格上限")" />
+                                        </td>
+                                        <td>
+                                            <MudNumericField T="double?" @bind-Value="row.WarningLowerLimit" Margin="Margin.Dense"
+                                                             Immediate="true" HideSpinButtons="true"
+                                                             aria-label="@($"{row.Tag.Name} 预警下限")" />
+                                        </td>
+                                        <td>
+                                            <MudNumericField T="double?" @bind-Value="row.WarningUpperLimit" Margin="Margin.Dense"
+                                                             Immediate="true" HideSpinButtons="true"
+                                                             aria-label="@($"{row.Tag.Name} 预警上限")" />
+                                        </td>
+                                        <td>
+                                            <MudNumericField T="double?" @bind-Value="row.TargetValue" Margin="Margin.Dense"
+                                                             Immediate="true" HideSpinButtons="true"
+                                                             aria-label="@($"{row.Tag.Name} 目标值")" />
+                                        </td>
+                                        <td>
+                                            @if (err is not null)
+                                            {
+                                                <MudText Typo="Typo.caption" Color="Color.Error">@err</MudText>
+                                            }
+                                            else
+                                            {
+                                                var eff = row.EffectiveLimits;
+                                                <MudText Typo="Typo.caption" Color="@(row.IsOverridden ? Color.Primary : Color.Default)">
+                                                    @StationRecipeLimitService.FormatRange(eff.Lower, eff.Upper, row.Tag.Unit)
+                                                </MudText>
+                                            }
+                                        </td>
+                                        <td>
+                                            @if (row.IsOverridden)
+                                            {
+                                                <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                           Disabled="_busy"
+                                                           OnClick="@(() => row.ClearOverrides())">
+                                                    清除
+                                                </MudButton>
+                                            }
+                                        </td>
+                                    </tr>
+                                }
+                            </tbody>
+                        </MudSimpleTable>
+                    </div>
+                </MudTabPanel>
+            </MudTabs>
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-3" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">关闭</MudButton>
+        @if (_tab == 1 && _recipes.Count > 0 && _editableRows.Count > 0)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                       StartIcon="@Icons.Material.Filled.Save"
+                       OnClick="SaveAsync"
+                       Disabled="@(_busy || HasValidationError)">
+                @(_busy ? "保存中…" : "保存本型号覆写")
+            </MudButton>
+        }
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public Station? Station { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private int _tab;
+    private string? _error;
+    private Station? _station;
+    private IReadOnlyList<Recipe> _recipes = [];
+    private int? _activeRecipeId;
+    private int _selectedRecipeId;
+    private IReadOnlyList<StationRecipeMatrixRow> _matrixRows = [];
+    private List<StationRecipeLimitRow> _editableRows = [];
+
+    private bool HasValidationError => _editableRows.Any(r => r.ValidationError is not null);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var snapshot = await Config.GetSnapshotAsync();
+        _station = Station is { Id: > 0 } s
+            ? snapshot.Stations.FirstOrDefault(x => x.Id == s.Id) ?? Station
+            : Station;
+        _recipes = snapshot.Recipes
+            .OrderByDescending(r => r.Enabled)
+            .ThenBy(r => r.Code, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        _activeRecipeId = snapshot.ActiveRecipe?.Id ?? snapshot.Settings?.ActiveRecipeId;
+
+        if (_station is not null && _recipes.Count > 0)
+        {
+            _matrixRows = StationRecipeLimitService.BuildStationMatrix(_station, _recipes);
+            _selectedRecipeId = _activeRecipeId is { } aid && _recipes.Any(r => r.Id == aid)
+                ? aid
+                : _recipes[0].Id;
+            LoadEditableRows();
+        }
+
+        _loading = false;
+    }
+
+    private void JumpToEditRecipe(int recipeId)
+    {
+        _selectedRecipeId = recipeId;
+        LoadEditableRows();
+        _tab = 1;
+    }
+
+    private void OnSelectedRecipeChanged() => LoadEditableRows();
+
+    private void LoadEditableRows()
+    {
+        _error = null;
+        if (_station is null)
+        {
+            _editableRows = [];
+            return;
+        }
+
+        var recipe = _recipes.FirstOrDefault(r => r.Id == _selectedRecipeId);
+        _editableRows = recipe is null
+            ? []
+            : StationRecipeLimitService.BuildEditableRows(_station, recipe);
+    }
+
+    private string RecipeLabel(int recipeId)
+    {
+        var r = _recipes.FirstOrDefault(x => x.Id == recipeId);
+        if (r is null)
+        {
+            return "";
+        }
+
+        var active = r.Id == _activeRecipeId ? " [当前]" : "";
+        var disabled = r.Enabled ? "" : " (停用)";
+        return $"{r.Code} · {r.Name}{active}{disabled}";
+    }
+
+    private async Task SaveAsync()
+    {
+        if (_station is null || HasValidationError)
+        {
+            return;
+        }
+
+        var recipe = _recipes.FirstOrDefault(r => r.Id == _selectedRecipeId);
+        if (recipe is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            var result = await StationRecipeLimitService.SaveStationRecipeLimitsAsync(
+                _station, recipe, _editableRows, actor, Config, Changes);
+
+            MudDialog?.Close(DialogResult.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

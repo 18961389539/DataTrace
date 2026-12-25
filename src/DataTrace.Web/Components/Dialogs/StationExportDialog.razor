@@ -1,0 +1,175 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using System.Text
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Identity
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.JSInterop
+@using MudBlazor
+@inject IConfigRepository Config
+@inject IAuditLogger Audit
+@inject AuthenticationStateProvider Auth
+@inject IJSRuntime Js
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">导出工站配置（JSON）</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            导出标准化 JSON 配置包（含握手、托盘码、点位、曲线及判据、报警与采集策略），用于工程存档或迁移至其他环境。不包含数据库连接串或敏感凭据。
+        </MudText>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else if (_stations.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">当前没有可导出的工站。</MudAlert>
+        }
+        else
+        {
+            <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                <MudText Typo="Typo.subtitle2">选择导出工站（@_selectedIds.Count / @_stations.Count）</MudText>
+                <MudSpacer />
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAll">全选</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelection">清空</MudButton>
+            </div>
+
+            <div class="d-flex flex-wrap gap-2 mb-3">
+                @foreach (var station in _stations.OrderBy(s => s.Sequence).ThenBy(s => s.Code, StringComparer.OrdinalIgnoreCase))
+                {
+                    var captured = station;
+                    var selected = _selectedIds.Contains(captured.Id);
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(selected ? Color.Primary : Color.Default)"
+                             Variant="@(selected ? Variant.Filled : Variant.Outlined)"
+                             OnClick="@(() => ToggleStation(captured.Id))"
+                             aria-label="@($"选择导出工站 {captured.Code}")">
+                        @captured.Code · @captured.Name
+                    </MudChip>
+                }
+            </div>
+
+            @if (SelectedStations.Count > 0)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-2" role="status">
+                    将导出 <strong>@SelectedStations.Count</strong> 台工站：
+                    共 @SelectedStations.Sum(s => s.Tags.Count) 个点位、
+                    @SelectedStations.Sum(s => s.Curves.Count) 条曲线、
+                    @SelectedStations.Sum(s => s.Alarms.Count) 条报警。
+                </MudAlert>
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   StartIcon="@Icons.Material.Filled.FileDownload"
+                   OnClick="ExportAsync"
+                   Disabled="@(_busy || _loading || SelectedStations.Count == 0)">
+            @(_busy ? "导出中…" : "导出 JSON")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int? InitialStationId { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private readonly HashSet<int> _selectedIds = [];
+
+    private IReadOnlyList<Station> SelectedStations
+        => _stations.Where(s => _selectedIds.Contains(s.Id)).ToList();
+
+    protected override async Task OnInitializedAsync()
+    {
+        var snapshot = await Config.GetSnapshotAsync();
+        _stations = snapshot.Stations;
+        _plcs = snapshot.PlcConnections;
+        if (InitialStationId is { } id && _stations.Any(s => s.Id == id))
+        {
+            _selectedIds.Add(id);
+        }
+        else if (_stations.Count > 0)
+        {
+            _selectedIds.Add(_stations[0].Id);
+        }
+
+        _loading = false;
+    }
+
+    private void ToggleStation(int stationId)
+    {
+        if (!_selectedIds.Remove(stationId))
+        {
+            _selectedIds.Add(stationId);
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var s in _stations)
+        {
+            _selectedIds.Add(s.Id);
+        }
+    }
+
+    private void ClearSelection() => _selectedIds.Clear();
+
+    private async Task ExportAsync()
+    {
+        var selected = SelectedStations;
+        if (selected.Count == 0)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            var package = StationTransferService.BuildPackage(selected, _plcs, actor);
+            var json = StationTransferService.SerializePackage(package);
+            var fileName = selected.Count == 1
+                ? $"station-{selected[0].Code}-{DateTime.Now:yyyyMMddHHmmss}.json"
+                : $"stations-{selected.Count}-{DateTime.Now:yyyyMMddHHmmss}.json";
+            var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+            await Js.InvokeVoidAsync("dtDownload", fileName, base64, "application/json;charset=utf-8");
+
+            await Audit.WriteAsync(
+                actor,
+                "Export",
+                "Station",
+                string.Join(",", selected.Select(s => s.Code)),
+                null,
+                $"导出 {selected.Count} 台工站配置（{fileName}）");
+
+            MudDialog?.Close(DialogResult.Ok(fileName));
+        }
+        catch (Exception ex)
+        {
+            _error = $"导出失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

@@ -1,0 +1,323 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject IDialogService DialogService
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">多工站批量管理与产线编排</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else if (_stations.Count == 0)
+        {
+            <MudAlert Severity="Severity.Info" Dense="true">当前没有可管理的工站。</MudAlert>
+        }
+        else
+        {
+            <MudTabs Elevation="0" Rounded="true" PanelClass="pt-3" @bind-ActivePanelIndex="_tab">
+                <MudTabPanel Text="批量操作">
+                    <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                        勾选多台工站后，可批量启用/停用、切换所属 PLC（自动做地址冲突校验）或批量删除。
+                    </MudText>
+
+                    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                        <MudText Typo="Typo.subtitle2">已选 @_selectedIds.Count / @_stations.Count 台</MudText>
+                        <MudSpacer />
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAll">全选</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelection">清空</MudButton>
+                    </div>
+
+                    <div class="d-flex flex-wrap gap-2 mb-3">
+                        @foreach (var station in _stations)
+                        {
+                            var captured = station;
+                            var selected = _selectedIds.Contains(captured.Id);
+                            <MudChip T="string" Size="Size.Small"
+                                     Color="@(selected ? Color.Primary : Color.Default)"
+                                     Variant="@(selected ? Variant.Filled : Variant.Outlined)"
+                                     OnClick="@(() => ToggleSelect(captured.Id))"
+                                     aria-label="@($"选择工站 {captured.Code}")">
+                                @captured.Code · @captured.Name (@(captured.Enabled ? "启用" : "停用"))
+                            </MudChip>
+                        }
+                    </div>
+
+                    <MudDivider Class="my-3" />
+
+                    <MudGrid Class="mb-2">
+                        <MudItem xs="12" md="6">
+                            <MudStack Row="true" Spacing="2" Class="flex-wrap">
+                                <MudButton Variant="Variant.Outlined" Color="Color.Success"
+                                           Disabled="@(_busy || _selectedIds.Count == 0)"
+                                           StartIcon="@Icons.Material.Filled.CheckCircleOutline"
+                                           OnClick="@(() => SetEnabledAsync(true))">
+                                    批量启用
+                                </MudButton>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Warning"
+                                           Disabled="@(_busy || _selectedIds.Count == 0)"
+                                           StartIcon="@Icons.Material.Filled.PauseCircleOutline"
+                                           OnClick="@(() => SetEnabledAsync(false))">
+                                    批量停用
+                                </MudButton>
+                                <MudButton Variant="Variant.Outlined" Color="Color.Error"
+                                           Disabled="@(_busy || _selectedIds.Count == 0)"
+                                           StartIcon="@Icons.Material.Filled.DeleteOutline"
+                                           OnClick="DeleteSelectedAsync">
+                                    批量删除
+                                </MudButton>
+                            </MudStack>
+                        </MudItem>
+                        <MudItem xs="12" md="6">
+                            @if (_plcs.Count > 0)
+                            {
+                                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2">
+                                    <MudSelect T="int" @bind-Value="_targetPlcId" Label="目标 PLC" Dense="true"
+                                               aria-label="批量切换目标 PLC"
+                                               ToStringFunc="@(id => _plcs.FirstOrDefault(p => p.Id == id)?.Name ?? "")">
+                                        @foreach (var plc in _plcs)
+                                        {
+                                            <MudSelectItem T="int" Value="plc.Id">@plc.Name</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                    <MudButton Variant="Variant.Outlined" Color="Color.Primary"
+                                               Disabled="@(_busy || _selectedIds.Count == 0 || _targetPlcId <= 0)"
+                                               OnClick="MovePlcAsync">
+                                        切换 PLC
+                                    </MudButton>
+                                </MudStack>
+                            }
+                        </MudItem>
+                    </MudGrid>
+                </MudTabPanel>
+
+                <MudTabPanel Text="产线顺序编排">
+                    <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                        通过上移/下移调整工站先后顺序，或一键按 10 递增重排（10, 20, 30…），确认后保存。
+                    </MudText>
+
+                    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined"
+                                   StartIcon="@Icons.Material.Filled.FormatListNumbered"
+                                   Disabled="_busy" OnClick="ReassignStep10">
+                            按 10 递增重排
+                        </MudButton>
+                        <MudSpacer />
+                        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                                   Disabled="@(_busy || !HasSequenceChanges)"
+                                   StartIcon="@Icons.Material.Filled.Save"
+                                   OnClick="SaveSequenceAsync">
+                            保存顺序
+                        </MudButton>
+                    </div>
+
+                    <MudSimpleTable Dense="true" Hover="true">
+                        <thead>
+                            <tr>
+                                <th>位置</th>
+                                <th>编码</th>
+                                <th>名称</th>
+                                <th>原顺序 → 新顺序</th>
+                                <th>调整</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @for (var i = 0; i < _orderedStations.Count; i++)
+                            {
+                                var index = i;
+                                var station = _orderedStations[index];
+                                var plan = _sequencePlan[index];
+                                <tr>
+                                    <td>@(index + 1)</td>
+                                    <td>@station.Code</td>
+                                    <td>@station.Name</td>
+                                    <td>
+                                        @if (plan.Changed)
+                                        {
+                                            <span>@plan.OldSequence → <strong>@plan.NewSequence</strong></span>
+                                        }
+                                        else
+                                        {
+                                            <span>@plan.NewSequence</span>
+                                        }
+                                    </td>
+                                    <td class="dt-nowrap">
+                                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                   Disabled="@(_busy || index == 0)"
+                                                   aria-label="@($"上移 {station.Code}")"
+                                                   OnClick="@(() => MoveOrder(index, -1))">
+                                            上移
+                                        </MudButton>
+                                        <MudButton Size="Size.Small" Variant="Variant.Text"
+                                                   Disabled="@(_busy || index == _orderedStations.Count - 1)"
+                                                   aria-label="@($"下移 {station.Code}")"
+                                                   OnClick="@(() => MoveOrder(index, 1))">
+                                            下移
+                                        </MudButton>
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                </MudTabPanel>
+            </MudTabs>
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-3" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private int _tab;
+    private string? _error;
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private readonly HashSet<int> _selectedIds = [];
+    private int _targetPlcId;
+    private List<Station> _orderedStations = [];
+    private List<StationSequencePlanItem> _sequencePlan = [];
+
+    private bool HasSequenceChanges => _sequencePlan.Any(p => p.Changed);
+
+    protected override async Task OnInitializedAsync()
+    {
+        var snapshot = await Config.GetSnapshotAsync();
+        _stations = snapshot.Stations.OrderBy(s => s.Sequence).ThenBy(s => s.Code, StringComparer.OrdinalIgnoreCase).ToList();
+        _plcs = snapshot.PlcConnections;
+        _targetPlcId = _plcs.FirstOrDefault()?.Id ?? 0;
+        _orderedStations = _stations.ToList();
+        RebuildSequencePlan();
+        _loading = false;
+    }
+
+    private void ToggleSelect(int id)
+    {
+        if (!_selectedIds.Remove(id))
+        {
+            _selectedIds.Add(id);
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var s in _stations)
+        {
+            _selectedIds.Add(s.Id);
+        }
+    }
+
+    private void ClearSelection() => _selectedIds.Clear();
+
+    private void MoveOrder(int index, int delta)
+    {
+        var target = index + delta;
+        if (target < 0 || target >= _orderedStations.Count)
+        {
+            return;
+        }
+
+        (_orderedStations[index], _orderedStations[target]) = (_orderedStations[target], _orderedStations[index]);
+        RebuildSequencePlan();
+    }
+
+    private void ReassignStep10()
+    {
+        _sequencePlan = StationBatchService.BuildSequencePlan(_orderedStations, 10, 10).ToList();
+    }
+
+    private void RebuildSequencePlan()
+    {
+        var existingSequences = _stations.Select(s => s.Sequence).OrderBy(x => x).ToList();
+        if (existingSequences.Count == _orderedStations.Count && existingSequences.Distinct().Count() == existingSequences.Count)
+        {
+            _sequencePlan = _orderedStations
+                .Select((s, idx) => new StationSequencePlanItem(s.Id, s.Code, s.Name, s.Sequence, existingSequences[idx]))
+                .ToList();
+        }
+        else
+        {
+            _sequencePlan = StationBatchService.BuildSequencePlan(_orderedStations, 10, 10).ToList();
+        }
+    }
+
+    private async Task SetEnabledAsync(bool enabled)
+    {
+        await RunBatchAsync(actor =>
+            StationBatchService.SetEnabledBatchAsync(_selectedIds.ToList(), enabled, actor, Config, Changes));
+    }
+
+    private async Task MovePlcAsync()
+    {
+        await RunBatchAsync(actor =>
+            StationBatchService.MovePlcBatchAsync(_selectedIds.ToList(), _targetPlcId, actor, Config, Changes));
+    }
+
+    private async Task DeleteSelectedAsync()
+    {
+        var count = _selectedIds.Count;
+        if (count == 0)
+        {
+            return;
+        }
+
+        var ok = await DialogService.ShowMessageBox(
+            "确认批量删除",
+            $"确定要删除选中的 {count} 台工站及其点位、曲线与报警配置吗？",
+            yesText: "确认删除",
+            cancelText: "取消");
+        if (ok != true)
+        {
+            return;
+        }
+
+        await RunBatchAsync(actor =>
+            StationBatchService.DeleteBatchAsync(_selectedIds.ToList(), actor, Config, Changes));
+    }
+
+    private async Task SaveSequenceAsync()
+    {
+        await RunBatchAsync(actor =>
+            StationBatchService.ApplySequenceOrderAsync(_sequencePlan, actor, Config, Changes));
+    }
+
+    private async Task RunBatchAsync(Func<string, Task<StationBatchResult>> operation)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            var result = await operation(actor);
+            MudDialog?.Close(DialogResult.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

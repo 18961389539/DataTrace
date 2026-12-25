@@ -1,0 +1,299 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using System.Text
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Plc.Addresses
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using Microsoft.AspNetCore.Components.Forms
+@using MudBlazor
+@inject IConfigRepository Config
+@inject IConfigurationChanges Changes
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">导入工站配置（JSON）</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            上传由「导出工站配置」生成的 JSON 配置包，预览目标 PLC 映射、编码与产线顺序冲突及地址冲突检查结果后，再写入在线配置或提交双人审核。
+        </MudText>
+
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Class="mb-3" />
+        }
+        else
+        {
+            <div class="d-flex align-center flex-wrap gap-2 mb-3">
+                <InputFile OnChange="OnFileSelected" accept=".json" aria-label="选择工站配置 JSON 文件" />
+                @if (_fileName is not null)
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">@_fileName</MudText>
+                }
+            </div>
+
+            <MudGrid Class="mb-3">
+                <MudItem xs="12" md="4">
+                    @if (_plcs.Count > 0)
+                    {
+                        <MudSelect T="int" @bind-Value="_targetPlcId" @bind-Value:after="RebuildPreview"
+                                   Label="目标 PLC" aria-label="导入目标 PLC"
+                                   ToStringFunc="@(id => _plcs.FirstOrDefault(p => p.Id == id)?.Name ?? "")">
+                            @foreach (var plc in _plcs)
+                            {
+                                <MudSelectItem T="int" Value="plc.Id">
+                                    @plc.Name @(plc.Enabled ? "" : "（停用/离线）")
+                                </MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                    else
+                    {
+                        <MudSelect T="PlcBrand" @bind-Value="_fallbackBrand" @bind-Value:after="RebuildPreview"
+                                   Label="离线 PLC 品牌" aria-label="离线 PLC 品牌"
+                                   HelperText="无现有 PLC 时将自动创建停用的离线占位 PLC">
+                            @foreach (var brand in Enum.GetValues<PlcBrand>())
+                            {
+                                <MudSelectItem T="PlcBrand" Value="brand">@brand</MudSelectItem>
+                            }
+                        </MudSelect>
+                    }
+                </MudItem>
+                <MudItem xs="12" md="4">
+                    <MudSelect T="StationImportConflictPolicy" @bind-Value="_conflictPolicy" @bind-Value:after="RebuildPreview"
+                               Label="同名编码冲突策略" aria-label="同名编码冲突策略">
+                        <MudSelectItem T="StationImportConflictPolicy" Value="StationImportConflictPolicy.Rename">自动重命名（追加 _IMP 后缀）</MudSelectItem>
+                        <MudSelectItem T="StationImportConflictPolicy" Value="StationImportConflictPolicy.Overwrite">覆盖更新已有工站</MudSelectItem>
+                        <MudSelectItem T="StationImportConflictPolicy" Value="StationImportConflictPolicy.Skip">跳过同名工站</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="4" Class="d-flex align-center">
+                    <MudSwitch T="bool" @bind-Value="_autoShiftSequence" @bind-Value:after="RebuildPreview"
+                               Color="Color.Primary" Label="顺序冲突时自动顺延" aria-label="顺序冲突时自动顺延" />
+                </MudItem>
+            </MudGrid>
+
+            @if (_preview is not null)
+            {
+                @if (_preview.ParseError is not null)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert">
+                        @_preview.ParseError
+                    </MudAlert>
+                }
+                else
+                {
+                    <div class="d-flex align-center flex-wrap gap-2 mb-2">
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">新增 @_preview.AddCount</MudChip>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">重命名 @_preview.RenameCount</MudChip>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">覆盖 @_preview.OverwriteCount</MudChip>
+                        <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">跳过 @_preview.SkipCount</MudChip>
+                        @if (_preview.ErrorCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">阻断问题 @_preview.ErrorCount</MudChip>
+                        }
+                    </div>
+
+                    <MudSimpleTable Dense="true" Hover="true">
+                        <thead>
+                            <tr>
+                                <th>原编码 → 目标编码</th>
+                                <th>名称</th>
+                                <th>顺序</th>
+                                <th>动作</th>
+                                <th>点位 / 曲线 / 报警</th>
+                                <th>校验与冲突</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var item in _preview.Candidates)
+                            {
+                                <tr>
+                                    <td>
+                                        @if (string.Equals(item.SourceCode, item.TargetCode, StringComparison.OrdinalIgnoreCase))
+                                        {
+                                            <span>@item.TargetCode</span>
+                                        }
+                                        else
+                                        {
+                                            <span>@item.SourceCode → <strong>@item.TargetCode</strong></span>
+                                        }
+                                    </td>
+                                    <td>@item.Name</td>
+                                    <td>@item.Sequence</td>
+                                    <td>@ActionText(item.Action)</td>
+                                    <td>@item.Blueprint.Station.Tags.Count / @item.Blueprint.Station.Curves.Count / @item.Blueprint.Station.Alarms.Count</td>
+                                    <td>
+                                        @if (item.Action == StationImportItemAction.Skip)
+                                        {
+                                            <span class="dt-muted">已跳过</span>
+                                        }
+                                        else if (!item.HasBlockingIssue && item.Issues.Count == 0 && item.Conflicts.Count == 0)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Success">检查通过</MudText>
+                                        }
+                                        else
+                                        {
+                                            <ul class="ma-0 pl-4">
+                                                @foreach (var issue in item.Issues)
+                                                {
+                                                    <li class="@(issue.IsError ? "mud-error-text" : "mud-warning-text")">@issue.Message</li>
+                                                }
+                                                @foreach (var conflict in item.Conflicts)
+                                                {
+                                                    <li class="@(conflict.Blocking ? "mud-error-text" : "mud-warning-text")">@conflict.Message</li>
+                                                }
+                                            </ul>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   StartIcon="@Icons.Material.Filled.Upload"
+                   OnClick="ApplyAsync"
+                   Disabled="@(_busy || _loading || _preview is null || !_preview.CanApply)">
+            @(_busy ? "导入中…" : "确认导入")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private const long MaxImportFileBytes = 5 * 1024 * 1024;
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public int? InitialPlcId { get; set; }
+
+    private bool _loading = true;
+    private bool _busy;
+    private string? _error;
+    private string? _fileName;
+    private string? _rawJson;
+    private AppConfigurationSnapshot _snapshot = new();
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private int _targetPlcId;
+    private PlcBrand _fallbackBrand = PlcBrand.MitsubishiMc3E;
+    private StationImportConflictPolicy _conflictPolicy = StationImportConflictPolicy.Rename;
+    private bool _autoShiftSequence = true;
+    private StationImportPreview? _preview;
+
+    protected override async Task OnInitializedAsync()
+    {
+        _snapshot = await Config.GetSnapshotAsync();
+        _plcs = _snapshot.PlcConnections;
+        _targetPlcId = InitialPlcId is { } id && _plcs.Any(p => p.Id == id)
+            ? id
+            : _plcs.FirstOrDefault()?.Id ?? 0;
+        _loading = false;
+    }
+
+    private async Task OnFileSelected(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        _error = null;
+        _fileName = file.Name;
+        try
+        {
+            await using var stream = file.OpenReadStream(MaxImportFileBytes);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            _rawJson = Encoding.UTF8.GetString(ms.ToArray()).TrimStart('\uFEFF');
+            RebuildPreview();
+        }
+        catch (Exception ex)
+        {
+            _rawJson = null;
+            _preview = null;
+            _error = $"读取文件失败：{ex.Message}";
+        }
+    }
+
+    private void RebuildPreview()
+    {
+        if (string.IsNullOrWhiteSpace(_rawJson))
+        {
+            return;
+        }
+
+        var options = new StationImportOptions
+        {
+            TargetPlcId = _targetPlcId > 0 ? _targetPlcId : null,
+            FallbackPlcBrand = _fallbackBrand,
+            ConflictPolicy = _conflictPolicy,
+            AutoShiftDuplicateSequence = _autoShiftSequence
+        };
+
+        _preview = StationTransferService.BuildImportPreview(
+            _rawJson,
+            _snapshot.Stations,
+            _plcs,
+            _snapshot.Recipes,
+            options);
+    }
+
+    private async Task ApplyAsync()
+    {
+        if (_preview is null || !_preview.CanApply)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            var targetPlc = _plcs.FirstOrDefault(p => p.Id == _targetPlcId);
+            var result = await StationTransferService.ApplyImportAsync(
+                _preview,
+                targetPlc,
+                _fallbackBrand,
+                actor,
+                $"导入工站配置包（{_fileName ?? "JSON"}）",
+                Config,
+                Changes);
+
+            MudDialog?.Close(DialogResult.Ok(result));
+        }
+        catch (Exception ex)
+        {
+            _error = $"导入失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private static string ActionText(StationImportItemAction action) => action switch
+    {
+        StationImportItemAction.Add => "新增",
+        StationImportItemAction.Rename => "重命名新增",
+        StationImportItemAction.Overwrite => "覆盖更新",
+        StationImportItemAction.Skip => "跳过",
+        _ => "错误"
+    };
+
+    private void Cancel() => MudDialog?.Cancel();
+}

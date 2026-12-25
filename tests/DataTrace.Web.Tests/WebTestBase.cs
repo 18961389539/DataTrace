@@ -67,6 +67,9 @@ public abstract class WebTestBase : IAsyncLifetime
     /// <summary>工程师 PLC 地址保留区替身：用例可预先登记，验证推荐地址与空闲查找会避开。</summary>
     protected MemoryPlcAddressReserveStore AddressReserves { get; } = new();
 
+    /// <summary>自定义工站模板替身：保存在内存，供模板保存与实例化测试使用。</summary>
+    protected MemoryCustomStationTemplateStore CustomTemplates { get; } = new();
+
     /// <summary>试读并发闸门：用例可预先占用它以模拟"已有试读在途"。</summary>
     protected TrialRequestGate TrialRequests { get; } = new();
 
@@ -138,6 +141,7 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<ITagMappingTemplateStore, BrowserTagMappingTemplateStore>();
         Context.Services.AddSingleton<ITagEditorModeStore, BrowserTagEditorModeStore>();
         Context.Services.AddSingleton<IPlcAddressReserveStore>(AddressReserves);
+        Context.Services.AddSingleton<ICustomStationTemplateStore>(CustomTemplates);
         Context.Services.AddSingleton<IStationTrialReader>(Trial);
         Context.Services.AddSingleton<IAcquisitionStrategyOperations>(StrategyOperations);
         Context.Services.AddSingleton<IAcquisitionCaptureStore>(CaptureStore);

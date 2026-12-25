@@ -3,6 +3,7 @@
 @using DataTrace.Domain.Enums
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
+@inject ICustomStationTemplateStore TemplateStore
 @inject AuthenticationStateProvider Auth
 
 <MudDialog>
@@ -24,7 +25,11 @@
                 <MudItem xs="12" md="6">
                     <MudSelect T="string" @bind-Value="_templateKey" @bind-Value:after="OnTemplateChanged"
                                Label="工艺模板" aria-label="工艺模板"
-                               ToStringFunc="@(key => StationTemplateLibrary.Find(key)?.Name ?? key)">
+                               ToStringFunc="@TemplateLabel">
+                        @foreach (var custom in _customTemplates)
+                        {
+                            <MudSelectItem T="string" Value="@CustomKey(custom.Id)">[自定义] @custom.Name</MudSelectItem>
+                        }
                         @foreach (var template in StationTemplateLibrary.Templates)
                         {
                             <MudSelectItem T="string" Value="template.Key">@template.Name</MudSelectItem>
@@ -54,7 +59,25 @@
                 </MudItem>
             </MudGrid>
 
-            @if (SelectedTemplate is { } template)
+            @if (SelectedCustomTemplate is { } custom)
+            {
+                <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-2">
+                    <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                        <div>
+                            <div><strong>[自定义 · @custom.Category] @custom.Name：</strong>@(string.IsNullOrWhiteSpace(custom.Description) ? "无说明" : custom.Description)</div>
+                            <div>创建人：@custom.CreatedBy · 更新于 @custom.UpdatedAt.ToString("yyyy-MM-dd HH:mm") · 原品牌：@custom.SourceBrand（基准偏移 @custom.BaseOffset）</div>
+                            <div>预置内容：@custom.Station.Tags.Count 个点位、@custom.Station.Curves.Count 条曲线、@custom.Station.Alarms.Count 条报警</div>
+                        </div>
+                        <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text"
+                                   StartIcon="@Icons.Material.Filled.DeleteOutline"
+                                   Disabled="_busy"
+                                   OnClick="@(() => DeleteCustomTemplateAsync(custom))">
+                            删除模板
+                        </MudButton>
+                    </div>
+                </MudAlert>
+            }
+            else if (SelectedTemplate is { } template)
             {
                 <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mt-2">
                     <div><strong>@template.Name：</strong>@template.Description</div>
@@ -178,6 +201,7 @@
     private AppConfigurationSnapshot _snapshot = new();
     private IReadOnlyList<Station> _stations = [];
     private IReadOnlyList<PlcConnection> _plcs = [];
+    private IReadOnlyList<CustomStationTemplate> _customTemplates = [];
     private PlcConnection? _offlinePlc;
     private string _templateKey = StationTemplateLibrary.Templates[0].Key;
     private int _plcId;
@@ -187,7 +211,26 @@
     private int _baseOffset = PlcAddressDefaults.HandshakeBase;
     private StationBlueprint? Blueprint { get; set; }
 
-    private StationTemplateDefinition? SelectedTemplate => StationTemplateLibrary.Find(_templateKey);
+    private static string CustomKey(string id) => $"custom:{id}";
+
+    private CustomStationTemplate? SelectedCustomTemplate
+        => _templateKey.StartsWith("custom:", StringComparison.Ordinal)
+            ? _customTemplates.FirstOrDefault(t => string.Equals(CustomKey(t.Id), _templateKey, StringComparison.Ordinal))
+            : null;
+
+    private StationTemplateDefinition? SelectedTemplate
+        => SelectedCustomTemplate is null ? StationTemplateLibrary.Find(_templateKey) : null;
+
+    private string TemplateLabel(string key)
+    {
+        if (key.StartsWith("custom:", StringComparison.Ordinal))
+        {
+            var custom = _customTemplates.FirstOrDefault(t => string.Equals(CustomKey(t.Id), key, StringComparison.Ordinal));
+            return custom is null ? key : $"[自定义] {custom.Name}";
+        }
+
+        return StationTemplateLibrary.Find(key)?.Name ?? key;
+    }
 
     private bool CanSubmit => Blueprint is not null && !Blueprint.HasBlockingIssue
                              && !string.IsNullOrWhiteSpace(_code) && !string.IsNullOrWhiteSpace(_name);
@@ -197,6 +240,7 @@
         _snapshot = await Config.GetSnapshotAsync();
         _stations = _snapshot.Stations;
         _plcs = _snapshot.PlcConnections;
+        _customTemplates = await TemplateStore.ListAsync();
         _plcId = InitialPlcId is { } initial && _plcs.Any(plc => plc.Id == initial)
             ? initial
             : _plcs.FirstOrDefault()?.Id ?? 0;
@@ -243,8 +287,8 @@
 
     private void ApplyTemplateDefaults()
     {
-        var template = SelectedTemplate;
-        if (template is null)
+        var baseDisplayName = SelectedCustomTemplate?.Name ?? SelectedTemplate?.Name;
+        if (string.IsNullOrWhiteSpace(baseDisplayName))
         {
             return;
         }
@@ -254,7 +298,7 @@
             ? NextFreeCode(sequence)
             : $"ST{sequence:D3}";
         _code = code;
-        var baseName = template.Name.Replace("模板", "") + "工站";
+        var baseName = baseDisplayName.Replace("模板", "") + "工站";
         _name = _stations.Any(station => string.Equals(station.Name, baseName, StringComparison.OrdinalIgnoreCase))
             ? $"{baseName}{sequence}"
             : baseName;
@@ -277,16 +321,31 @@
 
     private void BuildPreview()
     {
-        var template = SelectedTemplate;
         var plc = EffectivePlc();
-        if (template is null || plc is null)
+        if (plc is null)
         {
             Blueprint = null;
             return;
         }
 
-        var created = StationTemplateLibrary.Create(
-            _templateKey, plc, _code, _name, _sequence, _baseOffset);
+        StationBlueprint? created = null;
+        if (SelectedCustomTemplate is { } custom)
+        {
+            created = CustomStationTemplateMapper.ToBlueprint(
+                custom, plc, _code, _name, _sequence, _baseOffset);
+        }
+        else if (SelectedTemplate is not null)
+        {
+            created = StationTemplateLibrary.Create(
+                _templateKey, plc, _code, _name, _sequence, _baseOffset);
+        }
+
+        if (created is null)
+        {
+            Blueprint = null;
+            return;
+        }
+
         var validationPlcs = _plcs.Count == 0 ? new List<PlcConnection> { plc } : _snapshot.PlcConnections;
         Blueprint = StationConfigInspector.ValidateBlueprint(
             created,
@@ -294,6 +353,28 @@
             _snapshot.Stations,
             validationPlcs,
             _snapshot.Recipes);
+    }
+
+    private async Task DeleteCustomTemplateAsync(CustomStationTemplate custom)
+    {
+        _busy = true;
+        _error = null;
+        try
+        {
+            await TemplateStore.DeleteAsync(custom.Id);
+            _customTemplates = await TemplateStore.ListAsync();
+            _templateKey = StationTemplateLibrary.Templates[0].Key;
+            ApplyTemplateDefaults();
+            BuildPreview();
+        }
+        catch (Exception ex)
+        {
+            _error = $"删除模板失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private void Cancel() => MudDialog?.Cancel();
@@ -310,8 +391,8 @@
         try
         {
             var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
-            var template = SelectedTemplate!;
-            var reason = $"按模板「{template.Name}」创建工站 {_code}（基准偏移 {_baseOffset}）";
+            var templateName = SelectedCustomTemplate?.Name ?? SelectedTemplate!.Name;
+            var reason = $"按模板「{templateName}」创建工站 {_code}（基准偏移 {_baseOffset}）";
             var result = await StationProvisioner.CreateAsync(
                 [Blueprint!],
                 _plcs.Count == 0 ? EffectivePlc() : null,

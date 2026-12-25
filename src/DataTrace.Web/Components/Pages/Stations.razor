@@ -49,7 +49,16 @@
 </PageHeader>
 
 <ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision"
-                    HasDraft="@(Dirty || _localDraft is not null)" DraftNote="@DraftStatusText" />
+                    HasDraft="@(Dirty || _localDraft is not null)" DraftNote="@DraftStatusText">
+    @if (_pendingReviewId is { } reviewId)
+    {
+        <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled"
+                 Icon="@Icons.Material.Filled.FactCheck"
+                 OnClick="OpenRevisionDialog">
+            待双人审核 #@reviewId（点击查看修订）
+        </MudChip>
+    }
+</ConfigLifecycleBar>
 
 @if (_localDraft is { } pendingDraft)
 {
@@ -90,6 +99,17 @@
                StartIcon="@Icons.Material.Filled.DashboardCustomize">
         模板库
     </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenSaveTemplateDialog"
+               Disabled="@(_busy || _current is null)"
+               StartIcon="@Icons.Material.Filled.BookmarkAdd">
+        存为模板
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenBatchManageDialog"
+               Disabled="@(_busy || _stations.Count == 0)"
+               StartIcon="@Icons.Material.Filled.Checklist">
+        批量管理 / 编排
+    </MudButton>
+    <MudDivider Vertical="true" FlexItem="true" Class="mx-1" />
     <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenCompareDialog"
                Disabled="@(_busy || _stations.Count < 2)"
                StartIcon="@Icons.Material.Filled.CompareArrows">
@@ -109,6 +129,16 @@
                Disabled="@(_busy || _current is null || _current.Id <= 0)"
                StartIcon="@Icons.Material.Filled.History">
         版本比较 / 回滚
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenExportDialog"
+               Disabled="@(_busy || _stations.Count == 0)"
+               StartIcon="@Icons.Material.Filled.FileDownload">
+        导出配置
+    </MudButton>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenImportDialog"
+               Disabled="_busy"
+               StartIcon="@Icons.Material.Filled.Upload">
+        导入配置
     </MudButton>
     <MudText Typo="Typo.caption" Class="dt-muted">离线可用：所有检查按品牌规则在本地完成，不连接 PLC</MudText>
 </section>
@@ -160,20 +190,78 @@
             {
                 <MudText Typo="Typo.body2" Class="dt-muted">暂无工站，点上方「新增」创建第一台。</MudText>
             }
-            @foreach (var station in _stations)
+            else
             {
-                var selected = station.Id == _current?.Id;
-                <div @key="station.Id" class="@(selected ? "station-list-item active" : "station-list-item")">
-                    <button type="button" class="station-list-item-select"
-                            aria-pressed="@(selected ? "true" : "false")"
-                            @onclick="() => Select(station)">
-                        <span class="station-list-item-code">@station.Code</span>
-                        <span class="station-list-item-name">@station.Name</span>
-                        <span class="station-list-item-meta">
-                            @RoleLabel(station) · @PlcName(station.PlcConnectionId) · 点位 @station.Tags.Count · 曲线 @station.Curves.Count
-                        </span>
-                    </button>
+                <div class="d-flex flex-column gap-2 mb-3">
+                    <MudTextField T="string" @bind-Value="_stationSearch" Placeholder="搜索编码或名称"
+                                  Immediate="true" Clearable="true" Margin="Margin.Dense"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                                  aria-label="筛选工站" />
+                    <MudGrid Spacing="1">
+                        <MudItem xs="6">
+                            <MudSelect T="int?" @bind-Value="_filterPlcId" Label="PLC" Dense="true" Margin="Margin.Dense"
+                                       Clearable="true" aria-label="按所属 PLC 筛选">
+                                <MudSelectItem T="int?" Value="@((int?)null)">全部 PLC</MudSelectItem>
+                                @foreach (var plc in _plcs)
+                                {
+                                    <MudSelectItem T="int?" Value="@((int?)plc.Id)">@plc.Name</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="6">
+                            <MudSelect T="string" @bind-Value="_filterEnabled" Label="状态" Dense="true" Margin="Margin.Dense"
+                                       aria-label="按启用状态筛选">
+                                <MudSelectItem T="string" Value="@("all")">全部状态</MudSelectItem>
+                                <MudSelectItem T="string" Value="@("enabled")">已启用</MudSelectItem>
+                                <MudSelectItem T="string" Value="@("disabled")">已停用</MudSelectItem>
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12">
+                            <MudSelect T="AcquisitionStrategyKind?" @bind-Value="_filterStrategy" Label="采集策略" Dense="true" Margin="Margin.Dense"
+                                       Clearable="true" aria-label="按采集策略筛选">
+                                <MudSelectItem T="AcquisitionStrategyKind?" Value="@((AcquisitionStrategyKind?)null)">全部策略</MudSelectItem>
+                                @foreach (var desc in AcquisitionStrategyCatalog.All)
+                                {
+                                    <MudSelectItem T="AcquisitionStrategyKind?" Value="@((AcquisitionStrategyKind?)desc.Kind)">@desc.Name</MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                    </MudGrid>
                 </div>
+
+                @if (!FilteredStations.Any())
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">没有符合筛选条件的工站。</MudText>
+                }
+                @foreach (var station in FilteredStations)
+                {
+                    var selected = station.Id == _current?.Id;
+                    var hasIssue = HasStationMustFix(station);
+                    <div @key="station.Id" class="@(selected ? "station-list-item active" : "station-list-item")">
+                        <button type="button" class="station-list-item-select"
+                                aria-pressed="@(selected ? "true" : "false")"
+                                @onclick="() => Select(station)">
+                            <span class="station-list-item-code">@station.Code</span>
+                            @if (!station.Enabled || hasIssue)
+                            {
+                                <span class="d-inline-flex flex-wrap gap-1">
+                                    @if (!station.Enabled)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">停用</MudChip>
+                                    }
+                                    @if (hasIssue)
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">待修复</MudChip>
+                                    }
+                                </span>
+                            }
+                            <span class="station-list-item-name">@station.Name</span>
+                            <span class="station-list-item-meta">
+                                @RoleLabel(station) · @PlcName(station.PlcConnectionId) · 点位 @station.Tags.Count · 曲线 @station.Curves.Count
+                            </span>
+                        </button>
+                    </div>
+                }
             }
         </MudPaper>
     </MudItem>
@@ -186,7 +274,7 @@
         }
         else
         {
-            <MudPaper Class="pa-4 station-pane">
+            <MudPaper Class="pa-4 station-pane" @onkeydown="OnEditorKeyDown">
                 <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3 dt-station-actions">
                     <h6 class="dt-station-editor-heading" role="heading" aria-level="2" tabindex="-1" @ref="_editorHeading">
                         @_current.Code @_current.Name
@@ -233,8 +321,17 @@
                                StartIcon="@Icons.Material.Filled.Drafts">
                         存为草稿
                     </MudButton>
+                    @if (Dirty)
+                    {
+                        <MudButton Variant="Variant.Outlined" Color="Color.Warning" OnClick="DiscardChangesAsync" Disabled="_busy"
+                                   StartIcon="@Icons.Material.Filled.Undo"
+                                   aria-label="@($"放弃工站 {_current.Code} 的未保存改动")">
+                            放弃改动
+                        </MudButton>
+                    }
                     <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveStation" Disabled="_busy"
-                               StartIcon="@(_busy ? Icons.Material.Filled.Sync : Icons.Material.Filled.Save)">
+                               StartIcon="@(_busy ? Icons.Material.Filled.Sync : Icons.Material.Filled.Save)"
+                               title="保存（Ctrl+S）">
                         @(_busy ? "保存中…" : $"保存 {_current.Code}")
                     </MudButton>
                     @* 删除只保留在编辑区一处：列表每行一个红图标会把选择态淹掉，
@@ -541,12 +638,39 @@
                             </MudText>
                             <MudSpacer />
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="BatchEditTags" Disabled="_busy">批量编辑</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenStationRecipeLimitsDialog"
+                                       Disabled="@(_busy || _current.Id <= 0 || _current.Tags.Count == 0)"
+                                       StartIcon="@Icons.Material.Filled.Tune">型号限值覆盖</MudButton>
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ImportTagPreview" Disabled="_busy">Excel 导入预览</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ExportTagsExcelAsync"
+                                       Disabled="@(_busy || _current.Tags.Count == 0)"
+                                       StartIcon="@Icons.Material.Filled.FileDownload">导出 Excel</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ExportTagsCsvAsync"
+                                       Disabled="@(_busy || _current.Tags.Count == 0)"
+                                       StartIcon="@Icons.Material.Filled.FileDownload">导出 CSV</MudButton>
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenJointTrialRead" Disabled="_busy">多点联合试读</MudButton>
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                                        OnClick="AddTag" Disabled="_busy">新增点位</MudButton>
                         </MudStack>
-                        <MudTable Items="_current.Tags.OrderBy(t => t.Name).ToList()" Dense="true" Hover="true" Breakpoint="Breakpoint.Xs">
+                        @if (_current.Tags.Count > 0)
+                        {
+                            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3 flex-wrap">
+                                <MudTextField T="string" @bind-Value="_tagSearch" Placeholder="搜索点位名称或地址"
+                                              Immediate="true" Clearable="true" Margin="Margin.Dense"
+                                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search"
+                                              aria-label="搜索点位" />
+                                <MudSelect T="TagDataSource?" @bind-Value="_tagSourceFilter" Label="来源" Dense="true" Margin="Margin.Dense"
+                                           Clearable="true" aria-label="按来源筛选点位">
+                                    <MudSelectItem T="TagDataSource?" Value="@((TagDataSource?)null)">全部来源</MudSelectItem>
+                                    <MudSelectItem T="TagDataSource?" Value="TagDataSource.Plc">PLC 寄存器</MudSelectItem>
+                                    <MudSelectItem T="TagDataSource?" Value="TagDataSource.JsonFile">数据文件</MudSelectItem>
+                                    <MudSelectItem T="TagDataSource?" Value="TagDataSource.Computed">计算点位</MudSelectItem>
+                                </MudSelect>
+                                <MudSwitch T="bool" @bind-Value="_tagOnlyEnabled" Color="Color.Primary" Label="仅看已启用"
+                                           aria-label="仅看已启用点位" />
+                            </MudStack>
+                        }
+                        <MudTable Items="FilteredTags" Dense="true" Hover="true" Breakpoint="Breakpoint.Xs">
                             <HeaderContent>
                                 @* 给列宽比例：不约束时中文表头会被挤成逐字竖排（曲线页签上实测过）。
                                    只留 5 列：类型并进「来源与地址」的小字里，否则窄容器（侧栏展开时约 560px）
@@ -599,8 +723,10 @@
                                                aria-label="@($"{(context.Enabled ? "停用" : "启用")}点位 {context.Name}")" />
                                 </MudTd>
                                 <MudTd Class="dt-nowrap px-1">
-                                    @* 可访问名带上名称：每行都有「编辑 / 删除」，读屏与测试都难以分辨点的是哪一行。 *@
+                                    @* 可访问名带上名称：每行都有「编辑 / 复制 / 删除」，读屏与测试都难以分辨点的是哪一行。 *@
                                     <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Text" Disabled="_busy"
+                                               aria-label="@($"复制点位 {context.Name}")"
+                                               OnClick="@(() => CopyTagRow(context))">复制</MudButton><MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Text" Disabled="_busy"
                                                aria-label="@($"编辑点位 {context.Name}")"
                                                OnClick="@(() => EditTag(context))">编辑</MudButton><MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" Disabled="_busy"
                                                aria-label="@($"删除点位 {context.Name}")"
@@ -677,6 +803,9 @@
                                                aria-label="@($"{(context.Enabled ? "停用" : "启用")}曲线 {context.Code}")" />
                                 </MudTd>
                                 <MudTd Class="dt-nowrap">
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               aria-label="@($"复制曲线 {context.Code}")"
+                                               OnClick="@(() => CopyCurveRow(context))">复制</MudButton>
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
                                                aria-label="@($"编辑曲线 {context.Code}")"
                                                OnClick="@(() => EditCurve(context))">编辑</MudButton>
@@ -841,12 +970,205 @@
     private ConfigLocalDraft? _localDraft;
     private DateTime? _draftSavedAt;
     private string _stationSearch = "";
+    private int? _filterPlcId;
+    private string _filterEnabled = "all";
+    private AcquisitionStrategyKind? _filterStrategy;
+    private string _tagSearch = "";
+    private TagDataSource? _tagSourceFilter;
+    private bool _tagOnlyEnabled;
+    private long? _pendingReviewId;
     private ElementReference _editorHeading;
+
+    private IReadOnlyList<TagDefinition> FilteredTags => _current is null
+        ? []
+        : _current.Tags
+            .Where(t =>
+            {
+                if (_tagOnlyEnabled && !t.Enabled)
+                {
+                    return false;
+                }
+
+                if (_tagSourceFilter is { } src && t.Source != src)
+                {
+                    return false;
+                }
+
+                if (!string.IsNullOrWhiteSpace(_tagSearch))
+                {
+                    var term = _tagSearch.Trim();
+                    if (!t.Name.Contains(term, StringComparison.OrdinalIgnoreCase)
+                        && !(t.Address ?? "").Contains(term, StringComparison.OrdinalIgnoreCase)
+                        && !(t.Expression ?? "").Contains(term, StringComparison.OrdinalIgnoreCase))
+                    {
+                        return false;
+                    }
+                }
+
+                return true;
+            })
+            .OrderBy(t => t.Name, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    private bool HasStationMustFix(Station station)
+    {
+        try
+        {
+            return StationConfigInspector
+                .Inspect(station, _stations, _plcs, _recipes, ignoreStationId: station.Id > 0 ? station.Id : null)
+                .Issues
+                .Any(i => i.IsError);
+        }
+        catch (Exception)
+        {
+            return false;
+        }
+    }
+
+    private async Task OnEditorKeyDown(KeyboardEventArgs e)
+    {
+        if ((e.CtrlKey || e.MetaKey) && string.Equals(e.Key, "s", StringComparison.OrdinalIgnoreCase) && !_busy)
+        {
+            await SaveStation();
+        }
+    }
+
+    private async Task DiscardChangesAsync()
+    {
+        if (_current is null || !Dirty || _busy)
+        {
+            return;
+        }
+
+        var code = _current.Code;
+        var currentId = _current.Id;
+        await ReloadList();
+        var restored = _stations.FirstOrDefault(s => s.Id == currentId);
+        if (restored is not null)
+        {
+            await Select(restored, reload: true);
+        }
+
+        Toast.Add($"已放弃工站 {code} 的未保存改动", Severity.Info);
+    }
+
+    private Task CopyTagRow(TagDefinition source)
+    {
+        if (_current is null || _busy)
+        {
+            return Task.CompletedTask;
+        }
+
+        var copy = source.Clone();
+        copy.Id = 0;
+        copy.StationId = _current.Id;
+        copy.Station = null;
+        copy.ConfigVersion = 1;
+        copy.Name = NextCopyTagName(source.Name);
+        if (copy.Source == TagDataSource.Plc)
+        {
+            var nextAddr = RecommendNextAddressAfter(source);
+            if (!string.IsNullOrWhiteSpace(nextAddr))
+            {
+                copy.Address = nextAddr;
+            }
+        }
+
+        return ShowTagDialog(copy, isNew: true, previousTag: source);
+    }
+
+    private string NextCopyTagName(string sourceName)
+    {
+        if (_current is null)
+        {
+            return $"{sourceName}_复制";
+        }
+
+        var candidate = $"{sourceName}_复制";
+        var idx = 2;
+        while (_current.Tags.Any(t => string.Equals(t.Name, candidate, StringComparison.OrdinalIgnoreCase)))
+        {
+            candidate = $"{sourceName}_复制{idx++}";
+        }
+
+        return candidate;
+    }
+
+    private Task CopyCurveRow(CurveDefinition source)
+    {
+        if (_current is null || _busy)
+        {
+            return Task.CompletedTask;
+        }
+
+        var copy = ConfigChangeSummary.CloneEntity(source);
+        copy.Id = 0;
+        copy.StationId = _current.Id;
+        copy.Station = null;
+        foreach (var sr in copy.Series)
+        {
+            sr.Id = 0;
+            sr.CurveDefinitionId = 0;
+        }
+
+        foreach (var cr in copy.Criteria)
+        {
+            cr.Id = 0;
+            cr.CurveDefinitionId = 0;
+        }
+
+        var baseCode = string.IsNullOrWhiteSpace(source.Code) ? "CURVE" : source.Code;
+        var candidateCode = $"{baseCode}_COPY";
+        var idx = 2;
+        while (_current.Curves.Any(c => string.Equals(c.Code, candidateCode, StringComparison.OrdinalIgnoreCase)))
+        {
+            candidateCode = $"{baseCode}_COPY{idx++}";
+        }
+
+        copy.Code = candidateCode;
+        copy.Name = string.IsNullOrWhiteSpace(source.Name) ? candidateCode : $"{source.Name}_复制";
+        return ShowCurveDialog(copy, isNew: true);
+    }
     private IEnumerable<Station> FilteredStations => _stations.Where(station =>
-        station.Id == _current?.Id
-        || string.IsNullOrWhiteSpace(_stationSearch)
-        || station.Code.Contains(_stationSearch.Trim(), StringComparison.OrdinalIgnoreCase)
-        || station.Name.Contains(_stationSearch.Trim(), StringComparison.OrdinalIgnoreCase));
+    {
+        if (!string.IsNullOrWhiteSpace(_stationSearch))
+        {
+            var term = _stationSearch.Trim();
+            if (!station.Code.Contains(term, StringComparison.OrdinalIgnoreCase)
+                && !station.Name.Contains(term, StringComparison.OrdinalIgnoreCase))
+            {
+                return false;
+            }
+        }
+
+        if (_filterPlcId is { } plcId && station.PlcConnectionId != plcId)
+        {
+            return false;
+        }
+
+        if (_filterEnabled == "enabled" && !station.Enabled)
+        {
+            return false;
+        }
+
+        if (_filterEnabled == "disabled" && station.Enabled)
+        {
+            return false;
+        }
+
+        if (_filterStrategy is { } kind)
+        {
+            var actualKind = AcquisitionStrategyConfig.TryParse(station.AcquisitionStrategyJson, out var cfg)
+                ? cfg.Kind
+                : AcquisitionStrategyKind.PlcTriggered;
+            if (actualKind != kind)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    });
     /// <summary>上次读库（或保存）时的整站指纹，用于判断有没有未保存改动。</summary>
     private string? _loadedSnapshot;
     private int _tab;
@@ -3539,6 +3861,200 @@
                 _tab = 0;
             }
         }
+    }
+
+    private async Task ExportTagsExcelAsync() => await ExportTagsAsync(excel: true);
+
+    private async Task ExportTagsCsvAsync() => await ExportTagsAsync(excel: false);
+
+    private async Task ExportTagsAsync(bool excel)
+    {
+        if (_current is null || _current.Tags.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var bytes = excel
+                ? TagExportService.ExportXlsx(_current.Tags, _current.Code)
+                : TagExportService.ExportCsv(_current.Tags);
+            var ext = excel ? "xlsx" : "csv";
+            var mime = excel
+                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                : "text/csv;charset=utf-8";
+            var fileName = $"tags-{_current.Code}-{DateTime.Now:yyyyMMddHHmmss}.{ext}";
+            await Js.InvokeVoidAsync("dtDownload", fileName, Convert.ToBase64String(bytes), mime);
+
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            await Audit.WriteAsync(
+                actor,
+                "Export",
+                "TagTable",
+                _current.Code,
+                null,
+                $"导出点位表（{_current.Tags.Count} 个点位，{fileName}）");
+
+            Toast.Add($"已导出 {fileName}", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"导出点位表失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+    }
+
+    private async Task OpenSaveTemplateDialog()
+    {
+        if (_busy || _current is null)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["Station"] = _current,
+            ["Plc"] = CurrentPlc
+        };
+
+        var dialog = await DialogService.ShowAsync<StationSaveTemplateDialog>(
+            "保存工站为自定义模板",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: CustomStationTemplate saved })
+        {
+            Toast.Add($"已将工站 {_current.Code} 保存为自定义模板「{saved.Name}」", Severity.Success);
+        }
+    }
+
+    private async Task OpenExportDialog()
+    {
+        if (_busy || _stations.Count == 0)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters();
+        if (_current is { Id: > 0 })
+        {
+            parameters["InitialStationId"] = _current.Id;
+        }
+
+        var dialog = await DialogService.ShowAsync<StationExportDialog>(
+            "导出工站配置",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: string fileName })
+        {
+            Toast.Add($"已导出配置文件 {fileName}", Severity.Success);
+        }
+    }
+
+    private async Task OpenImportDialog()
+    {
+        if (_busy)
+        {
+            return;
+        }
+
+        if (Dirty)
+        {
+            Toast.Add("请先保存或放弃当前工站未保存的改动，再导入工站配置", Severity.Warning);
+            return;
+        }
+
+        var parameters = new DialogParameters();
+        if (CurrentPlc is { } plc)
+        {
+            parameters["InitialPlcId"] = plc.Id;
+        }
+
+        var dialog = await DialogService.ShowAsync<StationImportDialog>(
+            "导入工站配置",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not StationImportResult outcome)
+        {
+            return;
+        }
+
+        await ReloadList();
+        if (outcome.SubmittedForReview && outcome.ReviewId is { } rid)
+        {
+            _pendingReviewId = rid;
+        }
+
+        Toast.Add(outcome.Message, outcome.SubmittedForReview ? Severity.Warning : Severity.Success);
+        if (!outcome.SubmittedForReview && outcome.ImportedCodes.Count > 0)
+        {
+            var imported = _stations.FirstOrDefault(station =>
+                string.Equals(station.Code, outcome.ImportedCodes[0], StringComparison.OrdinalIgnoreCase));
+            if (imported is not null)
+            {
+                await Select(imported, reload: true);
+                _tab = 0;
+            }
+        }
+    }
+
+    private async Task OpenBatchManageDialog()
+    {
+        if (_busy || _stations.Count == 0)
+        {
+            return;
+        }
+
+        if (Dirty)
+        {
+            Toast.Add("请先保存或放弃当前工站未保存的改动，再进行批量管理", Severity.Warning);
+            return;
+        }
+
+        var dialog = await DialogService.ShowAsync<StationBatchManageDialog>(
+            "多工站批量管理与产线编排",
+            new DialogParameters(),
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not StationBatchResult outcome)
+        {
+            return;
+        }
+
+        await ReloadList();
+        if (outcome.SubmittedForReview && outcome.ReviewId is { } rid)
+        {
+            _pendingReviewId = rid;
+        }
+
+        Toast.Add(outcome.Message, outcome.SubmittedForReview ? Severity.Warning : Severity.Success);
+    }
+
+    private async Task OpenStationRecipeLimitsDialog()
+    {
+        if (_busy || _current is null || _current.Id <= 0)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters
+        {
+            ["Station"] = _current
+        };
+
+        var dialog = await DialogService.ShowAsync<StationRecipeLimitsDialog>(
+            "型号限值覆盖",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not StationRecipeSaveResult outcome)
+        {
+            return;
+        }
+
+        await ReloadList();
+        Toast.Add(outcome.Message, outcome.SubmittedForReview ? Severity.Warning : Severity.Success);
     }
 
     private async Task OpenCompareDialog()

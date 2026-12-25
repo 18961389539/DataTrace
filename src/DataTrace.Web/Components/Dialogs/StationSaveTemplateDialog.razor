@@ -1,0 +1,144 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Identity
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
+@using MudBlazor
+@inject ICustomStationTemplateStore TemplateStore
+@inject IAuditLogger Audit
+@inject AuthenticationStateProvider Auth
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">保存工站为自定义模板</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (Station is null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">未选择工站。</MudAlert>
+        }
+        else
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+                将工站 @Station.Code（@Station.Name）的握手、托盘码、点位、曲线及判据、报警与采集策略沉淀为可复用模板；后续可在「模板库」中按新地址偏移实例化到其他工站或产线。
+            </MudText>
+
+            <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                源工站包含：<strong>@Station.Tags.Count</strong> 个点位、
+                <strong>@Station.Curves.Count</strong> 条曲线、
+                <strong>@Station.Alarms.Count</strong> 条报警。
+            </MudAlert>
+
+            <MudGrid>
+                <MudItem xs="12" md="7">
+                    <MudTextField T="string" @bind-Value="_name" Label="模板名称" Immediate="true"
+                                  Required="true" aria-label="自定义模板名称" />
+                </MudItem>
+                <MudItem xs="12" md="5">
+                    <MudTextField T="string" @bind-Value="_category" Label="工艺分类" Immediate="true"
+                                  aria-label="自定义模板分类" Placeholder="如：自定义、专机、装配" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField T="string" @bind-Value="_description" Label="模板说明（可选）" Lines="2"
+                                  Immediate="true" aria-label="自定义模板说明" />
+                </MudItem>
+            </MudGrid>
+
+            @if (ExistingSameName is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="status">
+                    已存在同名自定义模板「@ExistingSameName.Name」，保存将覆盖该模板。
+                </MudAlert>
+            }
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   StartIcon="@Icons.Material.Filled.BookmarkAdd"
+                   OnClick="SaveAsync"
+                   Disabled="@(_busy || Station is null || string.IsNullOrWhiteSpace(_name))">
+            @(_busy ? "保存中…" : "保存为模板")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public Station? Station { get; set; }
+
+    [Parameter] public PlcConnection? Plc { get; set; }
+
+    private bool _busy;
+    private string? _error;
+    private string _name = "";
+    private string _category = "自定义";
+    private string _description = "";
+    private IReadOnlyList<CustomStationTemplate> _existing = [];
+
+    private CustomStationTemplate? ExistingSameName => _existing.FirstOrDefault(t =>
+        !string.IsNullOrWhiteSpace(_name) &&
+        string.Equals(t.Name, _name.Trim(), StringComparison.OrdinalIgnoreCase));
+
+    protected override async Task OnInitializedAsync()
+    {
+        if (Station is not null)
+        {
+            _name = string.IsNullOrWhiteSpace(Station.Name) ? $"{Station.Code} 模板" : $"{Station.Name} 模板";
+            _description = $"由工站 {Station.Code} 沉淀（{Station.Tags.Count} 个点位 / {Station.Curves.Count} 条曲线 / {Station.Alarms.Count} 条报警）";
+        }
+
+        _existing = await TemplateStore.ListAsync();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Station is null || string.IsNullOrWhiteSpace(_name))
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "system";
+            var template = CustomStationTemplateMapper.FromStation(
+                Station,
+                Plc,
+                _name,
+                _description,
+                _category,
+                actor,
+                existingId: ExistingSameName?.Id);
+
+            var saved = await TemplateStore.SaveAsync(template);
+            await Audit.WriteAsync(
+                actor,
+                "SaveTemplate",
+                "Station",
+                Station.Code,
+                null,
+                $"保存自定义模板「{saved.Name}」（{saved.Category}，基准偏移 {saved.BaseOffset}）");
+
+            MudDialog?.Close(DialogResult.Ok(saved));
+        }
+        catch (Exception ex)
+        {
+            _error = $"保存模板失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

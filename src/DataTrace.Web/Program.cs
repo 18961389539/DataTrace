@@ -287,6 +287,8 @@ builder.Services.AddScoped<DataTrace.Web.Services.ITagEditorModeStore, DataTrace
 // PLC 地址保留区：落在 DataRoot/plc-address-reserves/，自动推荐地址与内存地图共用；不进入配置快照。
 builder.Services.AddSingleton<DataTrace.Web.Services.IPlcAddressReserveStore>(_ =>
     new DataTrace.Web.Services.FilePlcAddressReserveStore(Path.Combine(dataRoot, "plc-address-reserves")));
+builder.Services.AddSingleton<DataTrace.Web.Services.ICustomStationTemplateStore>(_ =>
+    new DataTrace.Web.Services.FileCustomStationTemplateStore(Path.Combine(dataRoot, "custom-station-templates")));
 // PLC 通信优化后的实测性能基线：落在 DataRoot/plc-performance-baselines/，仅用于退化监控。
 builder.Services.AddSingleton<DataTrace.Web.Services.IPlcPerformanceBaselineStore>(_ =>
     new DataTrace.Web.Services.FilePlcPerformanceBaselineStore(Path.Combine(dataRoot, "plc-performance-baselines")));
