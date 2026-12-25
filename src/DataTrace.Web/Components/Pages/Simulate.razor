@@ -19,6 +19,8 @@
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider Auth
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
+@inject IMesSimulationController MesSim
+@inject IHistoricalSimulationService HistorySim
 
 <PageHeader Title="@PageTitles.Simulate"
             Description="@PageDescriptions.Simulate"
@@ -251,6 +253,121 @@
                     </MudPaper>
                 }
             }
+
+            @if (SimulatorPlcs.Count > 0)
+            {
+                <MudDivider Class="my-4" />
+                <MudText Typo="Typo.subtitle2" Class="mb-1">通讯与协议故障注入（SimulatorFaultProfile）</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                    针对模拟 PLC 实时注入断线、超时、单点故障、回写失败、非法帧与事件号异常，用于无硬件联调故障恢复与留证。
+                </MudText>
+                @foreach (var plc in SimulatorPlcs)
+                {
+                    var capturedPlc = plc;
+                    var faults = GetFaultProfile(capturedPlc.Id);
+                    <MudPaper Outlined="true" Class="pa-3 mb-2">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2">
+                            <MudText Typo="Typo.body2"><b>@capturedPlc.Name</b>（PLC #@capturedPlc.Id）</MudText>
+                            <MudChip T="string" Size="Size.Small" Color="@(faults.IsClean ? Color.Success : Color.Warning)">
+                                @(faults.IsClean ? "正常" : "故障注入中")
+                            </MudChip>
+                            <MudSpacer />
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="@faults.IsClean"
+                                       OnClick="@(() => ResetFaultsAsync(capturedPlc))">
+                                一键恢复正常
+                            </MudButton>
+                        </MudStack>
+                        <MudGrid Spacing="2">
+                            <MudItem xs="12" sm="4">
+                                <MudNumericField T="int" Label="随机断线(%)" Min="0" Max="100"
+                                                 Value="@faults.RandomDisconnectPercent"
+                                                 ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.RandomDisconnectPercent = Math.Clamp(v, 0, 100)))" />
+                            </MudItem>
+                            <MudItem xs="12" sm="4">
+                                <MudNumericField T="int" Label="读取超时(ms)" Min="0" Max="30000"
+                                                 Value="@((int)faults.ReadTimeout.TotalMilliseconds)"
+                                                 ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.ReadTimeout = TimeSpan.FromMilliseconds(Math.Max(0, v))))" />
+                            </MudItem>
+                            <MudItem xs="12" sm="4">
+                                <MudTextField T="string" Label="单点故障地址" Placeholder="例如 D1100"
+                                              Value="@(faults.SinglePointFailureAddress ?? "")"
+                                              ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.SinglePointFailureAddress = string.IsNullOrWhiteSpace(v) ? null : v.Trim()))" />
+                            </MudItem>
+                            <MudItem xs="12" sm="4">
+                                <MudSelect T="SimulatorEventIdBehavior" Label="事件号行为"
+                                           Value="@faults.EventIdBehavior"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.EventIdBehavior = v))">
+                                    <MudSelectItem Value="SimulatorEventIdBehavior.Normal">正常推进</MudSelectItem>
+                                    <MudSelectItem Value="SimulatorEventIdBehavior.Stale">停在旧值 (Stale)</MudSelectItem>
+                                    <MudSelectItem Value="SimulatorEventIdBehavior.Duplicate">重复上报 (Duplicate)</MudSelectItem>
+                                </MudSelect>
+                            </MudItem>
+                            <MudItem xs="12" sm="4">
+                                <MudSelect T="SimulatorInvalidDataMode" Label="非法数据模式"
+                                           Value="@faults.InvalidDataMode"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.InvalidDataMode = v))">
+                                    <MudSelectItem Value="SimulatorInvalidDataMode.None">正常</MudSelectItem>
+                                    <MudSelectItem Value="SimulatorInvalidDataMode.ShortFrame">短帧 (ShortFrame)</MudSelectItem>
+                                    <MudSelectItem Value="SimulatorInvalidDataMode.MarkerWord">非法标记字 (0xFFFF)</MudSelectItem>
+                                    <MudSelectItem Value="SimulatorInvalidDataMode.Garbage">乱码 (Garbage)</MudSelectItem>
+                                </MudSelect>
+                            </MudItem>
+                            <MudItem xs="12" sm="4" Class="d-flex align-center flex-wrap">
+                                <MudSwitch T="bool" Color="Color.Error" Label="回写失败"
+                                           Value="@faults.FailWriteBack"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.FailWriteBack = v))" />
+                                <MudSwitch T="bool" Color="Color.Warning" Label="写成功但读回失败"
+                                           Value="@faults.WriteSucceedsButReadBackFails"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.WriteSucceedsButReadBackFails = v))" />
+                                <MudSwitch T="bool" Color="Color.Warning" Label="未写入地址报错"
+                                           Value="@faults.FailUnknownAddress"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.FailUnknownAddress = v))" />
+                                <MudSwitch T="bool" Color="Color.Warning" Label="冻结心跳"
+                                           Value="@faults.FreezeHeartbeat"
+                                           ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.FreezeHeartbeat = v))" />
+                            </MudItem>
+                            <MudItem xs="12" sm="4">
+                                <MudNumericField T="int" Label="时钟漂移(s)" Min="-3600" Max="3600"
+                                                 Value="@((int)faults.ClockDrift.TotalSeconds)"
+                                                 ValueChanged="@(v => UpdateFaultsAsync(capturedPlc, f => f.ClockDrift = TimeSpan.FromSeconds(v)))" />
+                            </MudItem>
+                        </MudGrid>
+                    </MudPaper>
+                }
+            }
+
+            <MudDivider Class="my-4" />
+            <MudText Typo="Typo.subtitle2" Class="mb-1">MES 仿真与历史分析样本</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                无外部 MES 时可开启本地仿真应答；也可一键向月库写入跨时段历史样本以联调 SPC、OEE、曲线基线与智能点位诊断。
+            </MudText>
+            <MudPaper Outlined="true" Class="pa-3 mb-2">
+                <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                    <MudSwitch T="bool" Color="Color.Primary" Label="本地 MES 仿真"
+                               Value="@MesSim.Enabled"
+                               ValueChanged="@(v => { MesSim.Enabled = v; StateHasChanged(); })" />
+                    <MudSelect T="MesSimulationMode" Label="MES 应答模式" Style="min-width: 180px"
+                               Value="@MesSim.Mode"
+                               ValueChanged="@(v => { MesSim.Mode = v; StateHasChanged(); })">
+                        <MudSelectItem Value="MesSimulationMode.Success">正常接收 (200)</MudSelectItem>
+                        <MudSelectItem Value="MesSimulationMode.ServerError500">服务端异常 (500)</MudSelectItem>
+                        <MudSelectItem Value="MesSimulationMode.Rejected422">业务拒收 (422)</MudSelectItem>
+                        <MudSelectItem Value="MesSimulationMode.Timeout">请求超时</MudSelectItem>
+                        <MudSelectItem Value="MesSimulationMode.Intermittent">间歇失败 (50%)</MudSelectItem>
+                    </MudSelect>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                        已拦截：@MesSim.RecentDeliveries.Count 条
+                    </MudChip>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => { MesSim.ClearHistory(); StateHasChanged(); })">
+                        清空记录
+                    </MudButton>
+                    <MudSpacer />
+                    <MudButton Variant="Variant.Outlined" Color="Color.Secondary" Disabled="@_generatingHistory"
+                               StartIcon="@Icons.Material.Filled.Dataset" OnClick="GenerateHistoryAsync">
+                        @(_generatingHistory ? "生成中…" : "生成 60 条历史样本 (SPC/基线/诊断)")
+                    </MudButton>
+                </MudStack>
+            </MudPaper>
         </MudPaper>
     </MudItem>
 </MudGrid>
@@ -282,6 +399,7 @@
     private bool _auto;
     private bool _saving;
     private bool _running;
+    private bool _generatingHistory;
     private bool _disposed;
     private string? _triggering;
     private LineSimulatorStatus _status = new();
@@ -676,6 +794,63 @@
             $"{alarm.Name}={value} (active={active})");
         Toast.Add($"{station.Code} {alarm.Name}（{alarm.PlcAddress}）已设为 {(value ? "True" : "False")}",
             active ? Severity.Warning : Severity.Success);
+    }
+
+    private IReadOnlyList<PlcConnection> SimulatorPlcs
+        => _plcs.Values
+            .Where(p => p.Enabled && p.Brand == PlcBrand.Simulator)
+            .OrderBy(p => p.Id)
+            .ToList();
+
+    private SimulatorFaultProfile GetFaultProfile(int plcId)
+        => Simulators.TryGet(plcId, out var driver)
+            ? driver.Faults
+            : new SimulatorFaultProfile();
+
+    private async Task UpdateFaultsAsync(PlcConnection plc, Action<SimulatorFaultProfile> mutate)
+    {
+        var driver = Simulators.Get(plc.Id);
+        mutate(driver.Faults);
+        await AuditSafe("SimSetFaults", plc.Name, null, $"clean={driver.Faults.IsClean}");
+        StateHasChanged();
+    }
+
+    private async Task ResetFaultsAsync(PlcConnection plc)
+    {
+        Simulators.ResetFaults(plc.Id);
+        await AuditSafe("SimResetFaults", plc.Name, null, "clean=true");
+        Toast.Add($"{plc.Name} 故障注入已清除", Severity.Success);
+        StateHasChanged();
+    }
+
+    private async Task GenerateHistoryAsync()
+    {
+        if (_generatingHistory)
+        {
+            return;
+        }
+
+        _generatingHistory = true;
+        try
+        {
+            var res = await HistorySim.GenerateAsync(new HistoricalSimulationRequest
+            {
+                SampleCount = 60,
+                SpanHours = 8,
+                IncludeSpcDrift = true,
+                IncludeDeadTag = true
+            });
+            await AuditSafe("SimGenerateHistory", "historical", null, res.Message);
+            Toast.Add(res.Message, res.GeneratedRecords > 0 ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"生成历史样本失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _generatingHistory = false;
+        }
     }
 
     public void Dispose()

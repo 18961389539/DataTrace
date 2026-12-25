@@ -20,6 +20,8 @@ public sealed class InMemoryPlcDriver : IPlcDriver
     private long _eventId;
     private long _previousEventId;
     private PlcAddress? _eventIdAddress;
+    private readonly ConcurrentDictionary<(string Area, int Offset), bool> _eventIdAddresses = new();
+    private readonly ConcurrentDictionary<(string Area, int Offset), (PlcAddress EventIdAddr, PlcAddress AckAddr)> _confirmationChannels = new();
 
     public InMemoryPlcDriver(
         TimeSpan? simulatedLatency = null,
@@ -61,6 +63,22 @@ public sealed class InMemoryPlcDriver : IPlcDriver
         }
 
         _eventIdAddress = parsed;
+        _eventIdAddresses[(parsed.Area.ToUpperInvariant(), parsed.Offset)] = true;
+    }
+
+    /// <summary>注册条件确认协议通道：写入确认请求块时，若事件号匹配则同步更新确认回执块。</summary>
+    public void RegisterConfirmationChannel(string eventIdAddress, string requestAddress, string ackAddress)
+    {
+        if (_parser.TryParse(eventIdAddress, out var eventAddr))
+        {
+            _eventIdAddress ??= eventAddr;
+            _eventIdAddresses[(eventAddr.Area.ToUpperInvariant(), eventAddr.Offset)] = true;
+            if (_parser.TryParse(requestAddress, out var reqAddr)
+                && _parser.TryParse(ackAddress, out var ackAddr))
+            {
+                _confirmationChannels[(reqAddr.Area.ToUpperInvariant(), reqAddr.Offset)] = (eventAddr, ackAddr);
+            }
+        }
     }
 
     public void SetEventId(long eventId)
@@ -216,7 +234,39 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     public void Trigger(string triggerAddress, short value = ResultCodesTrigger)
     {
+        if (_parser.TryParse(triggerAddress, out var parsed))
+        {
+            var range = PlcAddressRanges.For(PlcBrand.Simulator, parsed.Area);
+            if (parsed.IsBit || range is { IsBitArea: true })
+            {
+                SetBit(triggerAddress, value != 0);
+                return;
+            }
+        }
+
         SetInt16(triggerAddress, value);
+    }
+
+    /// <summary>按配置推进或翻转心跳寄存器；开启 <see cref="SimulatorFaultProfile.FreezeHeartbeat"/> 时停止更新。</summary>
+    public void TickHeartbeat(Domain.Entities.HeartbeatSettings heartbeat)
+    {
+        ArgumentNullException.ThrowIfNull(heartbeat);
+        if (!heartbeat.Enabled || string.IsNullOrWhiteSpace(heartbeat.Address) || Faults.FreezeHeartbeat)
+        {
+            return;
+        }
+
+        var addr = heartbeat.Address.Trim();
+        if (heartbeat.Mode == HeartbeatMode.Toggle)
+        {
+            var current = GetBit(addr);
+            SetBit(addr, !current);
+            return;
+        }
+
+        var word = GetWord(addr);
+        var next = word >= ushort.MaxValue ? (ushort)1 : (ushort)(word + 1);
+        SetWord(addr, next);
     }
 
     private const short ResultCodesTrigger = 1;
@@ -365,9 +415,10 @@ public sealed class InMemoryPlcDriver : IPlcDriver
     }
 
     private bool IsEventIdAddress(PlcAddress start)
-        => _eventIdAddress is not null
+        => (_eventIdAddress is not null
             && _eventIdAddress.Area.Equals(start.Area, StringComparison.OrdinalIgnoreCase)
-            && _eventIdAddress.Offset == start.Offset;
+            && _eventIdAddress.Offset == start.Offset)
+           || _eventIdAddresses.ContainsKey((start.Area.ToUpperInvariant(), start.Offset));
 
     /// <summary>按事件号行为改写读回的四字：正常、停在旧值、或一直重复。</summary>
     private void ApplyEventId(ushort[] data)
@@ -445,6 +496,26 @@ public sealed class InMemoryPlcDriver : IPlcDriver
                 {
                     _words[(start.Area, start.Offset + i)] = words[i];
                 }
+
+                if (words.Length >= 5
+                    && _confirmationChannels.TryGetValue((start.Area.ToUpperInvariant(), start.Offset), out var channel))
+                {
+                    var expectedEventId = Faults.EventIdBehavior == SimulatorEventIdBehavior.Stale
+                        ? PreviousEventId
+                        : CurrentEventId;
+                    var reqEventId = unchecked((long)(
+                        (ulong)words[0]
+                        | ((ulong)words[1] << 16)
+                        | ((ulong)words[2] << 32)
+                        | ((ulong)words[3] << 48)));
+                    if (expectedEventId != 0 && reqEventId == expectedEventId)
+                    {
+                        for (var i = 0; i < 5; i++)
+                        {
+                            _words[(channel.AckAddr.Area, channel.AckAddr.Offset + i)] = words[i];
+                        }
+                    }
+                }
             }
         }
         finally
@@ -455,9 +526,10 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     private async Task DelayAsync(CancellationToken cancellationToken)
     {
-        if (_simulatedLatency > TimeSpan.Zero)
+        var total = _simulatedLatency + Faults.SimulatedNetworkLatency;
+        if (total > TimeSpan.Zero)
         {
-            await Task.Delay(_simulatedLatency, cancellationToken).ConfigureAwait(false);
+            await Task.Delay(total, cancellationToken).ConfigureAwait(false);
         }
     }
 

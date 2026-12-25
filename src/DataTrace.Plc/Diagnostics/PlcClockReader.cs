@@ -40,6 +40,29 @@ public sealed class PlcClockReader : IPlcClockReader
         {
             if (connection.Brand == PlcBrand.Simulator)
             {
+                if (driver is Simulator.InMemoryPlcDriver sim)
+                {
+                    if (sim.Faults.ReadTimeout > TimeSpan.Zero)
+                    {
+                        return new PlcClockReadResult(
+                            PlcClockReadStatus.ReadFailed,
+                            null,
+                            serverNow,
+                            null,
+                            "模拟器虚拟时钟",
+                            $"模拟读取超时（{sim.Faults.ReadTimeout.TotalMilliseconds:0}ms）");
+                    }
+
+                    var drift = sim.Faults.ClockDrift;
+                    var simTime = serverNow + drift;
+                    return new PlcClockReadResult(
+                        PlcClockReadStatus.Success,
+                        simTime,
+                        serverNow,
+                        Math.Round(drift.TotalSeconds, 3),
+                        drift == TimeSpan.Zero ? "模拟器虚拟时钟" : $"模拟器虚拟时钟（偏移 {drift.TotalSeconds:+0.###;-0.###;0}s）");
+                }
+
                 return new PlcClockReadResult(
                     PlcClockReadStatus.Success,
                     serverNow,

@@ -74,14 +74,14 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
             .ThenBy(s => s.Id)
             .ToList();
 
-        // 1. 点位读取
+        // 1. 点位读取（PLC 与文件源）
         var readValues = new Dictionary<(string StationCode, string TagName), double?>();
         foreach (var station in enabledStations)
         {
-            foreach (var tag in (station.Tags ?? []).Where(t => t is not null && t.Enabled && t.Source == TagDataSource.Plc))
+            foreach (var tag in (station.Tags ?? []).Where(t => t is not null && t.Enabled && t.Source is TagDataSource.Plc or TagDataSource.JsonFile))
             {
                 var key = $"{station.Code}/{tag.Name}";
-                if (request.SimulatePlcReadFailure)
+                if (tag.Source == TagDataSource.Plc && request.SimulatePlcReadFailure)
                 {
                     steps.Add(new ConfigurationSimulationStep("PointRead", key, false, $"模拟 PLC 读取失败：{key}"));
                     errors.Add($"点位 {key} 读取失败");
@@ -91,11 +91,12 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
 
                 request.PointRawValues.TryGetValue(key, out var raw);
                 readValues[(station.Code, tag.Name)] = raw;
+                var addrLabel = tag.Source == TagDataSource.JsonFile ? $"文件字段 {tag.Address}" : $"地址 {tag.Address}";
                 steps.Add(new ConfigurationSimulationStep(
                     "PointRead",
                     key,
                     true,
-                    $"点位 {key} 地址 {tag.Address} 模拟读数 {(raw?.ToString("0.###") ?? "null")}",
+                    $"点位 {key} {addrLabel} 模拟读数 {(raw?.ToString("0.###") ?? "null")}",
                     tag.Address));
             }
         }
@@ -105,13 +106,16 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
             return Finish(false, ResultCodes.PlcReadFailed, Judgement.None, steps, errors);
         }
 
-        // 2. 数据解码 + 3. 质量判定
+        // 2. 数据解码 + 3. 质量判定（含 Computed 计算点位）
         var bundle = ConfigurationSnapshotComponents.Build(snapshot);
         var effectiveLimits = ResolveEffectiveLimits(bundle, request.RecipeCode);
         var judgements = new List<Judgement>();
         foreach (var station in enabledStations)
         {
-            foreach (var tag in (station.Tags ?? []).Where(t => t is not null && t.Enabled))
+            var stationTags = (station.Tags ?? []).Where(t => t is not null && t.Enabled).ToList();
+            var decodedVariables = new Dictionary<string, double?>(StringComparer.OrdinalIgnoreCase);
+
+            foreach (var tag in stationTags.Where(t => t.Source is TagDataSource.Plc or TagDataSource.JsonFile))
             {
                 if (!readValues.TryGetValue((station.Code, tag.Name), out var raw))
                 {
@@ -128,11 +132,12 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
                 }
 
                 var decoded = raw is { } value ? value * tag.Scale + tag.Offset : (double?)null;
+                decodedVariables[tag.Name.Trim()] = decoded;
                 steps.Add(new ConfigurationSimulationStep("DataDecode", $"{station.Code}/{tag.Name}", true,
                     $"点位 {station.Code}/{tag.Name} 解码值 {(decoded?.ToString("0.###") ?? "null")} {tag.Unit}".Trim(),
                     $"{raw?.ToString("0.###") ?? "null"}*{tag.Scale}+{tag.Offset}"));
 
-                var limits = (effectiveLimits.TryGetValue((station.Id, tag.Id), out var effective)
+                var limits = (tag.Id > 0 && effectiveLimits.TryGetValue((station.Id, tag.Id), out var effective)
                     ? effective
                     : TagLimits.From(tag)).ForPurpose(tag.Purpose);
                 var evaluation = LimitEvaluator.Explain(limits, decoded, tag.IsRequired);
@@ -141,6 +146,39 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
                 steps.Add(new ConfigurationSimulationStep("QualityJudgement", $"{station.Code}/{tag.Name}", true,
                     $"点位 {station.Code}/{tag.Name} 判定 {evaluation.Explanation.Result}：{evaluation.Explanation.Message}",
                     evaluation.Explanation.Rule));
+            }
+
+            if (stationTags.Any(t => t.Source == TagDataSource.Computed))
+            {
+                var computedResults = CalculatedTagGraph.EvaluateAll(stationTags, decodedVariables);
+                foreach (var tag in stationTags.Where(t => t.Source == TagDataSource.Computed))
+                {
+                    var key = $"{station.Code}/{tag.Name}";
+                    computedResults.TryGetValue(tag.Id, out var computed);
+                    if (!computed.Ok)
+                    {
+                        steps.Add(new ConfigurationSimulationStep("DataDecode", key, false,
+                            $"计算点位 {key} 求值失败：{computed.Error ?? "未知错误"}", tag.Expression));
+                        errors.Add($"计算点位 {key} 求值失败");
+                        judgements.Add(Judgement.Ng);
+                        continue;
+                    }
+
+                    decodedVariables[tag.Name.Trim()] = computed.Value;
+                    steps.Add(new ConfigurationSimulationStep("DataDecode", key, true,
+                        $"计算点位 {key} 计算值 {(computed.Value?.ToString("0.###") ?? "null")} {tag.Unit}".Trim(),
+                        tag.Expression));
+
+                    var limits = (tag.Id > 0 && effectiveLimits.TryGetValue((station.Id, tag.Id), out var effective)
+                        ? effective
+                        : TagLimits.From(tag)).ForPurpose(tag.Purpose);
+                    var evaluation = LimitEvaluator.Explain(limits, computed.Value, tag.IsRequired);
+                    var judgement = ToJudgement(evaluation.Status);
+                    judgements.Add(judgement);
+                    steps.Add(new ConfigurationSimulationStep("QualityJudgement", key, true,
+                        $"点位 {key} 判定 {evaluation.Explanation.Result}：{evaluation.Explanation.Message}",
+                        evaluation.Explanation.Rule));
+                }
             }
         }
 
@@ -310,12 +348,21 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
         string? recipeCode)
     {
         var result = new Dictionary<(int, int), TagLimits>();
-        var recipe = string.IsNullOrWhiteSpace(recipeCode)
-            ? null
-            : bundle.Recipes.Recipes.FirstOrDefault(r => string.Equals(r.Code, recipeCode.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (string.IsNullOrWhiteSpace(recipeCode))
+        {
+            return result;
+        }
+
+        var recipe = bundle.Recipes.Recipes.FirstOrDefault(r =>
+            string.Equals(r.Code, recipeCode.Trim(), StringComparison.OrdinalIgnoreCase));
+        if (recipe is null)
+        {
+            return result;
+        }
+
         foreach (var effective in bundle.Limits.EffectiveLimits)
         {
-            if (recipe is not null && effective.RecipeId != recipe.Id)
+            if (effective.RecipeId != recipe.Id || effective.TagId <= 0)
             {
                 continue;
             }
@@ -339,6 +386,11 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
 
     private static int? FindStationId(ConfigurationSnapshotBundle bundle, int tagId)
     {
+        if (tagId <= 0)
+        {
+            return null;
+        }
+
         foreach (var station in bundle.Stations.Stations)
         {
             if (station.Tags.Any(t => t.Id == tagId))

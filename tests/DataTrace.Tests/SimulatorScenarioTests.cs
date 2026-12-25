@@ -568,4 +568,118 @@ public class SimulatorScenarioTests
         Assert.Equal("P0008", ValueCodec.DecodeAscii(words, 16, highByteFirst: true));
         Assert.Equal((ushort)1, driver.GetWord("D1000"));
     }
+
+    [Fact]
+    public async Task Load_applies_inverse_scale_and_offset_for_plc_tags()
+    {
+        await using var driver = await DriverAsync();
+        var station = Station(includeStringTag: false);
+        station.Tags.Clear();
+        station.Tags.Add(new TagDefinition
+        {
+            Id = 10,
+            Name = "换算压力",
+            Address = "D1200",
+            DataType = PlcDataType.Int16,
+            Scale = 0.1,
+            Offset = 10.0,
+            LowerLimit = 15.0,
+            UpperLimit = 25.0,
+            Enabled = true
+        });
+
+        Load(driver, station, "P0010", injectNg: false);
+        var okWords = ReadWords(driver, "D1200", 1);
+        var okDecoded = ValueCodec.DecodeNumeric(okWords, PlcDataType.Int16, FloatWordOrder.CDAB, 0.1, 10.0);
+        Assert.InRange(okDecoded, 15.0, 25.0);
+
+        Load(driver, station, "P0010", injectNg: true);
+        var ngWords = ReadWords(driver, "D1200", 1);
+        var ngDecoded = ValueCodec.DecodeNumeric(ngWords, PlcDataType.Int16, FloatWordOrder.CDAB, 0.1, 10.0);
+        Assert.True(LimitEvaluator.IsOutOfLimit(station.Tags.Single(), ngDecoded));
+    }
+
+    [Fact]
+    public async Task Load_writes_bit_addresses_without_clobbering_sibling_bits()
+    {
+        await using var driver = await DriverAsync();
+        driver.SetBit("D1020.0", true);
+        var station = Station(includeStringTag: false);
+        station.Positions.Single().OccupiedAddress = "D1020.2";
+        station.Tags.Add(new TagDefinition
+        {
+            Id = 20,
+            Name = "到位信号",
+            Address = "D1130.3",
+            DataType = PlcDataType.Bool,
+            Enabled = true
+        });
+
+        Load(driver, station, "P0011");
+
+        Assert.True(driver.GetBit("D1020.0"));
+        Assert.True(driver.GetBit("D1020.2"));
+        SimulatorScenario.ResetOccupied(driver, station);
+        Assert.True(driver.GetBit("D1020.0"));
+        Assert.False(driver.GetBit("D1020.2"));
+    }
+
+    [Fact]
+    public async Task Load_generates_json_file_source_when_configured()
+    {
+        await using var driver = await DriverAsync();
+        var tempPath = Path.Combine(Path.GetTempPath(), $"datatrace-sim-{Guid.NewGuid():N}.json");
+        try
+        {
+            var station = Station(includeStringTag: false);
+            station.DataFilePath = tempPath;
+            station.DataFileFormat = DataFileFormat.Json;
+            station.DataFileEventField = "event_id";
+            station.Tags.Add(new TagDefinition
+            {
+                Id = 30,
+                Name = "文件扭矩",
+                Source = TagDataSource.JsonFile,
+                Address = "torque",
+                DataType = PlcDataType.Float,
+                LowerLimit = 10,
+                UpperLimit = 20,
+                Enabled = true
+            });
+
+            Load(driver, station, "P0012");
+
+            Assert.True(File.Exists(tempPath));
+            var json = await File.ReadAllTextAsync(tempPath);
+            Assert.Contains("event_id", json);
+            Assert.Contains("torque", json);
+        }
+        finally
+        {
+            if (File.Exists(tempPath))
+            {
+                File.Delete(tempPath);
+            }
+        }
+    }
+
+    [Fact]
+    public async Task Load_registers_and_advances_conditional_confirmation_protocol()
+    {
+        await using var driver = await DriverAsync();
+        var station = Station(includeStringTag: false);
+        station.EventIdAddress = "D4000";
+        station.ConfirmationRequestAddress = "D4010";
+        station.ConfirmationAckAddress = "D4020";
+
+        Load(driver, station, "P0013");
+
+        Assert.Equal(1L, driver.CurrentEventId);
+        Assert.True(driver.TryParseAddress("D4010", out var reqAddr));
+        var reqWords = DataTrace.Plc.Planning.DeviceEventProtocol.Request(1L, 100);
+        await driver.WriteWordsAsync(reqAddr, reqWords);
+
+        Assert.Equal((ushort)1, driver.GetWord("D4020"));
+        Assert.Equal((ushort)100, driver.GetWord("D4024"));
+    }
 }

@@ -3,6 +3,7 @@ using DataTrace.Collector;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Pages;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
 namespace DataTrace.Web.Tests;
@@ -379,5 +380,41 @@ public class SimulatePageTests : WebTestBase
             .Single(s => (s.Instance.Label ?? "").Contains("电机过热"))
             .Instance.ValueChanged.InvokeAsync(true));
         Assert.True(driver.GetBit("M10"));
+    }
+
+    [Fact]
+    public async Task FaultProfilePanelMutatesAndResetsSimulatorDriverFaults()
+    {
+        var cut = Render();
+
+        Assert.Contains("通讯与协议故障注入（SimulatorFaultProfile）", cut.Markup);
+
+        await cut.InvokeAsync(() => cut.FindComponents<MudBlazor.MudSwitch<bool>>()
+            .Single(s => (s.Instance.Label ?? "").Contains("回写失败"))
+            .Instance.ValueChanged.InvokeAsync(true));
+
+        Assert.True(Simulators.TryGet(1, out var driver));
+        Assert.True(driver!.Faults.FailWriteBack);
+        Assert.Contains("故障注入中", cut.Markup);
+
+        ClickButton(cut, "一键恢复正常");
+        Assert.True(Simulators.TryGet(1, out driver));
+        Assert.True(driver!.Faults.IsClean);
+    }
+
+    [Fact]
+    public async Task MesSimulationAndHistoricalSeedControlsRenderAndWork()
+    {
+        var cut = Render();
+
+        Assert.Contains("MES 仿真与历史分析样本", cut.Markup);
+        Assert.Contains("生成 60 条历史样本", cut.Markup);
+
+        await cut.InvokeAsync(() => cut.FindComponents<MudBlazor.MudSwitch<bool>>()
+            .Single(s => (s.Instance.Label ?? "").Contains("本地 MES 仿真"))
+            .Instance.ValueChanged.InvokeAsync(true));
+
+        var mesSim = Context.Services.GetRequiredService<IMesSimulationController>();
+        Assert.True(mesSim.Enabled);
     }
 }

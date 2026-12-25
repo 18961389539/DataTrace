@@ -130,6 +130,8 @@ public abstract class WebTestBase : IAsyncLifetime
             new SettingsSaveService(sp.GetRequiredService<IConfigRepository>(), sp.GetRequiredService<IConfigurationChanges>()));
         Context.Services.AddSingleton<ILineSimulator>(Simulator);
         Context.Services.AddSingleton(Simulators);
+        Context.Services.AddSingleton<IMesSimulationController, MesSimulationController>();
+        Context.Services.AddSingleton(Mock.Of<IHistoricalSimulationService>());
         Context.Services.AddSingleton<ISnackbar>(Toast.Mock.Object);
         Context.Services.AddSingleton<IDialogService>(Dialogs.Mock.Object);
         Context.Services.AddSingleton<IJsonFileDialog>(FileDialog);

@@ -17,5 +17,16 @@ public sealed class SimulatorCatalog
     public bool TryGet(int connectionId, out InMemoryPlcDriver driver) =>
         _drivers.TryGetValue(connectionId, out driver!);
 
+    public InMemoryPlcDriver UpdateFaults(int connectionId, SimulatorFaultProfile faults)
+    {
+        ArgumentNullException.ThrowIfNull(faults);
+        var driver = Get(connectionId);
+        driver.Faults = faults;
+        return driver;
+    }
+
+    public InMemoryPlcDriver ResetFaults(int connectionId) =>
+        UpdateFaults(connectionId, new SimulatorFaultProfile());
+
     public IReadOnlyCollection<InMemoryPlcDriver> All => _drivers.Values.ToList();
 }

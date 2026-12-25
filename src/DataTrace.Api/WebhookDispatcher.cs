@@ -111,6 +111,18 @@ public sealed class WebhookDispatcher(IHttpClientFactory httpClientFactory)
     {
         try
         {
+            if (Uri.TryCreate(targetUrl, UriKind.Absolute, out var simUri)
+                && (string.Equals(simUri.Scheme, "sim", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(simUri.Host, "sim.local", StringComparison.OrdinalIgnoreCase)))
+            {
+                if (simUri.AbsolutePath.Contains("fail", StringComparison.OrdinalIgnoreCase))
+                {
+                    return (false, 500, "模拟 Webhook 投递失败 (500)");
+                }
+
+                return (true, 200, null);
+            }
+
             var client = httpClientFactory.CreateClient(HttpClientName);
             using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             cts.CancelAfter(TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds, 1, 60)));

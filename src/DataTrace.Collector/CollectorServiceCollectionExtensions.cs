@@ -17,7 +17,11 @@ public static class CollectorServiceCollectionExtensions
 {
     public static IHttpClientBuilder AddDataTraceMesHttpClient(this IServiceCollection services)
     {
+        services.AddSingleton<MesSimulationController>();
+        services.AddSingleton<IMesSimulationController>(sp => sp.GetRequiredService<MesSimulationController>());
+        services.AddTransient<SimulatedMesHttpMessageHandler>();
         var client = services.AddHttpClient("mes", http => http.Timeout = Timeout.InfiniteTimeSpan);
+        client.AddHttpMessageHandler<SimulatedMesHttpMessageHandler>();
         client.AddStandardResilienceHandler(options =>
         {
             options.Retry.ShouldHandle = _ => ValueTask.FromResult(false);
@@ -54,6 +58,7 @@ public static class CollectorServiceCollectionExtensions
         services.AddSingleton<LineSimulatorHostedService>();
         services.AddSingleton<ILineSimulator>(sp => sp.GetRequiredService<LineSimulatorHostedService>());
         services.AddHostedService(sp => sp.GetRequiredService<LineSimulatorHostedService>());
+        services.AddScoped<IHistoricalSimulationService, HistoricalSimulationService>();
         // 运行时观测：采集循环写、诊断页读。单例，两边拿到的是同一份。
         services.AddSingleton<CollectorDiagnostics>();
         services.AddSingleton<ICollectorDiagnostics>(sp => sp.GetRequiredService<CollectorDiagnostics>());

@@ -79,6 +79,15 @@ public sealed class SimulatorFaultProfile
     /// <summary>标记"数据库写入失败"场景；由采集层测试消费，不影响 PLC 行为。</summary>
     public bool FailDatabaseWrite { get; set; }
 
+    /// <summary>模拟 PLC 时钟相对于工控机时间的漂移量（正值超前、负值滞后）。</summary>
+    public TimeSpan ClockDrift { get; set; }
+
+    /// <summary>冻结 PLC 心跳寄存器，模拟心跳停止/假死。</summary>
+    public bool FreezeHeartbeat { get; set; }
+
+    /// <summary>模拟网络额外往返延迟。</summary>
+    public TimeSpan SimulatedNetworkLatency { get; set; }
+
     public bool IsClean => RandomDisconnectPercent == 0
         && ReadTimeout <= TimeSpan.Zero
         && ConnectTimeout <= TimeSpan.Zero
@@ -90,5 +99,8 @@ public sealed class SimulatorFaultProfile
         && InvalidDataMode == SimulatorInvalidDataMode.None
         && !FailWriteBack
         && !ExitProcess
-        && !FailDatabaseWrite;
+        && !FailDatabaseWrite
+        && ClockDrift == TimeSpan.Zero
+        && !FreezeHeartbeat
+        && SimulatedNetworkLatency <= TimeSpan.Zero;
 }
