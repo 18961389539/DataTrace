@@ -775,6 +775,74 @@ public static partial class TagSmartMapper
         }
     }
 
+    /// <summary>
+    /// 针对格式不规范、重复或内存重叠的 PLC 地址给出自动修复建议：
+    /// 优先规范化空白/大小写；若仍重复或重叠，则在同品牌地址空间向后顺延寻找首个空闲不重叠地址。
+    /// </summary>
+    public static bool TrySuggestAddressFix(
+        PlcBrand brand,
+        TagDefinition tag,
+        IReadOnlyList<TagDefinition> allCandidates,
+        out string? suggestedAddress)
+    {
+        suggestedAddress = null;
+        if (tag.Source != TagDataSource.Plc || string.IsNullOrWhiteSpace(tag.Address))
+        {
+            return false;
+        }
+
+        var raw = tag.Address.Trim();
+        var compact = Regex.Replace(raw, @"\s+", "").ToUpperInvariant();
+        var parser = AddressParsers.For(brand);
+
+        var occupied = new List<PlcAddressOccupancy>();
+        foreach (var other in allCandidates)
+        {
+            if (ReferenceEquals(other, tag) || other.Source != TagDataSource.Plc || string.IsNullOrWhiteSpace(other.Address))
+            {
+                continue;
+            }
+
+            if (PlcAddressOccupancy.TryCompute(brand, other.Address.Trim(), other.DataType, other.Length, out var occ))
+            {
+                occupied.Add(occ);
+            }
+        }
+
+        if (!string.Equals(compact, raw, StringComparison.Ordinal)
+            && parser.TryParse(compact, out _)
+            && PlcAddressOccupancy.TryCompute(brand, compact, tag.DataType, tag.Length, out var compactOcc)
+            && !occupied.Any(o => o.Overlaps(compactOcc)))
+        {
+            suggestedAddress = compact;
+            return true;
+        }
+
+        if (!parser.TryParse(compact, out var parsed) || parsed.IsBit)
+        {
+            return false;
+        }
+
+        var step = parsed.OffsetUnit == DataTrace.Plc.Addresses.OffsetUnit.Byte ? 2 : 1;
+        var baseOffset = parsed.Offset;
+        for (var i = 1; i <= 512; i++)
+        {
+            var nextOffset = baseOffset + i * step;
+            var candidateText = brand == PlcBrand.SiemensS7 && parsed.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+                ? $"{parsed.Area}.DBW{nextOffset}"
+                : $"{parsed.Area}{nextOffset}";
+            if (parser.TryParse(candidateText, out _)
+                && PlcAddressOccupancy.TryCompute(brand, candidateText, tag.DataType, tag.Length, out var candOcc)
+                && !occupied.Any(o => o.Overlaps(candOcc)))
+            {
+                suggestedAddress = candidateText;
+                return true;
+            }
+        }
+
+        return false;
+    }
+
     [GeneratedRegex(@"^(D|DM|EM|W|M|X|Y|B|V|ZR|R|MW|MD|DB\d+\.DB[BWDX]\d+|3\d{4}|4\d{4})\d*(\.\d+)?$", RegexOptions.IgnoreCase)]
     private static partial Regex AddressSampleRegex();
 

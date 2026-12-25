@@ -68,8 +68,12 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
     public BackupStatusSnapshot GetStatus()
     {
         var opts = _options.CurrentValue;
+        var drill = ReadRestoreDrillSummary(_paths.Root);
         lock (_statusGate)
         {
+            var currentRpo = _state.LastSuccessAt is { } last
+                ? Math.Round(Math.Max(0, (DateTimeOffset.Now - last).TotalSeconds), 3)
+                : (double?)null;
             return new BackupStatusSnapshot
             {
                 Enabled = opts.Enabled,
@@ -87,9 +91,59 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 LastDatabaseCount = _state.LastDatabaseCount,
                 LastVerifiedFileCount = _state.LastVerifiedFileCount,
                 LastBackupFormatVersion = _state.LastBackupFormatVersion,
-                NextScheduledAt = ComputeNextScheduled(opts)
+                NextScheduledAt = ComputeNextScheduled(opts),
+                LastSuccessfulRestoreDrillAt = drill.LastSuccessAt,
+                LastRestoreDrillAt = drill.LatestAt,
+                LastRestoreDrillSuccess = drill.LatestSuccess,
+                LastRestoreDrillRtoSeconds = drill.LatestRtoSeconds,
+                LastRestoreDrillRpoSeconds = drill.LatestRpoSeconds,
+                CurrentRpoSeconds = currentRpo,
+                MaxRpoSeconds = opts.MaxRpoSeconds > 0 ? opts.MaxRpoSeconds : 86400,
+                MaxRtoSeconds = opts.MaxRtoSeconds > 0 ? opts.MaxRtoSeconds : 300
             };
         }
+    }
+
+    private static (
+        DateTimeOffset? LastSuccessAt,
+        DateTimeOffset? LatestAt,
+        bool? LatestSuccess,
+        double? LatestRtoSeconds,
+        double? LatestRpoSeconds) ReadRestoreDrillSummary(string dataRoot)
+    {
+        static (bool? Success, DateTimeOffset? FinishedAt, double? Rto, double? Rpo) TryRead(string path)
+        {
+            if (!File.Exists(path)) return (null, null, null, null);
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(path));
+                var root = doc.RootElement;
+                bool? success = root.TryGetProperty("success", out var s) && (s.ValueKind == JsonValueKind.True || s.ValueKind == JsonValueKind.False)
+                    ? s.GetBoolean()
+                    : null;
+                DateTimeOffset? finished = root.TryGetProperty("finishedAt", out var f) && f.ValueKind == JsonValueKind.String
+                    && DateTimeOffset.TryParse(f.GetString(), out var parsed)
+                    ? parsed
+                    : null;
+                double? rto = root.TryGetProperty("rtoSeconds", out var rtoEl) && rtoEl.ValueKind == JsonValueKind.Number
+                    ? rtoEl.GetDouble()
+                    : null;
+                double? rpo = root.TryGetProperty("rpoSeconds", out var rpoEl) && rpoEl.ValueKind == JsonValueKind.Number
+                    ? rpoEl.GetDouble()
+                    : null;
+                return (success, finished, rto, rpo);
+            }
+            catch
+            {
+                return (null, null, null, null);
+            }
+        }
+
+        var dir = Path.Combine(dataRoot, "restore-drills");
+        var latest = TryRead(Path.Combine(dir, "latest-report.json"));
+        var lastSuccess = TryRead(Path.Combine(dir, "last-success-report.json"));
+        var lastSuccessAt = lastSuccess.FinishedAt ?? (latest.Success == true ? latest.FinishedAt : null);
+        return (lastSuccessAt, latest.FinishedAt, latest.Success, latest.Rto, latest.Rpo);
     }
 
     public bool NeedsCatchUpBackup()
@@ -277,8 +331,8 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
 
             var verifiedCount = files.Count(file => file.IntegrityOk);
             var versionInfo = ResolveVersionInfo();
-            var configMetadata = await ReadConfigMetadataAsync(
-                ResolveChildPath(incompleteSet, "config.db"), cancellationToken).ConfigureAwait(false);
+            var stagedConfigPath = ResolveChildPath(incompleteSet, "config.db");
+            var configMetadata = await ReadConfigMetadataAsync(stagedConfigPath, cancellationToken).ConfigureAwait(false);
             var databaseMonths = sources
                 .Select(source => DeriveDatabaseMonth(source.LogicalName))
                 .Where(month => !string.IsNullOrEmpty(month))
@@ -303,6 +357,16 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 }
             }
 
+            var spoolFiles = files.Where(f => string.Equals(f.Category, "spool", StringComparison.OrdinalIgnoreCase)).ToList();
+            var metadata = await BuildBackupMetadataAsync(
+                stagedConfigPath,
+                configMetadata.Version,
+                configMetadata.SchemaVersion,
+                sources,
+                incompleteSet,
+                runtimeSchemaVersions,
+                cancellationToken).ConfigureAwait(false);
+
             var finishedAt = DateTimeOffset.Now;
             var manifest = new BackupManifestDocument
             {
@@ -324,6 +388,17 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                 DatabaseMonths = databaseMonths,
                 CustomerConfigFiles = customerConfigFiles,
                 RuntimeSchemaVersions = runtimeSchemaVersions,
+                ConfigMonthMapping = metadata.Mapping,
+                SpoolIncluded = true,
+                SpoolFileCount = spoolFiles.Count,
+                SpoolBytes = spoolFiles.Sum(f => f.SizeBytes),
+                MesOutboxIncluded = metadata.MesOutboxIncluded,
+                MesOutboxTotalCount = metadata.MesOutboxTotalCount,
+                MesOutboxPendingCount = metadata.MesOutboxPendingCount,
+                MesOutboxDeadLetterCount = metadata.MesOutboxDeadLetterCount,
+                CurveReferenceCount = metadata.CurveReferenceCount,
+                ArchiveReferenceCount = metadata.ArchiveReferenceCount,
+                ReferenceIntegrityOk = metadata.ReferenceIntegrityOk,
                 Files = files.Select(f => new BackupManifestFile
                 {
                     File = f.FileName,
@@ -336,6 +411,12 @@ public sealed partial class DatabaseBackupService : IDatabaseBackupService
                     DatabaseMonth = f.DatabaseMonth
                 }).ToList()
             };
+            var signingKey = BackupSigningKeyResolver.ResolveCurrent(opts, _logger);
+            if (signingKey is null)
+            {
+                _logger.LogWarning("未配置备份签名密钥，清单已降级为 sha256-digest 完整性摘要");
+            }
+            manifest.Signature = BackupManifestSigner.Sign(manifest, signingKey, finishedAt);
             await File.WriteAllTextAsync(
                 Path.Combine(incompleteSet, "manifest.json"),
                 JsonSerializer.Serialize(manifest, ManifestJsonOpts),

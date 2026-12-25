@@ -290,7 +290,7 @@ public static class TagQualityAnalyzer
             return;
         }
 
-        var invalid = ordered.Count(s => s.Quality is DataQuality.Invalid or DataQuality.Timeout or DataQuality.Stale);
+        var invalid = ordered.Count(s => s.Quality is Domain.Enums.DataQuality.Invalid or Domain.Enums.DataQuality.Timeout or Domain.Enums.DataQuality.Stale);
         var ratio = (double)invalid / ordered.Count;
         if (ratio < options.InvalidRatioThreshold)
         {

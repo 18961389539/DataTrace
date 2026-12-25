@@ -37,6 +37,11 @@
                    OnClick="@(() => AiUi.AskQuestion($"请为区间 {DateRangeFilter.Format(_from, _to)} 生成一份管理层质量摘要：包含产能对比、直通率、不良 Top 变化与重点改善建议。"))">
             AI 质量摘要
         </MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary"
+                   StartIcon="@Icons.Material.Filled.Speed"
+                   OnClick="NavigateToOee">
+            查看 OEE
+        </MudButton>
         <MudText Typo="Typo.caption" Class="dt-muted">改条件即重算</MudText>
     </Actions>
 </PageHeader>
@@ -912,6 +917,16 @@ private IssueTopReport _defects = new();
     }
 
     private async Task OnSubmit() => await Load();
+
+    private void NavigateToOee()
+    {
+        var parts = new List<string>();
+        if (_from is { } f) parts.Add($"from={Uri.EscapeDataString(f.ToString("yyyy-MM-dd HH:mm:ss"))}");
+        if (_to is { } t) parts.Add($"to={Uri.EscapeDataString(t.ToString("yyyy-MM-dd HH:mm:ss"))}");
+        if (_stationId is { } sid) parts.Add($"station={sid}");
+        if (!string.IsNullOrWhiteSpace(_recipeFilter)) parts.Add($"recipe={Uri.EscapeDataString(_recipeFilter)}");
+        Nav.NavigateTo("/oee" + (parts.Count > 0 ? "?" + string.Join("&", parts) : ""));
+    }
 
     /// <summary>
     /// 同一工站内名称唯一。跨工站一起列时加上工站名，否则三个「工站温度」分不出来。

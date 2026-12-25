@@ -1,10 +1,12 @@
 @using DataTrace.Application.Alarms
+@using DataTrace.Application.Assets
 @using DataTrace.Application.Quality
 @using DataTrace.Domain.Constants
 @implements IDisposable
 @inject ILineAlarmBoard AlarmBoard
 @inject IQualityIncidentService Incidents
 @inject IQualityIncidentActorProvider Actors
+@inject IAssetManagementService AssetService
 
 <MudNavMenu Class="pb-6" aria-label="@AccessibilityLabels.MainNavigation">
     <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupOperation</MudText>
@@ -42,6 +44,7 @@
     <MudNavLink Href="/quality/trend-prediction" Icon="@Icons.Material.Filled.QueryStats" OnClick="OnNavClick">@PageTitles.TrendPrediction</MudNavLink>
     <MudNavLink Href="/quality/shift-handover" Icon="@Icons.Material.Filled.SwapHoriz" OnClick="OnNavClick">@PageTitles.ShiftHandover</MudNavLink>
     <MudNavLink Href="/reports" Icon="@Icons.Material.Filled.Assessment" OnClick="OnNavClick">@PageTitles.Reports</MudNavLink>
+    <MudNavLink Href="/oee" Icon="@Icons.Material.Filled.Speed" OnClick="OnNavClick">@PageTitles.Oee</MudNavLink>
     <AuthorizeView Roles="Administrator,Engineer">
         <Authorized>
             <MudNavLink Href="/config/workorders" Icon="@Icons.Material.Filled.Assignment" OnClick="OnNavClick">@PageTitles.WorkOrders</MudNavLink>
@@ -56,8 +59,19 @@
             <MudNavLink Href="/config/wizard" Icon="@Icons.Material.Filled.AutoFixHigh" OnClick="OnNavClick">@PageTitles.ProjectWizard</MudNavLink>
             <MudNavLink Href="/config/plc" Icon="@Icons.Material.Filled.SettingsInputComponent" OnClick="OnNavClick">@PageTitles.PlcConfig</MudNavLink>
             <MudNavLink Href="/config/stations" Icon="@Icons.Material.Filled.PrecisionManufacturing" OnClick="OnNavClick">@PageTitles.Stations</MudNavLink>
+            <MudNavLink Href="/assets" Icon="@Icons.Material.Filled.BuildCircle" OnClick="OnNavClick">
+                <span class="dt-nav-item">
+                    <span>@PageTitles.Assets</span>
+                    @if (AssetBadge is not null)
+                    {
+                        <span class="dt-nav-badge dt-nav-badge--quality" title="有 @_assetAttentionCount 项维保/校准到期提醒"
+                              aria-label="有 @_assetAttentionCount 项维保或校准到期提醒">@AssetBadge</span>
+                    }
+                </span>
+            </MudNavLink>
             <MudNavLink Href="/config/recipes" Icon="@Icons.Material.Filled.Category" OnClick="OnNavClick">@PageTitles.Recipes</MudNavLink>
             <MudNavLink Href="/config/backtest" Icon="@Icons.Material.Filled.Replay" OnClick="OnNavClick">@PageTitles.ConfigurationBacktest</MudNavLink>
+            <MudNavLink Href="/replay" Icon="@Icons.Material.Filled.VideoLibrary" OnClick="OnNavClick">@PageTitles.Replay</MudNavLink>
             <MudNavLink Href="/config/settings" Icon="@Icons.Material.Filled.Tune" OnClick="OnNavClick">@PageTitles.Settings</MudNavLink>
             <AuthorizeView Roles="Administrator" Context="adminCtx">
                 <Authorized>
@@ -79,6 +93,7 @@
                 </span>
             </MudNavLink>
             <MudNavLink Href="/diagnostics/tag-quality" Icon="@Icons.Material.Filled.Troubleshoot" OnClick="OnNavClick">@PageTitles.TagQuality</MudNavLink>
+            <MudNavLink Href="/diagnostics/data-quality" Icon="@Icons.Material.Filled.VerifiedUser" OnClick="OnNavClick">数据质量中心</MudNavLink>
             <MudNavLink Href="/diagnostics/fault-analysis" Icon="@Icons.Material.Filled.MedicalServices" OnClick="OnNavClick">@PageTitles.FaultAnalysis</MudNavLink>
             <MudNavLink Href="/diagnostics/fault-knowledge" Icon="@Icons.Material.Filled.MenuBook" OnClick="OnNavClick">@PageTitles.FaultKnowledge</MudNavLink>
             <MudNavLink Href="/plc-performance" Icon="@Icons.Material.Filled.Speed" OnClick="OnNavClick">@PageTitles.PlcPerformance</MudNavLink>
@@ -107,6 +122,7 @@
     private bool _alarmUrgent;
     private int _qualityCount;
     private int _diagCount;
+    private int _assetAttentionCount;
     private bool _canWork;
     private bool _canViewAlarms = true;
     private bool _isViewer;
@@ -123,6 +139,8 @@
         : "dt-nav-badge dt-nav-badge--alarm";
 
     private string? QualityBadge => _canWork && _qualityCount > 0 ? Format(_qualityCount) : null;
+
+    private string? AssetBadge => _isEngineerOrAdmin && _assetAttentionCount > 0 ? Format(_assetAttentionCount) : null;
 
     /// <summary>运维角标：补传/MES/采集逾期/心跳等已在报警板内存里，不另开查询。</summary>
     private string? DiagBadge => _isEngineerOrAdmin && _diagCount > 0 ? Format(_diagCount) : null;
@@ -214,6 +232,11 @@
                 Take = 1
             });
             _qualityCount = open.Total + inProgress.Total;
+            if (_isEngineerOrAdmin)
+            {
+                var assetOverview = await AssetService.GetOverviewSummaryAsync();
+                _assetAttentionCount = assetOverview.TotalAttentionCount;
+            }
             StateHasChanged();
         }
         catch

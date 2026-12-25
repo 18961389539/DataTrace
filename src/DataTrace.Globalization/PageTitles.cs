@@ -15,12 +15,14 @@ public static class PageTitles
     public const string QueryDetail = "数据查询 / 记录明细";
     public const string ProductTrace = "产品数字档案";
     public const string Reports = "报表";
+    public const string Oee = "OEE 与生产效率";
     public const string Simulate = "PLC 仿真";
     public const string CurveBaseline = "波形基线";
     public const string CurveAnalysis = "曲线分析";
     public const string PlcConfig = "PLC 连接";
     public const string Stations = "工站配置";
     public const string ConfigurationBacktest = "配置历史回测";
+    public const string Replay = "真实数据回放中心";
     public const string ProjectWizard = "新建采集项目";
     public const string Recipes = "产品型号";
     public const string WorkOrders = "工单管理";
@@ -40,6 +42,7 @@ public static class PageTitles
     public const string TrendPrediction = "质量趋势预测";
     public const string ShiftHandover = "智能交接班报告";
     public const string FaultKnowledge = "设备故障知识库";
+    public const string Assets = "设备资产与维护";
     public const string QualityIncidentDetail = "质量异常详情";
     public const string NewQualityIncident = "新建质量异常单";
     public const string QualityIncidentClosedReport = "结案报表";
@@ -84,6 +87,7 @@ public static class PageTitles
             "config/plc" => PlcConfig,
             "config/stations" => Stations,
             "config/backtest" => ConfigurationBacktest,
+            "replay" => Replay,
             "config/wizard" => ProjectWizard,
             "config/recipes" => Recipes,
             "config/workorders" => WorkOrders,
@@ -104,6 +108,7 @@ public static class PageTitles
             "quality/trend-prediction" => TrendPrediction,
             "quality/shift-handover" => ShiftHandover,
             "diagnostics/fault-knowledge" => FaultKnowledge,
+            "assets" => Assets,
             "not-found" => NotFound,
             _ => null
         };
@@ -139,6 +144,7 @@ public static class PageDescriptions
     public const string FaultKnowledge = "把工程师处理完的设备故障沉淀为可复用案例：记录故障现象、设备和工站、PLC 品牌、报警代码、故障发生时数据、根本原因、解决方法、处理耗时、效果验证结果与配置修改记录；支持从已关闭质量异常单一键预填、当前报警自动匹配相似历史案例、对比案例登记时配置与当前配置，让交付设备经验持续积累为产品资产。";
     public const string Recipes = "同一批生产数据，换型号就换一套限值。已经在制的件仍用进首站时的型号，新型号从下一件起。";
     public const string ConfigurationBacktest = "用最近 30 天历史数据比较配置修改前后的判定结果：上下限、倍率偏移、标定、状态码映射、型号配方、曲线判据与计算表达式。只读回测，不改历史数据，发布前仍需独立确认。";
+    public const string Replay = "按需录制真实 PLC 原始读数、触发序列、网络延迟与异常响应；完全离线重放生产过程，用新旧配置逐点对比判定结果并导出审查报告。绝不写入生产数据库。";
     public const string Simulate = "模拟 PLC 内存与产线节拍：自动生成托盘码、点位、位移压力曲线，按工站顺序触发并等待上位机回写结果码。";
     public const string Stations = "先选工站，再按页签改握手、点位和曲线。改动保存后立即下发给采集器。";
     public const string ProjectWizard = "9 步引导完成设备选型、PLC 连接测试、点表导入、握手设置、质量标准、联合试读、模拟运行与配置发布。";

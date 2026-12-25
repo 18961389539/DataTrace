@@ -112,6 +112,10 @@ public sealed class CollectFeedItem
     public DateTime CompleteTime { get; init; }
     public int DurationMs { get; init; }
     public string? Error { get; init; }
+    public string? CorrelationId { get; init; }
+    public long? DeviceEventId { get; init; }
+    public string? PlcName { get; init; }
+    public int? ConfigVersion { get; init; }
 }
 
 /// <summary>PLC 连接健康状态：每台 PLC 独立推进，互不影响。</summary>

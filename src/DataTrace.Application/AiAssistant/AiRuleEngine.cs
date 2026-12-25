@@ -38,6 +38,12 @@ public sealed record AiDataSnapshot
     public IReadOnlyList<string> TopStationsByAlarm { get; init; } = [];
 
     public IReadOnlyList<string> Notes { get; init; } = [];
+
+    public DateTime? DataRangeFrom { get; init; }
+
+    public DateTime? DataRangeTo { get; init; }
+
+    public string? QueryCriteria { get; init; }
 }
 
 /// <summary>意图分类：把用户问题映射到取证与回答模板。</summary>
@@ -144,13 +150,69 @@ public static class AiRuleEngine
         var actions = BuildActions(intent, page);
         var text = BuildText(intent, data, page);
         var caution = BuildCaution(intent, data);
+        var from = data.DataRangeFrom ?? data.GeneratedAt.Date.AddDays(-1);
+        var to = data.DataRangeTo ?? data.GeneratedAt;
+        var timeRange = $"{from:yyyy-MM-dd HH:mm} ~ {to:yyyy-MM-dd HH:mm}";
+        var queryCriteria = string.IsNullOrWhiteSpace(data.QueryCriteria) ? page.Describe() : data.QueryCriteria;
+        var basis = evidence.Select(e => $"[{e.Source}] {e.Title}：{e.Summary}").ToList();
+        var rawLinks = BuildRawDataLinks(evidence, actions);
+        var confidence = ComputeRuleConfidence(evidence, data);
+        var requiresConfirm = intent is AiIntent.ScaleIssue or AiIntent.StationConfig or AiIntent.AlarmCorrelation or AiIntent.PriorityIssues;
+
         return new AiAnswer(
             Text: text,
             Evidence: evidence,
             Actions: actions,
             Mode: AiAssistantMode.RulesOnly.ToString(),
             UsedModel: false,
-            Caution: caution);
+            Caution: caution,
+            DataTimeRange: timeRange,
+            QueryCriteria: queryCriteria,
+            Basis: basis,
+            ModelName: "rules-engine",
+            ModelVersion: "rules-v1",
+            PromptVersion: AiPermissionPolicy.PromptVersion,
+            IsRulesMode: true,
+            FallbackFromModel: false,
+            Confidence: confidence,
+            RawDataLinks: rawLinks,
+            RequiresHumanConfirmation: requiresConfirm);
+    }
+
+    public static IReadOnlyList<AiRawDataLink> BuildRawDataLinks(
+        IReadOnlyList<AiEvidence> evidence,
+        IReadOnlyList<AiSuggestedAction> actions)
+    {
+        var links = new List<AiRawDataLink>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var e in evidence)
+        {
+            if (!string.IsNullOrWhiteSpace(e.Link) && seen.Add(e.Link))
+            {
+                links.Add(new AiRawDataLink(e.Title, e.Link, e.Source));
+            }
+        }
+
+        foreach (var a in actions)
+        {
+            if (!string.IsNullOrWhiteSpace(a.Link) && seen.Add(a.Link))
+            {
+                links.Add(new AiRawDataLink(a.Label, a.Link, a.Kind));
+            }
+        }
+
+        return links;
+    }
+
+    private static double ComputeRuleConfidence(IReadOnlyList<AiEvidence> evidence, AiDataSnapshot data)
+    {
+        var score = 0.65 + Math.Min(0.25, evidence.Count * 0.05);
+        if (data.Notes.Any(n => n.Contains("失败", StringComparison.Ordinal) || n.Contains("未返回", StringComparison.Ordinal)))
+        {
+            score -= 0.15;
+        }
+
+        return Math.Round(Math.Clamp(score, 0.25, 0.95), 2);
     }
 
     private static string BuildText(AiIntent intent, AiDataSnapshot data, AiPageContext page)

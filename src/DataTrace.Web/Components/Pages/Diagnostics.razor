@@ -3,15 +3,19 @@
 @using System.Text
 @using DataTrace.Application.Realtime
 @using DataTrace.Application.Configuration
+@using DataTrace.Application.Diagnostics
 @using DataTrace.Application.Runtime
 @using DataTrace.Application.Identity
 @using DataTrace.Collector
+@using DataTrace.Domain.Acquisition
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Globalization
+@using DataTrace.Plc.Diagnostics
 @using DataTrace.Presentation
 @implements IAsyncDisposable
 @inject ICollectorDiagnostics Diag
+@inject INetworkAndClockDiagnosticsStore NetworkClockStore
 @inject IRuntimeStatusHub RuntimeStatus
 @inject IHealthProbe Probe
 @inject ISpoolStore Spool
@@ -23,6 +27,7 @@
 @inject IConfigurationAuthorizer Authorizer
 @inject AuthenticationStateProvider Auth
 @inject IConfirmationRecoveryService ConfirmationRecovery
+@inject IServiceProvider Services
 @inject DataTrace.Domain.Operations.QueueCapacityRegistry CapacityRegistry
 @inject IServiceProvider Services
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
@@ -46,6 +51,11 @@
                  Color="@(DisconnectedPlcCount > 0 ? Color.Error : Color.Default)"
                  OnClick="@(() => JumpAsync("diag-plc"))" title="跳到 PLC 通信">
             PLC 断连 @DisconnectedPlcCount
+        </MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="@SummaryChipClass("netclock")"
+                 Color="@NetClockChipColor"
+                 OnClick="@(() => JumpAsync("diag-net-clock"))" title="跳到现场网络与时钟诊断">
+            @NetClockChipText
         </MudChip>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="@SummaryChipClass("spool")"
                  Color="@(_spoolCount > 0 ? Color.Warning : Color.Default)"
@@ -77,6 +87,12 @@
                    Href="/logs">审计日志</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Troubleshoot"
                    Href="/diagnostics/tag-quality">点位诊断</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary"
+                   StartIcon="@Icons.Material.Filled.TableView"
+                   Href="/api/diagnostics/communication-report?format=csv" title="导出最近 24 小时现场通信与时钟报告（CSV）">24h 报告 (CSV)</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Secondary"
+                   StartIcon="@Icons.Material.Filled.DataObject"
+                   Href="/api/diagnostics/communication-report?format=json" title="导出最近 24 小时现场通信与时钟报告（JSON）">JSON</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                    StartIcon="@Icons.Material.Filled.Download"
                    Href="/api/support/bundle" title="生成已脱敏的现场支持包（管理员）">现场支持包</MudButton>
@@ -352,6 +368,155 @@ else
 {
     <MudText Typo="Typo.body2" Class="dt-muted">采集循环正常（最后扫描 @SinceText(SinceLastTick)，无超时）。</MudText>
 }
+</section>
+
+<section id="diag-net-clock" class="@NetClockSectionClass" aria-label="现场网络与时钟诊断">
+    <div class="dt-diag-section-title">
+        <MudText Typo="Typo.subtitle1" Class="mb-0">
+            现场网络与时钟诊断
+        </MudText>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@FaultDomainColor(_networkClock.Classification.PrimaryDomain)">
+            @FaultDomainText(_networkClock.Classification.PrimaryDomain)
+        </MudChip>
+        @if (_networkClock.Classification.HasLatencyPreWarning)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning">
+                延迟升高预警
+            </MudChip>
+        }
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                 Color="@(_networkClock.Ntp.IsSynchronized ? Color.Success : Color.Warning)">
+            NTP：@(_networkClock.Ntp.IsSynchronized ? "已同步" : "未同步")
+            @if (_networkClock.Ntp.OffsetMs is { } ntpOff)
+            {
+                <span> (@($"{ntpOff:+0.0;-0.0;0.0} ms"))</span>
+            }
+        </MudChip>
+        <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Download"
+                   Href="/api/diagnostics/communication-report?format=csv">导出 24h 报告</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Text" Href="/config/plc">编辑交换机备注/时钟</MudButton>
+    </div>
+
+    <MudAlert Severity="@FaultDomainSeverity(_networkClock.Classification.PrimaryDomain)" Variant="Variant.Outlined" Dense="true" Class="mb-2">
+        <MudText Typo="Typo.body2"><b>故障域判定：</b>@_networkClock.Classification.Summary</MudText>
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            工控机 NTP：@_networkClock.Ntp.StatusMessage
+            @if (_networkClock.Ntp.LastSyncAt is { } syncAt)
+            {
+                <span> · 上次同步 @syncAt.ToString("yyyy-MM-dd HH:mm:ss")</span>
+            }
+        </MudText>
+    </MudAlert>
+
+    @if (_networkClock.Classification.HasLatencyPreWarning)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-2">
+            <MudText Typo="Typo.body2">
+                <b>延迟升高提前预警（尚未断线）：</b>@string.Join("；", _networkClock.Classification.PreWarningDetails)
+            </MudText>
+        </MudAlert>
+    }
+
+    @if (_networkClock.Plcs.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">尚未采集到启用的 PLC 网络与时钟样本（后台每 15 秒探测一次，不占用采集队列）。</MudText>
+    }
+    else
+    {
+        <MudTable Items="_networkClock.Plcs" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table mb-3">
+            <HeaderContent>
+                <MudTh>PLC</MudTh>
+                <MudTh>交换机端口备注</MudTh>
+                <MudTh>归因</MudTh>
+                <MudTh Class="dt-num">Ping (最近/P95)</MudTh>
+                <MudTh Class="dt-num">TCP (最近/P95)</MudTh>
+                <MudTh Class="dt-num">丢包率</MudTh>
+                <MudTh Class="dt-num">重试/断线</MudTh>
+                <MudTh Class="dt-num">读取 P95/P99</MudTh>
+                <MudTh Class="dt-num">时钟差</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="PLC">
+                    <div><b>@context.Name</b></div>
+                    <div class="dt-muted" style="font-size: 0.75rem;">@context.Host:@context.Port</div>
+                </MudTd>
+                <MudTd DataLabel="交换机端口备注">
+                    @(string.IsNullOrWhiteSpace(context.SwitchPortRemark) ? "—" : context.SwitchPortRemark)
+                </MudTd>
+                <MudTd DataLabel="归因">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@FaultDomainColor(context.FaultDomain)"
+                             title="@context.FaultReason">
+                        @FaultDomainText(context.FaultDomain)
+                    </MudChip>
+                    @if (context.LatencyPreWarning)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning"
+                                 title="@context.LatencyPreWarningReason">预警</MudChip>
+                    }
+                </MudTd>
+                <MudTd DataLabel="Ping (最近/P95)" Class="dt-num dt-nowrap">
+                    @(context.PingLastMs is { } p1 ? $"{p1:0.0}" : "—") / @(context.PingP95Ms is { } p95 ? $"{p95:0.0} ms" : "—")
+                </MudTd>
+                <MudTd DataLabel="TCP (最近/P95)" Class="dt-num dt-nowrap">
+                    @(context.TcpLastMs is { } t1 ? $"{t1:0.0}" : "—") / @(context.TcpP95Ms is { } t95 ? $"{t95:0.0} ms" : "—")
+                </MudTd>
+                <MudTd DataLabel="丢包率" Class="dt-num">
+                    <span class="@(context.PacketLossRate >= 0.05 ? "dt-diag-duration--hot" : null)">
+                        @($"{context.PacketLossRate * 100:0.0}%")
+                    </span>
+                </MudTd>
+                <MudTd DataLabel="重试/断线" Class="dt-num">@context.RetryCount / @context.DisconnectCount</MudTd>
+                <MudTd DataLabel="读取 P95/P99" Class="dt-num dt-nowrap">
+                    @($"{context.ReadP95Ms:0.0}") / @($"{context.ReadP99Ms:0.0} ms")
+                </MudTd>
+                <MudTd DataLabel="时钟差" Class="dt-num dt-nowrap">
+                    @if (context.ClockOffsetSeconds is { } offset)
+                    {
+                        <MudChip T="string" Size="Size.Small"
+                                 Variant="@(context.ClockDriftAlarm ? Variant.Filled : Variant.Outlined)"
+                                 Color="@(context.ClockDriftAlarm ? Color.Error : Color.Success)"
+                                 title="@($"PLC: {context.PlcTime:yyyy-MM-dd HH:mm:ss} / 服务器: {context.ServerTime:yyyy-MM-dd HH:mm:ss} ({context.ClockSourceDescription})")">
+                            @($"{offset:+0.0;-0.0;0.0} s")
+                        </MudChip>
+                    }
+                    else
+                    {
+                        <span class="dt-muted" title="@(context.ClockError ?? context.ClockSourceDescription)">
+                            @(context.ClockStatus == PlcClockReadStatus.NotConfigured ? "未配置" : "—")
+                        </span>
+                    }
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+
+    @if (_networkClock.Timeline24h.Count > 0)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted mb-1">最近 24 小时网络断开 / 恢复 / 预警时间线（共 @_networkClock.Timeline24h.Count 条）</MudText>
+        <MudTable Items="_networkClock.Timeline24h.Take(15)" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table">
+            <HeaderContent>
+                <MudTh>时间</MudTh>
+                <MudTh>PLC</MudTh>
+                <MudTh>事件</MudTh>
+                <MudTh>详情</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="时间" Class="dt-nowrap">@context.At.ToString("MM-dd HH:mm:ss")</MudTd>
+                <MudTd DataLabel="PLC">@context.PlcName</MudTd>
+                <MudTd DataLabel="事件">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                             Color="@(context.EventType == "Disconnected" ? Color.Error : context.EventType == "Reconnected" ? Color.Success : Color.Warning)">
+                        @TimelineEventText(context.EventType)
+                    </MudChip>
+                </MudTd>
+                <MudTd DataLabel="详情">@context.Detail</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">最近 24 小时无网络断开或延迟预警记录。</MudText>
+    }
 </section>
 
 <section id="diag-plc" class="@PlcSectionClass" aria-label="PLC 通信">
@@ -716,6 +881,50 @@ else
         }
     </MudExpansionPanels>
 }
+</section>
+
+<section id="diag-events" class="dt-diag-section" aria-label="采集事件处理状态">
+    <div class="dt-diag-section-title">
+        <MudText Typo="Typo.subtitle1" Class="mb-0">采集事件处理状态</MudText>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_eventReceipts.Count 条</MudChip>
+    </div>
+    @if (_eventReceipts.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">近期暂无持久化采集事件记录。</MudText>
+    }
+    else
+    {
+        <MudTable Items="_eventReceipts" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-list-table">
+            <HeaderContent>
+                <MudTh>工站</MudTh>
+                <MudTh>设备事件号</MudTh>
+                <MudTh>PLC 地址</MudTh>
+                <MudTh>托盘 / 流水</MudTh>
+                <MudTh>协议 / 配置</MudTh>
+                <MudTh>处理状态</MudTh>
+                <MudTh>确认状态</MudTh>
+                <MudTh>触发时间</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="工站">@context.StationCode (@context.StationId)</MudTd>
+                <MudTd DataLabel="设备事件号">@(context.DeviceEventId?.ToString() ?? "—")</MudTd>
+                <MudTd DataLabel="PLC 地址">@context.PlcAddress</MudTd>
+                <MudTd DataLabel="托盘 / 流水">@context.PalletCode / @(string.IsNullOrWhiteSpace(context.SerialNo) ? "—" : context.SerialNo)</MudTd>
+                <MudTd DataLabel="协议 / 配置">@context.ProtocolVersion / v@(context.ConfigurationVersion)</MudTd>
+                <MudTd DataLabel="处理状态">
+                    <MudChip T="string" Size="Size.Small" Color="@ProcessingColor(context.ProcessingStatus)" Variant="Variant.Outlined">
+                        @ProcessingText(context.ProcessingStatus)
+                    </MudChip>
+                </MudTd>
+                <MudTd DataLabel="确认状态">
+                    <MudChip T="string" Size="Size.Small" Color="@ConfirmationColor(context.ConfirmationStatus)" Variant="Variant.Filled">
+                        @ConfirmationText(context.ConfirmationStatus)
+                    </MudChip>
+                </MudTd>
+                <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
 </section>
 
 <section id="diag-spool" class="@SpoolSectionClass" aria-label="补传队列">
@@ -1178,6 +1387,68 @@ else
         => "dt-diag-section dt-diag-section--observe"
            + (DisconnectedPlcCount > 0 ? " dt-diag-section--alert" : "");
 
+    private NetworkAndClockSnapshot _networkClock = NetworkAndClockSnapshot.Empty;
+
+    private Color NetClockChipColor => _networkClock.Classification.PrimaryDomain switch
+    {
+        FaultDomain.Network or FaultDomain.Plc => Color.Error,
+        FaultDomain.Application => Color.Warning,
+        _ when _networkClock.Classification.HasLatencyPreWarning || _networkClock.Plcs.Any(p => p.ClockDriftAlarm) => Color.Warning,
+        _ => Color.Default
+    };
+
+    private string NetClockChipText => _networkClock.Classification.PrimaryDomain switch
+    {
+        FaultDomain.Network => "网络故障",
+        FaultDomain.Plc => "PLC 故障",
+        FaultDomain.Application => "应用故障",
+        _ when _networkClock.Classification.HasLatencyPreWarning => "延迟预警",
+        _ when _networkClock.Plcs.Any(p => p.ClockDriftAlarm) => "时钟偏差",
+        _ => "网络/时钟正常"
+    };
+
+    private string NetClockSectionClass
+        => "dt-diag-section dt-diag-section--observe"
+           + (_networkClock.Classification.PrimaryDomain is FaultDomain.Network or FaultDomain.Plc
+               ? " dt-diag-section--alert"
+               : _networkClock.Classification.PrimaryDomain == FaultDomain.Application
+                 || _networkClock.Classification.HasLatencyPreWarning
+                 || _networkClock.Plcs.Any(p => p.ClockDriftAlarm)
+                   ? " dt-diag-section--act"
+                   : " dt-diag-section--ok");
+
+    private static Color FaultDomainColor(FaultDomain domain) => domain switch
+    {
+        FaultDomain.Network => Color.Error,
+        FaultDomain.Plc => Color.Error,
+        FaultDomain.Application => Color.Warning,
+        _ => Color.Success
+    };
+
+    private static Severity FaultDomainSeverity(FaultDomain domain) => domain switch
+    {
+        FaultDomain.Network or FaultDomain.Plc => Severity.Error,
+        FaultDomain.Application => Severity.Warning,
+        _ => Severity.Success
+    };
+
+    private static string FaultDomainText(FaultDomain domain) => domain switch
+    {
+        FaultDomain.Network => "网络故障",
+        FaultDomain.Plc => "PLC 故障",
+        FaultDomain.Application => "应用故障",
+        _ => "正常"
+    };
+
+    private static string TimelineEventText(string eventType) => eventType switch
+    {
+        "Disconnected" => "网络/通信断开",
+        "Reconnected" => "恢复连接",
+        "LatencyWarning" => "延迟升高预警",
+        "ClockDrift" => "时钟偏差",
+        _ => eventType
+    };
+
     private string ManualSectionClass
         => "dt-diag-section dt-diag-section--act"
            + (_manualReviewPending.Count > 0 ? " dt-diag-section--alert" : "");
@@ -1395,6 +1666,7 @@ else
     private CollectionBacklogOverview? _backlog;
     private DateTime? _backlogAt;
     private IReadOnlyList<PendingWriteBack> _manualReviewPending = [];
+    private IReadOnlyList<CollectionEventReceipt> _eventReceipts = [];
     private readonly Dictionary<string, ManualReviewForm> _manualReviewForms = new(StringComparer.Ordinal);
     private DateTime? _manualReviewAt;
     private string? _manualReviewError;
@@ -1647,6 +1919,7 @@ else
         {
             _loop = Diag.Loop;
             _traffic = Diag.PlcTraffic;
+            _networkClock = NetworkClockStore.GetSnapshot();
             _latencies = Diag.RecentStationLatencies;
             _runtimeMetrics = Diag.Metrics;
             _activeCollections = Diag.ActiveCollections;
@@ -1666,6 +1939,11 @@ else
                 try
                 {
                     _manualReviewPending = await ConfirmationRecovery.ListPendingAsync();
+                    var receiptStore = Services.GetService<ICollectionEventReceiptStore>();
+                    if (receiptStore is not null)
+                    {
+                        _eventReceipts = await receiptStore.ListRecentAsync(20);
+                    }
                     _manualReviewAt = DateTime.Now;
                     _manualReviewError = null;
                     var activeKeys = _manualReviewPending.Select(ManualReviewKey).ToHashSet(StringComparer.Ordinal);
@@ -2157,6 +2435,42 @@ else
     }
 
     private static string ManualReviewKey(PendingWriteBack pending) => $"{pending.MonthKey}:{pending.Id}";
+
+    private static string ProcessingText(CollectionEventProcessingStatus status) => status switch
+    {
+        CollectionEventProcessingStatus.Received => "接收",
+        CollectionEventProcessingStatus.Evaluated => "判定",
+        CollectionEventProcessingStatus.Persisted => "落库",
+        CollectionEventProcessingStatus.WriteBack => "回写",
+        CollectionEventProcessingStatus.Confirmed => "确认",
+        _ => status.ToString()
+    };
+
+    private static Color ProcessingColor(CollectionEventProcessingStatus status) => status switch
+    {
+        CollectionEventProcessingStatus.Confirmed => Color.Success,
+        CollectionEventProcessingStatus.WriteBack => Color.Info,
+        CollectionEventProcessingStatus.Persisted => Color.Primary,
+        _ => Color.Default
+    };
+
+    private static string ConfirmationText(CollectionEventConfirmationStatus status) => status switch
+    {
+        CollectionEventConfirmationStatus.Confirmed => "已确认",
+        CollectionEventConfirmationStatus.Pending => "待确认",
+        CollectionEventConfirmationStatus.Failed => "回写失败",
+        CollectionEventConfirmationStatus.ManualReviewRequired => "人工核对",
+        CollectionEventConfirmationStatus.Suppressed => "已阻止",
+        _ => status.ToString()
+    };
+
+    private static Color ConfirmationColor(CollectionEventConfirmationStatus status) => status switch
+    {
+        CollectionEventConfirmationStatus.Confirmed => Color.Success,
+        CollectionEventConfirmationStatus.Failed or CollectionEventConfirmationStatus.ManualReviewRequired => Color.Warning,
+        CollectionEventConfirmationStatus.Suppressed => Color.Error,
+        _ => Color.Default
+    };
 
     private static string ManualCheckText(PendingConfirmationResolutionMode mode)
         => mode == PendingConfirmationResolutionMode.DeviceAlreadyAcknowledged

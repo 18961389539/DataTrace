@@ -77,6 +77,12 @@ public class SystemSettings
     /// <summary>每一班多少小时。只能是 8、12 或 24。</summary>
     public int ShiftLengthHours { get; set; } = SystemDefaults.ShiftLengthHours;
 
+    /// <summary>OEE 微停判定下限（秒），默认 10 秒。</summary>
+    public int MicroStopMinSeconds { get; set; } = 10;
+
+    /// <summary>OEE 微停判定上限（秒，不含），默认 60 秒；达到或超过该值计为停机。</summary>
+    public int MicroStopMaxSeconds { get; set; } = 60;
+
     /// <summary>
     /// 固定业务时区 ID（如 Asia/Shanghai）。留空表示尚未确认，继承旧安装环境的宿主本地时区；
     /// 确认保存后，会话归档月、记录触发时刻与班次换算均固定使用该时区，不再随宿主时区变化。

@@ -195,6 +195,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
     private sealed class EvidenceCapture
     {
         public ushort[][]? PlcBuffers { get; set; }
+        public StationAcquisitionPlan? PlcPlan { get; set; }
         public string? FileArchivePath { get; set; }
         public long? FileArchiveSize { get; set; }
         public uint? FileArchiveCrc { get; set; }

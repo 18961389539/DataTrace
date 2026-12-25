@@ -18,6 +18,31 @@ public enum TagImportAction
     Conflict = 4
 }
 
+public enum TagConflictKind
+{
+    DuplicateName = 0,
+    AddressInvalid = 1,
+    AddressDuplicate = 2,
+    MemoryOverlap = 3,
+    LimitOrTypeInvalid = 4,
+    MissingRequired = 5,
+    ReferenceBlocked = 6,
+    Other = 7
+}
+
+/// <summary>结构化冲突条目：包含冲突分类、原因说明、解决建议及可选的自动修复地址。</summary>
+public sealed record TagImportConflict(
+    TagConflictKind Kind,
+    string Reason,
+    string Suggestion,
+    string? SuggestedAddress = null);
+
+/// <summary>变更前后字段级差异。</summary>
+public sealed record TagFieldDiff(string Field, string Before, string After);
+
+/// <summary>大批量导入预览/落库进度。</summary>
+public sealed record TagImportProgress(int ProcessedRows, int TotalRows, string Stage);
+
 /// <summary>Excel/CSV 点位导入预览中的一行。</summary>
 public sealed record TagImportRow(
     int RowNumber,
@@ -25,7 +50,9 @@ public sealed record TagImportRow(
     string Name,
     TagDefinition? Tag,
     IReadOnlyList<string> Changes,
-    IReadOnlyList<string> Conflicts)
+    IReadOnlyList<string> Conflicts,
+    IReadOnlyList<TagImportConflict>? ConflictDetails = null,
+    IReadOnlyList<TagFieldDiff>? FieldDiffs = null)
 {
     public bool CanApply => Action is TagImportAction.Add or TagImportAction.Modify or TagImportAction.Delete && Conflicts.Count == 0;
 }
@@ -47,6 +74,8 @@ public sealed class TagImportPreview
     public int UnchangedCount => Rows.Count(r => r.Action == TagImportAction.Unchanged);
     public int ConflictCount => Rows.Count(r => r.Action == TagImportAction.Conflict);
     public bool HasApplicableChanges => Rows.Any(r => r.CanApply && r.Action != TagImportAction.Unchanged) && !HasUnconfirmedRiskyMappings;
+    public bool HasBlockingConflicts => ConflictCount > 0;
+    public int ModifiedOrChangedCount => Rows.Count(r => r.Action is TagImportAction.Add or TagImportAction.Modify or TagImportAction.Delete);
 }
 
 /// <summary>
@@ -56,6 +85,66 @@ public sealed class TagImportPreview
 /// </summary>
 public static class TagImportService
 {
+    public static async Task<TagImportPreview> BuildPreviewAsync(
+        IReadOnlyList<TagDefinition> existingTags,
+        string fileName,
+        byte[] content,
+        TagImportOptions? options = null,
+        IProgress<TagImportProgress>? progress = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (content is null || content.Length == 0)
+        {
+            return new TagImportPreview { ParseError = "导入文件为空" };
+        }
+
+        progress?.Report(new TagImportProgress(0, 1, "正在解析工作簿…"));
+        await Task.Yield();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var table = fileName.EndsWith(".xlsx", StringComparison.OrdinalIgnoreCase)
+            ? ParseXlsx(content, options?.SheetName)
+            : ParseCsv(content);
+        if (table.Error is not null)
+        {
+            return new TagImportPreview
+            {
+                ParseError = table.Error,
+                SheetNames = table.SheetNames ?? [],
+                SelectedSheetName = table.SelectedSheetName
+            };
+        }
+
+        if (table.Rows.Count == 0)
+        {
+            return new TagImportPreview
+            {
+                ParseError = "导入文件没有数据行",
+                SheetNames = table.SheetNames ?? [],
+                SelectedSheetName = table.SelectedSheetName,
+                HeaderRowNumber = table.HeaderRowNumber,
+                MergedCellCount = table.MergedCellCount
+            };
+        }
+
+        var total = table.Rows.Count;
+        progress?.Report(new TagImportProgress(0, total, $"正在校验 {total} 行点位…"));
+        await Task.Yield();
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var preview = BuildPreview(
+            existingTags,
+            table.Headers,
+            table.Rows,
+            options,
+            table.SheetNames,
+            table.SelectedSheetName,
+            table.HeaderRowNumber,
+            table.MergedCellCount);
+        progress?.Report(new TagImportProgress(total, total, "预览生成完成"));
+        return preview;
+    }
+
     public static TagImportPreview BuildPreview(
         IReadOnlyList<TagDefinition> existingTags,
         string fileName,
@@ -259,8 +348,11 @@ public static class TagImportService
             {
                 changes.Insert(0, $"按地址/标识匹配改名：{renamedFrom} → {candidate.Name}");
             }
+            var fieldDiffs = existing is null
+                ? new[] { new TagFieldDiff("点位", "—", $"{candidate.Name} ({candidate.Address})") }
+                : BuildFieldDiffs(existing, candidate);
             parsed.Add((rowNumber, intended.ToString(), candidate, errors));
-            previewRows.Add(new TagImportRow(rowNumber, intended, name, candidate, changes, errors));
+            previewRows.Add(new TagImportRow(rowNumber, intended, name, candidate, changes, errors, FieldDiffs: fieldDiffs));
         }
 
         // 文件内重名：全部标为冲突。
@@ -289,8 +381,9 @@ public static class TagImportService
             .ToList();
         var allCandidates = baseSet.Concat(finalCandidates).ToList();
         var graphPlan = CalculatedTagGraph.Build(allCandidates);
+        var brand = options?.Brand ?? PlcBrand.MitsubishiMc3E;
         var overlapMap = new Dictionary<TagDefinition, List<string>>(ReferenceEqualityComparer.Instance);
-        TagSmartMapper.DetectMemoryOverlaps(options?.Brand ?? PlcBrand.MitsubishiMc3E, allCandidates, overlapMap);
+        TagSmartMapper.DetectMemoryOverlaps(brand, allCandidates, overlapMap);
 
         var resultRows = new List<TagImportRow>();
         foreach (var row in previewRows)
@@ -322,10 +415,12 @@ public static class TagImportService
                     }
                 }
 
+                var distinct = conflicts.Distinct().ToList();
                 resultRows.Add(row with
                 {
-                    Action = conflicts.Count > 0 ? TagImportAction.Conflict : row.Action,
-                    Conflicts = conflicts.Distinct().ToList()
+                    Action = distinct.Count > 0 ? TagImportAction.Conflict : row.Action,
+                    Conflicts = distinct,
+                    ConflictDetails = distinct.Count > 0 ? ClassifyConflicts(brand, row.Tag, distinct, allCandidates) : []
                 });
             }
             else if (row.Action == TagImportAction.Delete)
@@ -337,9 +432,22 @@ public static class TagImportService
                     conflicts.Add($"点位「{row.Name}」仍被其他点位的表达式或条件采集引用，不能删除");
                 }
 
-                resultRows.Add(conflicts.Count > 0
-                    ? row with { Action = TagImportAction.Conflict, Conflicts = conflicts.Distinct().ToList() }
+                var distinct = conflicts.Distinct().ToList();
+                resultRows.Add(distinct.Count > 0
+                    ? row with
+                    {
+                        Action = TagImportAction.Conflict,
+                        Conflicts = distinct,
+                        ConflictDetails = ClassifyConflicts(brand, row.Tag, distinct, allCandidates)
+                    }
                     : row);
+            }
+            else if (row.Conflicts.Count > 0)
+            {
+                resultRows.Add(row with
+                {
+                    ConflictDetails = ClassifyConflicts(brand, row.Tag, row.Conflicts, allCandidates)
+                });
             }
             else
             {
@@ -409,6 +517,102 @@ public static class TagImportService
     }
 
     private static bool IsNumericType(PlcDataType type) => type is not (PlcDataType.Bool or PlcDataType.String);
+
+    private static IReadOnlyList<TagImportConflict> ClassifyConflicts(
+        PlcBrand brand,
+        TagDefinition? tag,
+        IReadOnlyList<string> conflicts,
+        IReadOnlyList<TagDefinition> allCandidates)
+    {
+        var result = new List<TagImportConflict>(conflicts.Count);
+        string? suggestedAddress = null;
+        var triedSuggest = false;
+        string? GetSuggestedAddress()
+        {
+            if (!triedSuggest)
+            {
+                triedSuggest = true;
+                if (tag is not null && TagSmartMapper.TrySuggestAddressFix(brand, tag, allCandidates, out var fix))
+                {
+                    suggestedAddress = fix;
+                }
+            }
+            return suggestedAddress;
+        }
+
+        foreach (var reason in conflicts)
+        {
+            if (reason.Contains("名称重复", StringComparison.Ordinal) || reason.Contains("同名称点位已存在", StringComparison.Ordinal))
+            {
+                result.Add(new TagImportConflict(TagConflictKind.DuplicateName, reason, "修改点位名称以保证同工站唯一，或将动作改为修改"));
+            }
+            else if (reason.Contains("地址", StringComparison.Ordinal) && reason.Contains("重复", StringComparison.Ordinal))
+            {
+                var fix = GetSuggestedAddress();
+                result.Add(new TagImportConflict(TagConflictKind.AddressDuplicate, reason,
+                    fix is not null ? $"建议改为空闲地址 {fix}" : "请更换为未占用的 PLC 地址", fix));
+            }
+            else if (reason.Contains("内存地址", StringComparison.Ordinal) && reason.Contains("重叠", StringComparison.Ordinal))
+            {
+                var fix = GetSuggestedAddress();
+                result.Add(new TagImportConflict(TagConflictKind.MemoryOverlap, reason,
+                    fix is not null ? $"建议顺延至不重叠地址 {fix}" : "调整起始地址或数据类型长度以消除重叠", fix));
+            }
+            else if (reason.Contains("地址", StringComparison.Ordinal) || reason.Contains("PLC", StringComparison.Ordinal))
+            {
+                var fix = GetSuggestedAddress();
+                result.Add(new TagImportConflict(TagConflictKind.AddressInvalid, reason,
+                    fix is not null ? $"可自动修复为 {fix}" : "请按当前 PLC 品牌地址格式填写合法地址", fix));
+            }
+            else if (reason.Contains("限值", StringComparison.Ordinal) || reason.Contains("标定", StringComparison.Ordinal)
+                     || reason.Contains("无效值", StringComparison.Ordinal) || reason.Contains("精度", StringComparison.Ordinal)
+                     || reason.Contains("数据类型", StringComparison.Ordinal) || reason.Contains("倍率", StringComparison.Ordinal))
+            {
+                result.Add(new TagImportConflict(TagConflictKind.LimitOrTypeInvalid, reason, "修正上下限大小关系、数据类型或数值参数"));
+            }
+            else if (reason.Contains("不能为空", StringComparison.Ordinal) || reason.Contains("必须填写", StringComparison.Ordinal) || reason.Contains("不存在", StringComparison.Ordinal))
+            {
+                result.Add(new TagImportConflict(TagConflictKind.MissingRequired, reason, "补全必填字段或核对点位名称"));
+            }
+            else if (reason.Contains("引用", StringComparison.Ordinal))
+            {
+                result.Add(new TagImportConflict(TagConflictKind.ReferenceBlocked, reason, "先解除其他计算点位或条件采集的引用后再删除"));
+            }
+            else
+            {
+                result.Add(new TagImportConflict(TagConflictKind.Other, reason, "请根据提示修正该行配置"));
+            }
+        }
+
+        return result;
+    }
+
+    private static IReadOnlyList<TagFieldDiff> BuildFieldDiffs(TagDefinition before, TagDefinition after)
+    {
+        var diffs = new List<TagFieldDiff>();
+        void Check(string label, string? b, string? a)
+        {
+            if (!string.Equals(b ?? "", a ?? "", StringComparison.Ordinal))
+            {
+                diffs.Add(new TagFieldDiff(label, string.IsNullOrWhiteSpace(b) ? "—" : b, string.IsNullOrWhiteSpace(a) ? "—" : a));
+            }
+        }
+
+        Check("名称", before.Name, after.Name);
+        Check("地址", before.Address, after.Address);
+        Check("类型", before.DataType.ToString(), after.DataType.ToString());
+        Check("单位", before.Unit, after.Unit);
+        Check("倍率", before.Scale.ToString(CultureInfo.InvariantCulture), after.Scale.ToString(CultureInfo.InvariantCulture));
+        Check("偏移", before.Offset.ToString(CultureInfo.InvariantCulture), after.Offset.ToString(CultureInfo.InvariantCulture));
+        Check("用途", before.Purpose.ToString(), after.Purpose.ToString());
+        Check("判定模式", before.EvaluationMode.ToString(), after.EvaluationMode.ToString());
+        Check("规格下限", before.LowerLimit?.ToString(CultureInfo.InvariantCulture), after.LowerLimit?.ToString(CultureInfo.InvariantCulture));
+        Check("规格上限", before.UpperLimit?.ToString(CultureInfo.InvariantCulture), after.UpperLimit?.ToString(CultureInfo.InvariantCulture));
+        Check("预警下限", before.WarningLowerLimit?.ToString(CultureInfo.InvariantCulture), after.WarningLowerLimit?.ToString(CultureInfo.InvariantCulture));
+        Check("预警上限", before.WarningUpperLimit?.ToString(CultureInfo.InvariantCulture), after.WarningUpperLimit?.ToString(CultureInfo.InvariantCulture));
+        Check("启用", before.Enabled ? "是" : "否", after.Enabled ? "是" : "否");
+        return diffs;
+    }
 
     private static bool IsDeleteAction(string text)
         => text.Trim().ToLowerInvariant() is "删除" or "delete" or "remove";

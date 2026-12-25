@@ -19,6 +19,7 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
     private readonly string _root;
     private readonly long _maxBacklogBytes;
     private readonly long _maxEntryBytes;
+    private readonly long _perStationMaxBytes;
     private readonly StorageManifestStore _manifest;
     private readonly StorageUsageLedger _usage;
     private readonly SemaphoreSlim _writeGate = new(1, 1);
@@ -43,14 +44,19 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
         string root,
         long maxBacklogBytes = DefaultMaxBacklogBytes,
         long maxEntryBytes = MaxPayloadBytes,
-        long minFreeDiskBytes = 0)
+        long minFreeDiskBytes = 0,
+        long? perStationMaxBytes = null)
     {
         if (maxBacklogBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxBacklogBytes));
         if (maxEntryBytes <= 0) throw new ArgumentOutOfRangeException(nameof(maxEntryBytes));
         _root = root;
         _maxBacklogBytes = maxBacklogBytes;
         _maxEntryBytes = maxEntryBytes;
+        _perStationMaxBytes = perStationMaxBytes is { } cap && cap > 0
+            ? Math.Min(cap, maxBacklogBytes)
+            : Math.Max(1, maxBacklogBytes * 3 / 4);
         Directory.CreateDirectory(_root);
+        CleanupOrphanedTempFiles();
         _manifest = new StorageManifestStore(_root, StorageFileKind.Spool);
         _usage = new StorageUsageLedger(_root, StorageFileKind.Spool, maxBacklogBytes, minFreeDiskBytes);
         _usage.Initialize();
@@ -61,6 +67,8 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
             "补传队列",
             maxBacklogBytes,
             warnThreshold: Math.Max(1, maxBacklogBytes - maxBacklogBytes / 5));
+        RestoreCapacityState();
+        DescribeSnapshot();
     }
 
     /// <summary>补传队列容量守卫：深度按字节，与磁盘配额同口径。</summary>
@@ -120,13 +128,25 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
                 throw;
             }
 
-            // 背压闸门：饱和后暂停接收新的补传缓存，避免磁盘配额被持续打满。
+            // 背压闸门：饱和后暂停接收新的补传缓存；单工站超过配额时只隔离该工站，不阻塞同线其它工站。
+            var stationKey = request.Record.StationId.ToString(CultureInfo.InvariantCulture);
+            var stationName = string.IsNullOrWhiteSpace(request.Record.StationCode) ? stationKey : request.Record.StationCode;
             if (!Capacity.TryAdmit())
             {
-                Capacity.ReportRejected(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
-                Capacity.SetBacklogReason("补传队列饱和，已暂停接收新的缓存写入，等待补传消化");
+                Capacity.ReportStationRejected(stationKey, stationName, now, $"{request.Record.SerialNo}@{stationName}",
+                    "补传队列饱和，已暂停接收新的缓存写入，等待补传消化");
                 Capacity.ReportDepth(_usage.GetSnapshot().CommittedBytes);
+                PersistCapacityState();
                 throw new IOException($"Spool backlog saturated, intake paused (depth {_usage.GetSnapshot().CommittedBytes} bytes)");
+            }
+
+            if (!Capacity.TryAdmitStation(stationKey, _perStationMaxBytes))
+            {
+                Capacity.ReportStationRejected(stationKey, stationName, now, $"{request.Record.SerialNo}@{stationName}",
+                    $"工站 {stationName} 补传积压达到单站隔离上限（{_perStationMaxBytes} 字节），已暂停接收该工站新缓存");
+                Capacity.ReportDepth(_usage.GetSnapshot().CommittedBytes);
+                PersistCapacityState();
+                throw new IOException($"Station {stationName} spool quota reached ({_perStationMaxBytes} bytes)");
             }
 
             var hash = await StorageIo.ComputeHashAsync(temporaryPath, cancellationToken).ConfigureAwait(false);
@@ -139,8 +159,9 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
             await _usage.CommitAsync(payloadLength, CancellationToken.None).ConfigureAwait(false);
             reserved = false;
             NoteIndexAdd(name, request);
-            Capacity.OnEnqueued(now, $"{request.Record.SerialNo}@{request.Record.StationId}");
+            Capacity.OnStationEnqueued(stationKey, stationName, now, $"{request.Record.SerialNo}@{stationName}", payloadLength);
             Capacity.ReportDepth(_usage.GetSnapshot().CommittedBytes);
+            PersistCapacityState();
             return name;
         }
         catch
@@ -437,12 +458,73 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
         }
 
         NoteIndexRemove(fileName);
+        if (TryParseStationKeyFromFileName(fileName, out var stKey) && deletedBytes > 0)
+        {
+            Capacity.OnStationCompleted(stKey, deletedBytes);
+        }
+        DescribeSnapshot();
+        PersistCapacityState();
     }
 
     // ---------- 工位/月库积压索引 ----------
 
     // 旁车索引放在 _meta 子目录：spool 根目录的 *.json 归"失败原因旁车"语义，
     // 索引混进去会被诊断清单与既有断言当成业务文件。
+    private string CapacityStatePath => Path.Combine(_root, "_meta", "capacity-state.json");
+
+    private void RestoreCapacityState()
+    {
+        try
+        {
+            if (!File.Exists(CapacityStatePath))
+            {
+                return;
+            }
+
+            var json = File.ReadAllText(CapacityStatePath);
+            var state = JsonSerializer.Deserialize<QueueCapacityPersistedState>(json, JsonOptions);
+            Capacity.RestoreState(state);
+        }
+        catch
+        {
+        }
+    }
+
+    private void PersistCapacityState()
+    {
+        try
+        {
+            var metaDir = Path.GetDirectoryName(CapacityStatePath)!;
+            Directory.CreateDirectory(metaDir);
+            var state = Capacity.ExportState();
+            var temp = StorageIo.TempPathFor(CapacityStatePath);
+            File.WriteAllText(temp, JsonSerializer.Serialize(state, JsonOptions));
+            File.Move(temp, CapacityStatePath, overwrite: true);
+        }
+        catch
+        {
+        }
+    }
+
+    private static bool TryParseStationKeyFromFileName(string fileName, out string stationKey)
+    {
+        stationKey = "";
+        if (!fileName.EndsWith(PayloadSuffix, StringComparison.OrdinalIgnoreCase))
+        {
+            return false;
+        }
+
+        var stem = fileName[..^PayloadSuffix.Length];
+        var parts = stem.Split('_');
+        if (parts.Length >= 4 && !string.IsNullOrWhiteSpace(parts[^2]))
+        {
+            stationKey = parts[^2];
+            return true;
+        }
+
+        return false;
+    }
+
     private string IndexPath => Path.Combine(_root, "_meta", IndexFileName);
 
     private async Task<Dictionary<string, SpoolIndexEntry>> EnsureIndexAsync(CancellationToken cancellationToken)
@@ -599,7 +681,8 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
         }
 
         var entry = BuildEntry(request, length, lastWrite);
-        lock (_indexGate)
+        _indexGate.Wait();
+        try
         {
             var next = _indexReady && _index is not null
                 ? new Dictionary<string, SpoolIndexEntry>(_index, StringComparer.Ordinal)
@@ -609,11 +692,16 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
             _indexReady = true;
             PersistIndex(next);
         }
+        finally
+        {
+            _indexGate.Release();
+        }
     }
 
     private void NoteIndexRemove(string fileName)
     {
-        lock (_indexGate)
+        _indexGate.Wait();
+        try
         {
             if (!_indexReady || _index is null || !_index.ContainsKey(fileName))
             {
@@ -624,6 +712,27 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
             next.Remove(fileName);
             _index = next;
             PersistIndex(next);
+        }
+        finally
+        {
+            _indexGate.Release();
+        }
+    }
+
+    /// <summary>清理异常退出/断电遗留的未完成临时文件（不影响已提交的 .spool.json）。</summary>
+    public void CleanupOrphanedTempFiles()
+    {
+        foreach (var dir in new[] { _root, Path.Combine(_root, "_meta") })
+        {
+            if (!Directory.Exists(dir))
+            {
+                continue;
+            }
+
+            foreach (var tempFile in Directory.EnumerateFiles(dir, "*.tmp"))
+            {
+                StorageIo.TryDelete(tempFile);
+            }
         }
     }
 

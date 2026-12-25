@@ -14,13 +14,16 @@ public sealed class AiAlarmPreDiagnosisHostedService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AiAlarmPreDiagnosisHostedService> _logger;
     private readonly ConcurrentDictionary<long, string> _cache = new();
+    private readonly TimeProvider _clock;
 
     public AiAlarmPreDiagnosisHostedService(
         IServiceScopeFactory scopeFactory,
-        ILogger<AiAlarmPreDiagnosisHostedService> logger)
+        ILogger<AiAlarmPreDiagnosisHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public string? TryGetPreDiagnosis(long alarmId)
@@ -28,7 +31,7 @@ public sealed class AiAlarmPreDiagnosisHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await Task.Delay(TimeSpan.FromSeconds(35), stoppingToken).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromSeconds(35), _clock, stoppingToken).ConfigureAwait(false);
         while (!stoppingToken.IsCancellationRequested)
         {
             try
@@ -44,13 +47,13 @@ public sealed class AiAlarmPreDiagnosisHostedService : BackgroundService
                 _logger.LogDebug(ex, "高危报警后台预诊断轮询异常");
             }
 
-            await Task.Delay(TimeSpan.FromMinutes(2), stoppingToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromMinutes(2), _clock, stoppingToken).ConfigureAwait(false);
         }
     }
 
     private async Task RunOnceAsync(CancellationToken ct)
     {
-        using var scope = _scopeFactory.CreateScope();
+        await using var scope = _scopeFactory.CreateAsyncScope();
         var incidents = scope.ServiceProvider.GetService<IAlarmIncidents>();
         var assistant = scope.ServiceProvider.GetService<IAiAssistantService>();
         if (incidents is null || assistant is null || !assistant.ModelAvailable)
@@ -59,7 +62,7 @@ public sealed class AiAlarmPreDiagnosisHostedService : BackgroundService
         }
 
         var attention = await incidents.ListAttentionAsync(ct).ConfigureAwait(false);
-        var now = DateTime.Now;
+        var now = _clock.GetUtcNow().UtcDateTime;
         var candidates = attention
             .Where(a => a.AcknowledgedAt is null
                         && a.Severity == AlarmSeverity.Critical

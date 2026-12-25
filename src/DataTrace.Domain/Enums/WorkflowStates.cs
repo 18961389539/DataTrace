@@ -105,3 +105,29 @@ public enum ConfigurationVersionState
     /// <summary>已被后续回滚版本取代，或作为回滚目标被引用。</summary>
     RolledBack = 4
 }
+
+/// <summary>配置发布阶段：无/全量/小范围工站试运行。</summary>
+public enum ConfigurationRolloutStage
+{
+    /// <summary>常规草稿或历史未区分阶段的修订。</summary>
+    None = 0,
+
+    /// <summary>小范围工站试运行（仅合并试点工站变更，仍保留独立版本号与内容哈希）。</summary>
+    Pilot = 1,
+
+    /// <summary>全线发布。</summary>
+    Full = 2
+}
+
+/// <summary>配置发布后自动验证状态。</summary>
+public enum ConfigurationVerificationStatus
+{
+    /// <summary>待验证或观测中。</summary>
+    Pending = 0,
+
+    /// <summary>发布后自动验证通过。</summary>
+    Passed = 1,
+
+    /// <summary>发布后自动验证发现异常（已自动生成回滚建议）。</summary>
+    Failed = 2
+}

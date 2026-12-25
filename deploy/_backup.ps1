@@ -361,9 +361,237 @@ function Get-PathRelativeToRoot([string]$Root, [string]$Path) {
     return $fullPath.Substring($prefix.Length)
 }
 
+function Get-ManifestPropString($Obj, [string]$Name, [string]$Default = '') {
+    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
+    return [string]$Obj.$Name
+}
+
+function Get-ManifestPropBool($Obj, [string]$Name, [bool]$Default = $false) {
+    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
+    return [bool]$Obj.$Name
+}
+
+function Get-ManifestPropLong($Obj, [string]$Name, [long]$Default = 0) {
+    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
+    return [long]$Obj.$Name
+}
+
+function Get-BackupManifestCanonicalString($Manifest) {
+    $sb = New-Object System.Text.StringBuilder
+    $roots = @()
+    if ($Manifest.PSObject.Properties['roots'] -and $null -ne $Manifest.roots) {
+        $roots = @($Manifest.roots | ForEach-Object { [string]$_ } | Sort-Object { $_ } -CaseSensitive)
+    }
+    $months = @()
+    if ($Manifest.PSObject.Properties['databaseMonths'] -and $null -ne $Manifest.databaseMonths) {
+        $months = @($Manifest.databaseMonths | ForEach-Object { [string]$_ } | Sort-Object { $_ } -CaseSensitive)
+    }
+
+    $lines = @(
+        "formatVersion=$(Get-ManifestPropLong $Manifest 'formatVersion' 0)"
+        "backupType=$(Get-ManifestPropString $Manifest 'backupType')"
+        "complete=$(if (Get-ManifestPropBool $Manifest 'complete' $false) { 'true' } else { 'false' })"
+        "appVersion=$(Get-ManifestPropString $Manifest 'appVersion')"
+        "softwareVersion=$(Get-ManifestPropString $Manifest 'softwareVersion')"
+        "buildCommit=$(Get-ManifestPropString $Manifest 'buildCommit')"
+        "configVersion=$(Get-ManifestPropLong $Manifest 'configVersion' 0)"
+        "configSchemaVersion=$(Get-ManifestPropString $Manifest 'configSchemaVersion')"
+        "backupTaskId=$(Get-ManifestPropString $Manifest 'backupTaskId')"
+        "generatedAt=$(Get-ManifestPropString $Manifest 'generatedAt')"
+        "createdAt=$(Get-ManifestPropString $Manifest 'createdAt')"
+        "finishedAt=$(Get-ManifestPropString $Manifest 'finishedAt')"
+        "dataRoot=$(Get-ManifestPropString $Manifest 'dataRoot')"
+        "roots=$($roots -join ',')"
+        "databaseMonths=$($months -join ',')"
+        "spoolIncluded=$(if (Get-ManifestPropBool $Manifest 'spoolIncluded' $false) { 'true' } else { 'false' })"
+        "spoolFileCount=$(Get-ManifestPropLong $Manifest 'spoolFileCount' 0)"
+        "spoolBytes=$(Get-ManifestPropLong $Manifest 'spoolBytes' 0)"
+        "mesOutboxIncluded=$(if (Get-ManifestPropBool $Manifest 'mesOutboxIncluded' $false) { 'true' } else { 'false' })"
+        "mesOutboxTotalCount=$(Get-ManifestPropLong $Manifest 'mesOutboxTotalCount' 0)"
+        "curveReferenceCount=$(Get-ManifestPropLong $Manifest 'curveReferenceCount' 0)"
+        "archiveReferenceCount=$(Get-ManifestPropLong $Manifest 'archiveReferenceCount' 0)"
+        "referenceIntegrityOk=$(if (Get-ManifestPropBool $Manifest 'referenceIntegrityOk' $false) { 'true' } else { 'false' })"
+    )
+    foreach ($line in $lines) {
+        [void]$sb.Append($line).Append("`n")
+    }
+
+    $sortedFiles = @()
+    if ($Manifest.PSObject.Properties['files'] -and $null -ne $Manifest.files) {
+        $sortedFiles = @($Manifest.files | Sort-Object { Get-ManifestPropString $_ 'file' } -CaseSensitive)
+    }
+    foreach ($f in $sortedFiles) {
+        $fileName = Get-ManifestPropString $f 'file'
+        $kind = Get-ManifestPropString $f 'kind'
+        $size = Get-ManifestPropLong $f 'sizeBytes' 0
+        $sha = (Get-ManifestPropString $f 'sha256').ToLowerInvariant()
+        $integrity = Get-ManifestPropString $f 'integrity'
+        $dbMonth = Get-ManifestPropString $f 'databaseMonth'
+        [void]$sb.Append("file:$fileName|$kind|$size|$sha|$integrity|$dbMonth").Append("`n")
+    }
+    return $sb.ToString()
+}
+
+function ConvertTo-SigningKeyBytes([string]$Raw) {
+    $trimmed = $Raw.Trim()
+    if ($trimmed.Length -eq 64 -and $trimmed -match '^[0-9A-Fa-f]{64}$') {
+        $bytes = New-Object byte[] 32
+        for ($i = 0; $i -lt 32; $i++) {
+            $bytes[$i] = [Convert]::ToByte($trimmed.Substring($i * 2, 2), 16)
+        }
+        return $bytes
+    }
+    try {
+        $decoded = [Convert]::FromBase64String($trimmed)
+        if ($decoded.Length -ge 16) { return $decoded }
+    } catch {}
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return $sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($trimmed)) } finally { $sha.Dispose() }
+}
+
+function Resolve-BackupSigningKey([string]$InstallDir, [int]$RequestedVersion = 0) {
+    $keyPath = ''
+    $envName = 'DATATRACE_BACKUP_SIGNING_KEY'
+    foreach ($cfgName in @('appsettings.Production.json', 'customer.json')) {
+        $cfgPath = Join-Path $InstallDir $cfgName
+        if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { continue }
+        try {
+            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            if ($cfg.PSObject.Properties['Backup'] -and $cfg.Backup) {
+                if ($cfg.Backup.PSObject.Properties['SigningKeyPath'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.Backup.SigningKeyPath)) {
+                    $keyPath = [string]$cfg.Backup.SigningKeyPath
+                } elseif (-not $keyPath -and $cfg.Backup.PSObject.Properties['EncryptionKeyRingPath'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.Backup.EncryptionKeyRingPath)) {
+                    $keyPath = [string]$cfg.Backup.EncryptionKeyRingPath
+                }
+                if ($cfg.Backup.PSObject.Properties['SigningKeyEnvVar'] -and -not [string]::IsNullOrWhiteSpace([string]$cfg.Backup.SigningKeyEnvVar)) {
+                    $envName = [string]$cfg.Backup.SigningKeyEnvVar
+                }
+            }
+        } catch {}
+    }
+
+    $rawContent = $null
+    $sourceLabel = ''
+    if (-not [string]::IsNullOrWhiteSpace($keyPath) -and (Test-Path -LiteralPath $keyPath -PathType Leaf)) {
+        $rawContent = Get-Content -LiteralPath $keyPath -Raw -Encoding UTF8
+        $sourceLabel = 'key-ring'
+    } else {
+        $envVal = [Environment]::GetEnvironmentVariable($envName)
+        if (-not [string]::IsNullOrWhiteSpace($envVal)) {
+            $rawContent = $envVal
+            $sourceLabel = 'environment'
+        }
+    }
+
+    if ([string]::IsNullOrWhiteSpace($rawContent)) { return $null }
+    $trimmed = $rawContent.Trim()
+    if ($trimmed.StartsWith('{')) {
+        try {
+            $ring = $trimmed | ConvertFrom-Json
+            $targetVer = if ($RequestedVersion -gt 0) { $RequestedVersion } else { [int]$ring.currentVersion }
+            $match = @($ring.keys | Where-Object { [int]$_.version -eq $targetVer }) | Select-Object -First 1
+            if ($match) {
+                return [pscustomobject]@{
+                    Key = [Convert]::FromBase64String([string]$match.key)
+                    Version = [int]$match.version
+                    Source = $sourceLabel
+                }
+            }
+        } catch {}
+    }
+
+    if ($RequestedVersion -le 1) {
+        return [pscustomobject]@{
+            Key = ConvertTo-SigningKeyBytes $trimmed
+            Version = 1
+            Source = if ($sourceLabel -eq 'key-ring') { 'key-file' } else { $sourceLabel }
+        }
+    }
+    return $null
+}
+
+function New-BackupManifestSignature($Manifest, [string]$InstallDir) {
+    $canonical = [System.Text.Encoding]::UTF8.GetBytes((Get-BackupManifestCanonicalString $Manifest))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $canonicalSha = ([BitConverter]::ToString($sha.ComputeHash($canonical))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+
+    $keyInfo = Resolve-BackupSigningKey -InstallDir $InstallDir
+    $signedAt = (Get-Date).ToString('o')
+    if ($null -ne $keyInfo) {
+        $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$keyInfo.Key)
+        try {
+            $sigHex = ([BitConverter]::ToString($hmac.ComputeHash($canonical))).Replace('-', '').ToLowerInvariant()
+        } finally { $hmac.Dispose() }
+        return [ordered]@{
+            algorithm = 'hmac-sha256'
+            keyVersion = [int]$keyInfo.Version
+            keySource = [string]$keyInfo.Source
+            canonicalSha256 = $canonicalSha
+            signature = $sigHex
+            signedAt = $signedAt
+        }
+    }
+
+    return [ordered]@{
+        algorithm = 'sha256-digest'
+        keyVersion = 0
+        keySource = 'none'
+        canonicalSha256 = $canonicalSha
+        signature = $canonicalSha
+        signedAt = $signedAt
+    }
+}
+
+function Test-BackupManifestSignature($Manifest, [string]$InstallDir) {
+    if (-not $Manifest.PSObject.Properties['signature'] -or $null -eq $Manifest.signature) {
+        throw "Backup manifest signature is missing (manifest may be tampered or legacy)"
+    }
+    $sig = $Manifest.signature
+    $alg = Get-ManifestPropString $sig 'algorithm'
+    $claimedSha = (Get-ManifestPropString $sig 'canonicalSha256').ToLowerInvariant()
+    $claimedSig = (Get-ManifestPropString $sig 'signature').ToLowerInvariant()
+    if ([string]::IsNullOrWhiteSpace($claimedSha) -or [string]::IsNullOrWhiteSpace($claimedSig)) {
+        throw "Backup manifest signature fields are incomplete"
+    }
+
+    $canonical = [System.Text.Encoding]::UTF8.GetBytes((Get-BackupManifestCanonicalString $Manifest))
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $actualSha = ([BitConverter]::ToString($sha.ComputeHash($canonical))).Replace('-', '').ToLowerInvariant()
+    } finally { $sha.Dispose() }
+
+    if ($actualSha -cne $claimedSha) {
+        throw "Backup manifest canonical digest mismatch (manifest.json may have been tampered with)"
+    }
+
+    if ($alg -eq 'hmac-sha256') {
+        $keyVer = [int](Get-ManifestPropLong $sig 'keyVersion' 1)
+        $keyInfo = Resolve-BackupSigningKey -InstallDir $InstallDir -RequestedVersion $keyVer
+        if ($null -eq $keyInfo) {
+            throw "Backup manifest requires HMAC-SHA256 signing key (keyVersion=$keyVer) which is not configured"
+        }
+        $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,$keyInfo.Key)
+        try {
+            $expectedHmac = ([BitConverter]::ToString($hmac.ComputeHash($canonical))).Replace('-', '').ToLowerInvariant()
+        } finally { $hmac.Dispose() }
+        if ($expectedHmac -cne $claimedSig) {
+            throw "Backup manifest HMAC-SHA256 signature verification failed (tampered)"
+        }
+    } elseif ($alg -eq 'sha256-digest') {
+        if ($actualSha -cne $claimedSig) {
+            throw "Backup manifest sha256-digest signature mismatch"
+        }
+    } else {
+        throw "Unsupported backup manifest signature algorithm: $alg"
+    }
+}
+
 function Assert-FullBackupSet([string]$BackupSet, [string]$InstallDir) {
     $BackupSet = (Resolve-Path -LiteralPath $BackupSet).Path
     $manifest = Get-FullBackupManifest -BackupSet $BackupSet
+    Test-BackupManifestSignature -Manifest $manifest -InstallDir $InstallDir
     $summary = Test-FullBackupPayload -PayloadRoot $BackupSet -Manifest $manifest -InstallDir $InstallDir
     return [pscustomobject]@{
         Path = $BackupSet

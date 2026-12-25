@@ -77,6 +77,7 @@ public class WorkOrdersPageTests : WebTestBase
     public void Set_current_invokes_change_with_the_order_id()
     {
         var active = new Recipe { Id = 7, Code = "A100", Name = "演示型号", Model = "A100" };
+        Dialogs.DialogResult = MudBlazor.DialogResult.Ok(new WorkOrderSwitchReviewDialog.WorkOrderSwitchReviewResult(false, "计划切换"));
         var cut = RenderWithActive(active, Order(1, "WO-001"));
 
         ClickButton(cut, "设为当前");
@@ -85,7 +86,6 @@ public class WorkOrdersPageTests : WebTestBase
             _changes.Invocations,
             call => call.Method.Name == nameof(IConfigurationChanges.SetCurrentWorkOrderAsync));
         Assert.Equal(1, (int?)invocation.Arguments[0]);
-        Assert.Empty(Dialogs.Prompts);
         Assert.Contains("已设为当前", Toast.LastMessage);
     }
 
@@ -93,26 +93,24 @@ public class WorkOrdersPageTests : WebTestBase
     public void Mismatching_model_prompts_and_switches_when_confirmed()
     {
         var active = new Recipe { Id = 8, Code = "B200", Name = "另一型号", Model = "B200" };
-        Dialogs.PromptResult = true;
+        Dialogs.DialogResult = MudBlazor.DialogResult.Ok(new WorkOrderSwitchReviewDialog.WorkOrderSwitchReviewResult(true, "换型切换"));
         var cut = RenderWithActive(active, Order(1, "WO-001"));
 
         ClickButton(cut, "设为当前");
 
-        var prompt = Assert.Single(Dialogs.Prompts);
-        Assert.Equal("当前型号不一致", prompt.Title);
-        Assert.Contains("是否同时把当前型号切换", prompt.Message);
+        Assert.Single(Dialogs.Shown, d => d.Title.Contains("工单切换审核"));
         var recipeInvocation = Assert.Single(
             _changes.Invocations,
             call => call.Method.Name == nameof(IConfigurationChanges.SetActiveRecipeAsync));
         Assert.Equal(7, (int?)recipeInvocation.Arguments[0]);
-        Assert.Contains("当前型号同步为 A100", Toast.LastMessage);
+        Assert.Contains("当前配方同步为 A100", Toast.LastMessage);
     }
 
     [Fact]
     public void Mismatching_model_can_keep_the_active_model()
     {
         var active = new Recipe { Id = 8, Code = "B200", Name = "另一型号", Model = "B200" };
-        Dialogs.PromptResult = false;
+        Dialogs.DialogResult = MudBlazor.DialogResult.Ok(new WorkOrderSwitchReviewDialog.WorkOrderSwitchReviewResult(false, "仅切工单"));
         var cut = RenderWithActive(active, Order(1, "WO-001"));
 
         ClickButton(cut, "设为当前");
@@ -128,13 +126,34 @@ public class WorkOrdersPageTests : WebTestBase
     public void Dismissing_the_prompt_cancels_setting_current()
     {
         var active = new Recipe { Id = 8, Code = "B200", Name = "另一型号", Model = "B200" };
-        Dialogs.PromptResult = null;
+        Dialogs.DialogResult = MudBlazor.DialogResult.Cancel();
         var cut = RenderWithActive(active, Order(1, "WO-001"));
 
         ClickButton(cut, "设为当前");
 
         Assert.DoesNotContain(_changes.Invocations,
             call => call.Method.Name == nameof(IConfigurationChanges.SetCurrentWorkOrderAsync));
+    }
+
+    [Fact]
+    public void Pause_and_complete_and_completed_lock_work_as_expected()
+    {
+        Dialogs.PromptResult = true;
+        var cut = Render(
+            Order(1, "WO-RUN", WorkOrderStatus.InProgress),
+            Order(2, "WO-DONE", WorkOrderStatus.Completed));
+
+        Assert.Contains("暂停", cut.Markup);
+        Assert.Contains("完成", cut.Markup);
+        Assert.Contains("查看", cut.Markup);
+        Assert.Contains("导入工单", cut.Markup);
+        Assert.Contains("对账", cut.Markup);
+
+        ClickButton(cut, "暂停");
+        Assert.Single(_changes.Invocations, call => call.Method.Name == nameof(IConfigurationChanges.PauseWorkOrderAsync));
+
+        ClickButton(cut, "完成");
+        Assert.Single(_changes.Invocations, call => call.Method.Name == nameof(IConfigurationChanges.CompleteWorkOrderAsync));
     }
 
     [Fact]

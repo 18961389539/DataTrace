@@ -4,6 +4,7 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.ValueObjects;
 
@@ -81,6 +82,10 @@ public sealed record JudgmentPointSnapshot
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? RuleVersion { get; init; }
 
+    /// <summary>判定模式（数值区间 / 离散状态等）；旧版快照缺少该字段时保持 null，界面标记“历史未记录”。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public TagEvaluationMode? EvaluationMode { get; init; }
+
     public int? SpcRuleMask { get; init; }
     public double? ControlCenterLine { get; init; }
     public double? ControlUpperLimit { get; init; }
@@ -89,6 +94,63 @@ public sealed record JudgmentPointSnapshot
     public DateTimeOffset? ControlCapturedAtUtc { get; init; }
     public string? ControlCapturedBy { get; init; }
 }
+
+/// <summary>冻结快照中的曲线序列定义。</summary>
+public sealed record JudgmentCurveSeriesSnapshot
+{
+    public string Name { get; init; } = "";
+    public SeriesRole Role { get; init; }
+    public string Unit { get; init; } = "";
+}
+
+/// <summary>冻结快照中的曲线波形判据。</summary>
+public sealed record JudgmentCurveCriterionSnapshot
+{
+    public string SeriesName { get; init; } = "";
+    public bool Enabled { get; init; } = true;
+    public double? PeakMin { get; init; }
+    public double? PeakMax { get; init; }
+    public double? MeanMin { get; init; }
+    public double? MeanMax { get; init; }
+    public double? AreaMin { get; init; }
+    public double? AreaMax { get; init; }
+    public double? RiseSlopeMin { get; init; }
+    public double? RiseSlopeMax { get; init; }
+    public double? HoldSlopeMin { get; init; }
+    public double? HoldSlopeMax { get; init; }
+    public double? FallRatioMax { get; init; }
+    public double? MaxStepMax { get; init; }
+    public double? StdDevMax { get; init; }
+    public int? OscillationMax { get; init; }
+}
+
+/// <summary>冻结快照中的曲线判定规则。</summary>
+public sealed record JudgmentCurveSnapshot
+{
+    public int CurveDefinitionId { get; init; }
+    public int StationId { get; init; }
+    public string StationCode { get; init; } = "";
+    public string Code { get; init; } = "";
+    public string Name { get; init; } = "";
+    public int PointCount { get; init; }
+    public int PositionIndex { get; init; }
+    public bool Enabled { get; init; } = true;
+    public bool HasBaselineTemplate { get; init; }
+    public IReadOnlyList<JudgmentCurveSeriesSnapshot> Series { get; init; } = [];
+    public IReadOnlyList<JudgmentCurveCriterionSnapshot> Criteria { get; init; } = [];
+}
+
+public enum SnapshotParseStatus
+{
+    Valid = 0,
+    Missing = 1,
+    Corrupted = 2
+}
+
+public sealed record SnapshotParseResult(
+    SnapshotParseStatus Status,
+    JudgmentSnapshot? Snapshot,
+    string? Error);
 
 /// <summary>
 /// 完整冻结判定快照：一次采集判定所依赖的全部规则与版本，足以只凭历史数据重演当时的结论。
@@ -140,8 +202,32 @@ public sealed record JudgmentSnapshot
     /// <summary>生成该快照的软件版本（InformationalVersion）。</summary>
     public string SoftwareVersion { get; init; } = "";
 
+    /// <summary>曲线判定规则快照；旧版快照缺少该字段时保持 null。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public IReadOnlyList<JudgmentCurveSnapshot>? Curves { get; init; }
+
+    /// <summary>快照生成时间（UTC）；旧版快照缺少该字段时回退到 CollectedAtUtc。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public DateTimeOffset? GeneratedAtUtc { get; init; }
+
+    /// <summary>快照生成/配置操作人；旧版快照缺少该字段时保持 null。</summary>
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Operator { get; init; }
+
     /// <summary>规范化 JSON 的 SHA-256（十六进制小写），用于校验快照未被篡改。</summary>
     public string ContentHash { get; init; } = "";
+
+    [JsonIgnore]
+    public bool IsNoRecipe => Recipe.IsNoRecipe(RecipeCode);
+
+    [JsonIgnore]
+    public string EffectiveRecipeDisplay
+        => IsNoRecipe
+            ? Recipe.NoRecipeDisplayName
+            : string.IsNullOrWhiteSpace(RecipeName) ? RecipeCode : $"{RecipeCode} · {RecipeName}";
+
+    [JsonIgnore]
+    public DateTimeOffset EffectiveGeneratedAtUtc => GeneratedAtUtc ?? CollectedAtUtc;
 
     public static JudgmentSnapshot Create(
         string recipeCode,
@@ -157,31 +243,49 @@ public sealed record JudgmentSnapshot
         string curveTemplateVersion = "none",
         string algorithmVersion = EvaluationVersions.Evaluator,
         string spcRuleVersion = EvaluationVersions.SpcRules,
-        string schemaVersion = EvaluationVersions.SnapshotSchema)
+        string schemaVersion = EvaluationVersions.SnapshotSchema,
+        IReadOnlyList<JudgmentCurveSnapshot>? curves = null,
+        string? generatedBy = null,
+        DateTimeOffset? generatedAtUtc = null)
     {
         ArgumentNullException.ThrowIfNull(points);
         ArgumentNullException.ThrowIfNull(calculationParameters);
 
+        var normalizedCode = (recipeCode ?? "").Trim();
+        var normalizedName = (recipeName ?? "").Trim();
+        if (Recipe.IsNoRecipe(normalizedCode) && string.IsNullOrEmpty(normalizedName))
+        {
+            normalizedName = Recipe.NoRecipeDisplayName;
+        }
+
         var orderedPoints = points.OrderBy(point => point.TagId).ToList();
+        var orderedCurves = curves?
+            .OrderBy(curve => curve.StationId)
+            .ThenBy(curve => curve.CurveDefinitionId)
+            .ToList();
         var orderedParameters = calculationParameters
             .OrderBy(pair => pair.Key, StringComparer.Ordinal)
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var normalizedCollectedAt = collectedAtUtc.ToUniversalTime();
 
         var draft = new JudgmentSnapshot
         {
             SchemaVersion = (schemaVersion ?? "").Trim(),
-            RecipeCode = (recipeCode ?? "").Trim(),
-            RecipeName = (recipeName ?? "").Trim(),
+            RecipeCode = normalizedCode,
+            RecipeName = normalizedName,
             RecipeModel = string.IsNullOrWhiteSpace(recipeModel) ? null : recipeModel.Trim(),
             RecipeVersion = (recipeVersion ?? "").Trim(),
             ConfigVersion = configVersion,
             ConfigurationRevisionId = configurationRevisionId,
             Points = orderedPoints,
+            Curves = orderedCurves,
             AlgorithmVersion = (algorithmVersion ?? "").Trim(),
             CurveTemplateVersion = (curveTemplateVersion ?? "").Trim(),
             SpcRuleVersion = (spcRuleVersion ?? "").Trim(),
             CalculationParameters = orderedParameters,
-            CollectedAtUtc = collectedAtUtc.ToUniversalTime(),
+            CollectedAtUtc = normalizedCollectedAt,
+            GeneratedAtUtc = (generatedAtUtc ?? normalizedCollectedAt).ToUniversalTime(),
+            Operator = generatedBy is null ? null : (string.IsNullOrWhiteSpace(generatedBy) ? "system" : generatedBy.Trim()),
             SoftwareVersion = string.IsNullOrWhiteSpace(softwareVersion) ? global::DataTrace.Domain.Snapshots.SoftwareVersion.Current : softwareVersion.Trim()
         };
 
@@ -316,11 +420,122 @@ public sealed record JudgmentSnapshot
             fields.Add("规则版本");
         }
 
+        if (Points is not null && Points.Any(point => point.EvaluationMode is null))
+        {
+            fields.Add("判定模式");
+        }
+
+        if (Curves is null)
+        {
+            fields.Add("曲线判定规则");
+        }
+
+        if (Operator is null)
+        {
+            fields.Add("操作人");
+        }
+
         return fields;
     }
 
     public string DescribeUnrecordedFields()
         => GetUnrecordedFields() is { Count: > 0 } fields ? string.Join("、", fields) : "";
+
+    /// <summary>
+    /// 解析并校验会期冻结快照（支持 SessionRecipe 包装格式与直接 JudgmentSnapshot JSON）。
+    /// 缺失返回 Missing，格式错误/哈希不匹配/关键字段无效返回 Corrupted，绝不静默回退当前配置。
+    /// </summary>
+    public static SnapshotParseResult ParseSessionSnapshot(string? recipeSnapshotJson)
+    {
+        if (string.IsNullOrWhiteSpace(recipeSnapshotJson))
+        {
+            return new SnapshotParseResult(SnapshotParseStatus.Missing, null, "会话未记录配方与判定规则快照");
+        }
+
+        try
+        {
+            using var document = JsonDocument.Parse(recipeSnapshotJson);
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+            {
+                return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "快照 JSON 根节点必须是对象");
+            }
+
+            if (document.RootElement.TryGetProperty("kind", out var kindProp))
+            {
+                if (!document.RootElement.TryGetProperty("schemaVersion", out var schemaProp)
+                    || schemaProp.ValueKind != JsonValueKind.Number
+                    || !schemaProp.TryGetInt32(out var schemaVersion)
+                    || schemaVersion is < 4 or > 6)
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "快照 schemaVersion 缺失或不受支持");
+                }
+
+                if (!document.RootElement.TryGetProperty("judgment", out var judgmentProp)
+                    || judgmentProp.ValueKind != JsonValueKind.Object)
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "快照缺少 judgment 节点");
+                }
+
+                var judgment = JsonSerializer.Deserialize<JudgmentSnapshot>(judgmentProp.GetRawText(), HashJsonOptions);
+                if (judgment is null)
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "judgment 节点反序列化失败");
+                }
+
+                if (!judgment.TryValidate(verifyHash: true, out var error))
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, error ?? "快照校验失败");
+                }
+
+                var kind = kindProp.ValueKind == JsonValueKind.String ? kindProp.GetString() : null;
+                if (kind is not ("None" or "Recipe"))
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, $"未知快照类型「{kind}」");
+                }
+
+                var code = document.RootElement.TryGetProperty("code", out var codeProp) && codeProp.ValueKind == JsonValueKind.String
+                    ? codeProp.GetString() ?? ""
+                    : "";
+                if (!string.Equals(code.Trim(), judgment.RecipeCode, StringComparison.Ordinal))
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "快照配方编码与判定快照不一致");
+                }
+
+                if (kind == "None" && !judgment.IsNoRecipe)
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "无型号快照却包含配方编码");
+                }
+
+                if (kind == "Recipe" && judgment.IsNoRecipe)
+                {
+                    return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "型号快照缺少配方编码");
+                }
+
+                return new SnapshotParseResult(SnapshotParseStatus.Valid, judgment, null);
+            }
+
+            var direct = JsonSerializer.Deserialize<JudgmentSnapshot>(recipeSnapshotJson, HashJsonOptions);
+            if (direct is null)
+            {
+                return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, "快照反序列化为空");
+            }
+
+            if (!direct.TryValidate(verifyHash: true, out var directError))
+            {
+                return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, directError ?? "快照校验失败");
+            }
+
+            return new SnapshotParseResult(SnapshotParseStatus.Valid, direct, null);
+        }
+        catch (JsonException ex)
+        {
+            return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, $"快照 JSON 解析失败：{ex.Message}");
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or ArgumentException or NotSupportedException)
+        {
+            return new SnapshotParseResult(SnapshotParseStatus.Corrupted, null, $"快照结构异常：{ex.Message}");
+        }
+    }
 
     public static JudgmentSnapshot? FromJson(string? json)
     {
@@ -351,6 +566,15 @@ public sealed record JudgmentSnapshot
         var orderedPoints = Points is null
             ? new List<JudgmentPointSnapshot>()
             : Points.OrderBy(point => point.TagId).Select(point => point with { }).ToList();
+        var orderedCurves = Curves?
+            .OrderBy(curve => curve.StationId)
+            .ThenBy(curve => curve.CurveDefinitionId)
+            .Select(curve => curve with
+            {
+                Series = curve.Series?.ToList() ?? [],
+                Criteria = curve.Criteria?.ToList() ?? []
+            })
+            .ToList();
         var parameters = new SortedDictionary<string, string>(StringComparer.Ordinal);
         if (CalculationParameters is not null)
         {
@@ -371,6 +595,7 @@ public sealed record JudgmentSnapshot
             SoftwareVersion = SoftwareVersion ?? "",
             SchemaVersion = SchemaVersion ?? "",
             Points = orderedPoints,
+            Curves = orderedCurves,
             CalculationParameters = parameters,
             ContentHash = ""
         };

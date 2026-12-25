@@ -15,7 +15,8 @@ param(
     [string]$InstallDir = '',
     [string]$CustomerId = '',
     [string]$InstallRoot = 'D:\Apps\DataTrace',
-    [Parameter(Mandatory)][string]$PfxPath,
+    [string]$PfxPath = '',
+    [string]$CertStoreSubject = '',
     [string]$Password = '',
     [string]$KeyPath = '',
     [int]$HttpsPort = 0,
@@ -33,31 +34,47 @@ if (-not $Password) {
     $Password = $env:DATATRACE_CERT_PASSWORD
     if (-not $Password) { $Password = $env:Kestrel__Endpoints__Https__Certificate__Password }
 }
-if (-not (Test-Path -LiteralPath $PfxPath -PathType Leaf)) { Write-DtFail "证书文件不存在: $PfxPath"; exit 1 }
-
-# 1) 校验新证书可加载、有私钥（或提供 KeyPath）且未过期
-$cert = $null
-try {
-    $sec = $null
-    if ($Password) {
-        $sec = New-Object System.Security.SecureString
-        foreach ($ch in $Password.ToCharArray()) { $sec.AppendChar($ch) }
-        $sec.MakeReadOnly()
-        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $PfxPath, $sec
-    } else {
-        $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $PfxPath
-    }
-} catch {
-    Write-DtFail "新证书无法加载（密码错误或格式不支持）: $($_.Exception.Message)"
+if (-not $PfxPath -and -not $CertStoreSubject) {
+    Write-DtFail '请指定 -PfxPath 或 -CertStoreSubject'
     exit 1
 }
-try {
-    if ($cert.NotAfter -lt (Get-Date)) { Write-DtFail "新证书已过期: $($cert.NotAfter)"; exit 1 }
-    $keyOk = $cert.HasPrivateKey -or ($KeyPath -and (Test-Path -LiteralPath $KeyPath -PathType Leaf))
-    if (-not $keyOk) { Write-DtFail '新证书缺少私钥（需提供含私钥的 PFX 或 -KeyPath）'; exit 1 }
-    Write-DtOk "新证书校验通过：NotAfter=$($cert.NotAfter.ToString('yyyy-MM-dd HH:mm:ss'))"
-} finally {
-    if ($cert) { $cert.Dispose() }
+
+if ($CertStoreSubject) {
+    $storeCert = Get-ChildItem -Path Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+        Where-Object { $_.Subject -like "*$CertStoreSubject*" -and $_.HasPrivateKey -and $_.NotAfter -gt (Get-Date) } |
+        Sort-Object NotAfter -Descending | Select-Object -First 1
+    if (-not $storeCert) {
+        Write-DtFail "未在 Cert:\LocalMachine\My 找到有效且含私钥的证书（Subject 匹配：$CertStoreSubject）"
+        exit 1
+    }
+    Write-DtOk "证书存储校验通过：$($storeCert.Subject) NotAfter=$($storeCert.NotAfter.ToString('yyyy-MM-dd HH:mm:ss'))"
+} else {
+    if (-not (Test-Path -LiteralPath $PfxPath -PathType Leaf)) { Write-DtFail "证书文件不存在: $PfxPath"; exit 1 }
+
+    # 1) 校验新证书可加载、有私钥（或提供 KeyPath）且未过期
+    $cert = $null
+    try {
+        $sec = $null
+        if ($Password) {
+            $sec = New-Object System.Security.SecureString
+            foreach ($ch in $Password.ToCharArray()) { $sec.AppendChar($ch) }
+            $sec.MakeReadOnly()
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $PfxPath, $sec
+        } else {
+            $cert = New-Object System.Security.Cryptography.X509Certificates.X509Certificate2 -ArgumentList $PfxPath
+        }
+    } catch {
+        Write-DtFail "新证书无法加载（密码错误或格式不支持）: $($_.Exception.Message)"
+        exit 1
+    }
+    try {
+        if ($cert.NotAfter -lt (Get-Date)) { Write-DtFail "新证书已过期: $($cert.NotAfter)"; exit 1 }
+        $keyOk = $cert.HasPrivateKey -or ($KeyPath -and (Test-Path -LiteralPath $KeyPath -PathType Leaf))
+        if (-not $keyOk) { Write-DtFail '新证书缺少私钥（需提供含私钥的 PFX 或 -KeyPath）'; exit 1 }
+        Write-DtOk "新证书校验通过：NotAfter=$($cert.NotAfter.ToString('yyyy-MM-dd HH:mm:ss'))"
+    } finally {
+        if ($cert) { $cert.Dispose() }
+    }
 }
 
 $prodPath = Join-Path $InstallDir 'appsettings.Production.json'
@@ -69,19 +86,23 @@ if (Test-Path -LiteralPath $prodPath) {
     $existingProd = Get-Content -LiteralPath $prodPath -Raw -Encoding UTF8 | ConvertFrom-Json
 }
 
-# 2) 复制证书到安装目录固定安全目录，配置只写路径，不写密码
-$certsDir = Join-Path $InstallDir 'certs'
-New-Item -ItemType Directory -Path $certsDir -Force | Out-Null
-$certFileName = Split-Path -Leaf $PfxPath
-$targetCertPath = Join-Path $certsDir $certFileName
-Copy-Item -LiteralPath $PfxPath -Destination $targetCertPath -Force
-$relativeCertPath = Join-Path 'certs' $certFileName
+# 2) 复制证书到安装目录固定安全目录（或绑定证书存储 Subject），配置只写路径/Subject，不写密码
+$relativeCertPath = ''
 $relativeKeyPath = ''
-if ($KeyPath) {
-    if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { Write-DtFail "私钥文件不存在: $KeyPath"; exit 1 }
-    $keyFileName = Split-Path -Leaf $KeyPath
-    Copy-Item -LiteralPath $KeyPath -Destination (Join-Path $certsDir $keyFileName) -Force
-    $relativeKeyPath = Join-Path 'certs' $keyFileName
+if (-not $CertStoreSubject) {
+    $certsDir = Join-Path $InstallDir 'certs'
+    New-Item -ItemType Directory -Path $certsDir -Force | Out-Null
+    & icacls $certsDir /inheritance:r /grant:r 'Administrators:(OI)(CI)F' 'SYSTEM:(OI)(CI)F' 2>$null | Out-Null
+    $certFileName = Split-Path -Leaf $PfxPath
+    $targetCertPath = Join-Path $certsDir $certFileName
+    Copy-Item -LiteralPath $PfxPath -Destination $targetCertPath -Force
+    $relativeCertPath = Join-Path 'certs' $certFileName
+    if ($KeyPath) {
+        if (-not (Test-Path -LiteralPath $KeyPath -PathType Leaf)) { Write-DtFail "私钥文件不存在: $KeyPath"; exit 1 }
+        $keyFileName = Split-Path -Leaf $KeyPath
+        Copy-Item -LiteralPath $KeyPath -Destination (Join-Path $certsDir $keyFileName) -Force
+        $relativeKeyPath = Join-Path 'certs' $keyFileName
+    }
 }
 
 $meta = $null
@@ -111,13 +132,19 @@ if (-not $endpoints.Contains('Http')) {
     $httpPort = if ($meta -and $meta.Port) { [int]$meta.Port } else { 5080 }
     $endpoints['Http'] = [ordered]@{ Url = "http://0.0.0.0:$httpPort" }
 }
+$certSection = [ordered]@{}
+if ($CertStoreSubject) {
+    $certSection['Subject'] = $CertStoreSubject
+    $certSection['Store'] = 'My'
+    $certSection['Location'] = 'LocalMachine'
+} else {
+    $certSection['Path'] = $relativeCertPath
+    if ($relativeKeyPath) { $certSection['KeyPath'] = $relativeKeyPath }
+}
 $endpoints['Https'] = [ordered]@{
     Url = "https://0.0.0.0:$HttpsPort"
-    Certificate = [ordered]@{
-        Path = $relativeCertPath
-    }
+    Certificate = $certSection
 }
-if ($relativeKeyPath) { $endpoints['Https'].Certificate['KeyPath'] = $relativeKeyPath }
 $kestrel['Endpoints'] = $endpoints
 $obj['Kestrel'] = $kestrel
 # 不保存密码：如果旧配置里误写了 Password，轮换时主动移除。

@@ -44,6 +44,10 @@ public static class QueryPerformanceBaselines
         new("1000万条记录", 10_000_000, 1_000_000, 500_000, 2_000_000, 12, 1200, 3000)
     ];
 
+    /// <summary>36 个月千万级历史数据基线（36 个月库，1200 万条记录）。</summary>
+    public static QueryPerformanceBaseline ThirtySixMonthBaseline { get; } =
+        new("36个月千万级基线", 12_000_000, 350_000, 600_000, 2_400_000, 36, 1500, 3500);
+
     public static QueryPerformanceBaseline ForRecords(long recordCount)
         => All.FirstOrDefault(x => x.RecordCount == recordCount)
            ?? throw new KeyNotFoundException($"未定义 {recordCount} 条记录的查询性能基线");
@@ -183,5 +187,30 @@ public static class QueryPlanAnalyzer
         }
 
         return new QueryPlanFinding(query.Name, query.Scope, query.Sql, usesIndex, hasScan, tempTree, details, warning);
+    }
+
+    public static int CountIndexes(DbContext db)
+    {
+        ArgumentNullException.ThrowIfNull(db);
+        var connection = db.Database.GetDbConnection();
+        var shouldClose = connection.State != System.Data.ConnectionState.Open;
+        if (shouldClose)
+        {
+            connection.Open();
+        }
+
+        try
+        {
+            using var cmd = connection.CreateCommand();
+            cmd.CommandText = "SELECT COUNT(*) FROM sqlite_master WHERE type = 'index' AND name NOT LIKE 'sqlite_autoindex_%'";
+            return Convert.ToInt32(cmd.ExecuteScalar());
+        }
+        finally
+        {
+            if (shouldClose)
+            {
+                connection.Close();
+            }
+        }
     }
 }

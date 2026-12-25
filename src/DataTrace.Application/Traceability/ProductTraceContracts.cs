@@ -116,7 +116,8 @@ public sealed record ProductStationHistoryItem(
     string? ErrorMessage,
     int TagCount,
     int OutOfLimitCount,
-    int CurveCount);
+    int CurveCount,
+    string ReworkPhase = "首轮");
 
 public sealed record ProductMeasurementItem(
     string MonthKey,
@@ -248,6 +249,43 @@ public sealed record EquipmentCalibrationItem(
     EquipmentCalibrationStatus Status,
     int? DaysUntilDue);
 
+/// <summary>追溯链完整性缺口或异常定位项（可精确到工站、月库、会话、采集记录或绑定事件）。</summary>
+public sealed record TraceIntegrityIssue(
+    string Category,
+    string Severity,
+    string StationCode,
+    string Reason,
+    string? MonthKey = null,
+    long? SessionId = null,
+    long? RecordId = null,
+    long? BindingId = null,
+    string? EventIdentity = null);
+
+/// <summary>一物一码追溯链数据完整性量化评分。</summary>
+public sealed record ProductTraceIntegrityScore(
+    int OverallScore,
+    string Grade,
+    string CoverageStatement,
+    int ExpectedStationCount,
+    int CompletedStationCount,
+    double RouteCompletionRate,
+    int JudgedStationCount,
+    IReadOnlyList<string> JudgedStationCodes,
+    int CollectOnlyStationCount,
+    IReadOnlyList<string> CollectOnlyStationCodes,
+    IReadOnlyList<string> MissingStations,
+    IReadOnlyList<string> DuplicateStations,
+    int ReworkCount,
+    int ExpectedAttachmentCount,
+    int ActualAttachmentCount,
+    double AttachmentCompletenessRate,
+    string MesSyncStatus,
+    int MesTotalCount,
+    int MesSucceededCount,
+    int MesFailedCount,
+    int MesPendingCount,
+    IReadOnlyList<TraceIntegrityIssue> Issues);
+
 /// <summary>一物一码完整产品数字档案。</summary>
 public sealed class ProductDigitalDossier
 {
@@ -271,6 +309,9 @@ public sealed class ProductDigitalDossier
 
     /// <summary>按发生时间排列的完整判定变化历史（生产判定 + 每次返工/复测补录）。</summary>
     public IReadOnlyList<ProductJudgementHistoryItem> JudgementHistory { get; init; } = [];
+
+    /// <summary>数据完整性量化评分（工序完成度、判定覆盖、缺失/重复、返工、关联文件、MES 同步与断链定位）。</summary>
+    public ProductTraceIntegrityScore? IntegrityScore { get; init; }
 
     public DateTime GeneratedAt { get; init; } = DateTime.Now;
 

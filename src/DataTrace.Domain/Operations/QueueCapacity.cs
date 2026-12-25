@@ -29,6 +29,27 @@ public static class QueueCapacityKeys
         [PlcRead, CollectTask, Spool, MesOutbox, RealtimeEvent, Log];
 }
 
+/// <summary>单个工站在某个队列上的积压与拒收快照，用于按工站隔离与诊断展示。</summary>
+public sealed record QueueStationBacklogSnapshot(
+    string StationKey,
+    string StationName,
+    long Depth,
+    long RejectedCount,
+    DateTime? OldestAt,
+    string? OldestInfo,
+    string? BacklogReason);
+
+/// <summary>可持久化的队列背压状态快照：重启后恢复拒收累计、最老任务与饱和起点。</summary>
+public sealed record QueueCapacityPersistedState(
+    string Key,
+    long Depth,
+    DateTime? OldestAt,
+    string? OldestInfo,
+    string? BacklogReason,
+    long RejectedCount,
+    DateTime? SaturatedSince,
+    IReadOnlyList<QueueStationBacklogSnapshot>? Stations = null);
+
 /// <summary>
 /// 一个队列的容量快照：诊断页与报警共用同一份口径。
 /// </summary>
@@ -56,7 +77,8 @@ public sealed record QueueCapacitySnapshot(
     string? OldestInfo,
     string? BacklogReason,
     long RejectedCount,
-    DateTime? SaturatedSince)
+    DateTime? SaturatedSince,
+    IReadOnlyList<QueueStationBacklogSnapshot>? Stations = null)
 {
     public double FillRatio => Capacity <= 0 ? 0 : Math.Min(1.0, (double)Depth / Capacity);
 }
@@ -82,6 +104,17 @@ public sealed class QueueCapacityGuard
     private DateTime? _saturatedSince;
     private readonly long _capacity;
     private readonly long _warnThreshold;
+    private readonly Dictionary<string, StationState> _stations = new(StringComparer.OrdinalIgnoreCase);
+
+    private sealed class StationState
+    {
+        public string Name = "";
+        public long Depth;
+        public long Rejected;
+        public DateTime? OldestAt;
+        public string? OldestInfo;
+        public string? BacklogReason;
+    }
 
     public QueueCapacityGuard(string key, string displayName, long capacity, long? warnThreshold = null)
     {
@@ -215,6 +248,246 @@ public sealed class QueueCapacityGuard
         }
     }
 
+    /// <summary>
+    /// 按工站检查是否允许放行：全局未饱和且该工站当前占用未超过单工站配额。
+    /// 这样单工站积压时只隔离该工站，不会拖垮同线其他工站。
+    /// </summary>
+    public bool TryAdmitStation(string stationKey, long perStationLimit)
+    {
+        if (string.IsNullOrWhiteSpace(stationKey))
+        {
+            return TryAdmit();
+        }
+
+        lock (_gate)
+        {
+            if (PressureOf(_depth) == QueuePressureLevel.Saturated)
+            {
+                return false;
+            }
+
+            if (perStationLimit > 0
+                && _stations.TryGetValue(stationKey, out var state)
+                && state.Depth >= perStationLimit)
+            {
+                return false;
+            }
+
+            return true;
+        }
+    }
+
+    /// <summary>记录工站入队事件并可选累加该工站深度。</summary>
+    public void OnStationEnqueued(string stationKey, string? stationName, DateTime at, string? info, long deltaDepth = 0)
+    {
+        if (string.IsNullOrWhiteSpace(stationKey))
+        {
+            OnEnqueued(at, info);
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_oldestAt is null || at < _oldestAt.Value)
+            {
+                _oldestAt = at;
+                _oldestInfo = info;
+            }
+
+            var st = GetOrCreateStation(stationKey, stationName);
+            if (deltaDepth > 0)
+            {
+                st.Depth += deltaDepth;
+            }
+
+            if (st.OldestAt is null || at < st.OldestAt.Value)
+            {
+                st.OldestAt = at;
+                st.OldestInfo = info;
+            }
+        }
+    }
+
+    /// <summary>记录工站完成消费并可选扣减该工站深度。</summary>
+    public void OnStationCompleted(string stationKey, long deltaDepth = 0)
+    {
+        if (string.IsNullOrWhiteSpace(stationKey))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            if (_stations.TryGetValue(stationKey, out var st))
+            {
+                if (deltaDepth > 0)
+                {
+                    st.Depth = Math.Max(0, st.Depth - deltaDepth);
+                }
+
+                if (st.Depth == 0)
+                {
+                    st.OldestAt = null;
+                    st.OldestInfo = null;
+                    st.BacklogReason = null;
+                }
+            }
+        }
+    }
+
+    /// <summary>直接上报某工站的当前深度与最老任务信息（用于扫描磁盘/数据库后校准）。</summary>
+    public void ReportStationDepth(
+        string stationKey,
+        string? stationName,
+        long depth,
+        DateTime? oldestAt = null,
+        string? oldestInfo = null,
+        string? backlogReason = null)
+    {
+        if (string.IsNullOrWhiteSpace(stationKey))
+        {
+            return;
+        }
+
+        if (depth < 0) depth = 0;
+        lock (_gate)
+        {
+            var st = GetOrCreateStation(stationKey, stationName);
+            st.Depth = depth;
+            if (depth == 0)
+            {
+                st.OldestAt = null;
+                st.OldestInfo = null;
+                st.BacklogReason = null;
+            }
+            else
+            {
+                if (oldestAt is { } at && (st.OldestAt is null || at < st.OldestAt.Value))
+                {
+                    st.OldestAt = at;
+                    st.OldestInfo = oldestInfo ?? st.OldestInfo;
+                }
+
+                if (!string.IsNullOrWhiteSpace(backlogReason))
+                {
+                    st.BacklogReason = backlogReason.Trim();
+                }
+            }
+        }
+    }
+
+    /// <summary>记录某工站一次拒收（同时计入全局拒收总数）。</summary>
+    public void ReportStationRejected(
+        string stationKey,
+        string? stationName,
+        DateTime? eventAt = null,
+        string? info = null,
+        string? reason = null)
+    {
+        if (string.IsNullOrWhiteSpace(stationKey))
+        {
+            ReportRejected(eventAt, info);
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                SetBacklogReason(reason);
+            }
+            return;
+        }
+
+        lock (_gate)
+        {
+            _rejected++;
+            if (eventAt is { } at && (_oldestAt is null || at < _oldestAt.Value))
+            {
+                _oldestAt = at;
+                _oldestInfo = info ?? _oldestInfo;
+            }
+
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                _backlogReason = reason.Trim();
+            }
+
+            var st = GetOrCreateStation(stationKey, stationName);
+            st.Rejected++;
+            if (eventAt is { } stAt && (st.OldestAt is null || stAt < st.OldestAt.Value))
+            {
+                st.OldestAt = stAt;
+                st.OldestInfo = info ?? st.OldestInfo;
+            }
+
+            if (!string.IsNullOrWhiteSpace(reason))
+            {
+                st.BacklogReason = reason.Trim();
+            }
+        }
+    }
+
+    /// <summary>导出可持久化的背压状态（供进程重启前/变更后落盘）。</summary>
+    public QueueCapacityPersistedState ExportState()
+    {
+        lock (_gate)
+        {
+            return new QueueCapacityPersistedState(
+                Key,
+                _depth,
+                _oldestAt,
+                _oldestInfo,
+                _backlogReason,
+                _rejected,
+                _saturatedSince,
+                SnapshotStationsLocked());
+        }
+    }
+
+    /// <summary>进程重启后恢复先前的拒收累计、最老任务与饱和起点。</summary>
+    public void RestoreState(QueueCapacityPersistedState? state)
+    {
+        if (state is null || !string.Equals(state.Key, Key, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        lock (_gate)
+        {
+            _rejected = Math.Max(_rejected, state.RejectedCount);
+            if (_oldestAt is null && state.OldestAt is not null)
+            {
+                _oldestAt = state.OldestAt;
+                _oldestInfo = state.OldestInfo;
+            }
+
+            if (string.IsNullOrWhiteSpace(_backlogReason) && !string.IsNullOrWhiteSpace(state.BacklogReason))
+            {
+                _backlogReason = state.BacklogReason;
+            }
+
+            if (_saturatedSince is null && state.SaturatedSince is not null && PressureOf(_depth) == QueuePressureLevel.Saturated)
+            {
+                _saturatedSince = state.SaturatedSince;
+            }
+
+            if (state.Stations is not null)
+            {
+                foreach (var s in state.Stations)
+                {
+                    var st = GetOrCreateStation(s.StationKey, s.StationName);
+                    st.Rejected = Math.Max(st.Rejected, s.RejectedCount);
+                    if (st.OldestAt is null && s.OldestAt is not null)
+                    {
+                        st.OldestAt = s.OldestAt;
+                        st.OldestInfo = s.OldestInfo;
+                    }
+
+                    if (string.IsNullOrWhiteSpace(st.BacklogReason) && !string.IsNullOrWhiteSpace(s.BacklogReason))
+                    {
+                        st.BacklogReason = s.BacklogReason;
+                    }
+                }
+            }
+        }
+    }
+
     public QueueCapacitySnapshot Snapshot()
     {
         lock (_gate)
@@ -231,9 +504,41 @@ public sealed class QueueCapacityGuard
                 _oldestInfo,
                 _backlogReason,
                 _rejected,
-                _saturatedSince);
+                _saturatedSince,
+                SnapshotStationsLocked());
         }
     }
+
+    private StationState GetOrCreateStation(string stationKey, string? stationName)
+    {
+        if (!_stations.TryGetValue(stationKey, out var st))
+        {
+            st = new StationState { Name = string.IsNullOrWhiteSpace(stationName) ? stationKey : stationName };
+            _stations[stationKey] = st;
+        }
+        else if (!string.IsNullOrWhiteSpace(stationName))
+        {
+            st.Name = stationName;
+        }
+
+        return st;
+    }
+
+    private IReadOnlyList<QueueStationBacklogSnapshot> SnapshotStationsLocked()
+        => _stations.Count == 0
+            ? []
+            : _stations
+                .Select(kv => new QueueStationBacklogSnapshot(
+                    kv.Key,
+                    kv.Value.Name,
+                    kv.Value.Depth,
+                    kv.Value.Rejected,
+                    kv.Value.OldestAt,
+                    kv.Value.OldestInfo,
+                    kv.Value.BacklogReason))
+                .OrderByDescending(x => x.Depth)
+                .ThenBy(x => x.StationKey, StringComparer.Ordinal)
+                .ToList();
 
     private QueuePressureLevel PressureOf(long depth)
     {

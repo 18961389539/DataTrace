@@ -93,7 +93,7 @@ public sealed class TagQualitySample
     /// <summary>采集当时倍率快照；历史 null 表示未记录。</summary>
     public double? Scale { get; init; }
 
-    public DataQuality Quality { get; init; } = DataQuality.Normal;
+    public Domain.Enums.DataQuality Quality { get; init; } = Domain.Enums.DataQuality.Normal;
 
     public string? QualityReason { get; init; }
 

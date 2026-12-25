@@ -173,4 +173,24 @@ public class PlcTrafficTests
     [Fact]
     public void Failure_capacity_comes_from_the_shared_defaults()
         => Assert.Equal(SystemDefaults.PlcTrafficFailureCapacity, PlcTrafficLog.FailureCapacity);
+
+    [Fact]
+    public void Ambient_correlation_scope_attaches_correlation_and_serial_to_traffic_and_timeouts()
+    {
+        var log = new PlcTrafficLog();
+        using (PlcCorrelationScope.Push("corr-abc-123", stationCode: "ST01", serialNo: "SN-20261225-001", plcName: "PLC-1"))
+        {
+            log.Record(Exchange(1));
+            log.RecordTimeout(DateTime.Now, 1500);
+        }
+
+        var snapshot = log.Snapshot();
+        var recent = Assert.Single(snapshot.Recent);
+        Assert.Equal("corr-abc-123", recent.CorrelationId);
+        Assert.Equal("SN-20261225-001", recent.SerialNo);
+
+        var timeout = Assert.Single(snapshot.RecentFailures);
+        Assert.Equal("corr-abc-123", timeout.CorrelationId);
+        Assert.Equal("SN-20261225-001", timeout.SerialNo);
+    }
 }

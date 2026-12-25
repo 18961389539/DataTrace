@@ -179,11 +179,16 @@ public sealed class CollectSessionCoordinator
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger _logger;
+    private readonly TimeProvider _clock;
 
-    public CollectSessionCoordinator(IServiceScopeFactory scopeFactory, ILogger logger)
+    public CollectSessionCoordinator(
+        IServiceScopeFactory scopeFactory,
+        ILogger logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public Task<PersistedCollect> PersistAsync(
@@ -214,11 +219,12 @@ public sealed class CollectSessionCoordinator
         Station? confirmationStation = null,
         PlcConnection? confirmationConnection = null,
         AppConfigurationSnapshot? sessionDefinition = null,
-        long? deviceEventId = null)
+        long? deviceEventId = null,
+        DateTime? plcClockWallTime = null)
     {
         var plan = await BuildRecordPlanAsync(
             station, config, palletCode, triggerTime, sw, source, assessment, baseline, cancellationToken,
-            confirmationStation, confirmationConnection, sessionDefinition, deviceEventId).ConfigureAwait(false);
+            confirmationStation, confirmationConnection, sessionDefinition, deviceEventId, plcClockWallTime).ConfigureAwait(false);
 
         if (plan.Duplicate is { } duplicate)
         {
@@ -267,7 +273,8 @@ public sealed class CollectSessionCoordinator
         Station? confirmationStation = null,
         PlcConnection? confirmationConnection = null,
         AppConfigurationSnapshot? sessionDefinition = null,
-        long? deviceEventId = null)
+        long? deviceEventId = null,
+        DateTime? plcClockWallTime = null)
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var sessions = scope.ServiceProvider.GetRequiredService<IActiveSessionStore>();
@@ -290,17 +297,22 @@ public sealed class CollectSessionCoordinator
         string? workOrderRecipeCode = null;
         DateTime? workOrderBoundAt = null;
 
-        var completeTime = DateTime.Now;
+        var serverNowUtc = _clock.GetUtcNow().UtcDateTime;
         var configurationRevisionId = (sessionDefinition ?? config).ConfigurationRevisionId;
         ShiftWindow.Normalize(config.Settings.ShiftStartHour, config.Settings.ShiftLengthHours, out var shiftStartHour, out var shiftLengthHours);
         // 固定产线业务时区：已确认则始终按配置换算，不再随宿主时区漂移；未确认时继承旧安装环境时区。
         var legacyZone = scope.ServiceProvider.GetService<IBusinessTimeZoneProvider>()?.Current;
         var businessZone = BusinessTimeZone.Resolve(config.Settings.BusinessTimeZoneId, legacyZone);
         var triggerStamp = businessZone.StampFromClock(triggerTime, shiftStartHour, shiftLengthHours);
-        var completeStamp = businessZone.StampFromClock(completeTime, shiftStartHour, shiftLengthHours);
-        // 业务墙钟用于持久化展示与月库/曲线路径；绝对时刻保存为 UTC，原偏移随记录保留。
+        var completeStamp = businessZone.StampFromUtc(new DateTimeOffset(serverNowUtc, TimeSpan.Zero), shiftStartHour, shiftLengthHours);
+        DateTime? plcClockTimeUtc = plcClockWallTime is { } plcWall
+            ? new PlcWallClock(plcWall).ToUtc(businessZone).UtcDateTime
+            : null;
+        var triggerTimeSource = plcClockTimeUtc.HasValue ? TimeSource.PlcClock : TimeSource.ServerUtc;
+        // 持久化统一纯 UTC；业务墙钟仅用于流水号日期前缀与月库分库键。
         var businessTriggerTime = triggerStamp.Local;
-        var businessCompleteTime = completeStamp.Local;
+        var triggerUtc = triggerStamp.UtcDateTime;
+        var completeUtc = completeStamp.UtcDateTime;
         var siteId = SiteIdentity.Current;
         var collectionAttemptId = Guid.NewGuid().ToString("N");
 
@@ -377,7 +389,7 @@ public sealed class CollectSessionCoordinator
                     workOrderCode = binding.WorkOrderCode;
                     workOrderModel = binding.Model;
                     workOrderRecipeCode = binding.RecipeCode;
-                    workOrderBoundAt = businessTriggerTime;
+                    workOrderBoundAt = triggerUtc;
                 }
             }
 
@@ -385,8 +397,9 @@ public sealed class CollectSessionCoordinator
             {
                 SerialNo = serialNo,
                 PalletCode = palletCode,
-                StartTime = businessTriggerTime,
-                StartTimeUtc = triggerStamp.UtcDateTime,
+                StartTime = triggerUtc,
+                StartTimeUtc = triggerUtc,
+                StartTimeSource = triggerTimeSource,
                 BusinessTimeZoneId = triggerStamp.TimeZoneId,
                 ShiftCode = triggerStamp.ShiftCode,
                 UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
@@ -408,7 +421,7 @@ public sealed class CollectSessionCoordinator
                 PalletCode = palletCode,
                 SerialNo = serialNo,
                 MonthKey = monthKey,
-                StartTime = businessTriggerTime,
+                StartTime = triggerUtc,
                 RecipeCode = config.ActiveRecipe?.Code ?? "",
                 // 首站固化当时的判定依据：全线启用点位的生效限值（默认 + 型号覆盖解析结果）
                 // 加型号身份。没选型号也是一套明确的冻结状态，中途选型/改限值都不影响已开件。
@@ -432,8 +445,9 @@ public sealed class CollectSessionCoordinator
                 {
                     SerialNo = serialNo,
                     PalletCode = palletCode,
-                    StartTime = businessTriggerTime,
-                    StartTimeUtc = triggerStamp.UtcDateTime,
+                    StartTime = triggerUtc,
+                    StartTimeUtc = triggerUtc,
+                    StartTimeSource = triggerTimeSource,
                     BusinessTimeZoneId = triggerStamp.TimeZoneId,
                     ShiftCode = triggerStamp.ShiftCode,
                     UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
@@ -446,7 +460,7 @@ public sealed class CollectSessionCoordinator
                     PalletCode = palletCode,
                     SerialNo = serialNo,
                     MonthKey = monthKey,
-                    StartTime = businessTriggerTime
+                    StartTime = triggerUtc
                 };
             }
             else
@@ -524,10 +538,13 @@ public sealed class CollectSessionCoordinator
             PalletCode = palletCode,
             StationId = station.Id,
             StationCode = station.Code,
-            TriggerTime = businessTriggerTime,
-            TriggerTimeUtc = triggerStamp.UtcDateTime,
-            CompleteTime = businessCompleteTime,
-            CompleteTimeUtc = completeStamp.UtcDateTime,
+            TriggerTime = triggerUtc,
+            TriggerTimeUtc = triggerUtc,
+            CompleteTime = completeUtc,
+            CompleteTimeUtc = completeUtc,
+            TriggerTimeSource = triggerTimeSource,
+            PlcClockTimeUtc = plcClockTimeUtc,
+            ServerTimeUtc = serverNowUtc,
             BusinessTimeZoneId = triggerStamp.TimeZoneId,
             ShiftCode = triggerStamp.ShiftCode,
             UtcOffsetMinutes = triggerStamp.UtcOffsetMinutes,
@@ -673,12 +690,12 @@ public sealed class CollectSessionCoordinator
         };
     }
 
-    private static DateTimeOffset UtcOf(DateTime? utc)
+    private DateTimeOffset UtcOf(DateTime? utc)
         => utc is { } value
             ? new DateTimeOffset(DateTime.SpecifyKind(value, DateTimeKind.Utc))
-            : DateTimeOffset.UtcNow;
+            : _clock.GetUtcNow();
 
-    private static void PublishCommittedEvents(IDomainEventPublisher? publisher, CollectRecordPlan plan, CollectRecord record)
+    private void PublishCommittedEvents(IDomainEventPublisher? publisher, CollectRecordPlan plan, CollectRecord record)
     {
         if (publisher is null)
         {
@@ -798,7 +815,12 @@ public sealed class CollectSessionCoordinator
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var writer = scope.ServiceProvider.GetRequiredService<ICollectWriter>();
-        using var pieceScope = BeginPieceScope(save.Record.SerialNo);
+        using var pieceScope = BeginPieceScope(
+            save.Record.SerialNo,
+            save.Record.PalletCode,
+            save.Record.StationCode,
+            save.Record.DeviceEventId,
+            save.MesOutbox?.EventId);
         var publisher = scope.ServiceProvider.GetService<IDomainEventPublisher>();
         var result = new PersistedCollect(save.Record, save.Curves, save.MonthKey, plan.ConfirmationResultCode, plan.Duplicate);
         if (plan.Duplicate is { } plannedDuplicate)
@@ -1008,7 +1030,12 @@ public sealed class CollectSessionCoordinator
     {
         await using var scope = _scopeFactory.CreateAsyncScope();
         var spool = scope.ServiceProvider.GetRequiredService<ISpoolStore>();
-        using var pieceScope = BeginPieceScope(outcome.Result.Record.SerialNo);
+        using var pieceScope = BeginPieceScope(
+            outcome.Result.Record.SerialNo,
+            outcome.Result.Record.PalletCode,
+            outcome.Result.Record.StationCode,
+            outcome.Result.Record.DeviceEventId,
+            outcome.Request.MesOutbox?.EventId);
         outcome.Request.PostCommitRepairPending = true;
         try
         {
@@ -1100,7 +1127,7 @@ public sealed class CollectSessionCoordinator
                 Severity: AlarmSeverity.Critical,
                 CollectRecordMonthKey: request.MonthKey,
                 CollectRecordId: request.Record.Id > 0 ? request.Record.Id : null),
-                DateTime.Now,
+                _clock.GetUtcNow().UtcDateTime,
                 CancellationToken.None).ConfigureAwait(false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
@@ -1109,11 +1136,19 @@ public sealed class CollectSessionCoordinator
         }
     }
 
-    private IDisposable BeginPieceScope(string serialNo)
-        => _logger.BeginScope(new Dictionary<string, object>
-        {
-            [CollectionLogScope.Serial] = serialNo
-        }) ?? NoopDisposable.Instance;
+    private IDisposable BeginPieceScope(
+        string serialNo,
+        string? palletCode = null,
+        string? stationCode = null,
+        long? deviceEventId = null,
+        string? mesMessageId = null)
+        => CollectionLogScope.Begin(
+            _logger,
+            serialNo: serialNo,
+            palletCode: palletCode,
+            stationCode: stationCode,
+            deviceEventId: deviceEventId,
+            mesMessageId: mesMessageId);
 
     /// <summary>
     /// Retry persistence for the exact request captured before a dual-storage failure.
@@ -1259,7 +1294,7 @@ public sealed class CollectSessionCoordinator
                         LineAlarmKeys.SessionSuperseded(abandoned.SessionId),
                         LineAlarmKind.SessionSuperseded,
                         $"托盘 {palletCode} 还没走完末站，又从首站进入。上一件 {serial} 已标为异常。"),
-                    DateTime.Now,
+                    _clock.GetUtcNow().UtcDateTime,
                     cancellationToken)
                 .ConfigureAwait(false);
         }
@@ -1499,7 +1534,7 @@ public sealed class CollectSessionCoordinator
                             RawValue: differenceSummary,
                             CollectRecordMonthKey: located.MonthKey,
                             CollectRecordId: existing.Id),
-                        DateTime.Now,
+                        _clock.GetUtcNow().UtcDateTime,
                         cancellationToken).ConfigureAwait(false);
                 }
             }

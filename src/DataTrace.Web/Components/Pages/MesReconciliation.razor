@@ -36,6 +36,53 @@
     <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Dense="true" Class="mb-3">@_error</MudAlert>
 }
 
+@if (_interfaceMetrics.Count > 0)
+{
+    <MudText Typo="Typo.subtitle1" Class="mb-2">MES 接口成功率与延迟</MudText>
+    <MudGrid Spacing="2" Class="mb-4">
+        @foreach (var metric in _interfaceMetrics)
+        {
+            <MudItem xs="12" sm="6" md="4">
+                <MudPaper Class="pa-3" Elevation="0">
+                    <MudText Typo="Typo.subtitle2">@metric.InterfaceKey</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        成功率 @($"{metric.SuccessRate:P1}")（@metric.SucceededCount/@metric.TotalCount）· 死信 @metric.DeadLetterCount 条
+                    </MudText>
+                    <MudText Typo="Typo.body2" Class="mt-1">
+                        平均延迟 @($"{metric.AverageLatencyMs:0.#} ms") · P95 @($"{metric.P95LatencyMs:0.#} ms")
+                    </MudText>
+                </MudPaper>
+            </MudItem>
+        }
+    </MudGrid>
+}
+
+@if (_deadLetters.Count > 0)
+{
+    <MudText Typo="Typo.subtitle1" Class="mb-2">死信队列（@_deadLetters.Count 条）</MudText>
+    <MudTable T="MesOutboxOpsRecord" Items="_deadLetters" Dense="true" Hover="true" Breakpoint="Breakpoint.Md" Class="dt-list-table mb-4">
+        <HeaderContent>
+            <MudTh>ID / 流水号</MudTh>
+            <MudTh>类型 / 幂等键</MudTh>
+            <MudTh>重试次数</MudTh>
+            <MudTh>失败原因</MudTh>
+            <MudTh>响应摘要</MudTh>
+            <MudTh>操作</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd DataLabel="ID / 流水号">#@context.Id · @context.SerialNo</MudTd>
+            <MudTd DataLabel="类型 / 幂等键">@context.MessageType · <code>@(context.IdempotencyKey ?? context.EventId ?? "—")</code></MudTd>
+            <MudTd DataLabel="重试次数">@context.AttemptCount 次</MudTd>
+            <MudTd DataLabel="失败原因">@(context.LastError ?? "—")</MudTd>
+            <MudTd DataLabel="响应摘要">@(context.LastResponseStatusCode is { } sc ? $"HTTP {sc} · " : "")@(context.LastResponseSummary ?? "—")</MudTd>
+            <MudTd DataLabel="操作">
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
+                           OnClick="@(() => BeginPreviewReplayAsync(context.Id))">预览并重放</MudButton>
+            </MudTd>
+        </RowTemplate>
+    </MudTable>
+}
+
 @if (_report is { } report)
 {
     <MudText Typo="Typo.subtitle1" Class="mb-2">按工单 / 班次汇总（@report.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss")）</MudText>
@@ -83,7 +130,8 @@
                 <MudTh>流水 / 托盘</MudTh>
                 <MudTh>产品明细</MudTh>
                 <MudTh>出站状态</MudTh>
-                <MudTh>原因 / 最近错误</MudTh>
+                <MudTh>失败原因 / 响应摘要</MudTh>
+                <MudTh>下次重试</MudTh>
                 <MudTh>回执号 / 业务码</MudTh>
                 <MudTh>最近重发</MudTh>
                 <MudTh>操作</MudTh>
@@ -102,8 +150,25 @@
                         <span>—</span>
                     }
                 </MudTd>
-                <MudTd DataLabel="出站状态">@OutboxStatusText(context.OutboxStatus)</MudTd>
-                <MudTd DataLabel="原因">@(context.LastError ?? context.Reason ?? "—")</MudTd>
+                <MudTd DataLabel="出站状态">
+                    @OutboxStatusText(context.OutboxStatus)
+                    @if (!string.IsNullOrWhiteSpace(context.InterfaceVersion))
+                    {
+                        <div class="dt-muted" style="font-size:0.75rem">@context.InterfaceVersion</div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="失败原因 / 响应摘要">
+                    <div>@(context.LastError ?? context.Reason ?? "—")</div>
+                    @if (!string.IsNullOrWhiteSpace(context.LastResponseSummary) || context.LastResponseStatusCode is not null)
+                    {
+                        <div class="dt-muted" style="font-size:0.75rem">
+                            @(context.LastResponseStatusCode is { } code ? $"HTTP {code} · " : "")@context.LastResponseSummary
+                        </div>
+                    }
+                </MudTd>
+                <MudTd DataLabel="下次重试">
+                    @(context.NextAttemptAt is { } next ? next.ToString("MM-dd HH:mm:ss") : "—")
+                </MudTd>
                 <MudTd DataLabel="回执号">@(string.IsNullOrWhiteSpace(context.CustomerReceiptNo) ? "—" : context.CustomerReceiptNo)@(string.IsNullOrWhiteSpace(context.BusinessCode) ? "" : $" / {context.BusinessCode}")</MudTd>
                 <MudTd DataLabel="最近重发">
                     @if (!string.IsNullOrWhiteSpace(context.ResendActor))
@@ -116,10 +181,10 @@
                     }
                 </MudTd>
                 <MudTd DataLabel="操作">
-                    @if (context.CanResend)
+                    @if (context.CanResend && context.OutboxId is { } outboxId)
                     {
                         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
-                                   OnClick="() => BeginResend(context)">重发</MudButton>
+                                   OnClick="@(() => BeginPreviewReplayAsync(outboxId))">预览并重发</MudButton>
                     }
                 </MudTd>
             </RowTemplate>
@@ -127,15 +192,22 @@
     }
 }
 
-@if (_resending is { } resending)
+@if (_replayPreview is { } preview)
 {
     <MudPaper Class="pa-3 mt-3" Elevation="1">
-        <MudText Typo="Typo.subtitle2" Class="mb-2">重发 @resending.SerialNo（@OutboxStatusText(resending.OutboxStatus)）</MudText>
-        <MudText Typo="Typo.body2" Class="mb-2 dt-muted">重发沿用原幂等键；操作者与理由会随状态迁移留痕。</MudText>
-        <MudTextField @bind-Value="_resendReason" Label="重发理由（必填）" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" />
+        <MudText Typo="Typo.subtitle2" Class="mb-2">手动重放前预览 · #@preview.OutboxId · @preview.SerialNo（@OutboxStatusText(preview.Status)）</MudText>
+        <MudGrid Spacing="2" Class="mb-2">
+            <MudItem xs="12" sm="4"><MudText Typo="Typo.caption" Class="dt-muted">幂等键</MudText><MudText><code>@(preview.IdempotencyKey ?? preview.EventId ?? "—")</code></MudText></MudItem>
+            <MudItem xs="12" sm="4"><MudText Typo="Typo.caption" Class="dt-muted">接口版本 / HMAC 签名</MudText><MudText>@preview.InterfaceVersion · @(preview.HasHmacSignature ? "已启用 HMAC" : "未启用")</MudText></MudItem>
+            <MudItem xs="12" sm="4"><MudText Typo="Typo.caption" Class="dt-muted">目标地址</MudText><MudText>@(preview.TargetEndpoint ?? "默认配置")</MudText></MudItem>
+            <MudItem xs="12" sm="6"><MudText Typo="Typo.caption" Class="dt-muted">失败原因 / 下次重试</MudText><MudText>@(preview.LastError ?? "—")（@(preview.NextAttemptAt?.ToString("MM-dd HH:mm:ss") ?? "无计划重试")）</MudText></MudItem>
+            <MudItem xs="12" sm="6"><MudText Typo="Typo.caption" Class="dt-muted">最近响应摘要</MudText><MudText>@(preview.LastResponseStatusCode is { } rc ? $"HTTP {rc} · " : "")@(preview.LastResponseSummary ?? "—")</MudText></MudItem>
+            <MudItem xs="12"><MudText Typo="Typo.caption" Class="dt-muted">请求摘要</MudText><pre style="white-space:pre-wrap;font-size:0.75rem">@preview.RequestSummary</pre></MudItem>
+        </MudGrid>
+        <MudTextField @bind-Value="_resendReason" Label="重放理由（必填）" Variant="Variant.Outlined" Margin="Margin.Dense" Lines="2" />
         <div class="d-flex gap-2 mt-2">
-            <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="ConfirmResendAsync" Disabled="@(string.IsNullOrWhiteSpace(_resendReason) || _loading)">确认重发</MudButton>
-            <MudButton Variant="Variant.Text" OnClick="() => _resending = null">取消</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Warning" OnClick="ConfirmResendAsync" Disabled="@(string.IsNullOrWhiteSpace(_resendReason) || _loading)">确认重放</MudButton>
+            <MudButton Variant="Variant.Text" OnClick="() => _replayPreview = null">取消</MudButton>
         </div>
     </MudPaper>
 }
@@ -146,9 +218,11 @@
     private string? _workOrder;
     private string? _shift;
     private MesReconciliationReport? _report;
+    private IReadOnlyList<MesInterfaceMetrics> _interfaceMetrics = [];
+    private IReadOnlyList<MesOutboxOpsRecord> _deadLetters = [];
+    private MesReplayPreview? _replayPreview;
     private bool _loading;
     private string? _error;
-    private MesReconciliationDifference? _resending;
     private string? _resendReason;
 
     protected override async Task OnInitializedAsync() => await LoadAsync();
@@ -164,6 +238,8 @@
                 _to is { } to ? to.Date.AddDays(1).AddTicks(-1) : null,
                 string.IsNullOrWhiteSpace(_workOrder) ? null : _workOrder.Trim(),
                 string.IsNullOrWhiteSpace(_shift) ? null : _shift.Trim()));
+            _interfaceMetrics = await OutboxQueue.GetInterfaceMetricsAsync();
+            _deadLetters = await OutboxQueue.GetDeadLettersAsync(0, 50);
         }
         catch (Exception ex)
         {
@@ -175,15 +251,15 @@
         }
     }
 
-    private void BeginResend(MesReconciliationDifference difference)
+    private async Task BeginPreviewReplayAsync(long outboxId)
     {
-        _resending = difference;
+        _replayPreview = await OutboxQueue.GetReplayPreviewAsync(outboxId);
         _resendReason = null;
     }
 
     private async Task ConfirmResendAsync()
     {
-        if (_resending?.OutboxId is not { } outboxId || string.IsNullOrWhiteSpace(_resendReason))
+        if (_replayPreview is not { } preview || string.IsNullOrWhiteSpace(_resendReason))
         {
             return;
         }
@@ -192,7 +268,8 @@
         {
             var state = await Auth.GetAuthenticationStateAsync();
             var actor = state.User.Identity?.Name ?? "unknown";
-            await OutboxQueue.ResendAsync(outboxId, actor, _resendReason.Trim());
+            await OutboxQueue.ResendAsync(preview.OutboxId, actor, _resendReason.Trim());
+            _replayPreview = null;
             Toast.Add($"已重发 {_resending.SerialNo}", Severity.Success);
             _resending = null;
             _resendReason = null;

@@ -1,0 +1,528 @@
+@page "/diagnostics/data-quality"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.DataQuality
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Web.Services
+@inject IDataQualityService QualityCenter
+@inject IConfigRepository Config
+@inject AuthenticationStateProvider Auth
+@inject DtToast Toast
+@inject IJSRuntime Js
+
+<PageHeader Title="数据质量中心"
+            Description="统一检测 11 类数据异常，按产线与工站统计每日质量分数，支持只读溯源、隔离、非破坏性修复与忽略（含修复前后审计）。"
+            HelpRoute="diagnostics/data-quality"
+            Busy="@_busy">
+    <ChildContent>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@ScoreColor(_report.OverallScore)">
+                综合质量分 @_report.OverallScore.ToString("F1")
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default">
+                报告日期 @_report.ReportDate（@_report.TriggerSource）
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">
+                扫描 @_report.TotalRecordsScanned 条 · 待处理 @_report.OpenIssueCount · 已隔离 @_report.QuarantinedCount · 已修复 @_report.RepairedCount
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        @if (_reports.Count > 0)
+        {
+            <MudSelect T="string" Value="_selectedReportDate" ValueChanged="OnReportDateChangedAsync"
+                       Label="历史日报" Dense="true" Variant="Variant.Outlined" Style="min-width:170px">
+                @foreach (var r in _reports)
+                {
+                    <MudSelectItem T="string" Value="@r.ReportDate">@r.ReportDate (@r.OverallScore.ToString("F1"))</MudSelectItem>
+                }
+            </MudSelect>
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Download"
+                   Disabled="@_busy" OnClick="ExportCsvAsync">
+            导出报告
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="@_busy" OnClick="RunScanNowAsync">
+            立即扫描
+        </MudButton>
+    </Actions>
+</PageHeader>
+
+<MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+    <MudText Typo="Typo.body2">
+        所有异常检测与处置均与原始月库物理隔离：<strong>隔离、修复和忽略不会直接修改原始采集记录</strong>；每次修复前后均会自动写入审计日志与前后快照。
+    </MudText>
+</MudAlert>
+
+@if (_busy)
+{
+    <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (_report is not null)
+{
+    <MudGrid Class="mb-4" Spacing="3">
+        <MudItem xs="12" md="5">
+            <MudPaper Class="pa-3" Elevation="1">
+                <MudText Typo="Typo.subtitle1" Class="mb-2">按产线质量分数</MudText>
+                <MudTable Items="@_report.LineScores" Dense="true" Hover="true" Elevation="0">
+                    <HeaderContent>
+                        <MudTh>产线</MudTh>
+                        <MudTh>质量分</MudTh>
+                        <MudTh>扫描数</MudTh>
+                        <MudTh>有效异常</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>
+                            <MudLink Typo="Typo.body2" OnClick="@(() => FilterByLineAsync(context.LineName))">@context.LineName</MudLink>
+                        </MudTd>
+                        <MudTd>
+                            <MudChip T="string" Size="Size.Small" Color="@ScoreColor(context.Score)" Variant="Variant.Filled">
+                                @context.Score.ToString("F1")
+                            </MudChip>
+                        </MudTd>
+                        <MudTd>@context.ScannedCount</MudTd>
+                        <MudTd>@context.IssueCount</MudTd>
+                    </RowTemplate>
+                    <NoRecordsContent>
+                        <MudText Typo="Typo.body2" Class="pa-2">暂无产线评分数据</MudText>
+                    </NoRecordsContent>
+                </MudTable>
+            </MudPaper>
+        </MudItem>
+
+        <MudItem xs="12" md="7">
+            <MudPaper Class="pa-3" Elevation="1">
+                <MudText Typo="Typo.subtitle1" Class="mb-2">按工站质量分数</MudText>
+                <MudTable Items="@_report.StationScores" Dense="true" Hover="true" Elevation="0" RowsPerPage="6">
+                    <HeaderContent>
+                        <MudTh>产线</MudTh>
+                        <MudTh>工站</MudTh>
+                        <MudTh>质量分</MudTh>
+                        <MudTh>扫描数</MudTh>
+                        <MudTh>有效异常</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.LineName</MudTd>
+                        <MudTd>
+                            @if (context.StationId.HasValue)
+                            {
+                                <MudLink Typo="Typo.body2" OnClick="@(() => FilterByStationAsync(context.StationId))">
+                                    @context.StationCode @context.StationName
+                                </MudLink>
+                            }
+                            else
+                            {
+                                <span>@context.StationCode @context.StationName</span>
+                            }
+                        </MudTd>
+                        <MudTd>
+                            <MudChip T="string" Size="Size.Small" Color="@ScoreColor(context.Score)" Variant="Variant.Outlined">
+                                @context.Score.ToString("F1")
+                            </MudChip>
+                        </MudTd>
+                        <MudTd>@context.ScannedCount</MudTd>
+                        <MudTd>@context.IssueCount</MudTd>
+                    </RowTemplate>
+                    <PagerContent>
+                        <MudTablePager PageSizeOptions="new int[] { 6, 12, 24 }" />
+                    </PagerContent>
+                </MudTable>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+}
+
+<MudPaper Class="pa-3 mb-3" Elevation="1">
+    <div class="d-flex flex-wrap align-center gap-3 mb-3">
+        <MudSelect T="string" Value="_lineFilter" ValueChanged="OnLineFilterChangedAsync"
+                   Label="产线" Clearable="true" Dense="true" Style="min-width:150px">
+            @foreach (var line in _lineNames)
+            {
+                <MudSelectItem T="string" Value="@line">@line</MudSelectItem>
+            }
+        </MudSelect>
+
+        <MudSelect T="int?" Value="_stationFilter" ValueChanged="OnStationFilterChangedAsync"
+                   Label="工站" Clearable="true" Dense="true" Style="min-width:170px">
+            @foreach (var st in _stations)
+            {
+                <MudSelectItem T="int?" Value="@st.Id">@st.Code @st.Name</MudSelectItem>
+            }
+        </MudSelect>
+
+        <MudSelect T="DataQualityIssueKind?" Value="_kindFilter" ValueChanged="OnKindFilterChangedAsync"
+                   Label="异常类型" Clearable="true" Dense="true" Style="min-width:190px">
+            @foreach (var kind in Enum.GetValues<DataQualityIssueKind>())
+            {
+                <MudSelectItem T="DataQualityIssueKind?" Value="@kind">@kind.DisplayName()</MudSelectItem>
+            }
+        </MudSelect>
+
+        <MudSelect T="DataQualityIssueStatus?" Value="_statusFilter" ValueChanged="OnStatusFilterChangedAsync"
+                   Label="处置状态" Clearable="true" Dense="true" Style="min-width:140px">
+            @foreach (var st in Enum.GetValues<DataQualityIssueStatus>())
+            {
+                <MudSelectItem T="DataQualityIssueStatus?" Value="@st">@st.DisplayName()</MudSelectItem>
+            }
+        </MudSelect>
+
+        <MudTextField T="string" @bind-Value="_keyword" Label="关键词（流水号/托盘/工站/点位）"
+                      Dense="true" Clearable="true" Style="min-width:220px" />
+
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   OnClick="LoadIssuesAsync">查询</MudButton>
+    </div>
+
+    <MudTable Items="@_issues" Dense="true" Hover="true" Elevation="0" Loading="@_busy">
+        <HeaderContent>
+            <MudTh>类型</MudTh>
+            <MudTh>严重度</MudTh>
+            <MudTh>状态</MudTh>
+            <MudTh>产线 / 工站</MudTh>
+            <MudTh>异常描述</MudTh>
+            <MudTh>具体来源</MudTh>
+            <MudTh>频次</MudTh>
+            <MudTh>操作</MudTh>
+        </HeaderContent>
+        <RowTemplate>
+            <MudTd>@context.Kind.DisplayName()</MudTd>
+            <MudTd>
+                <MudChip T="string" Size="Size.Small" Color="@SeverityColor(context.Severity)" Variant="Variant.Outlined">
+                    @context.Severity.DisplayName()
+                </MudChip>
+            </MudTd>
+            <MudTd>
+                <MudChip T="string" Size="Size.Small" Color="@StatusColor(context.Status)" Variant="Variant.Filled">
+                    @context.Status.DisplayName()
+                </MudChip>
+            </MudTd>
+            <MudTd>
+                <div>@context.LineName</div>
+                <MudText Typo="Typo.caption" Class="dt-muted">@(context.StationCode ?? "—")</MudText>
+            </MudTd>
+            <MudTd>
+                <div><strong>@context.Title</strong></div>
+                <MudText Typo="Typo.caption" Class="dt-muted">@context.Description</MudText>
+            </MudTd>
+            <MudTd>
+                <div class="d-flex flex-column gap-1">
+                    @if (!string.IsNullOrWhiteSpace(context.SerialNo))
+                    {
+                        <MudText Typo="Typo.caption">流水号: @context.SerialNo</MudText>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(context.PalletCode))
+                    {
+                        <MudText Typo="Typo.caption">托盘: @context.PalletCode</MudText>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(context.MonthKey) && context.CollectRecordId.HasValue)
+                    {
+                        <MudLink Typo="Typo.caption" Href="@($"/query/{context.MonthKey}/{context.CollectRecordId.Value}")">
+                            原始记录 @context.MonthKey/#@context.CollectRecordId.Value
+                        </MudLink>
+                    }
+                    @if (!string.IsNullOrWhiteSpace(context.ArchivePath))
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted">文件: @context.ArchivePath</MudText>
+                    }
+                </div>
+            </MudTd>
+            <MudTd>@context.OccurrenceCount</MudTd>
+            <MudTd>
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                           OnClick="@(() => OpenDispositionPanel(context))">
+                    详情 / 处置
+                </MudButton>
+            </MudTd>
+        </RowTemplate>
+        <NoRecordsContent>
+            <MudText Typo="Typo.body2" Class="pa-4">当前筛选条件下无数据质量异常。</MudText>
+        </NoRecordsContent>
+    </MudTable>
+</MudPaper>
+
+@if (_selectedIssue is not null)
+{
+    <MudPaper Class="pa-4 mb-4" Elevation="2">
+        <div class="d-flex align-center justify-space-between mb-2">
+            <MudText Typo="Typo.h6">异常详情与处置 — #@_selectedIssue.Id (@_selectedIssue.Kind.DisplayName())</MudText>
+            <MudIconButton Icon="@Icons.Material.Filled.Close" OnClick="@(() => _selectedIssue = null)" />
+        </div>
+
+        <MudGrid Spacing="2" Class="mb-3">
+            <MudItem xs="12" md="6">
+                <MudText Typo="Typo.subtitle2">来源定位</MudText>
+                <MudText Typo="Typo.body2">产线：@_selectedIssue.LineName · 工站：@(_selectedIssue.StationCode ?? "—") · 月库：@(_selectedIssue.MonthKey ?? "—")</MudText>
+                <MudText Typo="Typo.body2">采集记录 ID：@(_selectedIssue.CollectRecordId?.ToString() ?? "—") · 会话 ID：@(_selectedIssue.PalletSessionId?.ToString() ?? "—") · 曲线 ID：@(_selectedIssue.CurveRecordId?.ToString() ?? "—")</MudText>
+                <MudText Typo="Typo.subtitle2" Class="mt-2">来源详情 JSON</MudText>
+                <pre style="max-height:140px;overflow:auto;font-size:12px;">@_selectedIssue.SourceDetailJson</pre>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudText Typo="Typo.subtitle2">审计快照（修复/处置前后）</MudText>
+                <MudText Typo="Typo.caption">处置人：@(_selectedIssue.DispositionBy ?? "—") · 处置时间：@(_selectedIssue.DispositionAtUtc?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</MudText>
+                <MudText Typo="Typo.caption" Class="d-block">修复动作：@(_selectedIssue.RepairAction ?? "—") · 原因：@(_selectedIssue.DispositionReason ?? "—")</MudText>
+                <MudText Typo="Typo.caption" Class="d-block mt-1"><strong>处置前：</strong>@_selectedIssue.BeforeSnapshotJson</MudText>
+                <MudText Typo="Typo.caption" Class="d-block mt-1"><strong>处置后：</strong>@_selectedIssue.AfterSnapshotJson</MudText>
+            </MudItem>
+        </MudGrid>
+
+        <MudTextField T="string" @bind-Value="_dispositionReason" Label="处置原因 / 修复说明（必填）"
+                      Variant="Variant.Outlined" Dense="true" Class="mb-3" />
+
+        <div class="d-flex flex-wrap gap-2">
+            <MudButton Variant="Variant.Filled" Color="Color.Warning" Disabled="@_busy"
+                       OnClick="QuarantineSelectedAsync">隔离</MudButton>
+            <MudButton Variant="Variant.Filled" Color="Color.Success" Disabled="@_busy"
+                       OnClick="RepairSelectedAsync">修复（非破坏性）</MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Default" Disabled="@_busy"
+                       OnClick="IgnoreSelectedAsync">忽略</MudButton>
+        </div>
+    </MudPaper>
+}
+
+@code {
+    private bool _busy;
+    private DataQualityReportDto? _report;
+    private List<DataQualityReportDto> _reports = [];
+    private string? _selectedReportDate;
+    private List<DataQualityIssueDto> _issues = [];
+    private List<Station> _stations = [];
+    private List<string> _lineNames = [];
+
+    private string? _lineFilter;
+    private int? _stationFilter;
+    private DataQualityIssueKind? _kindFilter;
+    private DataQualityIssueStatus? _statusFilter;
+    private string? _keyword;
+
+    private DataQualityIssueDto? _selectedIssue;
+    private string _dispositionReason = "";
+
+    protected override async Task OnInitializedAsync()
+    {
+        var snapshot = await Config.GetSnapshotAsync();
+        var plcById = snapshot.Plcs.ToDictionary(p => p.Id);
+        _stations = snapshot.Stations.OrderBy(s => s.Sequence).ToList();
+        _lineNames = _stations
+            .Select(s => DataQualityDetectorRules.ResolveLineName(s, plcById.GetValueOrDefault(s.PlcConnectionId)))
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x)
+            .ToList();
+
+        await ReloadAllAsync();
+    }
+
+    private async Task ReloadAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            _reports = (await QualityCenter.ListReportsAsync(30)).ToList();
+            if (!string.IsNullOrWhiteSpace(_selectedReportDate))
+            {
+                _report = await QualityCenter.GetReportByDateAsync(_selectedReportDate) ?? _reports.FirstOrDefault();
+            }
+            else
+            {
+                _report = await QualityCenter.GetLatestReportAsync();
+                _selectedReportDate = _report?.ReportDate;
+            }
+
+            await LoadIssuesCoreAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task LoadIssuesAsync()
+    {
+        _busy = true;
+        try
+        {
+            await LoadIssuesCoreAsync();
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task LoadIssuesCoreAsync()
+    {
+        var page = await QualityCenter.QueryIssuesAsync(new DataQualityIssueFilter(
+            _lineFilter,
+            _stationFilter,
+            _kindFilter,
+            null,
+            _statusFilter,
+            _keyword,
+            0,
+            200));
+        _issues = page.Items.ToList();
+    }
+
+    private async Task RunScanNowAsync()
+    {
+        _busy = true;
+        try
+        {
+            _report = await QualityCenter.RunScanAsync(null, "Manual");
+            _selectedReportDate = _report.ReportDate;
+            _reports = (await QualityCenter.ListReportsAsync(30)).ToList();
+            await LoadIssuesCoreAsync();
+            Toast.Success($"扫描完成：综合质量分 {_report.OverallScore:F1}");
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"扫描失败：{ex.Message}");
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task OnReportDateChangedAsync(string? date)
+    {
+        _selectedReportDate = date;
+        if (!string.IsNullOrWhiteSpace(date))
+        {
+            _report = await QualityCenter.GetReportByDateAsync(date);
+        }
+    }
+
+    private async Task FilterByLineAsync(string lineName)
+    {
+        _lineFilter = lineName;
+        await LoadIssuesAsync();
+    }
+
+    private async Task FilterByStationAsync(int? stationId)
+    {
+        _stationFilter = stationId;
+        await LoadIssuesAsync();
+    }
+
+    private async Task OnLineFilterChangedAsync(string? value)
+    {
+        _lineFilter = value;
+        await LoadIssuesAsync();
+    }
+
+    private async Task OnStationFilterChangedAsync(int? value)
+    {
+        _stationFilter = value;
+        await LoadIssuesAsync();
+    }
+
+    private async Task OnKindFilterChangedAsync(DataQualityIssueKind? value)
+    {
+        _kindFilter = value;
+        await LoadIssuesAsync();
+    }
+
+    private async Task OnStatusFilterChangedAsync(DataQualityIssueStatus? value)
+    {
+        _statusFilter = value;
+        await LoadIssuesAsync();
+    }
+
+    private void OpenDispositionPanel(DataQualityIssueDto issue)
+    {
+        _selectedIssue = issue;
+        _dispositionReason = issue.DispositionReason ?? "";
+    }
+
+    private async Task<string> GetActorAsync()
+    {
+        var state = await Auth.GetAuthenticationStateAsync();
+        return state.User.Identity?.Name ?? "unknown";
+    }
+
+    private async Task QuarantineSelectedAsync()
+    {
+        if (_selectedIssue is null) return;
+        var actor = await GetActorAsync();
+        await ExecuteDispositionAsync(() => QualityCenter.QuarantineAsync(_selectedIssue.Id, actor, _dispositionReason));
+    }
+
+    private async Task RepairSelectedAsync()
+    {
+        if (_selectedIssue is null) return;
+        var actor = await GetActorAsync();
+        await ExecuteDispositionAsync(() => QualityCenter.RepairAsync(_selectedIssue.Id, actor, _dispositionReason));
+    }
+
+    private async Task IgnoreSelectedAsync()
+    {
+        if (_selectedIssue is null) return;
+        var actor = await GetActorAsync();
+        await ExecuteDispositionAsync(() => QualityCenter.IgnoreAsync(_selectedIssue.Id, actor, _dispositionReason));
+    }
+
+    private async Task ExecuteDispositionAsync(Func<Task<DataQualityDispositionResult>> action)
+    {
+        if (string.IsNullOrWhiteSpace(_dispositionReason))
+        {
+            Toast.Warning("请先填写处置原因或修复说明。");
+            return;
+        }
+
+        _busy = true;
+        try
+        {
+            var result = await action();
+            if (result.Success)
+            {
+                _selectedIssue = result.Issue;
+                await LoadIssuesCoreAsync();
+                Toast.Success(result.Message);
+            }
+            else
+            {
+                Toast.Error(result.Message);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task ExportCsvAsync()
+    {
+        var csv = await QualityCenter.ExportReportCsvAsync(_selectedReportDate);
+        var fileName = $"data-quality-{_selectedReportDate ?? DateTime.Now.ToString("yyyy-MM-dd")}.csv";
+        await Js.InvokeVoidAsync("datatraceDownloadText", fileName, csv, "text/csv;charset=utf-8");
+    }
+
+    private static Color ScoreColor(double score) => score switch
+    {
+        >= 90 => Color.Success,
+        >= 75 => Color.Warning,
+        _ => Color.Error
+    };
+
+    private static Color SeverityColor(DataQualitySeverity severity) => severity switch
+    {
+        DataQualitySeverity.Critical => Color.Error,
+        DataQualitySeverity.Error => Color.Error,
+        DataQualitySeverity.Warning => Color.Warning,
+        _ => Color.Info
+    };
+
+    private static Color StatusColor(DataQualityIssueStatus status) => status switch
+    {
+        DataQualityIssueStatus.Open => Color.Error,
+        DataQualityIssueStatus.Quarantined => Color.Warning,
+        DataQualityIssueStatus.Repaired => Color.Success,
+        DataQualityIssueStatus.Ignored => Color.Default,
+        _ => Color.Default
+    };
+}

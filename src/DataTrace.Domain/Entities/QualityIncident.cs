@@ -30,6 +30,30 @@ public sealed class QualityIncident
     public DateTime UpdatedAt { get; set; }
     public int Version { get; set; }
 
+    /// <summary>异常单处置截止时间；建单时按严重度自动计算，工程师/管理员可调整。</summary>
+    public DateTime? DueAt { get; set; }
+
+    /// <summary>超期升级等级：0 = 正常，1 = 首次超期升级，2 = 严重超期升级。</summary>
+    public int EscalationLevel { get; set; }
+
+    /// <summary>最近一次超期自动升级时间。</summary>
+    public DateTime? EscalatedAt { get; set; }
+
+    /// <summary>超期升级后的通知/接管目标角色或账号。</summary>
+    public string? EscalatedTo { get; set; }
+
+    /// <summary>最近一次到期前提醒时间。</summary>
+    public DateTime? LastReminderAt { get; set; }
+
+    /// <summary>主要异常点位名称（由源记录 NG 点位自动提取或根因分析时指定），用于按点位统计根因。</summary>
+    public string? PrimaryTagName { get; set; }
+
+    /// <summary>发生班次编码（如 DAY / NIGHT / SHIFT-A），用于按班次统计根因。</summary>
+    public string? ShiftCode { get; set; }
+
+    /// <summary>发生班次名称。</summary>
+    public string? ShiftName { get; set; }
+
     // ── 标准工作流（九步）────────────────────────────────────────────
     /// <summary>当前待完成的步骤；已完成的步骤在前。旧行由状态推导（见 QualityIncidentWorkflow.ResolveStep）。</summary>
     public QualityWorkflowStep WorkflowStep { get; set; } = QualityWorkflowStep.Discovered;
@@ -56,10 +80,19 @@ public sealed class QualityIncident
     public DateTime? CorrectiveActionsAt { get; set; }
     public string? CorrectiveActionsBy { get; set; }
 
+    /// <summary>预防措施（防再发与标准化防错）。</summary>
+    public string? PreventiveActions { get; set; }
+
+    /// <summary>横向展开说明（同型号、同工站或同类设备排查范围）。</summary>
+    public string? HorizontalDeployment { get; set; }
+    public DateTime? HorizontalDeploymentDueAt { get; set; }
+
     /// <summary>效果验证结论。</summary>
     public string? VerificationResult { get; set; }
     public DateTime? VerifiedAt { get; set; }
     public string? VerifiedBy { get; set; }
+    public DateTime? EffectivenessFollowUpAt { get; set; }
+    public string? EffectivenessFollowUpResult { get; set; }
 
     /// <summary>复核时间与复核人（通过或退回都会记录）。</summary>
     public DateTime? ReviewedAt { get; set; }
@@ -74,4 +107,5 @@ public sealed class QualityIncident
 
     public ICollection<QualityIncidentEvidence> Evidence { get; set; } = new List<QualityIncidentEvidence>();
     public ICollection<QualityIncidentActivity> Activities { get; set; } = new List<QualityIncidentActivity>();
+    public ICollection<QualityIncidentAttachment> Attachments { get; set; } = new List<QualityIncidentAttachment>();
 }

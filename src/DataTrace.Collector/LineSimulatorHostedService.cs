@@ -54,15 +54,18 @@ public sealed class LineSimulatorHostedService : BackgroundService, ILineSimulat
     private readonly Random _random = new();
     private int _palletSeq;
     private volatile bool _running;
+    private readonly TimeProvider _clock;
 
     public LineSimulatorHostedService(
         IServiceScopeFactory scopeFactory,
         SimulatorCatalog simulators,
-        ILogger<LineSimulatorHostedService> logger)
+        ILogger<LineSimulatorHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _simulators = simulators;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public LineSimulatorStatus Status { get; } = new();
@@ -79,7 +82,7 @@ public sealed class LineSimulatorHostedService : BackgroundService, ILineSimulat
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await Task.Delay(800, stoppingToken).ConfigureAwait(false);
+        await Task.Delay(TimeSpan.FromMilliseconds(800), _clock, stoppingToken).ConfigureAwait(false);
         try
         {
             await using var scope = _scopeFactory.CreateAsyncScope();

@@ -40,7 +40,9 @@ public static class DisplayLabels
         "ResetPassword", "Unlock", "Backup", "DeleteRuntimeMonth", "ArchiveAndPurge", "Acknowledge", "AcknowledgeBatch", "Trial",
         "InvestigateAlarm", "CloseAlarm", "SuppressAlarm", "EscalateAlarm",
         "TraceBindComponent", "TraceUnbindComponent", "TraceReplaceComponent", "TraceAddRework",
-        "TraceCreateEquipment", "TraceUpdateEquipment"
+        "TraceCreateEquipment", "TraceUpdateEquipment",
+        "AssetCreate", "AssetUpdate", "AssetDelete", "AssetReplacePlc", "AssetMaintenancePlan",
+        "AssetCompleteMaintenance", "AssetCreateRepair", "AssetUpdateRepair", "AssetUploadRepairEvidence", "AssetCalibration"
     ];
 
     /// <summary>审计对象类型码全集。</summary>
@@ -49,7 +51,8 @@ public static class DisplayLabels
         "PlcConnection", "Station", "TagDefinition", "CurveDefinition", "CurveCriterion",
         "Recipe", "RecipeLimit", "WorkOrder", "SystemSettings", "User", "Backup", "Query", "Record", "Report",
         "AuditLog", "RuntimeData", "Alarm",
-        "ProductGenealogy", "ProductRework", "TestEquipment", "ProductTrace"
+        "ProductGenealogy", "ProductRework", "TestEquipment", "ProductTrace",
+        "EquipmentAsset", "MaintenancePlan", "MaintenanceTask", "RepairRecord", "RepairAttachment", "CalibrationRecord"
     ];
 
     public static string AuditAction(string? action) => action switch
@@ -89,6 +92,16 @@ public static class DisplayLabels
         "TraceAddRework" => "登记返工/复测",
         "TraceCreateEquipment" => "登记测试设备",
         "TraceUpdateEquipment" => "更新测试设备校准",
+        "AssetCreate" => "新增设备资产",
+        "AssetUpdate" => "更新设备资产",
+        "AssetDelete" => "删除设备资产",
+        "AssetReplacePlc" => "更换设备 PLC",
+        "AssetMaintenancePlan" => "保存维保计划",
+        "AssetCompleteMaintenance" => "完成点检/保养",
+        "AssetCreateRepair" => "创建维修单",
+        "AssetUpdateRepair" => "更新维修单",
+        "AssetUploadRepairEvidence" => "上传维修证据",
+        "AssetCalibration" => "登记设备校准",
         _ => NullOr(action)
     };
 
@@ -115,6 +128,12 @@ public static class DisplayLabels
         "ProductRework" => "产品返工/复测",
         "TestEquipment" => "测试设备",
         "ProductTrace" => "产品数字档案",
+        "EquipmentAsset" => "设备资产",
+        "MaintenancePlan" => "维保计划",
+        "MaintenanceTask" => "点检/保养任务",
+        "RepairRecord" => "故障维修单",
+        "RepairAttachment" => "维修操作证据",
+        "CalibrationRecord" => "校准记录",
         _ => NullOr(entityType)
     };
 
@@ -222,6 +241,7 @@ public static class DisplayLabels
         WorkOrderStatus.InProgress => "生产中",
         WorkOrderStatus.Completed => "已完成",
         WorkOrderStatus.Cancelled => "已取消",
+        WorkOrderStatus.Paused => "已暂停",
         _ => status.ToString()
     };
 
@@ -283,6 +303,9 @@ public static class DisplayLabels
         QualityIncidentActivityKind.RootCauseAnalyzed => "根因分析",
         QualityIncidentActivityKind.CorrectiveActionsDefined => "确定纠正措施",
         QualityIncidentActivityKind.EffectivenessVerified => "完成效果验证",
+        QualityIncidentActivityKind.Escalated => "超期自动升级",
+        QualityIncidentActivityKind.DueAtUpdated => "调整截止时间",
+        QualityIncidentActivityKind.AttachmentAdded => "上传证据文件",
         _ => "更新"
     };
 

@@ -16,6 +16,8 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService, 
     private readonly IDomainEventPublisher? _domainEvents;
     private readonly ConfigurationDualReviewPolicy? _dualReviewPolicy;
     private readonly IRecipeRecalculationService? _recalculation;
+    private readonly IConfigurationPostPublishVerifier? _verifier;
+    private readonly IConfigurationRuntimeReloadState? _reloadState;
 
     public ConfigurationVersionService(
         IConfigRepository repository,
@@ -23,7 +25,9 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService, 
         IConfigurationAuthorizer? authorizer = null,
         IDomainEventPublisher? domainEvents = null,
         ConfigurationDualReviewPolicy? dualReviewPolicy = null,
-        IRecipeRecalculationService? recalculation = null)
+        IRecipeRecalculationService? recalculation = null,
+        IConfigurationPostPublishVerifier? verifier = null,
+        IConfigurationRuntimeReloadState? reloadState = null)
     {
         _repository = repository;
         _collectQuery = collectQuery;
@@ -31,6 +35,8 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService, 
         _domainEvents = domainEvents;
         _dualReviewPolicy = dualReviewPolicy;
         _recalculation = recalculation;
+        _verifier = verifier;
+        _reloadState = reloadState;
     }
 
     /// <summary>
@@ -137,6 +143,7 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService, 
         var published = await _repository.PublishDraftRevisionAsync(
             new PublishConfigurationDraftCommand(request.DraftId, request.ExpectedVersion, request.Actor, request.Reason),
             cancellationToken).ConfigureAwait(false);
+        _reloadState?.MarkCommitted(published.ConfigVersion, published.RevisionId);
         _domainEvents.TryPublish(new ConfigurationPublishedEvent
         {
             OccurredAtUtc = DateTimeOffset.UtcNow,
@@ -145,7 +152,166 @@ public sealed class ConfigurationVersionService : IConfigurationVersionService, 
             ConfigVersion = published.ConfigVersion,
             Reason = request.Reason
         });
+        if (_verifier is not null)
+        {
+            var verification = await _verifier.VerifyRevisionAsync(published.RevisionId, cancellationToken).ConfigureAwait(false);
+            published = published with
+            {
+                VerificationStatus = verification.Status,
+                VerificationResult = verification,
+                RollbackRecommendation = verification.RollbackRecommendation
+            };
+        }
+
         return published;
+    }
+
+    public async Task<ConfigurationVersionSnapshot> PublishPilotAsync(
+        PilotPublishRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+        await AuthorizeAsync(request.Actor, AppPermission.ConfigPublish, cancellationToken).ConfigureAwait(false);
+        await EnsureHighImpactApprovedAsync(
+            new ConfigurationPublishRequest(request.DraftId, request.ExpectedVersion, request.Actor, request.Reason),
+            cancellationToken).ConfigureAwait(false);
+
+        var published = await _repository.PublishPilotDraftRevisionAsync(
+            new PublishPilotConfigurationDraftCommand(
+                request.DraftId,
+                request.ExpectedVersion,
+                request.Actor,
+                request.Reason,
+                request.PilotStationCodes),
+            cancellationToken).ConfigureAwait(false);
+        _reloadState?.MarkCommitted(published.ConfigVersion, published.RevisionId);
+        _domainEvents.TryPublish(new ConfigurationPublishedEvent
+        {
+            OccurredAtUtc = DateTimeOffset.UtcNow,
+            Actor = request.Actor?.Trim() ?? "",
+            RevisionId = published.RevisionId,
+            ConfigVersion = published.ConfigVersion,
+            Reason = published.Reason
+        });
+        if (_verifier is not null)
+        {
+            var verification = await _verifier.VerifyRevisionAsync(published.RevisionId, cancellationToken).ConfigureAwait(false);
+            published = published with
+            {
+                VerificationStatus = verification.Status,
+                VerificationResult = verification,
+                RollbackRecommendation = verification.RollbackRecommendation
+            };
+        }
+
+        return published;
+    }
+
+    public async Task<ConfigurationRolloutChecklist> GetRolloutChecklistAsync(
+        long? draftId = null,
+        CancellationToken cancellationToken = default)
+    {
+        var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+        var sessions = await _repository.GetActiveSessionSummariesAsync(cancellationToken).ConfigureAwait(false);
+        var history = await _repository.GetRevisionHistoryAsync(0, 20, cancellationToken).ConfigureAwait(false);
+        var latestPublished = current.ConfigurationRevisionId is { } revId
+            ? await _repository.GetVersionSnapshotAsync(revId, cancellationToken).ConfigureAwait(false)
+            : history.FirstOrDefault() is { } h
+                ? await _repository.GetVersionSnapshotAsync(h.Id, cancellationToken).ConfigureAwait(false)
+                : null;
+
+        ConfigurationVersionSnapshot? draft = null;
+        ConfigurationPreview? preview = null;
+        IReadOnlyList<ConfigurationReviewRecord> reviews = [];
+        if (draftId is { } id)
+        {
+            draft = await _repository.GetVersionSnapshotAsync(id, cancellationToken).ConfigureAwait(false);
+            if (draft?.FullSnapshot is { } draftSnap)
+            {
+                var errors = await _repository.ValidateSnapshotAsync(draftSnap, cancellationToken).ConfigureAwait(false);
+                preview = ConfigurationDiffEngine.Analyze(current, draftSnap, sessions, errors, fullReplacement: true);
+            }
+
+            reviews = await _repository.GetConfigurationReviewsByDraftAsync(id, cancellationToken).ConfigureAwait(false);
+        }
+
+        var pilotRevision = draftId is { } did
+            ? history.FirstOrDefault(x => x.SourceDraftId == did && x.RolloutStage == Domain.Enums.ConfigurationRolloutStage.Pilot)
+            : latestPublished?.RolloutStage == Domain.Enums.ConfigurationRolloutStage.Pilot
+                ? history.FirstOrDefault(x => x.Id == latestPublished.RevisionId)
+                : null;
+
+        var affectedStations = preview?.AffectedStations
+                               ?? latestPublished?.Impact.AffectedStations
+                               ?? [];
+        var affectedTags = preview is null
+            ? []
+            : preview.Changes
+                .Where(c => c.EntityType is "TagDefinition" or "Tag")
+                .Select(c => c.DisplayName)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+
+        var dualReviewApproved = reviews.Any(r =>
+            r.Decision is ConfigurationReviewDecision.Approved or ConfigurationReviewDecision.Published);
+        var validationPassed = draft is not null
+                               && (draft.Status == Domain.Enums.ConfigurationVersionState.Validated
+                                   || draft.Status == Domain.Enums.ConfigurationVersionState.Published)
+                               && (preview?.IsValid ?? true);
+
+        var verificationStatus = latestPublished?.VerificationStatus ?? Domain.Enums.ConfigurationVerificationStatus.Pending;
+        var rollbackRec = latestPublished?.RollbackRecommendation;
+
+        var steps = new List<ConfigurationRolloutStep>
+        {
+            new(1, "draft", "草稿", draft is not null ? "Done" : "Pending",
+                draft is not null ? $"草稿 #{draft.RevisionId}（基于 v{draft.BaseVersion ?? current.Version}）" : "待创建配置草稿"),
+            new(2, "validate", "地址和字段校验", validationPassed ? "Done" : draft is not null ? "Active" : "Pending",
+                validationPassed ? "快照、地址与规则校验通过" : "待完成地址与字段校验"),
+            new(3, "backtest", "历史数据回测", "Optional",
+                "可在 /config/backtest 使用历史采集数据进行只读回测"),
+            new(4, "impact", "影响范围分析", preview is not null ? "Done" : "Pending",
+                $"受影响工站 {affectedStations.Count} 个，点位 {affectedTags.Count} 个，在制产品 {sessions.Count} 件"),
+            new(5, "review", "双人审核",
+                _dualReviewPolicy?.Enabled != true || dualReviewApproved ? "Done" : draft is not null ? "Active" : "Pending",
+                _dualReviewPolicy?.Enabled != true ? "策略未启用" : dualReviewApproved ? "双人审核已通过" : "等待管理员双人审核"),
+            new(6, "pilot", "小范围工站试运行",
+                pilotRevision is not null ? "Done" : draft?.Status == Domain.Enums.ConfigurationVersionState.Validated ? "Active" : "Pending",
+                pilotRevision is not null ? $"已试运行 v{pilotRevision.ConfigVersion}" : "可选择部分工站先试运行"),
+            new(7, "full", "全线发布",
+                latestPublished?.RolloutStage == Domain.Enums.ConfigurationRolloutStage.Full && (draftId is null || draft?.Status == Domain.Enums.ConfigurationVersionState.Published)
+                    ? "Done"
+                    : "Pending",
+                latestPublished is not null ? $"当前在线 v{current.Version}（{latestPublished.RolloutStage}）" : $"当前在线 v{current.Version}"),
+            new(8, "verify", "发布后自动验证",
+                verificationStatus switch
+                {
+                    Domain.Enums.ConfigurationVerificationStatus.Passed => "Done",
+                    Domain.Enums.ConfigurationVerificationStatus.Failed => "Failed",
+                    _ => "Active"
+                },
+                latestPublished?.VerificationResult is { } vr
+                    ? $"{vr.Status}：抽样 {vr.SampledRecords} 条，异常 {vr.FailedRecords} 条"
+                    : "发布后自动校验运行时加载与采集健康度"),
+            new(9, "rollback", "异常自动生成回滚建议",
+                rollbackRec is not null ? "Active" : "Done",
+                rollbackRec is not null
+                    ? $"建议回滚至 v{rollbackRec.TargetConfigVersion}：{rollbackRec.Reason}"
+                    : "当前运行稳定，无异常回滚建议")
+        };
+
+        return new ConfigurationRolloutChecklist(
+            draftId,
+            current.Version,
+            current.ConfigurationRevisionId,
+            latestPublished?.RolloutStage ?? Domain.Enums.ConfigurationRolloutStage.None,
+            verificationStatus,
+            latestPublished?.PilotStations ?? [],
+            affectedStations,
+            affectedTags,
+            sessions,
+            rollbackRec,
+            steps);
     }
 
     public async Task<ConfigurationVersionSnapshot> DeprecateAsync(

@@ -34,6 +34,17 @@
                 }
             </ChildContent>
             <Actions>
+                <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined" aria-label="工作台模式切换">
+                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Operator ? Color.Primary : Color.Default)"
+                               Variant="@(_mode == DashboardWorkspaceMode.Operator ? Variant.Filled : Variant.Outlined)"
+                               OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Operator))">操作员模式</MudButton>
+                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Engineer ? Color.Primary : Color.Default)"
+                               Variant="@(_mode == DashboardWorkspaceMode.Engineer ? Variant.Filled : Variant.Outlined)"
+                               OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Engineer))">工程师模式</MudButton>
+                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Quality ? Color.Primary : Color.Default)"
+                               Variant="@(_mode == DashboardWorkspaceMode.Quality ? Variant.Filled : Variant.Outlined)"
+                               OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Quality))">质量管理模式</MudButton>
+                </MudButtonGroup>
                 <MudButton Variant="Variant.Outlined" Size="Size.Small"
                            StartIcon="@Icons.Material.Filled.Refresh"
                            Disabled="@_loading"
@@ -189,6 +200,7 @@
     private static readonly TimeSpan EventRefreshCooldown = TimeSpan.FromSeconds(2);
 
     private RoleWorkspaceDefinition? _workspace;
+    private DashboardWorkspaceMode _mode = DashboardWorkspaceMode.Operator;
     private WorkbenchTodoReport? _report;
     private string? _userName;
     private bool _loading;
@@ -305,6 +317,18 @@
         {
             StateHasChanged();
         }
+    }
+
+    private async Task SwitchModeAsync(DashboardWorkspaceMode mode)
+    {
+        if (_mode == mode)
+        {
+            return;
+        }
+
+        _mode = mode;
+        _workspace = Workspaces.ForMode(mode);
+        await RefreshAsync();
     }
 
     public void Dispose()

@@ -134,12 +134,53 @@ else
                 <MudText Typo="Typo.body2">@(string.IsNullOrWhiteSpace(_details.Incident.RecipeCode) ? "未指定" : _details.Incident.RecipeCode)</MudText>
             </MudItem>
             <MudItem xs="6" sm="4" md="3">
+                <MudText Typo="Typo.caption" Class="dt-muted">关联工单</MudText>
+                @if (!string.IsNullOrWhiteSpace(_details.Incident.WorkOrderCodeSnapshot))
+                {
+                    <MudText Typo="Typo.body2">
+                        <MudLink Href="/config/workorders">@_details.Incident.WorkOrderCodeSnapshot</MudLink>
+                        @if (!string.IsNullOrWhiteSpace(_details.Incident.WorkOrderModelSnapshot))
+                        {
+                            <span class="dt-muted"> · @_details.Incident.WorkOrderModelSnapshot</span>
+                        }
+                    </MudText>
+                }
+                else
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted">未绑定工单</MudText>
+                }
+            </MudItem>
+            <MudItem xs="6" sm="4" md="3">
                 <MudText Typo="Typo.caption" Class="dt-muted">创建人 / 时间</MudText>
                 <MudText Typo="Typo.body2">@_details.Incident.CreatedBy · @_details.Incident.CreatedAt.ToString("yyyy-MM-dd HH:mm")</MudText>
             </MudItem>
             <MudItem xs="6" sm="4" md="3">
                 <MudText Typo="Typo.caption" Class="dt-muted">负责人</MudText>
                 <MudText Typo="Typo.body2">@(string.IsNullOrWhiteSpace(_details.Incident.Owner) ? "待接手" : _details.Incident.Owner)</MudText>
+            </MudItem>
+            <MudItem xs="6" sm="4" md="3">
+                <MudText Typo="Typo.caption" Class="dt-muted">截止时间 / 升级状态</MudText>
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="1" Class="flex-wrap">
+                    <MudText Typo="Typo.body2">@(_details.Incident.DueAt?.ToString("yyyy-MM-dd HH:mm") ?? "未设置")</MudText>
+                    @if (_details.Incident.EscalationLevel > 0)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Error">
+                            L@(_details.Incident.EscalationLevel) 升级 · @(_details.Incident.EscalatedTo ?? "Engineer")
+                        </MudChip>
+                    }
+                    else if (_details.Incident.Status != QualityIncidentStatus.Closed && _details.Incident.DueAt is { } dueAt && DateTime.Now > dueAt)
+                    {
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">已超期</MudChip>
+                    }
+                </MudStack>
+            </MudItem>
+            <MudItem xs="6" sm="4" md="3">
+                <MudText Typo="Typo.caption" Class="dt-muted">主点位 / 班次</MudText>
+                <MudText Typo="Typo.body2">
+                    @(string.IsNullOrWhiteSpace(_details.Incident.PrimaryTagName) ? "未指定点位" : _details.Incident.PrimaryTagName)
+                    ·
+                    @(string.IsNullOrWhiteSpace(_details.Incident.ShiftName) ? "未指定班次" : _details.Incident.ShiftName)
+                </MudText>
             </MudItem>
             @if (_details.Incident.ScopeFrom is { } scopeFrom && _details.Incident.ScopeTo is { } scopeTo)
             {
@@ -225,6 +266,7 @@ else
                 <MudTh>流水号 / 托盘</MudTh>
                 <MudTh>工站 / 型号</MudTh>
                 <MudTh>判定</MudTh>
+                <MudTh>来源 / SHA-256</MudTh>
                 <MudTh>关键参数快照</MudTh>
                 <MudTh></MudTh>
             </HeaderContent>
@@ -234,6 +276,13 @@ else
                 <MudTd DataLabel="流水号 / 托盘">@context.SerialNo<MudText Typo="Typo.caption" Class="dt-muted">@context.PalletCode</MudText></MudTd>
                 <MudTd DataLabel="工站 / 型号">@context.StationCode<MudText Typo="Typo.caption" Class="dt-muted">@(string.IsNullOrWhiteSpace(context.RecipeCode) ? "未指定型号" : context.RecipeCode)</MudText></MudTd>
                 <MudTd DataLabel="判定"><MudText Color="@JudgementColor(context.Judgement)">@DisplayLabels.JudgementTextLong(context.Judgement)</MudText></MudTd>
+                <MudTd DataLabel="来源 / SHA-256">
+                    <span>@context.SourceType</span>
+                    @if (!string.IsNullOrWhiteSpace(context.ContentHash))
+                    {
+                        <MudText Typo="Typo.caption" Class="dt-muted">@context.ContentHash[..Math.Min(12, context.ContentHash.Length)]…</MudText>
+                    }
+                </MudTd>
                 <MudTd DataLabel="关键参数快照">@TagSnapshotSummary(context.TagSnapshotJson)</MudTd>
                 <MudTd DataLabel="记录">
                     <MudButton Size="Size.Small" Variant="Variant.Text" Href="@($"/query/{context.MonthKey}/{context.RecordId}")" Target="_blank" rel="noopener">
@@ -245,6 +294,60 @@ else
                 <div class="dt-empty-hint">
                     <MudText Typo="Typo.body2" Class="dt-muted py-2">此异常单尚未关联源记录或其他证据。</MudText>
                 </div>
+            </NoRecordsContent>
+        </MudTable>
+    </MudPaper>
+
+    <MudPaper Class="pa-4 mb-3" aria-label="证据文件与哈希">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-2">
+            <MudText Typo="Typo.subtitle1">证据文件（含 SHA-256 哈希与来源）</MudText>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Text">@_details.Attachments.Count 个文件</MudChip>
+        </MudStack>
+        @if (_canWork && _details.Incident.Status != QualityIncidentStatus.Closed)
+        {
+            <MudGrid Class="dt-filters mb-3">
+                <MudItem xs="12" sm="4" md="3">
+                    <MudSelect T="string" @bind-Value="_attachmentSourceType" Label="证据来源" Dense="true">
+                        <MudSelectItem T="string" Value="@("ManualUpload")">人工上传</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("DeviceExport")">设备导出</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("LabReport")">实验室/检测报告</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("CurveSnapshot")">曲线/截图</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="4" md="4">
+                    <MudTextField T="string" @bind-Value="_attachmentSourceRef" Label="来源说明 / 报告编号" MaxLength="260" Immediate="true" />
+                </MudItem>
+                <MudItem xs="12" sm="4" md="5" Class="d-flex align-center gap-2 flex-wrap">
+                    <InputFile OnChange="OnAttachmentSelectedAsync" />
+                </MudItem>
+            </MudGrid>
+        }
+        <MudTable Items="_details.Attachments" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+            <HeaderContent>
+                <MudTh>文件名</MudTh>
+                <MudTh>阶段</MudTh>
+                <MudTh>来源</MudTh>
+                <MudTh>SHA-256 哈希</MudTh>
+                <MudTh>上传人 / 时间</MudTh>
+                <MudTh></MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd DataLabel="文件名">@context.FileName <MudText Typo="Typo.caption" Class="dt-muted">@((context.SizeBytes / 1024.0).ToString("0.#")) KB</MudText></MudTd>
+                <MudTd DataLabel="阶段">@QualityIncidentWorkflow.Title(context.WorkflowStep)</MudTd>
+                <MudTd DataLabel="来源">@context.SourceType<MudText Typo="Typo.caption" Class="dt-muted">@context.SourceReference</MudText></MudTd>
+                <MudTd DataLabel="SHA-256 哈希">
+                    <MudTooltip Text="@context.Sha256Hash">
+                        <code>@context.Sha256Hash[..Math.Min(16, context.Sha256Hash.Length)]…</code>
+                    </MudTooltip>
+                </MudTd>
+                <MudTd DataLabel="上传人 / 时间">@context.UploadedBy · @context.UploadedAt.ToString("yyyy-MM-dd HH:mm")</MudTd>
+                <MudTd DataLabel="操作">
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Disabled="_working"
+                               OnClick="@(() => VerifyAttachmentIntegrityAsync(context.Id))">校验哈希</MudButton>
+                </MudTd>
+            </RowTemplate>
+            <NoRecordsContent>
+                <MudText Typo="Typo.body2" Class="dt-muted py-2">尚未上传证据文件。</MudText>
             </NoRecordsContent>
         </MudTable>
     </MudPaper>
@@ -466,7 +569,10 @@ else
                                 }
                             </MudSelect>
                         </MudItem>
-                        <MudItem xs="12" sm="8">
+                        <MudItem xs="12" sm="4">
+                            <MudTextField T="string" @bind-Value="_primaryTagName" Label="关联点位（可选）" MaxLength="128" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
                             <MudTextField T="string" @bind-Value="_rootCauseAnalysis" Label="根因分析" Lines="3" MaxLength="4000" Immediate="true" />
                         </MudItem>
                     </MudGrid>
@@ -487,6 +593,12 @@ else
                         </MudItem>
                         <MudItem xs="6" md="2">
                             <MudTimePicker @bind-Time="_correctiveDueTime" Label="计划完成时间" />
+                        </MudItem>
+                        <MudItem xs="12" md="6">
+                            <MudTextField T="string" @bind-Value="_preventiveActions" Label="预防措施（可选）" Lines="2" MaxLength="4000" Immediate="true" />
+                        </MudItem>
+                        <MudItem xs="12" md="6">
+                            <MudTextField T="string" @bind-Value="_horizontalDeployment" Label="横向展开范围（可选）" Lines="2" MaxLength="2000" Immediate="true" />
                         </MudItem>
                     </MudGrid>
                     <MudStack Row="true" Spacing="2" Class="mt-2 flex-wrap">
@@ -732,9 +844,14 @@ else
     private string? _reviewAction;
     private string? _rootCauseCategory;
     private string? _rootCauseAnalysis;
+    private string? _primaryTagName;
     private string? _correctiveActions;
     private DateTime? _correctiveDueDate;
     private TimeSpan? _correctiveDueTime;
+    private string? _preventiveActions;
+    private string? _horizontalDeployment;
+    private string _attachmentSourceType = "ManualUpload";
+    private string? _attachmentSourceRef;
     private string? _verificationResult;
     private IReadOnlyList<QualityIncidentRelatedAlarm> _relatedAlarms = [];
     private string? _verificationSerialSearch;
@@ -1081,12 +1198,14 @@ else
         {
             Step = QualityWorkflowStep.RootCauseAnalysis,
             RootCauseCategory = _rootCauseCategory,
-            RootCauseAnalysis = _rootCauseAnalysis
+            RootCauseAnalysis = _rootCauseAnalysis,
+            PrimaryTagName = _primaryTagName
         };
         if (await MutateAsync(() => Incidents.CompleteStepAsync(Id, command, _details.Incident.Version, _actor)))
         {
             _rootCauseCategory = null;
             _rootCauseAnalysis = null;
+            _primaryTagName = null;
         }
     }
 
@@ -1098,13 +1217,68 @@ else
         {
             Step = QualityWorkflowStep.CorrectiveActions,
             CorrectiveActions = _correctiveActions,
-            CorrectiveActionDueAt = due
+            CorrectiveActionDueAt = due,
+            PreventiveActions = _preventiveActions,
+            HorizontalDeployment = _horizontalDeployment
         };
         if (await MutateAsync(() => Incidents.CompleteStepAsync(Id, command, _details.Incident.Version, _actor)))
         {
             _correctiveActions = null;
             _correctiveDueDate = null;
             _correctiveDueTime = null;
+            _preventiveActions = null;
+            _horizontalDeployment = null;
+        }
+    }
+
+    private async Task OnAttachmentSelectedAsync(InputFileChangeEventArgs e)
+    {
+        if (_details is null || _actor is null || e.FileCount == 0) return;
+        var file = e.File;
+        const long maxSize = 10 * 1024 * 1024;
+        if (file.Size > maxSize)
+        {
+            _operationError = "单个证据文件不能超过 10 MB。";
+            return;
+        }
+
+        await using var stream = file.OpenReadStream(maxSize);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        var upload = new QualityIncidentAttachmentUpload(
+            file.Name,
+            string.IsNullOrWhiteSpace(file.ContentType) ? "application/octet-stream" : file.ContentType,
+            ms.ToArray(),
+            _attachmentSourceType,
+            _attachmentSourceRef,
+            CurrentStep);
+        if (await MutateAsync(() => Incidents.AddAttachmentAsync(Id, upload, _details.Incident.Version, _actor)))
+        {
+            _attachmentSourceRef = null;
+        }
+    }
+
+    private async Task VerifyAttachmentIntegrityAsync(long attachmentId)
+    {
+        try
+        {
+            var result = await Incidents.VerifyAttachmentAsync(Id, attachmentId);
+            if (!result.FileExists)
+            {
+                Toast.Add($"证据文件 {result.FileName} 存储文件缺失！", Severity.Error);
+            }
+            else if (result.IsIntact)
+            {
+                Toast.Add($"校验通过：{result.FileName} SHA-256 一致。", Severity.Success);
+            }
+            else
+            {
+                Toast.Add($"校验失败：{result.FileName} 哈希不匹配，文件可能已被修改！", Severity.Error);
+            }
+        }
+        catch (Exception ex)
+        {
+            _operationError = ErrorMessages.ToUserMessage(ex);
         }
     }
 

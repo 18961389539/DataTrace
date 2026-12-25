@@ -254,8 +254,10 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
 
         if (intent.Operation == 1)
         {
-            // 移除：索引已被更新的流水接管（新事件会自己维护索引），或索引已不存在 → 作废。
-            if (current is null || current.SerialNo != intent.SerialNo)
+            // 移除：索引已被更新的流水/月库接管（不单独依赖 SerialNo 判定身份）→ 作废。
+            if (current is null
+                || !string.Equals(current.MonthKey, intent.MonthKey, StringComparison.Ordinal)
+                || !string.Equals(current.SerialNo, intent.SerialNo, StringComparison.Ordinal))
             {
                 return IntentOutcome.Voided;
             }
@@ -264,8 +266,10 @@ public sealed class SessionIndexRelay : ISessionIndexRelay
             return IntentOutcome.Applied;
         }
 
-        // 更新：索引已被更新的流水接管 → 作废，绝不能用旧事件覆盖新事件。
-        if (current is not null && current.SerialNo != intent.SerialNo)
+        // 更新：索引已被更新的流水/月库接管 → 作废，绝不能用旧事件覆盖新事件。
+        if (current is not null
+            && (!string.Equals(current.MonthKey, intent.MonthKey, StringComparison.Ordinal)
+                || !string.Equals(current.SerialNo, intent.SerialNo, StringComparison.Ordinal)))
         {
             return IntentOutcome.Voided;
         }

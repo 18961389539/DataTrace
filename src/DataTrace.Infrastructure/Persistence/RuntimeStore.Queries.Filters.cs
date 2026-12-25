@@ -77,7 +77,12 @@ partial class RuntimeStore
                             MonthKey = month,
                             Session = row.Session,
                             RecordCount = row.RecordCount,
-                            RecipeCode = row.RecipeCode
+                            RecipeCode = row.RecipeCode,
+                            StartTimeSource = row.Session.StartTimeSource,
+                            DisplayStartTime = businessZone.ToDisplay(row.Session.StartTimeUtc ?? row.Session.StartTime, row.Session.StartTimeSource),
+                            DisplayEndTime = (row.Session.EndTimeUtc ?? row.Session.EndTime) is { } endUtc
+                                ? businessZone.ToDisplay(endUtc, TimeSource.ServerUtc)
+                                : null
                         }));
                     }
 
@@ -126,7 +131,8 @@ partial class RuntimeStore
                 Items = items,
                 NextCursor = next,
                 UnavailableMonths = aggregation.Report.UnavailableMonths,
-                Issues = aggregation.Report.Issues
+                Issues = aggregation.Report.Issues,
+                BusinessTimeZoneId = businessZone.Id
             };
         }, cancellationToken);
 
@@ -211,12 +217,10 @@ partial class RuntimeStore
     {
         // 按开始时刻落在区间内：进行中的 Open 会话没有结束时刻，不能用 EndTime 筛。
         // 查询边界是业务时区墙钟，先统一换算成 UTC 再比较；历史未写 UTC 的记录按墙钟兜底。
-        var range = businessZone.ToUtcQueryRange(request.From, request.To);
-        var fromUtc = range.FromInclusiveUtc.UtcDateTime;
-        var toUtc = range.ToInclusiveUtc.UtcDateTime;
+        var (fromUtc, toUtc) = ResolveUtcRange(businessZone, request.From, request.To);
         query = query.Where(x =>
             (x.StartTimeUtc != null && x.StartTimeUtc >= fromUtc && x.StartTimeUtc <= toUtc)
-            || (x.StartTimeUtc == null && x.StartTime >= request.From && x.StartTime <= request.To));
+            || (x.StartTimeUtc == null && x.StartTime >= fromUtc && x.StartTime <= toUtc));
         if (!string.IsNullOrWhiteSpace(request.PalletCode))
         {
             query = query.Where(x => x.PalletCode.Contains(request.PalletCode));
@@ -289,12 +293,10 @@ partial class RuntimeStore
     {
         // 查询边界按固定业务时区换算到 UTC，与记录保存的触发绝对时刻比较；
         // 旧记录没有 TriggerTimeUtc 时退回业务墙钟比较。
-        var range = businessZone.ToUtcQueryRange(request.From, request.To);
-        var fromUtc = range.FromInclusiveUtc.UtcDateTime;
-        var toUtc = range.ToInclusiveUtc.UtcDateTime;
+        var (fromUtc, toUtc) = ResolveUtcRange(businessZone, request.From, request.To);
         query = query.Where(x =>
             (x.TriggerTimeUtc != null && x.TriggerTimeUtc >= fromUtc && x.TriggerTimeUtc <= toUtc)
-            || (x.TriggerTimeUtc == null && x.TriggerTime >= request.From && x.TriggerTime <= request.To));
+            || (x.TriggerTimeUtc == null && x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc));
         if (!string.IsNullOrWhiteSpace(request.PalletCode))
         {
             query = query.Where(x => x.PalletCode.Contains(request.PalletCode));

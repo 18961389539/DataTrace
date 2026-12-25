@@ -187,10 +187,17 @@ public static class QualityIncidentWorkflow
             case QualityWorkflowStep.Review:
                 if (string.IsNullOrWhiteSpace(command.ReviewComment)) missing.Add("复核意见");
                 if (command.ReviewApproved is null) missing.Add("复核结论");
-                if (command.ReviewApproved == true
-                    && string.IsNullOrWhiteSpace(command.VerificationResult ?? incident.VerificationResult))
+                if (command.ReviewApproved == true)
                 {
-                    missing.Add("关闭验证结论");
+                    if (string.IsNullOrWhiteSpace(command.VerificationResult ?? incident.VerificationResult))
+                    {
+                        missing.Add("关闭验证结论");
+                    }
+
+                    if (!hasVerificationEvidence)
+                    {
+                        missing.Add("验证采集记录");
+                    }
                 }
                 break;
             case QualityWorkflowStep.Closed:
@@ -237,10 +244,14 @@ public sealed class QualityIncidentStepCommand
     // 步骤 5：根因分析
     public string? RootCauseCategory { get; init; }
     public string? RootCauseAnalysis { get; init; }
+    public string? PrimaryTagName { get; init; }
 
-    // 步骤 6：纠正措施
+    // 步骤 6：纠正与预防措施
     public string? CorrectiveActions { get; init; }
     public DateTime? CorrectiveActionDueAt { get; init; }
+    public string? PreventiveActions { get; init; }
+    public string? HorizontalDeployment { get; init; }
+    public DateTime? HorizontalDeploymentDueAt { get; init; }
 
     // 步骤 7：效果验证
     public string? VerificationResult { get; init; }

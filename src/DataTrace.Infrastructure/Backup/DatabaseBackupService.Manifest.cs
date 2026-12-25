@@ -1,6 +1,9 @@
 using System.Reflection;
 using System.Text.Json;
+using DataTrace.Application.Backup;
+using DataTrace.Application.Configuration;
 using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Infrastructure.Backup;
 
@@ -198,5 +201,204 @@ partial class DatabaseBackupService
         command.Parameters.AddWithValue("$name", tableName);
         var scalar = await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
         return scalar is long count && count > 0;
+    }
+
+    private static async Task<(
+        ConfigMonthMappingInfo Mapping,
+        bool MesOutboxIncluded,
+        long MesOutboxTotalCount,
+        long MesOutboxPendingCount,
+        long MesOutboxDeadLetterCount,
+        long CurveReferenceCount,
+        long ArchiveReferenceCount,
+        bool ReferenceIntegrityOk)> BuildBackupMetadataAsync(
+        string stagedConfigDbPath,
+        int configVersion,
+        string? configSchemaVersion,
+        IReadOnlyList<(string LogicalName, string FullPath)> sources,
+        string incompleteSet,
+        IReadOnlyDictionary<string, int> runtimeSchemaVersions,
+        CancellationToken cancellationToken)
+    {
+        var stationCount = 0;
+        var tagCount = 0;
+        var activeSessionMonths = new List<string>();
+        var mesOutboxIncluded = false;
+        long mesOutboxTotal = 0;
+        long mesOutboxPending = 0;
+        long mesOutboxDeadLetter = 0;
+
+        try
+        {
+            await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+            {
+                DataSource = stagedConfigDbPath,
+                Mode = SqliteOpenMode.ReadOnly,
+                Pooling = false
+            }.ToString());
+            await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+            if (await TableExistsAsync(conn, "Stations", cancellationToken).ConfigureAwait(false))
+            {
+                stationCount = (int)await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "Stations";""", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (await TableExistsAsync(conn, "Tags", cancellationToken).ConfigureAwait(false))
+            {
+                tagCount = (int)await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "Tags";""", cancellationToken).ConfigureAwait(false);
+            }
+
+            if (await TableExistsAsync(conn, "ActiveSessions", cancellationToken).ConfigureAwait(false))
+            {
+                await using var cmd = conn.CreateCommand();
+                cmd.CommandText = """SELECT DISTINCT "MonthKey" FROM "ActiveSessions" WHERE "MonthKey" IS NOT NULL AND "MonthKey" <> '' ORDER BY "MonthKey";""";
+                await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                {
+                    var m = reader.GetString(0);
+                    if (!string.IsNullOrWhiteSpace(m))
+                    {
+                        activeSessionMonths.Add(m);
+                    }
+                }
+            }
+
+            if (await TableExistsAsync(conn, "MesOutboxItems", cancellationToken).ConfigureAwait(false))
+            {
+                mesOutboxIncluded = true;
+                mesOutboxTotal = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems";""", cancellationToken).ConfigureAwait(false);
+                mesOutboxPending = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
+                mesOutboxDeadLetter = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is SqliteException or IOException or InvalidOperationException)
+        {
+        }
+
+        var backedUpMonths = new HashSet<string>(StringComparer.Ordinal);
+        var monthSummaries = new List<BackupMonthSummary>();
+        long totalCurveRefs = 0;
+        long totalArchiveRefs = 0;
+        var referenceIntegrityOk = true;
+
+        foreach (var src in sources)
+        {
+            var month = DeriveDatabaseMonth(src.LogicalName);
+            if (month is null)
+            {
+                continue;
+            }
+
+            backedUpMonths.Add(month);
+            var stagedDb = ResolveChildPath(incompleteSet, src.LogicalName);
+            long collects = 0, sessions = 0, curves = 0, products = 0, curveRefs = 0, archiveRefs = 0;
+
+            try
+            {
+                await using var conn = new SqliteConnection(new SqliteConnectionStringBuilder
+                {
+                    DataSource = stagedDb,
+                    Mode = SqliteOpenMode.ReadOnly,
+                    Pooling = false
+                }.ToString());
+                await conn.OpenAsync(cancellationToken).ConfigureAwait(false);
+
+                if (await TableExistsAsync(conn, "CollectRecords", cancellationToken).ConfigureAwait(false))
+                {
+                    collects = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "CollectRecords";""", cancellationToken).ConfigureAwait(false);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = """SELECT "ArchivePath" FROM "CollectRecords" WHERE "ArchivePath" IS NOT NULL AND "ArchivePath" <> '';""";
+                    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        archiveRefs++;
+                        var rel = reader.GetString(0).Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                        var target = Path.Combine(incompleteSet, "archive", rel);
+                        if (!File.Exists(target))
+                        {
+                            referenceIntegrityOk = false;
+                        }
+                    }
+                }
+
+                if (await TableExistsAsync(conn, "PalletSessions", cancellationToken).ConfigureAwait(false))
+                {
+                    sessions = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "PalletSessions";""", cancellationToken).ConfigureAwait(false);
+                }
+
+                if (await TableExistsAsync(conn, "CurveRecords", cancellationToken).ConfigureAwait(false))
+                {
+                    curves = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "CurveRecords";""", cancellationToken).ConfigureAwait(false);
+                    await using var cmd = conn.CreateCommand();
+                    cmd.CommandText = """SELECT "RelativePath" FROM "CurveRecords" WHERE "RelativePath" IS NOT NULL AND "RelativePath" <> '';""";
+                    await using var reader = await cmd.ExecuteReaderAsync(cancellationToken).ConfigureAwait(false);
+                    while (await reader.ReadAsync(cancellationToken).ConfigureAwait(false))
+                    {
+                        curveRefs++;
+                        var rel = reader.GetString(0).Replace('/', Path.DirectorySeparatorChar).TrimStart(Path.DirectorySeparatorChar);
+                        var target = Path.Combine(incompleteSet, "curves", rel);
+                        if (!File.Exists(target))
+                        {
+                            referenceIntegrityOk = false;
+                        }
+                    }
+                }
+
+                if (await TableExistsAsync(conn, "ProductRecords", cancellationToken).ConfigureAwait(false))
+                {
+                    products = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "ProductRecords";""", cancellationToken).ConfigureAwait(false);
+                }
+            }
+            catch (Exception ex) when (ex is SqliteException or IOException or InvalidOperationException)
+            {
+                referenceIntegrityOk = false;
+            }
+
+            totalCurveRefs += curveRefs;
+            totalArchiveRefs += archiveRefs;
+            monthSummaries.Add(new BackupMonthSummary
+            {
+                MonthKey = month,
+                RuntimeSchemaVersion = runtimeSchemaVersions.TryGetValue(month, out var v) ? v : null,
+                CollectRecords = collects,
+                PalletSessions = sessions,
+                CurveRecords = curves,
+                ProductRecords = products,
+                CurveReferenceCount = curveRefs,
+                ArchiveReferenceCount = archiveRefs
+            });
+        }
+
+        var missingMonths = activeSessionMonths
+            .Where(m => !backedUpMonths.Contains(m))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(m => m, StringComparer.Ordinal)
+            .ToList();
+        if (missingMonths.Count > 0)
+        {
+            referenceIntegrityOk = false;
+        }
+
+        var mapping = new ConfigMonthMappingInfo
+        {
+            ConfigVersion = configVersion,
+            ConfigSchemaVersion = configSchemaVersion,
+            StationCount = stationCount,
+            TagCount = tagCount,
+            ActiveSessionMonths = activeSessionMonths,
+            MissingReferencedMonths = missingMonths,
+            Months = monthSummaries.OrderBy(m => m.MonthKey, StringComparer.Ordinal).ToList()
+        };
+
+        return (mapping, mesOutboxIncluded, mesOutboxTotal, mesOutboxPending, mesOutboxDeadLetter,
+            totalCurveRefs, totalArchiveRefs, referenceIntegrityOk);
+    }
+
+    private static async Task<long> ScalarLongAsync(SqliteConnection connection, string sql, CancellationToken cancellationToken)
+    {
+        await using var cmd = connection.CreateCommand();
+        cmd.CommandText = sql;
+        var scalar = await cmd.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false);
+        return scalar is null or DBNull ? 0 : Convert.ToInt64(scalar);
     }
 }

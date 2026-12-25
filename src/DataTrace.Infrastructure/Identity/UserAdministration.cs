@@ -253,7 +253,7 @@ public sealed class UserAdministration : IUserAdministration
             }
         }
 
-        // 权限发生变化立即轮换安全戳并递增权限版本：旧 Cookie / 旧电路在下次请求或敏感操作校验时被拒绝。
+        // 权限发生变化立即轮换安全戳并递增权限版本：旧 Cookie / 旧电路在下次请求或敏感操作校验时被拒绝，同时撤销该用户的活跃 MCP 令牌。
         if (toRemove.Count > 0 || toAdd.Count > 0)
         {
             user.PermissionVersion++;
@@ -262,6 +262,7 @@ public sealed class UserAdministration : IUserAdministration
             {
                 failures.Add("轮换安全戳失败：" + IdentityErrorText.Format(stamped));
             }
+            await RevokeUserMcpTokensAsync(user.UserName ?? userName, actor, cancellationToken).ConfigureAwait(false);
         }
 
         var actualUser = await _users.FindByIdAsync(user.Id).ConfigureAwait(false);
@@ -593,6 +594,8 @@ public sealed class UserAdministration : IUserAdministration
                 .ConfigureAwait(false);
         }
 
+        await RevokeUserMcpTokensAsync(user.UserName ?? userName, actor, cancellationToken).ConfigureAwait(false);
+
         var successMessage = action == "Delete" ? $"已删除 {userName}（已禁用，可重新启用）" : $"已禁用 {userName}";
         return await FinishAsync(
                 actor,
@@ -702,6 +705,32 @@ public sealed class UserAdministration : IUserAdministration
         catch
         {
             // 权限拒绝是主流程要抛出的异常；审计写入失败不能把原拒绝原因吞掉。
+        }
+    }
+
+    private async Task RevokeUserMcpTokensAsync(string userName, string actor, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var active = await _db.McpAccessTokens
+                .Where(t => t.UserName == userName && t.RevokedAt == null)
+                .ToListAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (active.Count == 0)
+            {
+                return;
+            }
+
+            var now = DateTime.Now;
+            foreach (var token in active)
+            {
+                token.RevokedAt = now;
+                token.RevokedBy = actor;
+            }
+            await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception) when (!cancellationToken.IsCancellationRequested)
+        {
         }
     }
 

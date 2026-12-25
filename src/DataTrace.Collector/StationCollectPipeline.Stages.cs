@@ -4,6 +4,7 @@ using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -39,7 +40,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         await using var operationScope = _scopeFactory.CreateAsyncScope();
         var barrier = operationScope.ServiceProvider.GetRequiredService<IDataMaintenanceBarrier>();
         await using var maintenanceLease = await barrier.EnterReadAsync(cancellationToken).ConfigureAwait(false);
-        var triggerTime = DateTime.Now;
+        var triggerTime = _clock.GetUtcNow().UtcDateTime;
         var sw = Stopwatch.StartNew();
         // 采集开始时冻结 PLC 指向与工站目标；写回前发现配置被改动则拒绝旧确认落到新目标。
         var expectedConnectionFingerprint = ConfirmationTargetFingerprint.Of(connection);
@@ -48,12 +49,13 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         // 一次采集一个日志作用域：读取、判定、落库、故障、回写这几段散在四个类里，
         // 以前各自的日志只带工站码，同一工站连续两件就分不清哪行属于哪一件。
         // 作用域是 AsyncLocal 的，各工站的采集任务并发跑也互不串味。
-        using var scope = _logger.BeginScope(new Dictionary<string, object>
-        {
-            [CollectionLogScope.Station] = station.Code,
-            [CollectionLogScope.Trigger] = triggerTime.ToString("HH:mm:ss.fff"),
-            [CollectionLogScope.Correlation] = trace.CorrelationId
-        });
+        using var scope = CollectionLogScope.Begin(
+            _logger,
+            correlationId: trace.CorrelationId,
+            stationCode: station.Code,
+            plcName: connection.Name,
+            configVersion: config.Version,
+            trigger: triggerTime.ToString("HH:mm:ss.fff"));
 
         short resultCode = ResultCodes.InternalError;
         string? error = null;
@@ -65,6 +67,15 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         CollectSaveRequest? unpersistedRequest = null;
         long? deviceEventId = null;
         var evidenceCapture = new EvidenceCapture();
+        var receiptStore = operationScope.ServiceProvider.GetService<ICollectionEventReceiptStore>();
+        var receiptMonthKey = triggerTime.ToString("yyyyMM", System.Globalization.CultureInfo.InvariantCulture);
+        string? receiptEventIdentity = null;
+        var protocolVersion = DeviceEventProtocol.Enabled(station)
+            ? CollectionEventIdentityKey.DeviceEventProtocolVersion
+            : CollectionEventIdentityKey.DefaultProtocolVersion;
+        var plcAddressSummary = string.IsNullOrWhiteSpace(station.EventIdAddress)
+            ? $"{connection.Host}:{connection.Port}/{station.TriggerAddress}"
+            : $"{connection.Host}:{connection.Port}/{station.TriggerAddress}|{station.EventIdAddress}";
 
         SetStatus(station, StationRuntimeState.Busy, null, null, null, Judgement.None, null, null);
 
@@ -114,7 +125,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                 plcRetains,
                 "月库、本地 spool 与应急缓存同时失败，原始采集请求仅留在内存保护队列；掉电后无法恢复未落盘原值。",
                 request.Record.TriggerTime,
-                DateTime.Now,
+                _clock.GetUtcNow().UtcDateTime,
                 EventIdentity: request.Record.EventIdentity,
                 DeviceTargetFingerprint: expectedTargetFingerprint,
                 ConfigurationRevisionId: config.ConfigurationRevisionId,
@@ -142,7 +153,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                         Severity: AlarmSeverity.Critical,
                         CollectRecordMonthKey: request.MonthKey,
                         CollectRecordId: request.Record.Id > 0 ? request.Record.Id : null),
-                        DateTime.Now,
+                        _clock.GetUtcNow().UtcDateTime,
                         CancellationToken.None).ConfigureAwait(false);
                     await incidents.RaiseAsync(new LineAlarm(
                         $"dual-storage:{station.Id}",
@@ -152,7 +163,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                         Severity: AlarmSeverity.Critical,
                         CollectRecordMonthKey: request.MonthKey,
                         CollectRecordId: request.Record.Id > 0 ? request.Record.Id : null),
-                        DateTime.Now,
+                        _clock.GetUtcNow().UtcDateTime,
                         CancellationToken.None).ConfigureAwait(false);
                 }
             }
@@ -178,11 +189,99 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                 _stages.Skip(CollectStage.EventIdentityLock, trace, station.Code, "未启用设备事件号协议");
             }
 
+            if (receiptStore is not null && deviceEventId is { } lockedEventId)
+            {
+                receiptEventIdentity = CollectionEventIdentityKey.Build(
+                    siteId: null,
+                    plcConnectionId: connection.Id,
+                    plcAddress: plcAddressSummary,
+                    deviceTargetFingerprint: expectedTargetFingerprint,
+                    deviceBatch: null,
+                    deviceEventId: lockedEventId,
+                    stationId: station.Id,
+                    palletCode: null,
+                    triggerTimeUtc: triggerTime.ToUniversalTime(),
+                    protocolVersion: protocolVersion);
+                var receiveResult = await receiptStore.TryReceiveAsync(new CollectionEventReceipt
+                {
+                    EventIdentity = receiptEventIdentity,
+                    DeviceEventId = lockedEventId,
+                    PlcConnectionId = connection.Id,
+                    PlcAddress = plcAddressSummary,
+                    DeviceTargetFingerprint = expectedTargetFingerprint,
+                    StationId = station.Id,
+                    StationCode = station.Code,
+                    MonthKey = receiptMonthKey,
+                    TriggerTime = triggerTime,
+                    TriggerTimeUtc = triggerTime.ToUniversalTime(),
+                    ProtocolVersion = protocolVersion,
+                    ConfigurationVersion = config.Version,
+                    ConfigurationRevisionId = config.ConfigurationRevisionId,
+                    ProcessingStatus = CollectionEventProcessingStatus.Received,
+                    ConfirmationStatus = CollectionEventConfirmationStatus.Pending
+                }, cancellationToken).ConfigureAwait(false);
+                receiptMonthKey = receiveResult.Receipt.MonthKey;
+            }
+
             outcome = await CollectAndSaveAsync(station, connection, config, queue, triggerTime, sw, cancellationToken, deviceEventId, trace, evidenceCapture)
                 .ConfigureAwait(false);
             saved = outcome.Record;
             resultCode = saved.ResultCode;
             error = saved.ErrorMessage;
+            using var pieceCorrelationScope = CollectionLogScope.Begin(
+                _logger,
+                correlationId: trace.CorrelationId,
+                serialNo: saved.SerialNo,
+                palletCode: saved.PalletCode,
+                stationCode: station.Code,
+                plcName: connection.Name,
+                deviceEventId: saved.DeviceEventId ?? deviceEventId,
+                configVersion: config.Version,
+                mesMessageId: saved.Id > 0 ? $"record-{saved.Id}" : null,
+                trigger: triggerTime.ToString("HH:mm:ss.fff"));
+            if (receiptStore is not null)
+            {
+                receiptEventIdentity ??= saved.EventIdentity ?? CollectionEventIdentityKey.Build(
+                    siteId: saved.SiteId,
+                    plcConnectionId: connection.Id,
+                    plcAddress: plcAddressSummary,
+                    deviceTargetFingerprint: expectedTargetFingerprint,
+                    deviceBatch: saved.DeviceBatch,
+                    deviceEventId: saved.DeviceEventId ?? deviceEventId,
+                    stationId: station.Id,
+                    palletCode: saved.PalletCode,
+                    triggerTimeUtc: saved.TriggerTimeUtc ?? triggerTime.ToUniversalTime(),
+                    protocolVersion: protocolVersion);
+                if (outcome.Duplicate is null && saved.Id > 0)
+                {
+                    await receiptStore.TryReceiveAsync(new CollectionEventReceipt
+                    {
+                        EventIdentity = receiptEventIdentity,
+                        DeviceEventId = saved.DeviceEventId ?? deviceEventId,
+                        SiteId = saved.SiteId,
+                        DeviceId = saved.DeviceId,
+                        DeviceBatch = saved.DeviceBatch,
+                        PlcConnectionId = connection.Id,
+                        PlcAddress = plcAddressSummary,
+                        DeviceTargetFingerprint = expectedTargetFingerprint,
+                        StationId = station.Id,
+                        StationCode = station.Code,
+                        PalletCode = saved.PalletCode,
+                        SerialNo = saved.SerialNo,
+                        MonthKey = outcome.MonthKey,
+                        TriggerTime = saved.TriggerTime,
+                        TriggerTimeUtc = saved.TriggerTimeUtc ?? triggerTime.ToUniversalTime(),
+                        ProtocolVersion = protocolVersion,
+                        ConfigurationVersion = config.Version,
+                        ConfigurationRevisionId = config.ConfigurationRevisionId,
+                        ProcessingStatus = CollectionEventProcessingStatus.Received,
+                        ConfirmationStatus = CollectionEventConfirmationStatus.Pending
+                    }, cancellationToken).ConfigureAwait(false);
+                    receiptMonthKey = outcome.MonthKey;
+                    await receiptStore.MarkEvaluatedAsync(receiptMonthKey, receiptEventIdentity, saved.PalletCode, saved.SerialNo, resultCode, cancellationToken).ConfigureAwait(false);
+                    await receiptStore.MarkPersistedAsync(receiptMonthKey, receiptEventIdentity, saved.Id, saved.PalletSessionId, saved.SerialNo, resultCode, cancellationToken).ConfigureAwait(false);
+                }
+            }
             if (outcome.Duplicate is { } duplicate)
             {
                 if (duplicate.Conflict)
@@ -270,9 +369,27 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             writeBack = new WriteBackOutcome(0, false,
                 suppressReason ?? (storageHeld ? "双持久化失败，按安全策略不写 PLC" : "采集取消，按安全策略不写 PLC"));
             _stages.Skip(CollectStage.PlcWriteBack, trace, station.Code, writeBack.Error);
+            if (receiptStore is not null && !string.IsNullOrWhiteSpace(receiptEventIdentity))
+            {
+                await receiptStore.MarkWriteBackAsync(
+                    receiptMonthKey,
+                    receiptEventIdentity,
+                    CollectionEventConfirmationStatus.Suppressed,
+                    writeBack.Error,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
         }
         else
         {
+            if (receiptStore is not null && !string.IsNullOrWhiteSpace(receiptEventIdentity))
+            {
+                await receiptStore.MarkWriteBackAsync(
+                    receiptMonthKey,
+                    receiptEventIdentity,
+                    CollectionEventConfirmationStatus.Pending,
+                    cancellationToken: CancellationToken.None).ConfigureAwait(false);
+            }
+
             var confirmationCode = DeviceEventProtocol.Enabled(station) ? outcome?.ConfirmationResultCode ?? resultCode : resultCode;
             if (outcome?.Spooled == true)
             {
@@ -327,6 +444,37 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             statusError = string.IsNullOrWhiteSpace(error) ? detail : $"{error}；{detail}";
         }
 
+        if (_recordingCoordinator?.IsRecording(connection.Id) == true)
+        {
+            var rawWords = new Dictionary<string, ushort[]>(StringComparer.OrdinalIgnoreCase);
+            if (evidenceCapture.PlcPlan is { } capturedPlan && evidenceCapture.PlcBuffers is { } capturedBuffers)
+            {
+                for (var b = 0; b < capturedPlan.Plan.Blocks.Count && b < capturedBuffers.Length; b++)
+                {
+                    var key = capturedPlan.Plan.Blocks[b].StartAddress().Original;
+                    rawWords[key] = (ushort[])capturedBuffers[b].Clone();
+                }
+            }
+
+            _recordingCoordinator.RecordTrigger(new DataTrace.Application.Runtime.CollectionReplay.PlcRecordedTrigger(
+                Sequence: 0,
+                TimestampOffsetMs: 0,
+                ConnectionId: connection.Id,
+                StationId: station.Id,
+                StationCode: station.Code,
+                TriggerAddress: station.TriggerAddress,
+                PalletCode: saved?.PalletCode ?? unpersistedRequest?.Record.PalletCode ?? evidenceCapture.PalletCode ?? "",
+                SerialNo: saved?.SerialNo ?? unpersistedRequest?.Record.SerialNo ?? "",
+                RecipeCode: saved?.RecipeCode ?? unpersistedRequest?.Record.RecipeCode ?? "",
+                DeviceEventId: deviceEventId,
+                RawWordsByAddress: rawWords,
+                RawBitsByAddress: new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase),
+                OriginalJudgement: saved?.Judgement ?? unpersistedRequest?.Record.Judgement ?? Judgement.None,
+                OriginalResultCode: resultCode,
+                DurationMs: (int)sw.ElapsedMilliseconds,
+                ErrorMessage: statusError));
+        }
+
         SetStatus(
             station,
             fault ? StationRuntimeState.Fault : StationRuntimeState.Idle,
@@ -363,6 +511,15 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             // 之前"finally 里才留证"的写法，提交后到留证前的断电仍会让同一件被重新采集。
             if (writeBack.Ok)
             {
+                if (receiptStore is not null && !string.IsNullOrWhiteSpace(receiptEventIdentity))
+                {
+                    await receiptStore.MarkConfirmedAsync(
+                        receiptMonthKey,
+                        receiptEventIdentity,
+                        DateTime.UtcNow,
+                        CancellationToken.None).ConfigureAwait(false);
+                }
+
                 if (saved.Id > 0 && !string.IsNullOrWhiteSpace(outcome?.MonthKey))
                 {
                     await _pending.DeleteByRecordIdAsync(outcome.MonthKey, saved.Id, CancellationToken.None)
@@ -411,6 +568,17 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                     {
                         _logger.LogCritical(ex, "工站 {Station} 回写不确定且未能持久标记人工核对；原待确认保护保留", station.Code);
                     }
+                }
+                if (receiptStore is not null && !string.IsNullOrWhiteSpace(receiptEventIdentity))
+                {
+                    await receiptStore.MarkWriteBackAsync(
+                        receiptMonthKey,
+                        receiptEventIdentity,
+                        needsManualReview
+                            ? CollectionEventConfirmationStatus.ManualReviewRequired
+                            : CollectionEventConfirmationStatus.Failed,
+                        writeBack.Error,
+                        CancellationToken.None).ConfigureAwait(false);
                 }
                 _logger.LogWarning(
                     "工站 {Station} 回写未确认，留证保持人工核对阻塞：流水 {Serial} 结果 {Result}",

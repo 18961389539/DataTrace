@@ -17,6 +17,9 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
     private readonly TcpListener _listener;
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
+    private readonly object _clientsGate = new();
+    private readonly List<TcpClient> _clients = [];
+    private readonly Dictionary<int, ushort> _memory = [];
 
     public FakeSiemensS7Server()
     {
@@ -61,6 +64,43 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
     /// <summary>回完当前响应后断开，用于验证断线与自动重连。</summary>
     public bool DropConnectionAfterResponse { get; set; }
 
+    public TimeSpan ResponseDelay { get; set; }
+
+    public byte? ForcedErrorCode { get; set; }
+
+    public bool AllZeroResponse { get; set; }
+
+    public void SetDbWord(int wordOffset, params ushort[] words)
+    {
+        lock (_memory)
+        {
+            for (var i = 0; i < words.Length; i++)
+            {
+                _memory[wordOffset + i] = words[i];
+            }
+        }
+    }
+
+    public void DropConnections()
+    {
+        lock (_clientsGate)
+        {
+            foreach (var client in _clients.ToArray())
+            {
+                try { client.Close(); } catch { }
+            }
+        }
+    }
+
+    public static int GetClosedPort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
+
     private async Task AcceptLoopAsync()
     {
         while (!_cts.IsCancellationRequested)
@@ -76,6 +116,7 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
             }
 
             ConnectionCount++;
+            lock (_clientsGate) { _clients.Add(client); }
             _ = Task.Run(() => ServeAsync(client));
         }
     }
@@ -84,46 +125,66 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
     {
         using (client)
         {
-            var stream = client.GetStream();
-            while (!_cts.IsCancellationRequested)
+            try
             {
-                // TPKT：版本(0) 保留(1) 长度(2-3)，长度含头本身。
-                var header = new byte[4];
-                if (!await ReadExactAsync(stream, header, _cts.Token).ConfigureAwait(false))
+                var stream = client.GetStream();
+                while (!_cts.IsCancellationRequested)
                 {
-                    return;
-                }
+                    // TPKT：版本(0) 保留(1) 长度(2-3)，长度含头本身。
+                    var header = new byte[4];
+                    if (!await ReadExactAsync(stream, header, _cts.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
-                var length = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2));
-                if (length < 4 || length > 512)
-                {
-                    return;
-                }
+                    var length = BinaryPrimitives.ReadUInt16BigEndian(header.AsSpan(2));
+                    if (length < 4 || length > 512)
+                    {
+                        return;
+                    }
 
-                var body = new byte[length - 4];
-                if (!await ReadExactAsync(stream, body, _cts.Token).ConfigureAwait(false))
-                {
-                    return;
-                }
+                    var body = new byte[length - 4];
+                    if (!await ReadExactAsync(stream, body, _cts.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
-                var request = header.Concat(body).ToArray();
-                lock (Requests)
-                {
-                    Requests.Add(request);
-                }
+                    var request = header.Concat(body).ToArray();
+                    lock (Requests)
+                    {
+                        Requests.Add(request);
+                    }
 
-                var reply = BuildResponse(request);
-                if (TruncateFrameBytes is int truncateFrame)
-                {
-                    reply = reply[..Math.Min(reply.Length, truncateFrame)];
-                }
+                    var reply = BuildResponse(request);
+                    if (ResponseDelay > TimeSpan.Zero && request.Length > 17 && request[17] is 0x04 or 0x05)
+                    {
+                        await Task.Delay(ResponseDelay, _cts.Token).ConfigureAwait(false);
+                    }
 
-                await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
-                await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
-                if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
-                {
-                    return;
+                    if (AllZeroResponse && request.Length > 17 && request[17] is 0x04 or 0x05)
+                    {
+                        Array.Clear(reply, 0, reply.Length);
+                    }
+
+                    if (TruncateFrameBytes is int truncateFrame && request.Length > 17 && request[17] is 0x04 or 0x05)
+                    {
+                        reply = reply[..Math.Min(reply.Length, truncateFrame)];
+                    }
+
+                    await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
+                    if ((DropConnectionAfterResponse || TruncateFrameBytes is not null) && request.Length > 17 && request[17] is 0x04 or 0x05)
+                    {
+                        return;
+                    }
                 }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                lock (_clientsGate) { _clients.Remove(client); }
             }
         }
     }
@@ -136,6 +197,21 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
     {
         if (request.Length > 17 && request[17] == 0x05)
         {
+            // S7 写请求：解析起始偏移(28..30)与写入数据(35..)，存入内存以支持写后读回。
+            if (request.Length > 35)
+            {
+                var writeStartBits = (request[28] << 16) | (request[29] << 8) | request[30];
+                var writeStartWord = writeStartBits / 16;
+                var writeBytes = request.Length - 35;
+                lock (_memory)
+                {
+                    for (var i = 0; i + 1 < writeBytes; i += 2)
+                    {
+                        _memory[writeStartWord + i / 2] = (ushort)((request[35 + i] << 8) | request[35 + i + 1]);
+                    }
+                }
+            }
+
             // 写应答：IoTClient 只看整包最后一个字节是否为 0xFF。
             var ack = new byte[22];
             ack[0] = 0x03;
@@ -143,7 +219,7 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
             BinaryPrimitives.WriteUInt16BigEndian(ack.AsSpan(2), (ushort)ack.Length);
             ack[15] = 0x05;
             ack[16] = 0x00;
-            ack[21] = 0xFF;
+            ack[21] = ForcedErrorCode ?? (byte)0xFF;
             return ack;
         }
 
@@ -158,12 +234,12 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
         }
 
         var payload = new byte[26 + byteCount];
-        // IoTClient 会检查包内固定位置的"异常代码"，这里一律给成功。
+        // IoTClient 会检查包内固定位置的"异常代码"，这里按 ForcedErrorCode 或成功返回。
         if (payload.Length > 22)
         {
             payload[15] = 0x04;
             payload[16] = 0x01;
-            payload[17] = 0xFF;
+            payload[17] = ForcedErrorCode ?? (byte)0xFF;
         }
 
         // 数据段：第 i 个字按大端（高字节在前）落两个字。
@@ -177,7 +253,19 @@ internal sealed class FakeSiemensS7Server : IAsyncDisposable
         var dataStart = payload.Length - byteCount;
         for (var i = 0; i + 1 < byteCount; i += 2)
         {
-            var word = WordAtAddress is { } byAddress ? byAddress(startWord + i / 2) : WordAt(i / 2);
+            ushort word;
+            lock (_memory)
+            {
+                if (_memory.TryGetValue(startWord + i / 2, out var stored))
+                {
+                    word = stored;
+                }
+                else
+                {
+                    word = WordAtAddress is { } byAddress ? byAddress(startWord + i / 2) : WordAt(i / 2);
+                }
+            }
+
             payload[dataStart + i] = (byte)(word >> 8);
             payload[dataStart + i + 1] = (byte)word;
         }

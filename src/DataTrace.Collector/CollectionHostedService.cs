@@ -23,7 +23,7 @@ using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Collector;
 
-public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess, INonProductionWorkGate, IShutdownParticipant
+public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess, INonProductionWorkGate, IShutdownParticipant, IShutdownDiagnosticParticipant
 {
     private const string StartupTriggerBlockedReason = "启动时触发已有效，需现场核对并使设备先回到非触发状态";
     /// <summary>
@@ -81,6 +81,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     private readonly Dictionary<int, string> _signatures = new();
     private readonly WarningThrottle _warnings = new();
     private readonly DataTrace.Application.Configuration.IConfigurationRuntimeReloadState? _reloadState;
+    private readonly PlcRecordingCoordinator? _recordingCoordinator;
+    private readonly TimeProvider _clock;
     private AppConfigurationSnapshot? _snapshot;
     private int _configVersion = -1;
     private bool _recoveryReady;
@@ -88,6 +90,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     // _sequencedStop 表示阶段 1-5 已由停机流水线收尾，框架 StopAsync 只停扫描循环即可。
     private volatile bool _stopIntake;
     private volatile bool _sequencedStop;
+    private IReadOnlyList<string> _timedOutIncompleteTasks = [];
 
     public CollectionHostedService(
         IServiceScopeFactory scopeFactory,
@@ -103,9 +106,13 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         StationIsolationGovernor? stationIsolation = null,
         CollectionScheduler? scheduler = null,
         DataTrace.Application.Configuration.IConfigurationRuntimeReloadState? reloadState = null,
-        IEmergencyCacheStore? emergencyCache = null)
+        IEmergencyCacheStore? emergencyCache = null,
+        TimeProvider? timeProvider = null,
+        PlcRecordingCoordinator? recordingCoordinator = null)
     {
         _reloadState = reloadState;
+        _recordingCoordinator = recordingCoordinator;
+        _clock = timeProvider ?? TimeProvider.System;
         _scopeFactory = scopeFactory;
         _driverFactory = driverFactory;
         _pipeline = pipeline;
@@ -232,7 +239,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                     _recoveryReady = await ReconcileBeforeCollectionAsync(stoppingToken).ConfigureAwait(false);
                     if (!_recoveryReady)
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(2), stoppingToken).ConfigureAwait(false);
+                        await Task.Delay(TimeSpan.FromSeconds(2), _clock, stoppingToken).ConfigureAwait(false);
                         continue;
                     }
                 }
@@ -248,7 +255,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 var snapshot = _snapshot;
                 if (snapshot is null)
                 {
-                    await Task.Delay(200, stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(200), _clock, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -256,7 +263,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
                 if (!snapshot.Settings.CollectEnabled)
                 {
-                    await Task.Delay(500, stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(500), _clock, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -267,7 +274,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 // drains. Never dispatch the new snapshot through the previous target's queue.
                 if (_configVersion != snapshot.Version)
                 {
-                    await Task.Delay(20, stoppingToken).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromMilliseconds(20), _clock, stoppingToken).ConfigureAwait(false);
                     continue;
                 }
 
@@ -288,7 +295,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 // 工作量一涨，采样就悄悄变慢，而设置页上的数字还写着原值。
                 var interval = Math.Max(SettingsLimits.MinScanIntervalMs, snapshot.Settings.ScanIntervalMs);
                 var idleMs = Math.Max(interval - workMs.Value, MinLoopIdleMs);
-                await Task.Delay(TimeSpan.FromMilliseconds(idleMs), stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(idleMs), _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -299,7 +306,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 // 记在 1 秒重试等待之前：否则这一轮的工作量会把那 1 秒一起算进去。
                 workMs = roundSw.ElapsedMilliseconds;
                 _logger.LogError(ex, "采集扫描循环异常");
-                await Task.Delay(1000, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(1), _clock, stoppingToken).ConfigureAwait(false);
             }
             finally
             {
@@ -508,12 +515,15 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         {
             try
             {
-                var driver = _driverFactory.Create(plc);
+                var innerDriver = _driverFactory.Create(plc);
                 var owns = plc.Brand != PlcBrand.Simulator;
+                IPlcDriver driver = _recordingCoordinator is null
+                    ? innerDriver
+                    : new RecordingPlcDriver(plc.Id, innerDriver, _recordingCoordinator, owns);
                 // 每条连接必须带上自己的 ConnectionId：容量守卫键、遥测与诊断都按它隔离，
                 // 默认构造的 ConnectionId=0 会让多台 PLC 共用同一个容量键。
                 // 优先级配额保留默认 4:2:1，确保正常采集始终保有最低配额。
-                var queue = new PlcRequestQueue(driver, new PlcQueueOptions { ConnectionId = plc.Id }, owns);
+                var queue = new PlcRequestQueue(driver, new PlcQueueOptions { ConnectionId = plc.Id }, _recordingCoordinator is not null || owns);
                 _queues[plc.Id] = queue;
                 _capacityRegistry?.Register(queue.Capacity);
                 var health = driver.IsConnected
@@ -999,11 +1009,11 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 -station.Sequence,
                 station.Code))
             .ToList();
-        _scheduler.SynchronizeStations(registrations, DateTime.UtcNow);
+        _scheduler.SynchronizeStations(registrations, _clock.GetUtcNow().UtcDateTime);
         var plcBacklog = snapshot.PlcConnections
             .Where(plc => plc.Enabled && _queues.ContainsKey(plc.Id))
             .ToDictionary(plc => plc.Id, plc => _queues[plc.Id].PendingCount);
-        var shadowPlan = _scheduler.PlanRound(DateTime.UtcNow, plcBacklog);
+        var shadowPlan = _scheduler.PlanRound(_clock.GetUtcNow().UtcDateTime, plcBacklog);
 
         foreach (var plc in snapshot.PlcConnections.Where(x => x.Enabled))
         {
@@ -1469,7 +1479,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                             continue;
                         }
 
-                        if (DateTime.Now < pending.NextAttemptAt)
+                        if (_clock.GetUtcNow().UtcDateTime < pending.NextAttemptAt)
                         {
                             // 指数退避窗口内不动作：回写失败多数是通讯断了，别把重试打成报文风暴。
                             CountSkip("confirmation_backoff", missedTrigger: true);
@@ -1486,7 +1496,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                             continue;
                         }
 
-                        turns.Add(new CollectionActualTurn(station.Id, plc.Id, DateTime.UtcNow));
+                        turns.Add(new CollectionActualTurn(station.Id, plc.Id, _clock.GetUtcNow().UtcDateTime));
                         triggered++;
                         continue;
                     }
@@ -1521,7 +1531,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                         continue;
                     }
 
-                    turns.Add(new CollectionActualTurn(station.Id, plc.Id, DateTime.UtcNow));
+                    turns.Add(new CollectionActualTurn(station.Id, plc.Id, _clock.GetUtcNow().UtcDateTime));
                     triggered++;
                 }
             }
@@ -1712,7 +1722,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 _heartbeats[plc.Id] = state;
             }
 
-            if (DateTime.Now - state.LastWrite < TimeSpan.FromMilliseconds(Math.Max(200, plc.Heartbeat.IntervalMs)))
+            if (_clock.GetUtcNow().UtcDateTime - state.LastWrite < TimeSpan.FromMilliseconds(Math.Max(200, plc.Heartbeat.IntervalMs)))
             {
                 continue;
             }
@@ -1791,7 +1801,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             {
                 // 成功失败都推进下次尝试时间：扫描周期远小于心跳周期，
                 // 失败时若只在成功时推进，断线的 PLC 会被每个扫描周期重试一次。
-                state.LastWrite = DateTime.Now;
+                state.LastWrite = _clock.GetUtcNow().UtcDateTime;
             }
         }
     }
@@ -1818,14 +1828,16 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             return false;
         }
 
-        // 背压闸门（改进项 5）：采集任务队列饱和后暂停调度新任务，等在途消化。
+        // 背压闸门（改进项 5）：采集任务队列饱和后暂停调度新任务；单工站占用超限只隔离该工站。
+        var stationKey = stationId.ToString(System.Globalization.CultureInfo.InvariantCulture);
         _collectCapacity.ReportDepth(_tasks.Count);
         if (!_collectCapacity.TryAdmit())
         {
             skipReason = "backlog";
-            _collectCapacity.ReportRejected(DateTime.Now, $"工站 {stationId}");
-            _collectCapacity.SetBacklogReason("采集任务队列饱和，已暂停调度新任务，等待在途任务完成");
-            _logQueue.Enqueue(DateTime.Now, "Warn",
+            var nowUtc = _clock.GetUtcNow().UtcDateTime;
+            _collectCapacity.ReportStationRejected(stationKey, $"工站 {stationId}", nowUtc, $"工站 {stationId}",
+                "采集任务队列饱和，已暂停调度新任务，等待在途任务完成");
+            _logQueue.Enqueue(nowUtc, "Warn",
                 $"采集任务队列饱和，暂停调度工站 {stationId} 的新任务", "collect-capacity");
             return false;
         }
@@ -1834,9 +1846,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         if (!_stationIsolation.TryAcquire(stationId, cancellationToken, out var lease, out var isolationReason))
         {
             skipReason = "isolated";
-            _collectCapacity.ReportRejected(DateTime.Now, $"工站 {stationId} 隔离：{isolationReason}");
-            _collectCapacity.SetBacklogReason($"工站 {stationId} 当前被隔离：{isolationReason}");
-            _logQueue.Enqueue(DateTime.Now, "Warn",
+            var nowUtc = _clock.GetUtcNow().UtcDateTime;
+            _collectCapacity.ReportStationRejected(stationKey, $"工站 {stationId}", nowUtc, $"工站 {stationId} 隔离：{isolationReason}",
+                $"工站 {stationId} 当前被隔离：{isolationReason}");
+            _logQueue.Enqueue(nowUtc, "Warn",
                 $"工站 {stationId} 被隔离跳过：{isolationReason}", "station-isolation");
             return false;
         }
@@ -1848,12 +1861,12 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             lease.Dispose();
             // 工站忙：记一次推迟，积压原因写「上一件还在跑」—— 与配置错误的"跳过"区分开。
             skipReason = "busy";
-            _collectCapacity.ReportRejected(DateTime.Now, $"工站 {stationId} 忙");
-            _collectCapacity.SetBacklogReason("工站上一件采集仍在途，新触发被推迟");
+            _collectCapacity.ReportStationRejected(stationKey, $"工站 {stationId}", _clock.GetUtcNow().UtcDateTime,
+                $"工站 {stationId} 忙", "工站上一件采集仍在途，新触发被推迟");
             return false;
         }
 
-        _collectCapacity.OnEnqueued(DateTime.Now, $"工站 {stationId} 任务 {task.TaskId}");
+        _collectCapacity.OnStationEnqueued(stationKey, $"工站 {stationId}", _clock.GetUtcNow().UtcDateTime, $"工站 {stationId} 任务 {task.TaskId}", 1);
         _collectCapacity.ReportDepth(_tasks.Count);
 
         // 启动任务（第 2 步）：只能启动已登记的任务；取消早于执行时业务体不运行，
@@ -1895,6 +1908,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 }
 
                 lease.Dispose();
+                _collectCapacity.OnStationCompleted(stationKey, 1);
                 _collectCapacity.ReportDepth(_tasks.Count);
                 if (_tasks.IsEmpty)
                 {
@@ -1920,6 +1934,29 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     string IShutdownParticipant.Name => "采集宿主";
 
     IReadOnlySet<ShutdownPhase> IShutdownParticipant.Phases => OwnedShutdownPhases;
+
+    IReadOnlyList<string> IShutdownDiagnosticParticipant.GetIncompleteTasks()
+    {
+        var items = new List<string>(_timedOutIncompleteTasks);
+        foreach (var task in _tasks.SnapshotIncompleteTasks())
+        {
+            if (!items.Contains(task, StringComparer.Ordinal))
+            {
+                items.Add(task);
+            }
+        }
+
+        foreach (var pair in _pollRounds.Where(p => !p.Value.IsCompleted).OrderBy(p => p.Key))
+        {
+            var desc = $"PLC轮询(PlcConnectionId={pair.Key})";
+            if (!items.Contains(desc, StringComparer.Ordinal))
+            {
+                items.Add(desc);
+            }
+        }
+
+        return items;
+    }
 
     /// <summary>停机流水线入口：按阶段执行采集侧收尾（改进项 3，阶段 1-5）。</summary>
     async Task IShutdownParticipant.RunAsync(ShutdownPhase phase, CancellationToken budgetToken)
@@ -1958,16 +1995,29 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     private async Task AwaitInflightTasksStepAsync(CancellationToken budgetToken)
     {
         var stuck = await _tasks.WaitInflightAsync(Timeout.InfiniteTimeSpan, budgetToken).ConfigureAwait(false);
+        var timedOut = new List<string>();
         if (stuck > 0)
         {
-            _logger.LogWarning("停机等待在途任务到期，{Count} 个仍在执行，转入取消未开始/安全收尾", stuck);
+            var activeTasks = _tasks.SnapshotIncompleteTasks();
+            timedOut.AddRange(activeTasks);
+            _logger.LogWarning("停机等待在途任务到期，{Count} 个仍在执行（{Tasks}），转入取消未开始/安全收尾",
+                stuck, activeTasks.Count > 0 ? string.Join("；", activeTasks) : "无明细");
         }
 
         var stuckRounds = await DrainPollRoundsAsync(Timeout.InfiniteTimeSpan, budgetToken).ConfigureAwait(false);
         if (stuckRounds > 0)
         {
-            _logger.LogWarning("停机等待 {Count} 个在途轮询到期，继续后续阶段", stuckRounds);
+            var activeRounds = _pollRounds
+                .Where(p => !p.Value.IsCompleted)
+                .OrderBy(p => p.Key)
+                .Select(p => $"PLC轮询(PlcConnectionId={p.Key})")
+                .ToList();
+            timedOut.AddRange(activeRounds);
+            _logger.LogWarning("停机等待 {Count} 个在途轮询到期（{Rounds}），继续后续阶段",
+                stuckRounds, activeRounds.Count > 0 ? string.Join("；", activeRounds) : "无明细");
         }
+
+        _timedOutIncompleteTasks = timedOut;
     }
 
     /// <summary>
@@ -2006,12 +2056,26 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         {
             try
             {
-                await queue.DisposeAsync().AsTask().WaitAsync(budgetToken).ConfigureAwait(false);
+                using var perQueueCts = CancellationTokenSource.CreateLinkedTokenSource(budgetToken);
+                if (!budgetToken.IsCancellationRequested)
+                {
+                    perQueueCts.CancelAfter(TimeSpan.FromSeconds(2));
+                }
+
+                var disposeTask = queue.DisposeAsync().AsTask();
+                if (budgetToken.IsCancellationRequested)
+                {
+                    // 预算已耗尽时仍需触发所有队列释放，但只做短时等待，绝不跳过后续 PLC 连接。
+                    await Task.WhenAny(disposeTask, Task.Delay(TimeSpan.FromMilliseconds(200))).ConfigureAwait(false);
+                }
+                else
+                {
+                    await disposeTask.WaitAsync(perQueueCts.Token).ConfigureAwait(false);
+                }
             }
             catch (OperationCanceledException)
             {
-                _logger.LogWarning("PLC 队列释放达到停机预算");
-                break;
+                _logger.LogWarning("PLC 队列释放超时，继续释放其余队列");
             }
             catch (Exception ex)
             {

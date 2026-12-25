@@ -26,7 +26,8 @@ param(
     [string]$InstallRoot = 'D:\Apps\DataTrace',
     [int]$Port = 0,
     [int]$MinFreeSpaceMB = 1024,
-    [switch]$SkipPreflight
+    [switch]$SkipPreflight,
+    [string]$SigningCertThumbprint = ''
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '_common.ps1')
@@ -117,6 +118,67 @@ if ($null -ne $failureCode) {
 }
 
 $exe = Join-Path $Output 'DataTrace.Web.exe'
-Write-DtOk "发布成功: $exe"
+
+if ($SigningCertThumbprint) {
+    $signCert = Get-ChildItem -Path Cert:\CurrentUser\My, Cert:\LocalMachine\My -ErrorAction SilentlyContinue |
+        Where-Object { $_.Thumbprint -eq $SigningCertThumbprint } | Select-Object -First 1
+    if (-not $signCert) {
+        Write-DtFail "未找到代码签名证书: $SigningCertThumbprint"
+        exit 1
+    }
+    $sigRes = Set-AuthenticodeSignature -FilePath $exe -Certificate $signCert
+    if ($sigRes.Status -ne 'Valid') {
+        Write-DtFail "Authenticode 签名失败: $($sigRes.StatusMessage)"
+        exit 1
+    }
+    Write-DtOk "已使用证书签名 DataTrace.Web.exe ($SigningCertThumbprint)"
+}
+
+# 生成发布包完整性清单与签名（release-manifest.json）
+$releaseFiles = @()
+$outputPrefix = [IO.Path]::GetFullPath($Output).TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+foreach ($item in (Get-ChildItem -LiteralPath $Output -File -Recurse | Sort-Object FullName)) {
+    if ($item.Name -eq 'release-manifest.json') { continue }
+    $rel = $item.FullName.Substring($outputPrefix.Length).Replace('\', '/')
+    $hash = (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+    $releaseFiles += [ordered]@{
+        file = $rel
+        sizeBytes = [long]$item.Length
+        sha256 = $hash
+    }
+}
+$appVer = Get-DtAppVersion -ExePath $exe
+$buildCommit = Get-DtBuildStamp -ExePath $exe
+$publishedAt = (Get-Date).ToString('o')
+$canonical = (($releaseFiles | ForEach-Object { "$($_.file)|$($_.sizeBytes)|$($_.sha256)" }) -join "`n")
+$canonicalBytes = [System.Text.Encoding]::UTF8.GetBytes("appVersion=$appVer`nbuildCommit=$buildCommit`npublishedAt=$publishedAt`n$canonical")
+$sha = [System.Security.Cryptography.SHA256]::Create()
+try { $canonicalSha = ([BitConverter]::ToString($sha.ComputeHash($canonicalBytes))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+$releaseKey = $env:DATATRACE_RELEASE_SIGNING_KEY
+$sigAlg = 'sha256-digest'
+$sigVal = $canonicalSha
+if (-not [string]::IsNullOrWhiteSpace($releaseKey)) {
+    $sigAlg = 'hmac-sha256'
+    $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,[System.Text.Encoding]::UTF8.GetBytes($releaseKey.Trim()))
+    try { $sigVal = ([BitConverter]::ToString($hmac.ComputeHash($canonicalBytes))).Replace('-', '').ToLowerInvariant() } finally { $hmac.Dispose() }
+}
+$releaseManifest = [ordered]@{
+    formatVersion = 1
+    appVersion = $appVer
+    buildCommit = $buildCommit
+    publishedAt = $publishedAt
+    authenticodeSigned = [bool](-not [string]::IsNullOrWhiteSpace($SigningCertThumbprint))
+    signature = [ordered]@{
+        algorithm = $sigAlg
+        canonicalSha256 = $canonicalSha
+        signature = $sigVal
+    }
+    files = $releaseFiles
+}
+[System.IO.File]::WriteAllText(
+    (Join-Path $Output 'release-manifest.json'),
+    ($releaseManifest | ConvertTo-Json -Depth 6),
+    [System.Text.UTF8Encoding]::new($false))
+Write-DtOk "发布成功（含完整性清单 $sigAlg, $($releaseFiles.Count) 个文件）: $exe"
 Write-Host "OUTPUT=$Output"
 exit 0

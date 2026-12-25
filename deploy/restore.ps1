@@ -90,13 +90,16 @@ try {
     }
     if ([string]::IsNullOrWhiteSpace($BackupSet)) { throw "Specify -BackupSet or -Latest" }
 
-    # Refuse legacy DB-only backup sets and validate every byte before stopping production.
+    # Refuse legacy DB-only backup sets and validate every byte + signature before stopping production.
     $selected = Assert-FullBackupSet -BackupSet $BackupSet -InstallDir $InstallDir
     $BackupSet = $selected.Path
+    $sigAlg = if ($selected.Manifest.PSObject.Properties['signature'] -and $selected.Manifest.signature) { [string]$selected.Manifest.signature.algorithm } else { 'none' }
+    $appVer = if ($selected.Manifest.PSObject.Properties['appVersion']) { [string]$selected.Manifest.appVersion } else { '' }
     Write-DtInfo "InstallDir : $InstallDir"
     Write-DtInfo "DataRoot   : $dataRoot"
     Write-DtInfo "BackupSet  : $BackupSet"
-    Write-DtOk "Preflight passed: $($selected.Summary.DatabaseCount) databases, $($selected.Summary.FileCount) files, SHA-256 and SQLite checks passed"
+    Write-DtInfo "Signature  : $sigAlg  AppVersion=$appVer"
+    Write-DtOk "Preflight passed: $($selected.Summary.DatabaseCount) databases, $($selected.Summary.FileCount) files, signature, SHA-256 and SQLite checks passed"
 
     $pidFile = Get-PidFilePath -InstallDir $InstallDir
     $instancePid = $null

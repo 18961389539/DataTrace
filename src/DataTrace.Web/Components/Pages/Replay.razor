@@ -1,0 +1,576 @@
+@page "/replay"
+@attribute [Authorize(Roles = "Administrator,Engineer")]
+@using System.Text
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Runtime.CollectionReplay
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Globalization
+@inject IConfigRepository Config
+@inject IPlcRecordingController Recorder
+@inject IPlcRecordingStore RecordingStore
+@inject ICollectionSessionReplayService ReplayService
+@inject IPlcReplayReportStore ReportStore
+@inject IJSRuntime Js
+@inject DtToast Toast
+
+<PageHeader Title="@PageTitles.Replay" Description="@PageDescriptions.Replay" Busy="@(_loading || _replaying)">
+    <Actions>
+        @if (_result is not null)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.Description" Disabled="_exporting"
+                       OnClick="@(() => ExportAsync(_result, true))">导出 HTML 报告</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.TableChart" Disabled="_exporting"
+                       OnClick="@(() => ExportAsync(_result, false))">导出 CSV 明细</MudButton>
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                   StartIcon="@Icons.Material.Filled.Refresh" Disabled="_loading"
+                   OnClick="RefreshAllAsync">刷新</MudButton>
+    </Actions>
+</PageHeader>
+
+@if (_error is not null)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">@_error</MudAlert>
+}
+
+@* 1. 按需录制控制台 *@
+<MudPaper Class="pa-4 mb-3">
+    <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+        <MudText Typo="Typo.subtitle1">按需录制控制</MudText>
+        @if (_status.IsRecording)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">
+                录制中 · @_status.SessionName
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                操作 @_status.OperationCount · 触发 @_status.TriggerCount · 异常 @_status.ErrorCount
+                @if (_status.RemainingSeconds is { } rem)
+                {
+                    @($" · 剩余 {rem}s")
+                }
+            </MudChip>
+        }
+        else
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Default" Variant="Variant.Outlined">未录制（零开销透传）</MudChip>
+        }
+    </MudStack>
+
+    <MudGrid Spacing="2" AlignItems="AlignItems.Center">
+        <MudItem xs="12" md="3">
+            <MudTextField T="string" Label="录制会话名称" @bind-Value="_recordName" Margin="Margin.Dense"
+                          Variant="Variant.Outlined" Disabled="_status.IsRecording" Placeholder="留空自动按时间命名" />
+        </MudItem>
+        <MudItem xs="12" md="3">
+            <MudSelect T="int?" Label="目标 PLC 连接" @bind-Value="_recordConnectionId" Dense="true"
+                       Variant="Variant.Outlined" Disabled="_status.IsRecording">
+                <MudSelectItem T="int?" Value="@((int?)null)">全部 PLC 连接</MudSelectItem>
+                @if (_snapshot is not null)
+                {
+                    @foreach (var plc in _snapshot.PlcConnections)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)plc.Id)">@plc.Name (#@plc.Id)</MudSelectItem>
+                    }
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudNumericField T="int" Label="最大时长(分钟)" @bind-Value="_maxDurationMinutes" Min="1" Max="240"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="_status.IsRecording" />
+        </MudItem>
+        <MudItem xs="6" md="2">
+            <MudNumericField T="int" Label="最大操作数" @bind-Value="_maxOperations" Min="100" Max="1000000"
+                             Margin="Margin.Dense" Variant="Variant.Outlined" Disabled="_status.IsRecording" />
+        </MudItem>
+        <MudItem xs="12" md="2">
+            @if (!_status.IsRecording)
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Error" FullWidth="true"
+                           StartIcon="@Icons.Material.Filled.FiberManualRecord" OnClick="StartRecordingAsync">
+                    开始录制
+                </MudButton>
+            }
+            else
+            {
+                <MudButton Variant="Variant.Filled" Color="Color.Warning" FullWidth="true"
+                           StartIcon="@Icons.Material.Filled.Stop" OnClick="StopRecordingAsync">
+                    停止并保存
+                </MudButton>
+            }
+        </MudItem>
+    </MudGrid>
+</MudPaper>
+
+@* 2. 已录制会话列表 + 离线回放配置 *@
+<MudGrid Spacing="3" Class="mb-3">
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Style="height:100%;">
+            <MudText Typo="Typo.subtitle1" Class="mb-2">已录制会话 (@_recordings.Count)</MudText>
+            @if (_recordings.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted">暂无录制会话。可在上方开启按需录制以捕获真实 PLC 读数与触发序列。</MudText>
+            }
+            else
+            {
+                <MudTable Items="_recordings" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                    <HeaderContent>
+                        <MudTh>会话名称</MudTh>
+                        <MudTh>时间</MudTh>
+                        <MudTh>触发/操作/异常</MudTh>
+                        <MudTh>操作</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>
+                            <MudText Typo="Typo.body2">@context.Name</MudText>
+                            <MudText Typo="Typo.caption" Class="dt-muted">@context.StopReason · v@(context.ConfigVersion)</MudText>
+                        </MudTd>
+                        <MudTd>@context.StartedAtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss")</MudTd>
+                        <MudTd>@context.TriggerCount / @context.OperationCount / @context.ErrorCount</MudTd>
+                        <MudTd>
+                            <MudButton Size="Size.Small"
+                                       Variant="@(_selectedRecordingId == context.Id ? Variant.Filled : Variant.Outlined)"
+                                       Color="Color.Primary"
+                                       OnClick="@(() => _selectedRecordingId = context.Id)">选择</MudButton>
+                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                           OnClick="@(() => DeleteRecordingAsync(context.Id))" />
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            }
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="6">
+        <MudPaper Class="pa-4" Style="height:100%;">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                <MudText Typo="Typo.subtitle1">离线回放与配置对比</MudText>
+                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">
+                    只读回放 · 不写入生产库
+                </MudChip>
+            </MudStack>
+
+            <MudGrid Spacing="2">
+                <MudItem xs="12">
+                    <MudSelect T="string" Label="选择录制会话" @bind-Value="_selectedRecordingId" Dense="true" Variant="Variant.Outlined">
+                        @foreach (var rec in _recordings)
+                        {
+                            <MudSelectItem T="string" Value="@rec.Id">@rec.Name (@rec.TriggerCount 次触发, @rec.ErrorCount 异常)</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudSelect T="string" Label="候选配置来源" @bind-Value="_candidateMode" Dense="true" Variant="Variant.Outlined">
+                        <MudSelectItem T="string" Value="@("quick")">快速调整参数（临时覆盖）</MudSelectItem>
+                        <MudSelectItem T="string" Value="@("revision")">已保存配置修订/草稿</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" sm="6">
+                    <MudSelect T="int?" Label="工站筛选" @bind-Value="_stationFilter" Dense="true" Variant="Variant.Outlined">
+                        <MudSelectItem T="int?" Value="@((int?)null)">全部工站</MudSelectItem>
+                        @if (_snapshot is not null)
+                        {
+                            @foreach (var st in _snapshot.Stations)
+                            {
+                                <MudSelectItem T="int?" Value="@((int?)st.Id)">@st.Code - @st.Name</MudSelectItem>
+                            }
+                        }
+                    </MudSelect>
+                </MudItem>
+
+                @if (_candidateMode == "revision")
+                {
+                    <MudItem xs="12">
+                        <MudSelect T="long?" Label="候选配置修订/草稿" @bind-Value="_selectedDraftId" Dense="true" Variant="Variant.Outlined">
+                            @foreach (var rev in _revisions)
+                            {
+                                <MudSelectItem T="long?" Value="@((long?)rev.Id)">v@(rev.Version) · @rev.Summary (#@rev.Id)</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                }
+                else
+                {
+                    <MudItem xs="12" sm="7">
+                        <MudSelect T="string" Label="要调整的参数" Value="_selectedParamKey" ValueChanged="OnParamChanged"
+                                   Dense="true" Variant="Variant.Outlined">
+                            @foreach (var p in _parameters)
+                            {
+                                <MudSelectItem T="string" Value="@p.Key">@p.DisplayName（当前：@p.CurrentValue）</MudSelectItem>
+                            }
+                        </MudSelect>
+                    </MudItem>
+                    <MudItem xs="8" sm="3">
+                        <MudTextField T="string" Label="新值" @bind-Value="_overrideValue" Margin="Margin.Dense" Variant="Variant.Outlined" />
+                    </MudItem>
+                    <MudItem xs="4" sm="2">
+                        <MudButton Variant="Variant.Outlined" Color="Color.Primary" FullWidth="true" OnClick="AddOverride">添加</MudButton>
+                    </MudItem>
+                    @if (_overrides.Count > 0)
+                    {
+                        <MudItem xs="12">
+                            <MudStack Row="true" Spacing="1" Class="flex-wrap">
+                                @foreach (var ov in _overrides)
+                                {
+                                    <MudChip T="string" Size="Size.Small" OnClose="@(() => _overrides.Remove(ov))">
+                                        @ov.ParameterKey = @ov.NewValue
+                                    </MudChip>
+                                }
+                            </MudStack>
+                        </MudItem>
+                    }
+                }
+
+                <MudItem xs="6" sm="4">
+                    <MudCheckBox T="bool" @bind-Value="_simulateLatency" Label="模拟网络延迟" Dense="true" />
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudCheckBox T="bool" @bind-Value="_simulateFaults" Label="重放异常响应" Dense="true" />
+                </MudItem>
+                <MudItem xs="12" sm="4">
+                    <MudCheckBox T="bool" @bind-Value="_saveReport" Label="自动保存报告" Dense="true" />
+                </MudItem>
+
+                <MudItem xs="12">
+                    <MudButton Variant="Variant.Filled" Color="Color.Primary" FullWidth="true"
+                               StartIcon="@Icons.Material.Filled.PlayCircle"
+                               Disabled="@(_replaying || string.IsNullOrWhiteSpace(_selectedRecordingId))"
+                               OnClick="RunReplayAsync">
+                        @(_replaying ? "正在离线回放..." : "开始离线回放与逐点对比")
+                    </MudButton>
+                </MudItem>
+            </MudGrid>
+        </MudPaper>
+    </MudItem>
+</MudGrid>
+
+@* 3. 回放结果与逐点对比 *@
+@if (_result is not null)
+{
+    var s = _result.Summary;
+    <MudPaper Class="pa-4 mb-3">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3 flex-wrap">
+            <MudText Typo="Typo.subtitle1">回放结果总览：@_result.RecordingName</MudText>
+            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined">
+                v@(_result.BaselineVersion) → v@(_result.CandidateVersion)
+            </MudChip>
+            <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">
+                @_result.WriteMode（未写入生产库）
+            </MudChip>
+        </MudStack>
+
+        <MudGrid Spacing="2" Class="mb-3">
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">触发总次数</MudText><MudText Typo="Typo.h6">@s.TotalTriggers</MudText></MudPaper></MudItem>
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">基线合格率</MudText><MudText Typo="Typo.h6">@($"{s.BaselinePassRate * 100:0.##}%")</MudText></MudPaper></MudItem>
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">候选合格率</MudText><MudText Typo="Typo.h6">@($"{s.CandidatePassRate * 100:0.##}%")</MudText></MudPaper></MudItem>
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">判定变化数</MudText><MudText Typo="Typo.h6">@s.VerdictChangedCount</MudText></MudPaper></MudItem>
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">新增/修复不良</MudText><MudText Typo="Typo.h6">@s.NewDefects / @s.FixedDefects</MudText></MudPaper></MudItem>
+            <MudItem xs="6" sm="3" md="2"><MudPaper Class="pa-3" Outlined="true"><MudText Typo="Typo.caption">平均延迟 / 异常</MudText><MudText Typo="Typo.h6">@($"{s.AvgLatencyMs:0.#}ms / {s.NetworkErrorCount}")</MudText></MudPaper></MudItem>
+        </MudGrid>
+
+        <MudTable Items="_result.TriggerResults" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+            <HeaderContent>
+                <MudTh>#</MudTh>
+                <MudTh>偏移(ms)</MudTh>
+                <MudTh>工站</MudTh>
+                <MudTh>托盘 / 流水号</MudTh>
+                <MudTh>基线判定</MudTh>
+                <MudTh>候选判定</MudTh>
+                <MudTh>延迟 / 异常</MudTh>
+                <MudTh>逐点对比</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.Sequence</MudTd>
+                <MudTd>@context.TriggerOffsetMs</MudTd>
+                <MudTd>@context.StationCode</MudTd>
+                <MudTd>@context.PalletCode / @context.SerialNo</MudTd>
+                <MudTd><MudChip T="string" Size="Size.Small" Color="@JudgementColor(context.BaselineJudgement)">@context.BaselineJudgement</MudChip></MudTd>
+                <MudTd><MudChip T="string" Size="Size.Small" Color="@JudgementColor(context.CandidateJudgement)">@context.CandidateJudgement</MudChip></MudTd>
+                <MudTd>@($"{context.NetworkLatencyMs:0.#}ms / {context.NetworkFaultCount}")</MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                               OnClick="@(() => _selectedTrigger = context)">
+                        查看点位 (@context.TagDiffs.Count(d => d.Changed) 变更)
+                    </MudButton>
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+
+        @if (_selectedTrigger is { } tr)
+        {
+            <MudPaper Class="pa-3 mt-3" Outlined="true">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2">
+                    <MudText Typo="Typo.subtitle2">触发 #@tr.Sequence 逐点对比明细（@tr.StationCode · @tr.PalletCode）</MudText>
+                    <MudSpacer />
+                    <MudButton Size="Size.Small" OnClick="@(() => _selectedTrigger = null)">关闭</MudButton>
+                </MudStack>
+                <MudTable Items="tr.TagDiffs" Dense="true" Hover="true">
+                    <HeaderContent>
+                        <MudTh>点位</MudTh>
+                        <MudTh>地址</MudTh>
+                        <MudTh>旧工程值 (判定)</MudTh>
+                        <MudTh>新工程值 (判定)</MudTh>
+                        <MudTh>状态</MudTh>
+                    </HeaderContent>
+                    <RowTemplate>
+                        <MudTd>@context.TagName</MudTd>
+                        <MudTd>@context.Address</MudTd>
+                        <MudTd>@(context.OldScaledValue?.ToString("0.####") ?? "null") (@context.OldVerdict)</MudTd>
+                        <MudTd>@(context.NewScaledValue?.ToString("0.####") ?? "null") (@context.NewVerdict)</MudTd>
+                        <MudTd>
+                            <MudChip T="string" Size="Size.Small" Color="@(context.Changed ? Color.Warning : Color.Default)">
+                                @(context.Changed ? "变更" : "一致")
+                            </MudChip>
+                        </MudTd>
+                    </RowTemplate>
+                </MudTable>
+            </MudPaper>
+        }
+    </MudPaper>
+}
+
+@* 4. 已保存的回放报告 *@
+<MudPaper Class="pa-4">
+    <MudText Typo="Typo.subtitle1" Class="mb-2">已保存的回放报告 (@_reports.Count)</MudText>
+    @if (_reports.Count == 0)
+    {
+        <MudText Typo="Typo.body2" Class="dt-muted">暂无已保存报告。勾选“自动保存报告”后执行回放即可生成。</MudText>
+    }
+    else
+    {
+        <MudTable Items="_reports" Dense="true" Hover="true">
+            <HeaderContent>
+                <MudTh>报告名称</MudTh>
+                <MudTh>回放时间</MudTh>
+                <MudTh>配置对比</MudTh>
+                <MudTh>触发 / 变化 / 异常</MudTh>
+                <MudTh>操作</MudTh>
+            </HeaderContent>
+            <RowTemplate>
+                <MudTd>@context.ReportName</MudTd>
+                <MudTd>@context.ReplayedAtUtc.ToLocalTime().ToString("MM-dd HH:mm:ss")</MudTd>
+                <MudTd>v@(context.BaselineVersion) → v@(context.CandidateVersion)</MudTd>
+                <MudTd>@context.TotalTriggers / @context.VerdictChangedCount / @context.NetworkErrorCount</MudTd>
+                <MudTd>
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                               OnClick="@(() => LoadSavedReportAsync(context.ReportId))">加载查看</MudButton>
+                    <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Color="Color.Error"
+                                   OnClick="@(() => DeleteReportAsync(context.ReportId))" />
+                </MudTd>
+            </RowTemplate>
+        </MudTable>
+    }
+</MudPaper>
+
+@code {
+    private bool _loading = true;
+    private bool _replaying;
+    private bool _exporting;
+    private string? _error;
+
+    private AppConfigurationSnapshot? _snapshot;
+    private IReadOnlyList<ConfigurationRevisionSummary> _revisions = [];
+    private IReadOnlyList<ConfigurationBacktestParameter> _parameters = [];
+
+    private PlcRecordingStatus _status = new(false, null, null, [], null, 0, 0, 0, null);
+    private IReadOnlyList<PlcRecordingSummary> _recordings = [];
+    private IReadOnlyList<PlcReplayReportSummary> _reports = [];
+
+    private string _recordName = "";
+    private int? _recordConnectionId;
+    private int _maxDurationMinutes = 30;
+    private int _maxOperations = 100_000;
+
+    private string? _selectedRecordingId;
+    private string _candidateMode = "quick";
+    private long? _selectedDraftId;
+    private int? _stationFilter;
+    private string? _selectedParamKey;
+    private string _overrideValue = "";
+    private readonly List<ConfigurationBacktestOverride> _overrides = [];
+    private bool _simulateLatency;
+    private bool _simulateFaults = true;
+    private bool _saveReport = true;
+
+    private PlcSessionReplayResult? _result;
+    private PlcReplayTriggerResult? _selectedTrigger;
+
+    protected override async Task OnInitializedAsync() => await RefreshAllAsync();
+
+    private async Task RefreshAllAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _status = Recorder.GetStatus();
+            _snapshot = await Config.GetSnapshotAsync();
+            _revisions = await Config.ListRevisionsAsync();
+            _parameters = ConfigurationBacktestCandidateBuilder.ListParameters(_snapshot);
+            if (_selectedParamKey is null && _parameters.Count > 0)
+            {
+                _selectedParamKey = _parameters[0].Key;
+                _overrideValue = _parameters[0].CurrentValue;
+            }
+            if (_selectedDraftId is null && _revisions.Count > 0)
+            {
+                _selectedDraftId = _revisions[0].Id;
+            }
+
+            _recordings = await RecordingStore.ListAsync();
+            if (_selectedRecordingId is null && _recordings.Count > 0)
+            {
+                _selectedRecordingId = _recordings[0].Id;
+            }
+            _reports = await ReportStore.ListAsync();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private async Task StartRecordingAsync()
+    {
+        try
+        {
+            _status = await Recorder.StartAsync(new PlcRecordingOptions
+            {
+                Name = _recordName,
+                ConnectionIds = _recordConnectionId is { } id ? [id] : [],
+                MaxDurationMinutes = _maxDurationMinutes,
+                MaxOperations = _maxOperations,
+                CaptureSnapshot = true
+            });
+            Toast.Success("已开启 PLC 原始数据录制");
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"开启录制失败：{ex.Message}");
+        }
+    }
+
+    private async Task StopRecordingAsync()
+    {
+        try
+        {
+            var saved = await Recorder.StopAsync("手动停止");
+            _status = Recorder.GetStatus();
+            _recordings = await RecordingStore.ListAsync();
+            if (saved is not null)
+            {
+                _selectedRecordingId = saved.Id;
+                Toast.Success($"录制已保存：{saved.Name}（{saved.Triggers.Count} 次触发，{saved.Operations.Count} 次操作）");
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"停止录制失败：{ex.Message}");
+        }
+    }
+
+    private async Task DeleteRecordingAsync(string id)
+    {
+        if (await RecordingStore.DeleteAsync(id))
+        {
+            if (_selectedRecordingId == id) _selectedRecordingId = null;
+            _recordings = await RecordingStore.ListAsync();
+        }
+    }
+
+    private void OnParamChanged(string key)
+    {
+        _selectedParamKey = key;
+        var p = _parameters.FirstOrDefault(x => x.Key == key);
+        if (p is not null) _overrideValue = p.CurrentValue;
+    }
+
+    private void AddOverride()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedParamKey)) return;
+        _overrides.RemoveAll(o => o.ParameterKey == _selectedParamKey);
+        _overrides.Add(new ConfigurationBacktestOverride(_selectedParamKey, _overrideValue.Trim()));
+    }
+
+    private async Task RunReplayAsync()
+    {
+        if (string.IsNullOrWhiteSpace(_selectedRecordingId)) return;
+        _replaying = true;
+        _selectedTrigger = null;
+        _error = null;
+        try
+        {
+            _result = await ReplayService.ReplayAsync(new PlcSessionReplayRequest
+            {
+                RecordingId = _selectedRecordingId,
+                CandidateDraftId = _candidateMode == "revision" ? _selectedDraftId : null,
+                Overrides = _candidateMode == "quick" ? _overrides.ToArray() : null,
+                SimulateLatency = _simulateLatency,
+                SimulateFaults = _simulateFaults,
+                StationIdFilter = _stationFilter,
+                SaveReport = _saveReport
+            });
+            _reports = await ReportStore.ListAsync();
+            Toast.Success($"回放完成：共 {_result.Summary.TotalTriggers} 次触发，{_result.Summary.VerdictChangedCount} 次判定变化");
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+            Toast.Error($"回放失败：{ex.Message}");
+        }
+        finally
+        {
+            _replaying = false;
+        }
+    }
+
+    private async Task LoadSavedReportAsync(string reportId)
+    {
+        var saved = await ReportStore.LoadAsync(reportId);
+        if (saved is not null)
+        {
+            _result = saved.Result;
+            _selectedTrigger = null;
+        }
+    }
+
+    private async Task DeleteReportAsync(string reportId)
+    {
+        if (await ReportStore.DeleteAsync(reportId))
+        {
+            _reports = await ReportStore.ListAsync();
+        }
+    }
+
+    private async Task ExportAsync(PlcSessionReplayResult result, bool html)
+    {
+        _exporting = true;
+        try
+        {
+            var content = html
+                ? CollectionReplayReportBuilder.BuildHtml(result)
+                : CollectionReplayReportBuilder.BuildCsv(result);
+            var ext = html ? "html" : "csv";
+            var mime = html ? "text/html;charset=utf-8" : "text/csv;charset=utf-8";
+            var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(content));
+            await Js.InvokeVoidAsync("dtDownload", CollectionReplayReportBuilder.BuildFileName(result, ext), mime, base64);
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
+    private static Color JudgementColor(Judgement j) => j switch
+    {
+        Judgement.Ok => Color.Success,
+        Judgement.Ng => Color.Error,
+        _ => Color.Default
+    };
+}

@@ -10,9 +10,14 @@ public class Station
 
     public string Code { get; set; } = "";
     public string Name { get; set; } = "";
+    /// <summary>可选：所属产线名称；为空时按所属 PLC 连接名称归类。</summary>
+    public string? LineName { get; set; }
     public int Sequence { get; set; }
     public bool IsFirstStation { get; set; }
     public bool IsLastStation { get; set; }
+
+    /// <summary>可选：工站理论节拍（秒/件），用于 OEE 性能效率与实际节拍对比；留空时回退历史中位节拍。</summary>
+    public double? TheoreticalCycleTimeSeconds { get; set; }
 
     /// <summary>触发与响应共用的 Int16 字地址。</summary>
     public string TriggerAddress { get; set; } = "";

@@ -48,7 +48,10 @@ public sealed record MonitoringSnapshot(
     bool? LastRestoreDrillSuccess,
     DateTimeOffset? LastRestoreDrillAt,
     string? LastRestoreDrillMessage,
-    CertificateExpirySnapshot? Certificate);
+    CertificateExpirySnapshot? Certificate,
+    DateTimeOffset? LastSuccessfulRestoreDrillAt = null,
+    double? LastRestoreDrillRtoSeconds = null,
+    double? LastRestoreDrillRpoSeconds = null);
 
 public static class MonitoringMetricsBuilder
 {
@@ -99,6 +102,7 @@ public static class MonitoringMetricsBuilder
         var runtimeBytes = SumRuntimeDatabaseBytes(paths);
         var lastBackup = FindLatestBackup(diagnostics.Storage.BackupDirectory);
         var drill = ReadLatestRestoreDrill(paths?.Root);
+        var lastSuccessDrillAt = ReadLastSuccessfulRestoreDrillAt(paths?.Root) ?? (drill?.Success == true ? drill.FinishedAt : null);
         double? heartbeatAge = diagnostics.Runtime.LastCollectorAt <= DateTime.MinValue.AddDays(1)
             ? null
             : Math.Max(0, (DateTime.Now - diagnostics.Runtime.LastCollectorAt).TotalSeconds);
@@ -133,7 +137,10 @@ public static class MonitoringMetricsBuilder
             drill?.Success,
             drill?.FinishedAt,
             drill?.FailureReason,
-            certificate);
+            certificate,
+            lastSuccessDrillAt,
+            drill?.RtoSeconds,
+            drill?.RpoSeconds);
     }
 
     private static long SumRuntimeDatabaseBytes(DataRootPaths? paths)
@@ -199,7 +206,12 @@ public static class MonitoringMetricsBuilder
         }
     }
 
-    private sealed record DrillSummary(bool Success, DateTimeOffset FinishedAt, string? FailureReason);
+    private sealed record DrillSummary(
+        bool Success,
+        DateTimeOffset FinishedAt,
+        string? FailureReason,
+        double? RtoSeconds,
+        double? RpoSeconds);
 
     private static DrillSummary? ReadLatestRestoreDrill(string? dataRoot)
     {
@@ -218,7 +230,35 @@ public static class MonitoringMetricsBuilder
             var reason = root.TryGetProperty("failureReason", out var r) && r.ValueKind == JsonValueKind.String
                 ? r.GetString()
                 : null;
-            return new DrillSummary(success, finished, reason);
+            double? rto = root.TryGetProperty("rtoSeconds", out var rtoEl) && rtoEl.ValueKind == JsonValueKind.Number
+                ? rtoEl.GetDouble()
+                : null;
+            double? rpo = root.TryGetProperty("rpoSeconds", out var rpoEl) && rpoEl.ValueKind == JsonValueKind.Number
+                ? rpoEl.GetDouble()
+                : null;
+            return new DrillSummary(success, finished, reason, rto, rpo);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static DateTimeOffset? ReadLastSuccessfulRestoreDrillAt(string? dataRoot)
+    {
+        if (string.IsNullOrWhiteSpace(dataRoot)) return null;
+        var path = Path.Combine(dataRoot, "restore-drills", "last-success-report.json");
+        if (!File.Exists(path)) return null;
+        try
+        {
+            using var doc = JsonDocument.Parse(File.ReadAllText(path));
+            var root = doc.RootElement;
+            if (root.TryGetProperty("finishedAt", out var f) && f.ValueKind == JsonValueKind.String
+                && DateTimeOffset.TryParse(f.GetString(), CultureInfo.InvariantCulture, DateTimeStyles.RoundtripKind, out var parsed))
+            {
+                return parsed;
+            }
+            return null;
         }
         catch
         {
@@ -280,6 +320,15 @@ public static class MonitoringMetricsFormatter
                 snapshot.LastRestoreDrillSuccess.Value ? 1 : 0);
             Gauge("datatrace_last_restore_drill_timestamp_seconds", "最近恢复演练完成时间（Unix 秒）",
                 snapshot.LastRestoreDrillAt?.ToUnixTimeSeconds());
+            Gauge("datatrace_last_restore_drill_rto_seconds", "最近恢复演练 RTO（秒）",
+                snapshot.LastRestoreDrillRtoSeconds);
+            Gauge("datatrace_last_restore_drill_rpo_seconds", "最近恢复演练 RPO（秒）",
+                snapshot.LastRestoreDrillRpoSeconds);
+        }
+        if (snapshot.LastSuccessfulRestoreDrillAt is not null)
+        {
+            Gauge("datatrace_last_successful_restore_drill_timestamp_seconds", "最近一次成功恢复演练时间（Unix 秒）",
+                snapshot.LastSuccessfulRestoreDrillAt.Value.ToUnixTimeSeconds());
         }
         if (snapshot.Certificate is not null)
         {

@@ -25,6 +25,7 @@ param(
     [string]$InstallRoot = 'D:\Apps\DataTrace',
     [string]$BackupDir = '',
     [switch]$RestoreData,
+    [switch]$Auto,
     [switch]$List,
     [switch]$SkipStart,
     [switch]$SkipVerify
@@ -62,7 +63,34 @@ if ($List) {
 }
 
 if (-not $BackupDir) {
-    Write-DtFail "Specify -BackupDir (or -List). Example: .\rollback.ps1 -InstallDir ... -List"
+    $pendingUpgrade = Read-DtUpgradeState -InstallDir $InstallDir
+    if ($pendingUpgrade -and $pendingUpgrade.PSObject.Properties['BackupDir'] -and -not [string]::IsNullOrWhiteSpace([string]$pendingUpgrade.BackupDir)) {
+        $BackupDir = [string]$pendingUpgrade.BackupDir
+        Write-DtWarn "检测到未完成的升级状态（stage=$($pendingUpgrade.Stage)），自动定位升级前备份：$BackupDir"
+        if (-not $RestoreData) {
+            $mPath = Join-Path $BackupDir 'backup-manifest.json'
+            if (Test-Path -LiteralPath $mPath -PathType Leaf) {
+                try {
+                    $mObj = Get-Content -LiteralPath $mPath -Raw -Encoding UTF8 | ConvertFrom-Json
+                    if ($mObj.PSObject.Properties['DataIncluded'] -and [bool]$mObj.DataIncluded) {
+                        $RestoreData = $true
+                        Write-DtInfo "自动启用 -RestoreData 以恢复升级前数据快照"
+                    }
+                } catch {}
+            }
+        }
+    } elseif ($Auto) {
+        $latestUpgrade = Get-ChildItem -LiteralPath $backupsRoot -Directory -Filter 'upgrade-*' -ErrorAction SilentlyContinue |
+            Sort-Object Name -Descending | Select-Object -First 1
+        if ($latestUpgrade) {
+            $BackupDir = $latestUpgrade.FullName
+            Write-DtInfo "Auto 模式选取最新升级备份：$BackupDir"
+        }
+    }
+}
+
+if (-not $BackupDir) {
+    Write-DtFail "Specify -BackupDir (or -Auto / -List). Example: .\rollback.ps1 -InstallDir ... -List"
     exit 1
 }
 if (-not (Test-Path -LiteralPath $BackupDir)) {
@@ -246,5 +274,6 @@ if (-not $SkipStart) {
     }
 }
 
+Clear-DtUpgradeState -InstallDir $InstallDir
 Write-DtOk "Rollback complete; version=$(if ($restoredVer) { $restoredVer } else { '?' })"
 exit 0

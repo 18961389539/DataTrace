@@ -165,6 +165,19 @@ public static class AlarmPermissions
 
         if (level == AlarmPermissionLevel.Allowed)
         {
+            if (operation == AlarmOperation.Suppress && facts is not null)
+            {
+                if (!facts.HasReason)
+                {
+                    return AlarmPermissionDecision.Deny(level, "暂挂/抑制报警必须填写原因。");
+                }
+
+                if (facts.SuppressFor is not { } duration || duration <= TimeSpan.Zero)
+                {
+                    return AlarmPermissionDecision.Deny(level, "暂挂/抑制报警必须指定有效的失效时间。");
+                }
+            }
+
             return AlarmPermissionDecision.Permit(level);
         }
 

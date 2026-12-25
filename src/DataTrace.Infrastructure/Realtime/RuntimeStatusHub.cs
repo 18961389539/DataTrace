@@ -5,6 +5,7 @@ using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Operations;
+using DataTrace.Plc.Queue;
 
 namespace DataTrace.Infrastructure.Realtime;
 
@@ -195,6 +196,7 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
 
     public void Publish(CollectRecord record)
     {
+        var ambient = PlcCorrelationScope.Current;
         var item = new CollectFeedItem
         {
             MonthKey = record.TriggerTime.ToString("yyyyMM"),
@@ -207,7 +209,10 @@ public sealed partial class RuntimeStatusHub : IRuntimeStatusHub, ICollectEventB
             Judgement = record.Judgement,
             CompleteTime = record.CompleteTime == default ? record.TriggerTime : record.CompleteTime,
             DurationMs = record.DurationMs,
-            Error = record.ErrorMessage
+            Error = record.ErrorMessage,
+            CorrelationId = ambient?.CorrelationId,
+            DeviceEventId = record.DeviceEventId ?? ambient?.DeviceEventId,
+            PlcName = ambient?.PlcName
         };
 
         lock (_gate)

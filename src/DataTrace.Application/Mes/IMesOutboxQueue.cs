@@ -132,6 +132,41 @@ public sealed record MesOutboxReceiptCallback(
     bool Accepted = false,
     int? StatusCode = null);
 
+/// <summary>按 MES 接口分组的成功率与延迟统计。</summary>
+public sealed record MesInterfaceMetrics(
+    string InterfaceKey,
+    string Endpoint,
+    string InterfaceVersion,
+    int TotalCount,
+    int SucceededCount,
+    int FailedCount,
+    int DeadLetterCount,
+    double SuccessRate,
+    double AverageLatencyMs,
+    double P95LatencyMs);
+
+/// <summary>手动重放前预览：展示幂等键、接口版本、目标地址、请求与响应摘要及 HMAC 签名状态。</summary>
+public sealed record MesReplayPreview(
+    long OutboxId,
+    string? EventId,
+    string? IdempotencyKey,
+    string SerialNo,
+    string PalletCode,
+    string MessageType,
+    string InterfaceVersion,
+    string? TargetEndpoint,
+    MesOutboxStatus Status,
+    int AttemptCount,
+    DateTime CreatedAt,
+    DateTime? LastAttemptAt,
+    DateTime? NextAttemptAt,
+    string? LastError,
+    int? LastResponseStatusCode,
+    string? LastResponseSummary,
+    string RequestSummary,
+    string PayloadJson,
+    bool HasHmacSignature);
+
 /// <summary>MES 出站队列。处理器不打开配置库。</summary>
 public interface IMesOutboxQueue
 {
@@ -159,6 +194,22 @@ public interface IMesOutboxQueue
     /// <summary>客户异步回调：按幂等键/回执号匹配原事件并补齐最终状态。</summary>
     Task<bool> ApplyReceiptCallbackAsync(MesOutboxReceiptCallback callback, CancellationToken cancellationToken = default)
         => Task.FromResult(false);
+
+    /// <summary>分页读取死信队列消息（按进入死信时间倒序）。</summary>
+    Task<IReadOnlyList<MesOutboxOpsRecord>> GetDeadLettersAsync(int skip = 0, int take = 50, CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<MesOutboxOpsRecord>>([]);
+
+    /// <summary>获取手动重放前预览（含请求摘要、最近响应摘要、接口版本与 HMAC 签名状态）。</summary>
+    Task<MesReplayPreview?> GetReplayPreviewAsync(long id, CancellationToken cancellationToken = default)
+        => Task.FromResult<MesReplayPreview?>(null);
+
+    /// <summary>汇总各 MES 接口的成功率、死信数与实时请求延迟。</summary>
+    Task<IReadOnlyList<MesInterfaceMetrics>> GetInterfaceMetricsAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<MesInterfaceMetrics>>([]);
+
+    /// <summary>进程重启恢复：把上次硬退出时滞留在 Sending 状态的消息复位为 RetryWaiting，并刷新容量。</summary>
+    Task<int> RecoverInFlightOnStartupAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult(0);
 }
 
 public interface IMesOutboxRelay

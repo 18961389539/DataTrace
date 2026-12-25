@@ -68,6 +68,8 @@
             <MudText Typo="Typo.subtitle2">风险视图</MudText>
             <MudButton Size="Size.Small" Variant="@QueueVariant("timeout")" aria-pressed="@(_queue == "timeout" ? "true" : "false")"
                        OnClick="@(() => SelectQueueAsync("timeout"))">即将超时 @(_workbench?.Counts.NearTimeout ?? 0)</MudButton>
+            <MudButton Size="Size.Small" Variant="@QueueVariant("escalated")" aria-pressed="@(_queue == "escalated" ? "true" : "false")"
+                       OnClick="@(() => SelectQueueAsync("escalated"))">超期升级 @(_workbench?.Counts.Escalated ?? 0)</MudButton>
             <MudButton Size="Size.Small" Variant="@QueueVariant("duplicate")" aria-pressed="@(_queue == "duplicate" ? "true" : "false")"
                        OnClick="@(() => SelectQueueAsync("duplicate"))">重复发生 @(_workbench?.Counts.Duplicate ?? 0)</MudButton>
             <MudButton Size="Size.Small" Variant="@QueueVariant("station-hot")" aria-pressed="@(_queue == "station-hot" ? "true" : "false")"
@@ -148,6 +150,10 @@
             <MudTextField T="string" @bind-Value="_owner" @bind-Value:after="OnFilterChanged"
                           Label="负责人" Clearable="true" Immediate="true" />
         </MudItem>
+        <MudItem xs="12" sm="6" md="2">
+            <MudTextField T="string" @bind-Value="_workOrderCode" @bind-Value:after="OnFilterChanged"
+                          Label="工单号" Clearable="true" Immediate="true" />
+        </MudItem>
         <MudItem xs="12" sm="6" md="3">
             <MudTextField T="string" @bind-Value="_keyword" @bind-Value:after="OnFilterChanged"
                           Label="单号或关键字" Clearable="true" Immediate="true"
@@ -212,12 +218,22 @@ else
                 {
                     <MudText Typo="Typo.caption" Class="dt-muted">@context.RecipeCode</MudText>
                 }
+                @if (!string.IsNullOrWhiteSpace(context.WorkOrderCodeSnapshot))
+                {
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        工单 <MudLink Href="/config/workorders">@context.WorkOrderCodeSnapshot</MudLink>
+                    </MudText>
+                }
             </MudTd>
             <MudTd DataLabel="负责人">@(string.IsNullOrWhiteSpace(context.Owner) ? "待接手" : context.Owner)</MudTd>
             <MudTd DataLabel="处置状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context.Status)">@StatusText(context.Status)</MudChip></MudTd>
             <MudTd DataLabel="当前步骤">@WorkflowStepText(context.WorkflowStep)</MudTd>
             <MudTd DataLabel="时限">
-                @if (context.IsOverdue)
+                @if (context.EscalationLevel > 0)
+                {
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Error">L@(context.EscalationLevel) 升级 · @context.DueAt?.ToString("MM-dd HH:mm")</MudChip>
+                }
+                else if (context.IsOverdue)
                 {
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">已超时 · @context.DueAt?.ToString("MM-dd HH:mm")</MudChip>
                 }
@@ -284,6 +300,7 @@ else
     private QualityIncidentSeverity? _severity;
     private int? _stationId;
     private string? _owner;
+    private string? _workOrderCode;
     private string? _keyword;
     private QualityIncidentActor? _actor;
     private string _queue = "all";
@@ -317,6 +334,8 @@ else
     [SupplyParameterFromQuery(Name = "station")] public int? StationQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "owner")] public string? OwnerQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "workOrderCode")] public string? WorkOrderCodeQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "q")] public string? KeywordQuery { get; set; }
 
@@ -384,6 +403,7 @@ else
 
         _stationId = StationQuery is > 0 ? StationQuery : null;
         _owner = string.IsNullOrWhiteSpace(OwnerQuery) ? null : OwnerQuery.Trim();
+        _workOrderCode = string.IsNullOrWhiteSpace(WorkOrderCodeQuery) ? null : WorkOrderCodeQuery.Trim();
         _keyword = string.IsNullOrWhiteSpace(KeywordQuery) ? null : KeywordQuery.Trim();
         _page = PageQuery is > 0 ? PageQuery.Value : 1;
         _pageSize = SizeQuery is { } size && PageSizes.Contains(size) ? size : 25;
@@ -413,6 +433,7 @@ else
         _severity = null;
         _stationId = null;
         _owner = null;
+        _workOrderCode = null;
         _keyword = null;
         _page = 1;
         _queueCache = null;
@@ -628,11 +649,12 @@ else
 
                 _workbenchError = null;
 
-                if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
+                if (_queue is "timeout" or "escalated" or "duplicate" or "station-hot" or "recipe-hot")
                 {
                     var view = _queue switch
                     {
                         "timeout" => QualityIncidentWorkbenchView.NearTimeout,
+                        "escalated" => QualityIncidentWorkbenchView.Escalated,
                         "duplicate" => QualityIncidentWorkbenchView.Duplicate,
                         "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
                         _ => QualityIncidentWorkbenchView.HighFrequencyRecipe
@@ -673,6 +695,7 @@ else
                         Status = _status,
                         Severity = _severity,
                         StationId = _stationId,
+                        WorkOrderCode = _workOrderCode,
                         Owner = _owner,
                         Keyword = _keyword,
                         Skip = (_page - 1) * _pageSize,
@@ -689,7 +712,7 @@ else
 
                 _hasAnyIncidents = _total > 0
                                    || (await Incidents.ListAsync(new QualityIncidentQuery { Skip = 0, Take = 1 }, ct)).Total > 0;
-                if (_queue is not ("timeout" or "duplicate" or "station-hot" or "recipe-hot"))
+                if (_queue is not ("timeout" or "escalated" or "duplicate" or "station-hot" or "recipe-hot"))
                 {
                     try
                     {
@@ -825,11 +848,12 @@ else
                 _queueCache ??= await LoadQueueItemsAsync();
                 items = _queueCache;
             }
-            else if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
+            else if (_queue is "timeout" or "escalated" or "duplicate" or "station-hot" or "recipe-hot")
             {
                 var view = _queue switch
                 {
                     "timeout" => QualityIncidentWorkbenchView.NearTimeout,
+                    "escalated" => QualityIncidentWorkbenchView.Escalated,
                     "duplicate" => QualityIncidentWorkbenchView.Duplicate,
                     "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
                     _ => QualityIncidentWorkbenchView.HighFrequencyRecipe

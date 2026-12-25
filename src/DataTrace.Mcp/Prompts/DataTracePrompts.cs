@@ -7,6 +7,8 @@ namespace DataTrace.Mcp.Prompts;
 [McpServerPromptType]
 public sealed class DataTracePrompts
 {
+    public const string PromptVersion = "2026.12.v2";
+
     [McpServerPrompt(Name = "shift_handover", Title = "交接班摘要")]
     [Description("生成上一班/当前班的交接班摘要提示，指导模型调用 DataTrace 的报表与报警工具。")]
     [Authorize(Policy = McpPolicies.Read)]

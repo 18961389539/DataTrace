@@ -228,6 +228,128 @@ public sealed class HealthProbeTests
         }
     }
 
+    [Fact]
+    public async Task Backup_failure_enters_health_check_and_line_alarms()
+    {
+        var failedSnapshot = new DataTrace.Application.Backup.BackupStatusSnapshot
+        {
+            Enabled = true,
+            LastSucceeded = false,
+            LastError = "磁盘空间不足",
+            MaxRpoSeconds = 86400,
+            MaxRtoSeconds = 300
+        };
+
+        var alarms = LineAlarmHostedService.EvaluateBackupAlarms(failedSnapshot);
+        Assert.Contains(alarms, a => a.Kind == DataTrace.Application.Alarms.LineAlarmKind.BackupFailed && a.Key == "backup:failed");
+
+        var staleSnapshot = new DataTrace.Application.Backup.BackupStatusSnapshot
+        {
+            Enabled = true,
+            LastSucceeded = true,
+            LastSuccessAt = DateTimeOffset.Now.AddHours(-30),
+            CurrentRpoSeconds = 108000,
+            MaxRpoSeconds = 86400,
+            LastRestoreDrillSuccess = false
+        };
+        var staleAlarms = LineAlarmHostedService.EvaluateBackupAlarms(staleSnapshot);
+        Assert.Contains(staleAlarms, a => a.Key == "backup:stale");
+        Assert.Contains(staleAlarms, a => a.Key == "backup:restore-drill-failed");
+
+        var root = Path.Combine(Path.GetTempPath(), $"dt-health-backup-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        await using var connection = new SqliteConnection("Data Source=:memory:");
+        await connection.OpenAsync();
+        var options = new DbContextOptionsBuilder<ConfigDbContext>().UseSqlite(connection).Options;
+        await using (var db = new ConfigDbContext(options))
+        {
+            await db.Database.EnsureCreatedAsync();
+        }
+        var status = new RuntimeStatusHub();
+        status.MarkReady();
+        var probe = new HealthProbe(
+            new TestConfigContextFactory(options),
+            new DataRootPaths(root),
+            status,
+            new TestHostEnvironment(),
+            NullLogger<HealthProbe>.Instance,
+            backupService: new StubBackupService(failedSnapshot));
+
+        try
+        {
+            var report = await probe.CheckAsync();
+            var backupCheck = Assert.Single(report.Checks, c => c.Name == "backup");
+            Assert.False(backupCheck.Healthy);
+            Assert.Contains("磁盘空间不足", backupCheck.Detail);
+            Assert.Equal("unhealthy", report.Status);
+        }
+        finally
+        {
+            await connection.CloseAsync();
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    [Fact]
+    public async Task Production_secret_store_redactor_and_certificate_alarm_work()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"dt-sec-test-{Guid.NewGuid():N}");
+        Directory.CreateDirectory(root);
+        try
+        {
+            var secretStore = new ProductionSecretStore(root);
+            var aiStore = new AiOptionsStore(root, secretStore);
+            var opts = new DataTrace.Application.AiAssistant.AiAssistantOptions();
+            await aiStore.SaveAndApplyAsync(opts, new PersistedAiOptions
+            {
+                Mode = DataTrace.Application.AiAssistant.AiAssistantMode.Cloud,
+                ApiKey = "my-custom-secret-key-987654",
+                Model = "gpt-test"
+            });
+
+            var persistedJson = await File.ReadAllTextAsync(Path.Combine(root, "ai-assistant.json"));
+            Assert.DoesNotContain("my-custom-secret-key-987654", persistedJson, StringComparison.Ordinal);
+
+            var reloaded = new DataTrace.Application.AiAssistant.AiAssistantOptions();
+            aiStore.ApplyPersistedOverrides(reloaded);
+            Assert.Equal("my-custom-secret-key-987654", reloaded.ApiKey);
+
+            // 日志格式化器与支持包脱敏：AI API Key、MCP Token、连接串均不能泄露
+            var redacted = DataTrace.Security.SecretRedactor.Redact(
+                "AI key=my-custom-secret-key-987654 token=dtmcp_1_abcdef123456 Server=10.0.0.1;Password=xyz;");
+            Assert.DoesNotContain("my-custom-secret-key-987654", redacted, StringComparison.Ordinal);
+            Assert.DoesNotContain("dtmcp_1_abcdef123456", redacted, StringComparison.Ordinal);
+            Assert.DoesNotContain("Password=xyz", redacted, StringComparison.Ordinal);
+
+            // 证书到期前报警
+            var warningCert = CertificateExpiryPolicy.Evaluate(
+                DateTimeOffset.UtcNow.AddDays(10),
+                DateTimeOffset.UtcNow,
+                warnDays: 30,
+                source: "server.pfx");
+            var alarms = LineAlarmHostedService.EvaluateCertificateAlarms(warningCert);
+            var alarm = Assert.Single(alarms);
+            Assert.Equal(DataTrace.Application.Alarms.LineAlarmKind.CertificateExpiring, alarm.Kind);
+        }
+        finally
+        {
+            try { Directory.Delete(root, recursive: true); }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+    }
+
+    private sealed class StubBackupService(DataTrace.Application.Backup.BackupStatusSnapshot snapshot)
+        : DataTrace.Application.Backup.IDatabaseBackupService
+    {
+        public DataTrace.Application.Backup.BackupStatusSnapshot GetStatus() => snapshot;
+        public bool NeedsCatchUpBackup() => false;
+        public Task<DataTrace.Application.Backup.BackupRunResult> RunBackupAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new DataTrace.Application.Backup.BackupRunResult { Success = true });
+    }
+
     private sealed class TestConfigContextFactory(DbContextOptions<ConfigDbContext> options)
         : IDbContextFactory<ConfigDbContext>
     {

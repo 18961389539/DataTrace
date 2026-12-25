@@ -8,6 +8,10 @@
     <TreatWarningsAsErrors>true</TreatWarningsAsErrors>
     <!-- NuGet 审计源不可达时保留告警，但不阻断构建；实际漏洞告警仍按错误处理。 -->
     <WarningsNotAsErrors>$(WarningsNotAsErrors);NU1900</WarningsNotAsErrors>
+    <!-- 统一启用 .NET 10 运行时依赖与全量传递依赖漏洞审计。 -->
+    <NuGetAudit>true</NuGetAudit>
+    <NuGetAuditLevel>low</NuGetAuditLevel>
+    <NuGetAuditMode>all</NuGetAuditMode>
     <!-- Unified product version for upgrade path; visible in Settings + customer.json / version.json. Bump here. -->
     <Version>1.1.0</Version>
     <AssemblyVersion>1.1.0.0</AssemblyVersion>

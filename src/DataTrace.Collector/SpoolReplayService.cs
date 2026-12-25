@@ -9,11 +9,13 @@ public sealed class SpoolReplayService : BackgroundService
 {
     private readonly SpoolReplayRunner _runner;
     private readonly ILogger<SpoolReplayService> _logger;
+    private readonly TimeProvider _clock;
 
-    public SpoolReplayService(SpoolReplayRunner runner, ILogger<SpoolReplayService> logger)
+    public SpoolReplayService(SpoolReplayRunner runner, ILogger<SpoolReplayService> logger, TimeProvider? timeProvider = null)
     {
         _runner = runner;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -39,7 +41,7 @@ public sealed class SpoolReplayService : BackgroundService
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(SystemDefaults.SpoolReplaySeconds), stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(SystemDefaults.SpoolReplaySeconds), _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {

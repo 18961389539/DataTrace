@@ -180,12 +180,12 @@ public static class QualityCapaRules
                 ? incident.RootCauseCategory
                 : $"{incident.RootCauseCategory}：{incident.RootCauseAnalysis}",
             incident.CorrectiveActions,
-            lastCommand?.Reason,
+            incident.PreventiveActions ?? lastCommand?.PreventiveActions ?? lastCommand?.Reason,
             incident.VerificationResult,
-            null,
-            null,
-            null,
-            null,
+            incident.HorizontalDeployment ?? lastCommand?.HorizontalDeployment,
+            incident.HorizontalDeploymentDueAt ?? lastCommand?.HorizontalDeploymentDueAt,
+            incident.EffectivenessFollowUpAt,
+            incident.EffectivenessFollowUpResult,
             incident.ClosedAt);
 
     /// <summary>同类产品横向展开的候选：同型号、同原因分类的其他异常单或产品。</summary>

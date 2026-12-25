@@ -28,6 +28,7 @@ public sealed class RuntimeDbFactory
     private readonly string _queryScopeId = Guid.NewGuid().ToString("N");
     private readonly string _root;
     private readonly string _quarantineRoot;
+    private readonly string _archiveRoot;
     private readonly ILogger<RuntimeDbFactory>? _logger;
     private readonly SemaphoreSlim _gate = new(1, 1);
     private readonly HashSet<string> _ensured = new(StringComparer.OrdinalIgnoreCase);
@@ -85,10 +86,13 @@ public sealed class RuntimeDbFactory
         }
     }
 
-    public RuntimeDbFactory(string root, ILogger<RuntimeDbFactory>? logger = null)
+    public RuntimeDbFactory(string root, ILogger<RuntimeDbFactory>? logger = null, string? archiveRoot = null)
     {
         _root = root;
         _quarantineRoot = Path.Combine(root, "quarantine");
+        _archiveRoot = string.IsNullOrWhiteSpace(archiveRoot)
+            ? Path.Combine(Path.GetDirectoryName(root) ?? root, "archive", "runtime")
+            : archiveRoot;
         _logger = logger;
         Directory.CreateDirectory(_root);
     }
@@ -127,6 +131,92 @@ public sealed class RuntimeDbFactory
 
     /// <summary>损坏月库的隔离根目录；隔离记录以子目录 + manifest.json 表达，不参与正常月库枚举。</summary>
     public string QuarantineRoot => _quarantineRoot;
+
+    /// <summary>归档月库根目录；归档层月库以只读模式打开，仍支持追溯与审计。</summary>
+    public string ArchiveRoot => _archiveRoot;
+
+    public string GetArchivedPath(string monthKey) => Path.Combine(_archiveRoot, $"data_{monthKey}.db");
+
+    public bool IsArchivedMonth(string monthKey)
+    {
+        if (!IsValidMonthKey(monthKey)) return false;
+        var activePath = GetPath(monthKey);
+        if (File.Exists(activePath))
+        {
+            return (File.GetAttributes(activePath) & FileAttributes.ReadOnly) != 0;
+        }
+
+        return File.Exists(GetArchivedPath(monthKey));
+    }
+
+    /// <summary>以 SQLite 只读模式（Mode=ReadOnly + PRAGMA query_only=ON）打开月库，防止归档数据被意外写入或加锁。</summary>
+    public RuntimeDbContext OpenReadOnly(string monthKey)
+    {
+        if (!IsValidMonthKey(monthKey))
+        {
+            throw new ArgumentException($"非法月份库键：{monthKey}", nameof(monthKey));
+        }
+
+        var activePath = GetPath(monthKey);
+        var path = File.Exists(activePath) ? activePath : GetArchivedPath(monthKey);
+        if (!File.Exists(path))
+        {
+            throw new FileNotFoundException($"月库文件不存在：{monthKey}", path);
+        }
+
+        var connStr = new SqliteConnectionStringBuilder
+        {
+            DataSource = path,
+            Mode = SqliteOpenMode.ReadOnly,
+            Pooling = true
+        }.ToString();
+        var options = new DbContextOptionsBuilder<RuntimeDbContext>()
+            .UseSqlite(connStr)
+            .Options;
+        var ctx = new RuntimeDbContext(options);
+        try
+        {
+            if (!HasSqliteHeader(path))
+            {
+                ctx.Dispose();
+                var quarantine = QuarantineMonth(monthKey, "月份库文件头无效（非 SQLite 数据库）");
+                throw new MonthDatabaseCorruptException(
+                    monthKey,
+                    quarantine.Id,
+                    new InvalidDataException($"月份库 {monthKey} 文件头无效，已自动隔离。"));
+            }
+
+            ctx.Database.ExecuteSqlRaw("PRAGMA query_only = ON;");
+            return ctx;
+        }
+        catch
+        {
+            ctx.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>查询专用打开入口：归档月库自动使用只读模式，热库正常打开。</summary>
+    public RuntimeDbContext OpenForQuery(string monthKey)
+        => IsArchivedMonth(monthKey) ? OpenReadOnly(monthKey) : Open(monthKey);
+
+    public IReadOnlyList<string> ListMonthKeys(bool includeArchived)
+    {
+        var keys = new HashSet<string>(ListMonthKeys(), StringComparer.Ordinal);
+        if (includeArchived && Directory.Exists(_archiveRoot))
+        {
+            foreach (var f in Directory.GetFiles(_archiveRoot, "data_*.db"))
+            {
+                var key = Path.GetFileNameWithoutExtension(f)["data_".Length..];
+                if (IsValidMonthKey(key))
+                {
+                    keys.Add(key);
+                }
+            }
+        }
+
+        return keys.OrderBy(x => x, StringComparer.Ordinal).ToList();
+    }
 
     public static string MonthKey(DateTime time) => time.ToString("yyyyMM");
 

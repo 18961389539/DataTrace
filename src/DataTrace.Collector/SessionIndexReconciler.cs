@@ -14,11 +14,16 @@ public sealed class SessionIndexReconciler : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<SessionIndexReconciler> _logger;
+    private readonly TimeProvider _clock;
 
-    public SessionIndexReconciler(IServiceScopeFactory scopeFactory, ILogger<SessionIndexReconciler> logger)
+    public SessionIndexReconciler(
+        IServiceScopeFactory scopeFactory,
+        ILogger<SessionIndexReconciler> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -56,7 +61,7 @@ public sealed class SessionIndexReconciler : BackgroundService
                 _logger.LogError(ex, "在制索引对账循环异常");
             }
 
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(15), _clock, stoppingToken).ConfigureAwait(false);
         }
     }
 }

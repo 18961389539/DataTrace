@@ -66,11 +66,24 @@ public interface IAlarmIncidents
         long? qualityIncidentId = null,
         CancellationToken cancellationToken = default);
 
+    /// <summary>提前恢复被暂挂（抑制）的报警。</summary>
+    Task<AlarmTransitionResult> ResumeAsync(
+        long id,
+        string userName,
+        string? reason = null,
+        CancellationToken cancellationToken = default);
+
     /// <summary>读取某条报警的生命周期审计记录，按发生顺序返回。</summary>
     Task<IReadOnlyList<AlarmIncidentTransition>> ListTransitionsAsync(long incidentId, CancellationToken cancellationToken = default);
 
     /// <summary>读取某条报警保留的每次原始发生证据，按发生顺序返回。</summary>
     Task<IReadOnlyList<AlarmOccurrenceEvidence>> ListEvidencesAsync(long incidentId, CancellationToken cancellationToken = default);
+
+    /// <summary>统计平均响应/恢复时间、重复报警、关闭原因及站级/产线级排行榜。</summary>
+    Task<AlarmAnalyticsReport> GetAnalyticsAsync(int recentClosedTake = 200, CancellationToken cancellationToken = default);
+
+    /// <summary>查询报警风暴与聚类时间线。</summary>
+    Task<IReadOnlyList<AlarmStormTimelineEntry>> ListStormTimelineAsync(int take = 20, CancellationToken cancellationToken = default);
 }
 
 /// <summary>按登录名解析当前角色，供报警模块后端授权按统一矩阵复核。</summary>

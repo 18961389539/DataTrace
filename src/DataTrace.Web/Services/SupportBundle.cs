@@ -6,6 +6,7 @@ using System.Text.RegularExpressions;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Runtime;
 using DataTrace.Infrastructure.Backup;
+using DataTrace.Security;
 using Microsoft.Extensions.Options;
 
 namespace DataTrace.Web.Services;
@@ -20,7 +21,7 @@ public static class SupportBundleRedactor
         @"(?i)\b(?:Server|Data Source|Host|Endpoint|Address|Network Address)\s*=\s*[^;'""\r\n]+(?:\s*;\s*[^;'""\r\n]+)*",
         RegexOptions.Compiled);
     private static readonly Regex SensitiveAssignment = new(
-        @"(?i)\b(password|passwd|pwd|secret|token|api[_-]?key|authorization|certificatepassword|private[_-]?key|client_secret)\b(\s*[:=]\s*)(""?)([^""\s,;}\]]+)",
+        @"(?i)\b(password|passwd|pwd|dbpassword|secret|secret[_-]?key|token|access[_-]?token|api[_-]?key|x-api-key|authorization|certificatepassword|private[_-]?key|client_secret|cookie|set-cookie)\b(\s*[:=]\s*)(""?)([^""\s,;}\]]+)",
         RegexOptions.Compiled);
     private static readonly Regex BearerToken = new(@"\bBearer\s+[A-Za-z0-9._~+/=-]{8,}", RegexOptions.Compiled | RegexOptions.IgnoreCase);
     private static readonly Regex UrlCredentials = new(@"(?i)(\w+://)[^/\s:@]+:[^/\s@]+@", RegexOptions.Compiled);
@@ -37,7 +38,7 @@ public static class SupportBundleRedactor
         value = UrlCredentials.Replace(value, "$1<credentials-redacted>@");
         value = HighConfidenceToken.Replace(value, "<token-redacted>");
         value = SensitiveAssignment.Replace(value, m => $"{m.Groups[1].Value}{m.Groups[2].Value}\"<redacted>\"");
-        return value;
+        return SecretRedactor.Redact(value);
     }
 }
 
@@ -55,7 +56,8 @@ public sealed record SupportBundleInputs(
     string RecentErrorsText,
     string ConfigSummaryJson,
     string DatabaseSizesJson,
-    string SpoolSummaryJson);
+    string SpoolSummaryJson,
+    string CorrelationTracesJson = "{}");
 
 public static class SupportBundleBuilder
 {
@@ -83,7 +85,8 @@ public static class SupportBundleBuilder
             ("recent-errors.txt", inputs.RecentErrorsText),
             ("config-summary.json", inputs.ConfigSummaryJson),
             ("database-sizes.json", inputs.DatabaseSizesJson),
-            ("spool-summary.json", inputs.SpoolSummaryJson)
+            ("spool-summary.json", inputs.SpoolSummaryJson),
+            ("correlation-traces.json", inputs.CorrelationTracesJson)
         };
 
         var manifest = new
@@ -251,6 +254,27 @@ public sealed class SupportBundleService
             diagnostics.Backlogs.MesOutbox
         }, JsonOpts);
 
+        var hub = _services.GetService<IRuntimeStatusHub>();
+        var correlationTracesJson = JsonSerializer.Serialize(new
+        {
+            recentCollects = (hub?.Recent ?? []).Take(50).Select(r => new
+            {
+                r.CorrelationId,
+                r.DeviceEventId,
+                r.SerialNo,
+                r.PalletCode,
+                r.StationCode,
+                r.PlcName,
+                r.ConfigVersion,
+                r.RecipeCode,
+                r.ResultCode,
+                judgement = r.Judgement.ToString(),
+                r.CompleteTime,
+                r.DurationMs,
+                r.Error
+            })
+        }, JsonOpts);
+
         var inputs = new SupportBundleInputs(
             diagnostics.Version,
             diagnostics.Commit,
@@ -265,7 +289,8 @@ public sealed class SupportBundleService
             recentErrors,
             JsonSerializer.Serialize(summaryMap, JsonOpts),
             databaseSizesJson,
-            spoolSummaryJson);
+            spoolSummaryJson,
+            correlationTracesJson);
 
         var bytes = SupportBundleBuilder.Build(inputs);
         var fileName = $"datatrace-support-{now.ToLocalTime():yyyyMMdd-HHmmss}.zip";
@@ -273,7 +298,7 @@ public sealed class SupportBundleService
         [
             "manifest.json", "version.json", "environment.json", "health.json", "diagnostics.json",
             "plc-status.json", "logs-summary.json", "recent-errors.txt", "config-summary.json",
-            "database-sizes.json", "spool-summary.json"
+            "database-sizes.json", "spool-summary.json", "correlation-traces.json"
         ]);
     }
 

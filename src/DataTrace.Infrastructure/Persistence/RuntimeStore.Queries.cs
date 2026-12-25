@@ -120,6 +120,15 @@ partial class RuntimeStore
         {
             var take = Math.Max(0, request.Take);
             var skip = Math.Max(0, request.Skip);
+            var hasFilter = request.From != default
+                            || request.To != default
+                            || !string.IsNullOrWhiteSpace(request.PalletCode)
+                            || !string.IsNullOrWhiteSpace(request.SerialNo)
+                            || request.StationId is not null
+                            || (request.StationIds is { Count: > 0 })
+                            || request.Judgement is not null
+                            || !string.IsNullOrWhiteSpace(request.RecipeCode);
+            RuntimeQueryService.GuardBoundedQuery(take, skip, hasFilter, !string.IsNullOrWhiteSpace(request.AfterCursor));
             var months = _queries.ListMonthKeys();
             var desc = request.SortDescending;
             var issues = new List<MonthQueryIssue>();
@@ -252,7 +261,8 @@ partial class RuntimeStore
                 Items = items,
                 NextCursor = next,
                 UnavailableMonths = report.UnavailableMonths,
-                Issues = report.Issues
+                Issues = report.Issues,
+                BusinessTimeZoneId = businessZone.Id
             };
         }, cancellationToken);
 
@@ -288,7 +298,14 @@ partial class RuntimeStore
             .Take(perMonthTake)
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
-        return page.Select(r => new CollectRecordListItem { MonthKey = month, Record = r }).ToList();
+        return page.Select(r => new CollectRecordListItem
+        {
+            MonthKey = month,
+            Record = r,
+            TriggerTimeSource = r.TriggerTimeSource,
+            DisplayTriggerTime = businessZone.ToDisplay(r.TriggerTimeUtc ?? r.TriggerTime, r.TriggerTimeSource),
+            DisplayCompleteTime = businessZone.ToDisplay(r.CompleteTimeUtc ?? r.CompleteTime, TimeSource.ServerUtc)
+        }).ToList();
     }
 
     private string? EncodeCursor(CollectRecordListItem item, CollectQueryRequest request, string filterKey)

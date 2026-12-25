@@ -46,7 +46,7 @@ internal static class ConfigurationBacktestValueResolver
                         $"点位 {tag.Name} 缺少历史原始值，无法按新的倍率/偏移/标定配置重算");
                 }
 
-                if (stored.Quality == DataQuality.Invalid)
+                if (stored.Quality == Domain.Enums.DataQuality.Invalid)
                 {
                     return Invalid(stored.QualityReason ?? "历史记录标记为无效", stored.MatchedRule);
                 }
@@ -59,7 +59,7 @@ internal static class ConfigurationBacktestValueResolver
                 return Normal(DecimalPrecision.Apply(storedEngineering.Value, tag.StoragePrecision) ?? storedEngineering.Value);
             }
 
-            if (stored.Quality == DataQuality.Invalid)
+            if (stored.Quality == Domain.Enums.DataQuality.Invalid)
             {
                 if (isOriginal || ConversionUnchanged(otherTag, tag))
                 {
@@ -94,7 +94,7 @@ internal static class ConfigurationBacktestValueResolver
                     $"点位 {tag.Name} 缺少历史原始值，无法按新的精度/无效值规则重算");
             }
 
-            if (stored.Quality == DataQuality.Invalid)
+            if (stored.Quality == Domain.Enums.DataQuality.Invalid)
             {
                 return Invalid(stored.QualityReason ?? "历史记录标记为无效", stored.MatchedRule);
             }
@@ -107,7 +107,7 @@ internal static class ConfigurationBacktestValueResolver
             return Normal(DecimalPrecision.Apply(storedValue.Value, tag.StoragePrecision) ?? storedValue.Value);
         }
 
-        if (stored.Quality == DataQuality.Invalid)
+        if (stored.Quality == Domain.Enums.DataQuality.Invalid)
         {
             if (isOriginal || ValuePipelineUnchanged(otherTag, tag))
             {

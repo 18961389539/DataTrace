@@ -15,7 +15,10 @@ public sealed record SavePlcConnectionCommand(
     int MergeGapWords,
     bool Enabled,
     string? Extra,
-    SaveHeartbeatCommand? Heartbeat)
+    SaveHeartbeatCommand? Heartbeat,
+    string? SwitchPortRemark = null,
+    string? ClockAddress = null,
+    string? ClockFormat = null)
 {
     public static SavePlcConnectionCommand From(PlcConnection connection) => new(
         connection.Id,
@@ -29,7 +32,10 @@ public sealed record SavePlcConnectionCommand(
         connection.MergeGapWords,
         connection.Enabled,
         connection.Extra,
-        connection.Heartbeat is null ? null : SaveHeartbeatCommand.From(connection.Heartbeat));
+        connection.Heartbeat is null ? null : SaveHeartbeatCommand.From(connection.Heartbeat),
+        connection.SwitchPortRemark,
+        connection.ClockAddress,
+        connection.ClockFormat);
 
     public PlcConnection ToEntity()
     {
@@ -46,6 +52,9 @@ public sealed record SavePlcConnectionCommand(
             MergeGapWords = MergeGapWords,
             Enabled = Enabled,
             Extra = Extra,
+            SwitchPortRemark = string.IsNullOrWhiteSpace(SwitchPortRemark) ? null : SwitchPortRemark.Trim(),
+            ClockAddress = string.IsNullOrWhiteSpace(ClockAddress) ? null : ClockAddress.Trim(),
+            ClockFormat = string.IsNullOrWhiteSpace(ClockFormat) ? null : ClockFormat.Trim(),
             Heartbeat = Heartbeat?.ToEntity()
         };
         if (connection.Heartbeat is not null)

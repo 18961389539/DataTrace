@@ -134,4 +134,83 @@ public class WorkOrderStoreTests
         var remaining = Assert.Single(await repository.GetWorkOrdersAsync());
         Assert.Equal("WO-005", remaining.Code);
     }
+
+    [Fact]
+    public async Task Completed_order_cannot_be_modified_deleted_or_set_current()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var repository = Repository(context);
+        await repository.SaveWorkOrderAsync(new WorkOrder { Code = "WO-DONE", Status = WorkOrderStatus.InProgress });
+        var order = Assert.Single(await repository.GetWorkOrdersAsync());
+
+        await repository.CompleteWorkOrderAsync(order.Id);
+
+        order.Remark = "试图修改";
+        var saveErr = await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SaveWorkOrderAsync(order));
+        Assert.Contains("已完成", saveErr.Message);
+
+        var delErr = await Assert.ThrowsAsync<InvalidOperationException>(() => repository.DeleteWorkOrderAsync(order.Id));
+        Assert.Contains("已完成", delErr.Message);
+
+        var curErr = await Assert.ThrowsAsync<InvalidOperationException>(() => repository.SetCurrentWorkOrderAsync(order.Id));
+        Assert.Contains("不能设为当前", curErr.Message);
+    }
+
+    [Fact]
+    public async Task Pause_and_complete_clear_current_flag_and_resume_works()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var repository = Repository(context);
+        await repository.SaveWorkOrderAsync(new WorkOrder { Code = "WO-PAUSE" });
+        var order = Assert.Single(await repository.GetWorkOrdersAsync());
+
+        await repository.SetCurrentWorkOrderAsync(order.Id);
+        await repository.PauseWorkOrderAsync(order.Id);
+
+        var paused = await repository.GetWorkOrderAsync(order.Id);
+        Assert.NotNull(paused);
+        Assert.Equal(WorkOrderStatus.Paused, paused!.Status);
+        Assert.False(paused.IsCurrent);
+        Assert.Null(paused.CurrentSince);
+
+        await repository.SetCurrentWorkOrderAsync(order.Id);
+        var resumed = await repository.GetWorkOrderAsync(order.Id);
+        Assert.Equal(WorkOrderStatus.InProgress, resumed!.Status);
+        Assert.True(resumed.IsCurrent);
+
+        await repository.CompleteWorkOrderAsync(order.Id);
+        var completed = await repository.GetWorkOrderAsync(order.Id);
+        Assert.Equal(WorkOrderStatus.Completed, completed!.Status);
+        Assert.False(completed.IsCurrent);
+    }
+
+    [Fact]
+    public async Task Import_creates_updates_non_completed_and_rejects_overwriting_completed()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var repository = Repository(context);
+        await repository.SaveWorkOrderAsync(new WorkOrder { Code = "WO-IMP-1", PlannedQuantity = 100 });
+        await repository.SaveWorkOrderAsync(new WorkOrder { Code = "WO-IMP-DONE", Status = WorkOrderStatus.Completed });
+
+        var skipped = await repository.ImportWorkOrdersAsync(
+        [
+            new WorkOrder { Code = "WO-IMP-1", PlannedQuantity = 200 },
+            new WorkOrder { Code = "WO-IMP-2", PlannedQuantity = 300 }
+        ], updateExisting: false);
+        Assert.Equal(1, skipped.Created);
+        Assert.Equal(0, skipped.Updated);
+        Assert.Equal(1, skipped.Skipped);
+
+        var updated = await repository.ImportWorkOrdersAsync(
+        [
+            new WorkOrder { Code = "WO-IMP-1", PlannedQuantity = 250 }
+        ], updateExisting: true);
+        Assert.Equal(0, updated.Created);
+        Assert.Equal(1, updated.Updated);
+        Assert.Equal(250, (await repository.GetWorkOrdersAsync()).Single(o => o.Code == "WO-IMP-1").PlannedQuantity);
+
+        var err = await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            repository.ImportWorkOrdersAsync([new WorkOrder { Code = "WO-IMP-DONE", PlannedQuantity = 999 }], updateExisting: true));
+        Assert.Contains("已完成", err.Message);
+    }
 }

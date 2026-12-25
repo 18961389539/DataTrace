@@ -29,7 +29,7 @@ public class ProductGenealogyBinding
     /// <summary>装配/绑定工站编码。</summary>
     public string StationCode { get; set; } = "";
 
-    public DateTime BoundAt { get; set; } = DateTime.Now;
+    public DateTime BoundAt { get; set; } = DateTime.UtcNow;
     public string BoundBy { get; set; } = "";
     public string? Remark { get; set; }
 
@@ -39,4 +39,13 @@ public class ProductGenealogyBinding
     public DateTime? UnboundAt { get; set; }
     public string? UnboundBy { get; set; }
     public string? UnbindReason { get; set; }
+
+    /// <summary>绑定发生时关联的采集月库键（如 202612），用于定位具体采集事件。</summary>
+    public string? MonthKey { get; set; }
+
+    /// <summary>绑定发生时关联的采集记录主键。</summary>
+    public long? CollectRecordId { get; set; }
+
+    /// <summary>绑定来源事件唯一标识（用于断链与重复绑定精确追溯）。</summary>
+    public string? EventIdentity { get; set; }
 }

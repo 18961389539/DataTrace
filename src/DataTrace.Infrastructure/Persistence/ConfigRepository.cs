@@ -15,6 +15,7 @@ public sealed partial class ConfigRepository : IConfigRepository
     private readonly IDbContextFactory<ConfigDbContext> _factory;
 
     private readonly DataTrace.Application.Runtime.IRuntimeAnalytics? _analytics;
+    private readonly DataTrace.Application.Runtime.IBusinessTimeZoneProvider? _timeZoneProvider;
 
     /// <summary>上一个版本号的整图。只在本仓储（一个电路/一次作用域）内复用，见 <see cref="GetSnapshotAsync"/>。</summary>
     private readonly object _snapshotGate = new();
@@ -24,11 +25,13 @@ public sealed partial class ConfigRepository : IConfigRepository
     public ConfigRepository(
         ConfigDbContext db,
         IDbContextFactory<ConfigDbContext> factory,
-        DataTrace.Application.Runtime.IRuntimeAnalytics? analytics = null)
+        DataTrace.Application.Runtime.IRuntimeAnalytics? analytics = null,
+        DataTrace.Application.Runtime.IBusinessTimeZoneProvider? timeZoneProvider = null)
     {
         _db = db;
         _factory = factory;
         _analytics = analytics;
+        _timeZoneProvider = timeZoneProvider;
     }
 
     /// <summary>
@@ -133,9 +136,9 @@ public sealed partial class ConfigRepository : IConfigRepository
             ? recipes.FirstOrDefault(x => x.Id == activeId && x.Enabled)
             : null;
 
-        var revisionId = await db.ConfigurationRevisions.AsNoTracking()
+        var latestRevision = await db.ConfigurationRevisions.AsNoTracking()
             .OrderByDescending(x => x.Id)
-            .Select(x => (long?)x.Id)
+            .Select(x => new { x.Id, x.UserName })
             .FirstOrDefaultAsync(cancellationToken).ConfigureAwait(false);
         return new AppConfigurationSnapshot
         {
@@ -145,7 +148,8 @@ public sealed partial class ConfigRepository : IConfigRepository
             Recipes = recipes,
             ActiveRecipe = activeRecipe,
             Version = version,
-            ConfigurationRevisionId = revisionId
+            ConfigurationRevisionId = latestRevision?.Id,
+            ConfigurationOperator = string.IsNullOrWhiteSpace(latestRevision?.UserName) ? null : latestRevision.UserName
         };
     }
 

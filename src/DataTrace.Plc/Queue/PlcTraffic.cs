@@ -2,6 +2,46 @@ using DataTrace.Domain.Constants;
 
 namespace DataTrace.Plc.Queue;
 
+/// <summary>PLC 请求链路关联上下文（AsyncLocal，随采集任务流转，不改变驱动接口签名）。</summary>
+public sealed record PlcCorrelationContext(
+    string? CorrelationId,
+    string? StationCode = null,
+    string? SerialNo = null,
+    string? PalletCode = null,
+    string? PlcName = null,
+    long? DeviceEventId = null);
+
+public static class PlcCorrelationScope
+{
+    private static readonly AsyncLocal<PlcCorrelationContext?> Holder = new();
+
+    public static PlcCorrelationContext? Current => Holder.Value;
+
+    public static IDisposable Push(
+        string? correlationId,
+        string? stationCode = null,
+        string? serialNo = null,
+        string? palletCode = null,
+        string? plcName = null,
+        long? deviceEventId = null)
+    {
+        var previous = Holder.Value;
+        Holder.Value = new PlcCorrelationContext(
+            string.IsNullOrWhiteSpace(correlationId) ? previous?.CorrelationId : correlationId,
+            string.IsNullOrWhiteSpace(stationCode) ? previous?.StationCode : stationCode,
+            string.IsNullOrWhiteSpace(serialNo) ? previous?.SerialNo : serialNo,
+            string.IsNullOrWhiteSpace(palletCode) ? previous?.PalletCode : palletCode,
+            string.IsNullOrWhiteSpace(plcName) ? previous?.PlcName : plcName,
+            deviceEventId ?? previous?.DeviceEventId);
+        return new ScopeRestore(previous);
+    }
+
+    private sealed class ScopeRestore(PlcCorrelationContext? previous) : IDisposable
+    {
+        public void Dispose() => Holder.Value = previous;
+    }
+}
+
 /// <summary>一次 PLC 请求是读还是写。</summary>
 public enum PlcExchangeKind
 {
@@ -30,6 +70,12 @@ public sealed record PlcExchange(
 {
     /// <summary>本次失败是否由通信超时引起，用于计算超时率与质量评分。</summary>
     public bool TimedOut { get; init; }
+
+    /// <summary>关联的端到端 CorrelationId（由 PlcCorrelationScope 自动注入或显式传入）。</summary>
+    public string? CorrelationId { get; init; }
+
+    /// <summary>关联的流水号（仅在会话建立或回写阶段已知时携带）。</summary>
+    public string? SerialNo { get; init; }
 }
 
 /// <summary>一台 PLC 的通信观测快照。</summary>
@@ -110,6 +156,16 @@ public sealed class PlcTrafficLog
 
     public void Record(PlcExchange exchange)
     {
+        var ambient = PlcCorrelationScope.Current;
+        if (ambient is not null && (string.IsNullOrWhiteSpace(exchange.CorrelationId) || string.IsNullOrWhiteSpace(exchange.SerialNo)))
+        {
+            exchange = exchange with
+            {
+                CorrelationId = string.IsNullOrWhiteSpace(exchange.CorrelationId) ? ambient.CorrelationId : exchange.CorrelationId,
+                SerialNo = string.IsNullOrWhiteSpace(exchange.SerialNo) ? ambient.SerialNo : exchange.SerialNo
+            };
+        }
+
         lock (_gate)
         {
             _total++;
@@ -169,9 +225,15 @@ public sealed class PlcTrafficLog
             }
 
             AddDurationSampleLocked(_lastDurationMs);
+            var ambient = PlcCorrelationScope.Current;
             _failuresKept.Enqueue(new PlcExchange(
                 at, PlcExchangeKind.Read, "(超时)", 0, _lastDurationMs, false,
-                error ?? "请求超时", []));
+                error ?? "请求超时", [])
+            {
+                TimedOut = true,
+                CorrelationId = ambient?.CorrelationId,
+                SerialNo = ambient?.SerialNo
+            });
             while (_failuresKept.Count > FailureCapacity)
             {
                 _failuresKept.Dequeue();

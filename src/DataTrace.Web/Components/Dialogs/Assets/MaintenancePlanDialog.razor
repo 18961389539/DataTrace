@@ -1,0 +1,79 @@
+@using DataTrace.Application.Assets
+@using DataTrace.Domain.Assets
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">新增保养 / 点检计划</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="PlanCode" Label="计划编号（留空自动生成）" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="Title" Label="计划名称" Required="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="MaintenancePlanType" @bind-Value="PlanType" Label="类型">
+                    <MudSelectItem Value="MaintenancePlanType.Preventive">预防性保养</MudSelectItem>
+                    <MudSelectItem Value="MaintenancePlanType.Inspection">日常点检</MudSelectItem>
+                    <MudSelectItem Value="MaintenancePlanType.Calibration">定期校准</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudNumericField @bind-Value="IntervalValue" Label="周期（天）" Min="1" Max="3650" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudNumericField @bind-Value="LeadReminderDays" Label="到期前提前提醒（天）" Min="0" Max="90" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudDatePicker @bind-Date="NextDueAt" Label="下次到期日期" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="DefaultAssignee" Label="默认责任人" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public int AssetId { get; set; }
+    [Parameter] public string Actor { get; set; } = "system";
+
+    private string PlanCode { get; set; } = "";
+    private string Title { get; set; } = "";
+    private MaintenancePlanType PlanType { get; set; } = MaintenancePlanType.Preventive;
+    private int IntervalValue { get; set; } = 30;
+    private int LeadReminderDays { get; set; } = 7;
+    private DateTime? NextDueAt { get; set; } = DateTime.Today.AddDays(30);
+    private string DefaultAssignee { get; set; } = "";
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        var cmd = new SaveMaintenancePlanCommand(
+            Id: 0,
+            AssetId: AssetId,
+            PlanCode: PlanCode,
+            Title: Title,
+            PlanType: PlanType,
+            TriggerMode: MaintenanceTriggerMode.CalendarDays,
+            IntervalValue: IntervalValue,
+            LeadReminderDays: LeadReminderDays,
+            ChecklistJson: "[]",
+            DefaultAssignee: DefaultAssignee,
+            Enabled: true,
+            NextDueAt: NextDueAt,
+            Actor: Actor);
+
+        MudDialog.Close(DialogResult.Ok(cmd));
+    }
+}

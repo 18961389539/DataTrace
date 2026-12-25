@@ -1,0 +1,129 @@
+@using DataTrace.Application.Runtime
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Domain.Validation
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工单切换审核 · @TargetOrder.Code</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+            切换工单不会影响在制产品的历史规则：已锁定原工单的托盘会话与采集记录继续沿用原工单快照与配方判定，仅新进入首站的产品归属新工单。
+        </MudAlert>
+
+        <MudGrid Spacing="2">
+            @if (CurrentOrder is not null)
+            {
+                <MudItem xs="12">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">当前生产工单</MudText>
+                        <div class="d-flex align-center flex-wrap gap-2">
+                            <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined">@CurrentOrder.Code</MudChip>
+                            <MudText Typo="Typo.body2">配方/型号：@(CurrentOrder.Model ?? CurrentOrder.Recipe?.Model ?? "未指定")</MudText>
+                            @if (CurrentProgress is not null)
+                            {
+                                <MudText Typo="Typo.body2" Class="dt-muted">
+                                    已生产 @CurrentProgress.ProducedQuantity · 在制 @CurrentProgress.InProgress · 待生产 @(CurrentProgress.RemainingQuantity?.ToString() ?? "—")
+                                </MudText>
+                            }
+                        </div>
+                    </MudPaper>
+                </MudItem>
+            }
+
+            <MudItem xs="12">
+                <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">目标切换工单</MudText>
+                    <div class="d-flex align-center flex-wrap gap-2">
+                        <MudChip T="string" Size="Size.Small" Color="Color.Success" Variant="Variant.Outlined">@TargetOrder.Code</MudChip>
+                        <MudText Typo="Typo.body2">
+                            目标配方：@(TargetRecipe is not null ? RecipeLabel(TargetRecipe) : (TargetOrder.Model ?? "未指定"))
+                        </MudText>
+                        <MudText Typo="Typo.body2" Class="dt-muted">
+                            计划数量：@(TargetOrder.PlannedQuantity?.ToString() ?? "—") ·
+                            绑定方式：@(TargetOrder.BindingMode == WorkOrderBindingMode.Exact ? "精确绑定" : "台账估算")
+                        </MudText>
+                    </div>
+                </MudPaper>
+            </MudItem>
+
+            @if (HasRecipeMismatch)
+            {
+                <MudItem xs="12">
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                        <div>
+                            目标工单配方（@RecipeLabel(TargetRecipe!)）与当前激活配方（@(ActiveRecipe is null ? "未选择" : RecipeLabel(ActiveRecipe))）不一致。
+                        </div>
+                        @if (CanSyncRecipe)
+                        {
+                            <MudCheckBox @bind-Value="_switchRecipe" Color="Color.Primary" Dense="true" Class="mt-1"
+                                         Label="同时将当前激活配方切换为目标工单配方（与工单切换同一事务提交）" />
+                        }
+                        else
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted mt-1">目标配方已停用或不存在，本次仅切换当前工单。</MudText>
+                        }
+                    </MudAlert>
+                </MudItem>
+            }
+
+            <MudItem xs="12">
+                <MudTextField @bind-Value="_reason" @bind-Value:after="Validate"
+                              Label="切换审核原因" Immediate="true" Lines="2"
+                              Placeholder="例如：上一批次计划完工切换、插单紧急生产、换型切换等"
+                              Error="@(_showError && _reasonError is not null)" ErrorText="@_reasonError"
+                              HelperText="必填，将写入工单状态变更审计日志" aria-label="切换审核原因" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">确认切换</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public WorkOrder TargetOrder { get; set; } = new();
+    [Parameter] public WorkOrder? CurrentOrder { get; set; }
+    [Parameter] public WorkOrderProgress? CurrentProgress { get; set; }
+    [Parameter] public Recipe? TargetRecipe { get; set; }
+    [Parameter] public Recipe? ActiveRecipe { get; set; }
+
+    private bool _switchRecipe;
+    private string _reason = "";
+    private string? _reasonError;
+    private bool _showError;
+
+    private bool HasRecipeMismatch => TargetRecipe is not null && ActiveRecipe?.Id != TargetRecipe.Id;
+    private bool CanSyncRecipe => TargetRecipe is { Enabled: true };
+
+    protected override void OnParametersSet()
+    {
+        _switchRecipe = HasRecipeMismatch && CanSyncRecipe;
+        Validate();
+    }
+
+    private void Validate() => _reasonError = WorkOrderRules.SwitchReasonError(_reason);
+
+    private static string RecipeLabel(Recipe recipe)
+        => string.IsNullOrWhiteSpace(recipe.Model) ? recipe.Name : $"{recipe.Model}（{recipe.Name}）";
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Submit()
+    {
+        _showError = true;
+        Validate();
+        if (_reasonError is not null)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(new WorkOrderSwitchReviewResult(_switchRecipe && CanSyncRecipe, _reason.Trim())));
+    }
+
+    public sealed record WorkOrderSwitchReviewResult(bool SwitchRecipe, string Reason);
+}

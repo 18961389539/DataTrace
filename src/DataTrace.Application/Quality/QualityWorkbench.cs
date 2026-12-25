@@ -47,7 +47,8 @@ public enum QualityIncidentWorkbenchView
     NearTimeout = 4,
     Duplicate = 5,
     HighFrequencyStation = 6,
-    HighFrequencyRecipe = 7
+    HighFrequencyRecipe = 7,
+    Escalated = 8
 }
 
 public sealed class QualityIncidentWorkbenchQuery
@@ -73,6 +74,7 @@ public sealed class QualityIncidentWorkbenchCounts
     public int Duplicate { get; init; }
     public int HighFrequencyStation { get; init; }
     public int HighFrequencyRecipe { get; init; }
+    public int Escalated { get; init; }
 }
 
 public sealed class QualityIncidentFrequencyGroup

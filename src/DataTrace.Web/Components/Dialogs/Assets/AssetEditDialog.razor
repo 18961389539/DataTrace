@@ -1,0 +1,178 @@
+@using DataTrace.Application.Assets
+@using DataTrace.Domain.Assets
+@using DataTrace.Domain.Entities
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">@(IsNew ? "新增设备资产" : $"编辑资产：{AssetCode}")</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="AssetCode" Label="资产编号（全局唯一）" Required="true" Disabled="@(!IsNew)"
+                              HelperText="如 LINE-01、ST01-EQ-001" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="Name" Label="设备/节点名称" Required="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="AssetNodeType" @bind-Value="NodeType" Label="层级类型">
+                    <MudSelectItem Value="AssetNodeType.Line">产线 (Line)</MudSelectItem>
+                    <MudSelectItem Value="AssetNodeType.Station">工站 (Station)</MudSelectItem>
+                    <MudSelectItem Value="AssetNodeType.Equipment">设备 (Equipment)</MudSelectItem>
+                    <MudSelectItem Value="AssetNodeType.Plc">PLC 控制器 (Plc)</MudSelectItem>
+                    <MudSelectItem Value="AssetNodeType.Sensor">传感器 (Sensor)</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="ParentAssetId" Label="父级节点" Clearable="true">
+                    @foreach (var p in ParentCandidates)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)p.Id)">@p.AssetCode - @p.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="StationId" Label="关联工站" Clearable="true">
+                    @foreach (var s in Stations)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)s.Id)">@s.Code - @s.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="int?" @bind-Value="PlcConnectionId" Label="当前关联 PLC" Clearable="true">
+                    @foreach (var plc in PlcConnections)
+                    {
+                        <MudSelectItem T="int?" Value="@((int?)plc.Id)">@plc.Name (@plc.Host:@plc.Port)</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="Manufacturer" Label="制造商" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="Model" Label="型号" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="SerialNumber" Label="出厂序列号" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudTextField @bind-Value="FirmwareVersion" Label="固件版本" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudDatePicker @bind-Date="InstallDate" Label="安装日期" Clearable="true" />
+            </MudItem>
+            <MudItem xs="12" sm="4">
+                <MudSelect T="AssetStatus" @bind-Value="Status" Label="运行状态">
+                    <MudSelectItem Value="AssetStatus.InService">在役</MudSelectItem>
+                    <MudSelectItem Value="AssetStatus.Idle">闲置</MudSelectItem>
+                    <MudSelectItem Value="AssetStatus.Maintenance">保养/维护中</MudSelectItem>
+                    <MudSelectItem Value="AssetStatus.Faulted">故障</MudSelectItem>
+                    <MudSelectItem Value="AssetStatus.Decommissioned">已报废</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="Location" Label="安装位置" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="Owner" Label="责任人" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="Remark" Label="备注" Lines="2" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public EquipmentAsset? Existing { get; set; }
+    [Parameter] public int? DefaultParentId { get; set; }
+    [Parameter] public IReadOnlyList<EquipmentAsset> AllAssets { get; set; } = [];
+    [Parameter] public IReadOnlyList<Station> Stations { get; set; } = [];
+    [Parameter] public IReadOnlyList<PlcConnection> PlcConnections { get; set; } = [];
+    [Parameter] public string Actor { get; set; } = "system";
+
+    private bool IsNew => Existing is null || Existing.Id == 0;
+    private string AssetCode { get; set; } = "";
+    private string Name { get; set; } = "";
+    private AssetNodeType NodeType { get; set; } = AssetNodeType.Equipment;
+    private int? ParentAssetId { get; set; }
+    private int? StationId { get; set; }
+    private int? PlcConnectionId { get; set; }
+    private string Manufacturer { get; set; } = "";
+    private string Model { get; set; } = "";
+    private string SerialNumber { get; set; } = "";
+    private string FirmwareVersion { get; set; } = "";
+    private DateTime? InstallDate { get; set; }
+    private AssetStatus Status { get; set; } = AssetStatus.InService;
+    private string Location { get; set; } = "";
+    private string Owner { get; set; } = "";
+    private string? Remark { get; set; }
+
+    private IEnumerable<EquipmentAsset> ParentCandidates =>
+        AllAssets.Where(a => Existing is null || a.Id != Existing.Id);
+
+    protected override void OnInitialized()
+    {
+        if (Existing is not null)
+        {
+            AssetCode = Existing.AssetCode;
+            Name = Existing.Name;
+            NodeType = Existing.NodeType;
+            ParentAssetId = Existing.ParentAssetId;
+            StationId = Existing.StationId;
+            PlcConnectionId = Existing.PlcConnectionId;
+            Manufacturer = Existing.Manufacturer;
+            Model = Existing.Model;
+            SerialNumber = Existing.SerialNumber;
+            FirmwareVersion = Existing.FirmwareVersion;
+            InstallDate = Existing.InstallDate;
+            Status = Existing.Status;
+            Location = Existing.Location;
+            Owner = Existing.Owner;
+            Remark = Existing.Remark;
+        }
+        else
+        {
+            ParentAssetId = DefaultParentId;
+            InstallDate = DateTime.Today;
+        }
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        var cmd = new SaveAssetCommand(
+            Id: Existing?.Id ?? 0,
+            AssetCode: AssetCode,
+            Name: Name,
+            NodeType: NodeType,
+            ParentAssetId: ParentAssetId,
+            StationId: StationId,
+            PlcConnectionId: PlcConnectionId,
+            TagDefinitionId: Existing?.TagDefinitionId,
+            Manufacturer: Manufacturer,
+            Model: Model,
+            SerialNumber: SerialNumber,
+            FirmwareVersion: FirmwareVersion,
+            InstallDate: InstallDate,
+            CommissionDate: Existing?.CommissionDate,
+            WarrantyUntil: Existing?.WarrantyUntil,
+            Status: Status,
+            Location: Location,
+            Owner: Owner,
+            Remark: Remark,
+            Actor: Actor);
+
+        MudDialog.Close(DialogResult.Ok(cmd));
+    }
+}

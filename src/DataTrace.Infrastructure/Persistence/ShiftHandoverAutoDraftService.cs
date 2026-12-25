@@ -14,15 +14,18 @@ public sealed class ShiftHandoverAutoDraftService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ShiftHandoverAutoDraftService>? _logger;
     private readonly TimeSpan _interval;
+    private readonly TimeProvider _clock;
 
     public ShiftHandoverAutoDraftService(
         IServiceScopeFactory scopeFactory,
         ILogger<ShiftHandoverAutoDraftService>? logger = null,
-        TimeSpan? interval = null)
+        TimeSpan? interval = null,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory ?? throw new ArgumentNullException(nameof(scopeFactory));
         _logger = logger;
         _interval = interval is { TotalMilliseconds: > 0 } ? interval.Value : TimeSpan.FromMinutes(5);
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -31,9 +34,9 @@ public sealed class ShiftHandoverAutoDraftService : BackgroundService
         {
             try
             {
-                using var scope = _scopeFactory.CreateScope();
+                await using var scope = _scopeFactory.CreateAsyncScope();
                 var service = scope.ServiceProvider.GetRequiredService<IShiftHandoverService>();
-                await service.EnsureCompletedShiftDraftAsync(DateTime.Now, "系统", stoppingToken).ConfigureAwait(false);
+                await service.EnsureCompletedShiftDraftAsync(_clock.GetUtcNow().UtcDateTime, "系统", stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -46,7 +49,7 @@ public sealed class ShiftHandoverAutoDraftService : BackgroundService
 
             try
             {
-                await Task.Delay(_interval, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(_interval, _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

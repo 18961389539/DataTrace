@@ -32,7 +32,11 @@
 
         @if (_loading)
         {
-            <MudProgressLinear Indeterminate="true" Class="mb-2" />
+            <MudProgressLinear Value="@_progressPercent" Indeterminate="@(_progressPercent <= 0)" Color="Color.Primary" Class="mb-1" />
+            @if (!string.IsNullOrWhiteSpace(_progressText))
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted mb-2">@_progressText</MudText>
+            }
         }
         @if (_error is not null)
         {
@@ -142,12 +146,25 @@
             }
             else
             {
-                <MudTable Items="_preview.Rows" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="导入预览明细">
+                @if (_preview.HasBlockingConflicts)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" role="alert" Class="mb-2">
+                        存在 @_preview.ConflictCount 行冲突。为避免部分写入或破坏配置一致性，请先修正冲突（可点击「采纳建议地址」）后再应用。
+                    </MudAlert>
+                }
+                <div class="d-flex align-center flex-wrap gap-3 mb-2">
+                    <MudSwitch T="bool" @bind-Value="_onlyModified" Color="Color.Primary" Size="Size.Small"
+                               Label="@($"只看已修改项 ({_preview.ModifiedOrChangedCount})")" aria-label="只看已修改项" />
+                    <MudSwitch T="bool" @bind-Value="_onlyConflicts" Color="Color.Warning" Size="Size.Small"
+                               Label="@($"只看有冲突项 ({_preview.ConflictCount})")" aria-label="只看有冲突项" />
+                    <MudText Typo="Typo.caption" Class="dt-muted">显示 @FilteredRows.Count / @_preview.Rows.Count 行</MudText>
+                </div>
+                <MudTable Items="FilteredRows" RowsPerPage="50" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" aria-label="导入预览明细">
                     <HeaderContent>
                         <MudTh>行</MudTh>
                         <MudTh>动作</MudTh>
                         <MudTh>点位</MudTh>
-                        <MudTh>变更 / 冲突</MudTh>
+                        <MudTh>变更前后差异 / 冲突与建议</MudTh>
                     </HeaderContent>
                     <RowTemplate>
                         <MudTd>@context.RowNumber</MudTd>
@@ -156,16 +173,49 @@
                         </MudTd>
                         <MudTd>@context.Name</MudTd>
                         <MudTd>
-                            @foreach (var change in context.Changes)
+                            @if (context.FieldDiffs is { Count: > 0 } diffs)
                             {
-                                <div>@change</div>
+                                foreach (var diff in diffs)
+                                {
+                                    <div><strong>@diff.Field</strong>：<span class="dt-muted">@diff.Before</span> → <span>@diff.After</span></div>
+                                }
                             }
-                            @foreach (var conflict in context.Conflicts)
+                            else
                             {
-                                <div class="text-error">⚠ @conflict</div>
+                                foreach (var change in context.Changes)
+                                {
+                                    <div>@change</div>
+                                }
+                            }
+                            @if (context.ConflictDetails is { Count: > 0 } details)
+                            {
+                                foreach (var c in details)
+                                {
+                                    <div class="text-error mt-1">
+                                        <strong>[@ConflictKindLabel(c.Kind)]</strong> @c.Reason
+                                        <span class="dt-muted"> — 建议：@c.Suggestion</span>
+                                        @if (!string.IsNullOrWhiteSpace(c.SuggestedAddress) && context.Tag is not null)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                                       OnClick="@(() => ApplySuggestedAddress(context, c.SuggestedAddress!))">
+                                                采纳建议地址 (@c.SuggestedAddress)
+                                            </MudButton>
+                                        }
+                                    </div>
+                                }
+                            }
+                            else
+                            {
+                                foreach (var conflict in context.Conflicts)
+                                {
+                                    <div class="text-error">⚠ @conflict</div>
+                                }
                             }
                         </MudTd>
                     </RowTemplate>
+                    <PagerContent>
+                        <MudTablePager PageSizeOptions="new[] { 25, 50, 100, 200 }" />
+                    </PagerContent>
                 </MudTable>
             }
         }
@@ -173,7 +223,7 @@
     <DialogActions>
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
-                   Disabled="@(_preview?.HasApplicableChanges != true || _loading)">应用到点位配置</MudButton>
+                   Disabled="@(_preview?.HasApplicableChanges != true || _preview?.HasBlockingConflicts == true || _loading)">应用到点位配置</MudButton>
     </DialogActions>
 </MudDialog>
 
@@ -192,6 +242,10 @@
     private byte[]? _content;
     private string? _error;
     private bool _loading;
+    private double _progressPercent;
+    private string? _progressText;
+    private bool _onlyModified;
+    private bool _onlyConflicts;
     private string? _selectedSheet;
     private bool _confirmLowConfidence;
     private readonly Dictionary<string, string> _overrides = new(StringComparer.OrdinalIgnoreCase);
@@ -241,7 +295,7 @@
             using var memory = new MemoryStream();
             await stream.CopyToAsync(memory);
             _content = memory.ToArray();
-            RebuildPreview();
+            await RebuildPreviewAsync();
         }
         catch (Exception)
         {
@@ -250,6 +304,55 @@
         finally
         {
             _loading = false;
+        }
+    }
+
+    private IReadOnlyList<TagImportRow> FilteredRows
+    {
+        get
+        {
+            if (_preview is null) return [];
+            IEnumerable<TagImportRow> rows = _preview.Rows;
+            if (_onlyModified)
+            {
+                rows = rows.Where(r => r.Action is TagImportAction.Add or TagImportAction.Modify or TagImportAction.Delete);
+            }
+            if (_onlyConflicts)
+            {
+                rows = rows.Where(r => r.Action == TagImportAction.Conflict || r.Conflicts.Count > 0);
+            }
+            return rows.ToList();
+        }
+    }
+
+    private async Task RebuildPreviewAsync()
+    {
+        if (_content is null || _fileName is null)
+        {
+            return;
+        }
+
+        _progressPercent = 0;
+        _progressText = "正在解析文件…";
+        var options = new TagImportOptions
+        {
+            SheetName = string.IsNullOrWhiteSpace(_selectedSheet) ? null : _selectedSheet,
+            Brand = Brand,
+            ColumnOverrides = _overrides.Count == 0
+                ? null
+                : new Dictionary<string, string>(_overrides, StringComparer.OrdinalIgnoreCase),
+            ConfirmLowConfidence = _confirmLowConfidence
+        };
+        var progress = new Progress<TagImportProgress>(p =>
+        {
+            _progressPercent = p.TotalRows <= 0 ? 0 : Math.Min(100, (double)p.ProcessedRows / p.TotalRows * 100);
+            _progressText = $"{p.Stage}（{p.ProcessedRows}/{p.TotalRows}）";
+            _ = InvokeAsync(StateHasChanged);
+        });
+        _preview = await TagImportService.BuildPreviewAsync(Tags, _fileName, _content, options, progress);
+        if (string.IsNullOrWhiteSpace(_selectedSheet) && !string.IsNullOrWhiteSpace(_preview.SelectedSheetName))
+        {
+            _selectedSheet = _preview.SelectedSheetName;
         }
     }
 
@@ -275,6 +378,70 @@
             _selectedSheet = _preview.SelectedSheetName;
         }
     }
+
+    private void ApplySuggestedAddress(TagImportRow targetRow, string suggestedAddress)
+    {
+        if (_preview is null || targetRow.Tag is null)
+        {
+            return;
+        }
+
+        var updatedTag = targetRow.Tag.Clone();
+        var oldAddress = updatedTag.Address;
+        updatedTag.Address = suggestedAddress;
+        var updatedRows = _preview.Rows.Select(r =>
+        {
+            if (r.RowNumber != targetRow.RowNumber)
+            {
+                return r;
+            }
+
+            var remainingConflicts = r.Conflicts
+                .Where(c => !c.Contains("地址", StringComparison.Ordinal))
+                .ToList();
+            var remainingDetails = (r.ConflictDetails ?? [])
+                .Where(c => c.Kind is not (TagConflictKind.AddressInvalid or TagConflictKind.AddressDuplicate or TagConflictKind.MemoryOverlap))
+                .ToList();
+            var diffs = (r.FieldDiffs ?? []).ToList();
+            diffs.Add(new TagFieldDiff("地址(自动修复)", string.IsNullOrWhiteSpace(oldAddress) ? "—" : oldAddress, suggestedAddress));
+            var nextAction = remainingConflicts.Count > 0
+                ? TagImportAction.Conflict
+                : (updatedTag.Id == 0 ? TagImportAction.Add : TagImportAction.Modify);
+            return r with
+            {
+                Action = nextAction,
+                Tag = updatedTag,
+                Conflicts = remainingConflicts,
+                ConflictDetails = remainingDetails,
+                FieldDiffs = diffs
+            };
+        }).ToList();
+
+        _preview = new TagImportPreview
+        {
+            Rows = updatedRows,
+            ParseError = _preview.ParseError,
+            Headers = _preview.Headers,
+            ColumnMappings = _preview.ColumnMappings,
+            SheetNames = _preview.SheetNames,
+            SelectedSheetName = _preview.SelectedSheetName,
+            HeaderRowNumber = _preview.HeaderRowNumber,
+            MergedCellCount = _preview.MergedCellCount,
+            HasUnconfirmedRiskyMappings = _preview.HasUnconfirmedRiskyMappings
+        };
+    }
+
+    private static string ConflictKindLabel(TagConflictKind kind) => kind switch
+    {
+        TagConflictKind.DuplicateName => "名称重复",
+        TagConflictKind.AddressInvalid => "地址无效",
+        TagConflictKind.AddressDuplicate => "地址重复",
+        TagConflictKind.MemoryOverlap => "内存重叠",
+        TagConflictKind.LimitOrTypeInvalid => "限值/类型错误",
+        TagConflictKind.MissingRequired => "缺少必填项",
+        TagConflictKind.ReferenceBlocked => "引用阻塞",
+        _ => "其他冲突"
+    };
 
     private void OnSheetChanged(string? sheet)
     {

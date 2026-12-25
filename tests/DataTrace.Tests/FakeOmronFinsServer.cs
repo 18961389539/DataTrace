@@ -15,6 +15,8 @@ internal sealed class FakeOmronFinsServer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
     private readonly ushort[] _dm = new ushort[2048];
+    private readonly object _clientsGate = new();
+    private readonly List<TcpClient> _clients = [];
 
     public FakeOmronFinsServer()
     {
@@ -35,6 +37,32 @@ internal sealed class FakeOmronFinsServer : IAsyncDisposable
 
     public bool DropConnectionAfterResponse { get; set; }
 
+    public TimeSpan ResponseDelay { get; set; }
+
+    public ushort? ForcedErrorCode { get; set; }
+
+    public bool AllZeroResponse { get; set; }
+
+    public void DropConnections()
+    {
+        lock (_clientsGate)
+        {
+            foreach (var client in _clients.ToArray())
+            {
+                try { client.Close(); } catch { }
+            }
+        }
+    }
+
+    public static int GetClosedPort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
+
     public List<(int Address, int Count)> Reads { get; } = [];
 
     public void SetD(int address, params ushort[] values) => values.CopyTo(_dm, address);
@@ -54,6 +82,7 @@ internal sealed class FakeOmronFinsServer : IAsyncDisposable
             }
 
             ConnectionCount++;
+            lock (_clientsGate) { _clients.Add(client); }
             _ = Task.Run(() => ServeAsync(client));
         }
     }
@@ -62,41 +91,61 @@ internal sealed class FakeOmronFinsServer : IAsyncDisposable
     {
         using (client)
         {
-            var stream = client.GetStream();
-            var handshake = await ReadPacketAsync(stream, _cts.Token).ConfigureAwait(false);
-            if (handshake is null)
+            try
             {
-                return;
-            }
-
-            // 节点地址响应：FINS + 长度 16 + command/error + client node/server node，共 24 字节。
-            var nodeReply = new byte[24];
-            Encoding.ASCII.GetBytes("FINS").CopyTo(nodeReply, 0);
-            BinaryPrimitives.WriteUInt32BigEndian(nodeReply.AsSpan(4), 16);
-            nodeReply[23] = 0x01;
-            await stream.WriteAsync(nodeReply, _cts.Token).ConfigureAwait(false);
-            await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
-
-            while (!_cts.IsCancellationRequested)
-            {
-                var body = await ReadPacketAsync(stream, _cts.Token).ConfigureAwait(false);
-                if (body is null)
+                var stream = client.GetStream();
+                var handshake = await ReadPacketAsync(stream, _cts.Token).ConfigureAwait(false);
+                if (handshake is null)
                 {
                     return;
                 }
 
-                var reply = BuildResponse(body);
-                if (TruncateFrameBytes is int truncateFrame)
-                {
-                    reply = reply[..Math.Min(reply.Length, truncateFrame)];
-                }
-
-                await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
+                // 节点地址响应：FINS + 长度 16 + command/error + client node/server node，共 24 字节。
+                var nodeReply = new byte[24];
+                Encoding.ASCII.GetBytes("FINS").CopyTo(nodeReply, 0);
+                BinaryPrimitives.WriteUInt32BigEndian(nodeReply.AsSpan(4), 16);
+                nodeReply[23] = 0x01;
+                await stream.WriteAsync(nodeReply, _cts.Token).ConfigureAwait(false);
                 await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
-                if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
+
+                while (!_cts.IsCancellationRequested)
                 {
-                    return;
+                    var body = await ReadPacketAsync(stream, _cts.Token).ConfigureAwait(false);
+                    if (body is null)
+                    {
+                        return;
+                    }
+
+                    var reply = BuildResponse(body);
+                    if (ResponseDelay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(ResponseDelay, _cts.Token).ConfigureAwait(false);
+                    }
+
+                    if (AllZeroResponse)
+                    {
+                        Array.Clear(reply, 0, reply.Length);
+                    }
+
+                    if (TruncateFrameBytes is int truncateFrame)
+                    {
+                        reply = reply[..Math.Min(reply.Length, truncateFrame)];
+                    }
+
+                    await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
+                    if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
+                    {
+                        return;
+                    }
                 }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                lock (_clientsGate) { _clients.Remove(client); }
             }
         }
     }
@@ -158,13 +207,26 @@ internal sealed class FakeOmronFinsServer : IAsyncDisposable
             }
         }
 
+        if (ForcedErrorCode is { } err && err != 0)
+        {
+            data.Clear();
+        }
+
         var responseBody = new byte[22 + data.Count];
         responseBody[3] = 0x02;
+        if (ForcedErrorCode is { } tcpErr && tcpErr != 0)
+        {
+            responseBody[7] = 0x01;
+        }
         // 8..15 保持 error 为 0；FINS 头直接回显请求的 10 字节。
         Array.Copy(body, 8, responseBody, 8, 10);
         responseBody[18] = 0x01;
         responseBody[19] = src;
-        // 20..21 为 end code 00 00，数据从 22 开始。
+        if (ForcedErrorCode is { } finsErr)
+        {
+            responseBody[20] = (byte)(finsErr >> 8);
+            responseBody[21] = (byte)(finsErr & 0xFF);
+        }
         data.CopyTo(responseBody, 22);
 
         var result = new byte[8 + responseBody.Length];

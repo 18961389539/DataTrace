@@ -1,0 +1,58 @@
+@using DataTrace.Application.Assets
+@using DataTrace.Domain.Assets
+@using DataTrace.Domain.Entities
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">更换设备 PLC（完整保留历史）</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3">
+            更换 PLC 后，设备编号 <b>@Asset.AssetCode</b> 下的全部历史维修、保养、停机与原 PLC 变更记录将完整保留。
+        </MudAlert>
+        <MudSelect T="int?" @bind-Value="NewPlcConnectionId" Label="新 PLC 连接" Clearable="true">
+            @foreach (var plc in PlcConnections)
+            {
+                <MudSelectItem T="int?" Value="@((int?)plc.Id)">@plc.Name (@plc.Host:@plc.Port)</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="NewFirmwareVersion" Label="新固件版本（可选）" Class="mt-2" />
+        <MudTextField @bind-Value="Reason" Label="更换原因" Required="true" Lines="2" Class="mt-2" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">确认更换</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public EquipmentAsset Asset { get; set; } = default!;
+    [Parameter] public IReadOnlyList<PlcConnection> PlcConnections { get; set; } = [];
+    [Parameter] public string Actor { get; set; } = "system";
+
+    private int? NewPlcConnectionId { get; set; }
+    private string? NewFirmwareVersion { get; set; }
+    private string Reason { get; set; } = "硬件更换/备件替换";
+
+    protected override void OnInitialized()
+    {
+        NewPlcConnectionId = Asset.PlcConnectionId;
+        NewFirmwareVersion = Asset.FirmwareVersion;
+    }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        var cmd = new ReplaceAssetPlcCommand(
+            AssetId: Asset.Id,
+            NewPlcConnectionId: NewPlcConnectionId,
+            NewFirmwareVersion: NewFirmwareVersion,
+            Reason: Reason,
+            Actor: Actor);
+        MudDialog.Close(DialogResult.Ok(cmd));
+    }
+}

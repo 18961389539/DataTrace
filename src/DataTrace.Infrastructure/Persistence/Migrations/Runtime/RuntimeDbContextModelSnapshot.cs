@@ -102,6 +102,12 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                         .IsRequired()
                         .HasColumnType("TEXT");
 
+                    b.Property<DateTime?>("PlcClockTimeUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime?>("ServerTimeUtc")
+                        .HasColumnType("TEXT");
+
                     b.Property<string>("StationCode")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -111,6 +117,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.Property<DateTime>("TriggerTime")
                         .HasColumnType("TEXT");
+
+                    b.Property<int>("TriggerTimeSource")
+                        .HasColumnType("INTEGER");
 
                     b.Property<DateTime?>("TriggerTimeUtc")
                         .HasColumnType("TEXT");
@@ -429,6 +438,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<DateTime>("StartTime")
                         .HasColumnType("TEXT");
 
+                    b.Property<int>("StartTimeSource")
+                        .HasColumnType("INTEGER");
+
                     b.Property<DateTime?>("StartTimeUtc")
                         .HasColumnType("TEXT");
 
@@ -744,6 +756,124 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.HasIndex("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning");
 
                     b.ToTable("TagValues");
+                });
+
+            modelBuilder.Entity("DataTrace.Domain.Entities.CollectionEventReceipt", b =>
+                {
+                    b.Property<long>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("Attempts")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("CollectRecordId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<long?>("ConfigurationRevisionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ConfigurationVersion")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ConfirmationStatus")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime?>("ConfirmedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("CreatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeviceBatch")
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("DeviceEventId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int?>("DeviceId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("DeviceTargetFingerprint")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("EventIdentity")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("LastError")
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("MonthKey")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("PalletCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<long?>("PalletSessionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("PlcAddress")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int?>("PlcConnectionId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<int>("ProcessingStatus")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("ProtocolVersion")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<short?>("ResultCode")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<string>("SerialNo")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("SiteId")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("StationCode")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<int>("StationId")
+                        .HasColumnType("INTEGER");
+
+                    b.Property<DateTime>("TriggerTime")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("TriggerTimeUtc")
+                        .HasColumnType("TEXT");
+
+                    b.Property<DateTime>("UpdatedAtUtc")
+                        .HasColumnType("TEXT");
+
+                    b.HasKey("Id");
+
+                    b.HasIndex("EventIdentity")
+                        .IsUnique();
+
+                    b.HasIndex("ProcessingStatus", "UpdatedAtUtc");
+
+                    b.HasIndex("StationId", "TriggerTimeUtc");
+
+                    b.HasIndex("StationId", "DeviceEventId")
+                        .IsUnique()
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+
+                    b.HasIndex("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId")
+                        .IsUnique()
+                        .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NOT NULL");
+
+                    b.ToTable("CollectionEventReceipts");
                 });
 
             modelBuilder.Entity("DataTrace.Domain.Entities.CollectRecord", b =>

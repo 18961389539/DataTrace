@@ -14,6 +14,8 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
     private readonly CancellationTokenSource _cts = new();
     private readonly Task _acceptLoop;
     private readonly Dictionary<byte, ushort[]> _memory = new();
+    private readonly object _clientsGate = new();
+    private readonly List<TcpClient> _clients = [];
 
     public FakeMitsubishiMc3EServer()
     {
@@ -33,6 +35,32 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
     public int? TruncateFrameBytes { get; set; }
 
     public bool DropConnectionAfterResponse { get; set; }
+
+    public TimeSpan ResponseDelay { get; set; }
+
+    public ushort? ForcedErrorCode { get; set; }
+
+    public bool AllZeroResponse { get; set; }
+
+    public void DropConnections()
+    {
+        lock (_clientsGate)
+        {
+            foreach (var client in _clients.ToArray())
+            {
+                try { client.Close(); } catch { }
+            }
+        }
+    }
+
+    public static int GetClosedPort()
+    {
+        var probe = new TcpListener(IPAddress.Loopback, 0);
+        probe.Start();
+        var port = ((IPEndPoint)probe.LocalEndpoint).Port;
+        probe.Stop();
+        return port;
+    }
 
     public List<byte> DeviceCodes { get; } = [];
 
@@ -73,6 +101,7 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
             }
 
             ConnectionCount++;
+            lock (_clientsGate) { _clients.Add(client); }
             _ = Task.Run(() => ServeAsync(client));
         }
     }
@@ -81,39 +110,59 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
     {
         using (client)
         {
-            var stream = client.GetStream();
-            while (!_cts.IsCancellationRequested)
+            try
             {
-                var header = new byte[9];
-                if (!await ReadExactAsync(stream, header, _cts.Token).ConfigureAwait(false))
+                var stream = client.GetStream();
+                while (!_cts.IsCancellationRequested)
                 {
-                    return;
-                }
+                    var header = new byte[9];
+                    if (!await ReadExactAsync(stream, header, _cts.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
-                var length = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(7));
-                if (length < 12 || length > 2048)
-                {
-                    return;
-                }
+                    var length = BinaryPrimitives.ReadUInt16LittleEndian(header.AsSpan(7));
+                    if (length < 12 || length > 2048)
+                    {
+                        return;
+                    }
 
-                var body = new byte[length];
-                if (!await ReadExactAsync(stream, body, _cts.Token).ConfigureAwait(false))
-                {
-                    return;
-                }
+                    var body = new byte[length];
+                    if (!await ReadExactAsync(stream, body, _cts.Token).ConfigureAwait(false))
+                    {
+                        return;
+                    }
 
-                var reply = BuildResponse(body);
-                if (TruncateFrameBytes is int truncateFrame)
-                {
-                    reply = reply[..Math.Min(reply.Length, truncateFrame)];
-                }
+                    var reply = BuildResponse(body);
+                    if (ResponseDelay > TimeSpan.Zero)
+                    {
+                        await Task.Delay(ResponseDelay, _cts.Token).ConfigureAwait(false);
+                    }
 
-                await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
-                await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
-                if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
-                {
-                    return;
+                    if (AllZeroResponse)
+                    {
+                        Array.Clear(reply, 0, reply.Length);
+                    }
+
+                    if (TruncateFrameBytes is int truncateFrame)
+                    {
+                        reply = reply[..Math.Min(reply.Length, truncateFrame)];
+                    }
+
+                    await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
+                    await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
+                    if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
+                    {
+                        return;
+                    }
                 }
+            }
+            catch
+            {
+            }
+            finally
+            {
+                lock (_clientsGate) { _clients.Remove(client); }
             }
         }
     }
@@ -168,6 +217,11 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
             }
         }
 
+        if (ForcedErrorCode is { } err && err != 0)
+        {
+            data.Clear();
+        }
+
         var reply = new byte[11 + data.Count];
         reply[0] = 0xD0;
         reply[1] = 0x00;
@@ -177,8 +231,8 @@ internal sealed class FakeMitsubishiMc3EServer : IAsyncDisposable
         reply[5] = 0x03;
         reply[6] = 0x00;
         BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(7), (ushort)(2 + data.Count));
-        reply[9] = 0x00;
-        reply[10] = 0x00;
+        var errorCode = ForcedErrorCode ?? (ushort)0;
+        BinaryPrimitives.WriteUInt16LittleEndian(reply.AsSpan(9), errorCode);
         data.CopyTo(reply, 11);
         return reply;
     }

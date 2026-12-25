@@ -1,0 +1,65 @@
+@using DataTrace.Application.Assets
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">登记设备校准记录</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2">
+            <MudItem xs="12" sm="6">
+                <MudDatePicker @bind-Date="CalibratedAt" Label="校准日期" Required="true" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudDatePicker @bind-Date="NextDueAt" Label="下次校准到期日期" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="CertificateNo" Label="校准证书编号" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="Agency" Label="校准机构" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudCheckBox @bind-Value="Passed" Label="校准结论：合格" Color="Color.Success" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="Notes" Label="备注" Lines="2" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public int AssetId { get; set; }
+    [Parameter] public string Actor { get; set; } = "system";
+
+    private DateTime? CalibratedAt { get; set; } = DateTime.Today;
+    private DateTime? NextDueAt { get; set; } = DateTime.Today.AddYears(1);
+    private string CertificateNo { get; set; } = "";
+    private string Agency { get; set; } = "";
+    private bool Passed { get; set; } = true;
+    private string? Notes { get; set; }
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        var cmd = new AddCalibrationRecordCommand(
+            AssetId: AssetId,
+            CalibratedAt: CalibratedAt ?? DateTime.Today,
+            NextDueAt: NextDueAt,
+            CertificateNo: CertificateNo,
+            Agency: Agency,
+            Passed: Passed,
+            CalibratedBy: Actor,
+            Notes: Notes);
+
+        MudDialog.Close(DialogResult.Ok(cmd));
+    }
+}

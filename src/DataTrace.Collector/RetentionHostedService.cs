@@ -14,19 +14,22 @@ public sealed class RetentionHostedService : BackgroundService
     private readonly ICollectArchiveStore _archives;
     private readonly IDataMaintenanceBarrier _maintenance;
     private readonly ILogger<RetentionHostedService> _logger;
+    private readonly TimeProvider _clock;
 
     public RetentionHostedService(
         IServiceScopeFactory scopeFactory,
         ICurveFileStore curves,
         ICollectArchiveStore archives,
         IDataMaintenanceBarrier maintenance,
-        ILogger<RetentionHostedService> logger)
+        ILogger<RetentionHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _curves = curves;
         _archives = archives;
         _maintenance = maintenance;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -39,7 +42,7 @@ public sealed class RetentionHostedService : BackgroundService
                 var configuration = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
                 var snapshot = await configuration.GetSnapshotAsync(stoppingToken).ConfigureAwait(false);
                 var years = Math.Max(1, snapshot.Settings.RetentionYears);
-                var cutoff = DateTime.Now.AddYears(-years);
+                var cutoff = _clock.GetUtcNow().UtcDateTime.AddYears(-years);
                 var cutoffKey = cutoff.ToString("yyyyMM");
                 var runtime = scope.ServiceProvider.GetRequiredService<IRuntimeRetention>();
                 var audit = scope.ServiceProvider.GetRequiredService<IAuditLogger>();

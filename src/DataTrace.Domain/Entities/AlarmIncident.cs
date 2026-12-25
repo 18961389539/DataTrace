@@ -89,6 +89,24 @@ public class AlarmIncident
 
     public long? QualityIncidentId { get; set; }
 
+    /// <summary>直接上级/根报警事件 Id；为空表示自身是独立报警或聚类根报警。</summary>
+    public long? ParentIncidentId { get; set; }
+
+    /// <summary>所属关联组或报警风暴的根报警 Id。</summary>
+    public long? RootIncidentId { get; set; }
+
+    /// <summary>是否为所属聚类/风暴的根报警。</summary>
+    public bool IsRootCause { get; set; }
+
+    /// <summary>同设备/同工站自动聚类键。</summary>
+    public string? ClusterKey { get; set; }
+
+    /// <summary>所属报警风暴批次编号。</summary>
+    public long? StormId { get; set; }
+
+    /// <summary>暂挂（抑制）到期自动恢复的时间。</summary>
+    public DateTime? AutoResumedAt { get; set; }
+
     /// <summary>当前领域状态；兼容未显式落 Status 的旧行时按时间戳推导。</summary>
     [NotMapped]
     public AlarmIncidentState LifecycleState => AlarmIncidentTransitions.StateOf(this);

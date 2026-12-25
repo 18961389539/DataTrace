@@ -40,7 +40,9 @@ partial class ConfigRepository
             .Select(x => new ConfigurationRevisionSummary(
                 x.Id, x.ConfigVersion, x.CreatedAt, x.UserName, x.Reason, x.Action,
                 x.EntityType, x.EntityKey, x.ValidationResult, x.ParentRevisionId, x.DiffJson,
-                x.Status, x.ContentHash, x.PublishedAt, x.BaseVersion))
+                x.Status, x.ContentHash, x.PublishedAt, x.BaseVersion,
+                x.RolloutStage, x.SourceDraftId, x.PilotStationsJson,
+                x.VerificationStatus, x.VerificationSummaryJson, x.VerifiedAt, x.RollbackRecommendationJson))
             .ToListAsync(cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
     }
 
@@ -78,6 +80,8 @@ partial class ConfigRepository
             EntityKey = audit.EntityKey,
             ValidationResult = "Passed: full snapshot, relational and address validation",
             Status = ConfigurationVersionState.Published,
+            RolloutStage = ConfigurationRolloutStage.Full,
+            VerificationStatus = ConfigurationVerificationStatus.Pending,
             // A rollback revision points at the selected immutable revision it restores.
             // The detailed diff still records the immediately preceding revision in its JSON.
             ParentRevisionId = restoring ? restoredRevisionId : latest?.Id
@@ -535,6 +539,12 @@ partial class ConfigRepository
             trackedDraft.PublishedAt = now;
             trackedDraft.UserName = actor;
             trackedDraft.Reason = reason;
+            trackedDraft.RolloutStage = ConfigurationRolloutStage.Full;
+            trackedDraft.SourceDraftId ??= trackedDraft.Id;
+            trackedDraft.VerificationStatus = ConfigurationVerificationStatus.Pending;
+            trackedDraft.VerificationSummaryJson = null;
+            trackedDraft.VerifiedAt = null;
+            trackedDraft.RollbackRecommendationJson = null;
             trackedDraft.ValidationResult = "Passed: full snapshot, relational, address, quality-rule and settings validation";
             var bundle = ConfigurationSnapshotComponents.Build(snapshot);
             trackedDraft.ComponentsJson ??= ConfigurationSnapshotJson.Serialize(bundle);
@@ -565,6 +575,238 @@ partial class ConfigRepository
             await _db.SaveChangesAsync(token).ConfigureAwait(false);
             return ToVersionSnapshot(trackedDraft, snapshot);
         }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ConfigurationVersionSnapshot> PublishPilotDraftRevisionAsync(
+        PublishPilotConfigurationDraftCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        var actor = RequiredVersionActor(command.Actor);
+        if (string.IsNullOrWhiteSpace(command.Reason))
+        {
+            throw new InvalidOperationException("小范围工站试运行发布必须填写变更原因。");
+        }
+
+        var pilotCodes = (command.PilotStationCodes ?? [])
+            .Where(x => !string.IsNullOrWhiteSpace(x))
+            .Select(x => x.Trim())
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .OrderBy(x => x, StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (pilotCodes.Count == 0)
+        {
+            throw new InvalidOperationException("小范围工站试运行必须至少选择一个试点工站。");
+        }
+
+        var reason = command.Reason.Trim();
+        return await InTransactionAsync(async token =>
+        {
+            await EnsureCurrentVersionAsync(command.ExpectedVersion, token).ConfigureAwait(false);
+            var draft = await _db.ConfigurationRevisions
+                .FirstOrDefaultAsync(x => x.Id == command.DraftId, token).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"配置草稿 #{command.DraftId} 不存在");
+            if (draft.BaseVersion is { } baseVersion && baseVersion != command.ExpectedVersion)
+            {
+                var details = await BuildConflictDetailsAsync(command.ExpectedVersion, token).ConfigureAwait(false);
+                throw new ConfigurationConcurrencyException(baseVersion, command.ExpectedVersion, details);
+            }
+
+            if (draft.Status != ConfigurationVersionState.Validated)
+            {
+                throw new InvalidOperationException($"草稿 #{command.DraftId} 当前状态为 {draft.Status}，必须先通过校验才能发起小范围试运行。");
+            }
+
+            var draftSnapshot = DeserializeSnapshot(draft.SnapshotJson, draft.Id);
+            var draftErrors = ConfigurationSnapshotValidator.Validate(draftSnapshot);
+            if (draftErrors.Count > 0)
+            {
+                throw new InvalidOperationException($"配置草稿 #{draft.Id} 校验失败：{string.Join("；", draftErrors)}");
+            }
+
+            var draftBundle = ConfigurationSnapshotComponents.Build(draftSnapshot);
+            if (!string.IsNullOrWhiteSpace(draft.ContentHash)
+                && !string.Equals(draft.ContentHash, draftBundle.ContentHash, StringComparison.OrdinalIgnoreCase))
+            {
+                throw new InvalidOperationException(
+                    $"配置草稿 #{draft.Id} 内容摘要已变化（校验时 {draft.ContentHash}，当前 {draftBundle.ContentHash}），请重新校验并审核。");
+            }
+
+            var settings = await _db.SystemSettings.AsNoTracking()
+                .FirstOrDefaultAsync(token).ConfigureAwait(false);
+            if (settings?.CollectEnabled == true)
+            {
+                throw new InvalidOperationException("试运行发布配置前必须先停用采集（CollectEnabled=false），避免替换配置时仍有采集进行。");
+            }
+
+            var currentSnapshot = await LoadSnapshotAsync(_db, command.ExpectedVersion, token).ConfigureAwait(false);
+            var mergedSnapshot = MergePilotStations(currentSnapshot, draftSnapshot, pilotCodes);
+            var mergedErrors = ConfigurationSnapshotValidator.Validate(mergedSnapshot);
+            if (mergedErrors.Count > 0)
+            {
+                throw new InvalidOperationException($"试点合并配置校验失败：{string.Join("；", mergedErrors)}");
+            }
+
+            ValidateRevisionSnapshot(draft.Id, mergedSnapshot);
+
+            var latestPublished = await _db.ConfigurationRevisions
+                .AsNoTracking()
+                .Where(x => x.Status != ConfigurationVersionState.Draft && x.Status != ConfigurationVersionState.Validated)
+                .OrderByDescending(x => x.Id)
+                .FirstOrDefaultAsync(token).ConfigureAwait(false);
+
+            await ReplaceConfigurationGraphAsync(mergedSnapshot, token).ConfigureAwait(false);
+            await BumpVersionAsync(token).ConfigureAwait(false);
+            var newVersion = await _db.ConfigVersions.AsNoTracking()
+                .Select(x => x.Version)
+                .FirstOrDefaultAsync(token).ConfigureAwait(false);
+
+            var now = DateTime.Now;
+            var mergedBundle = ConfigurationSnapshotComponents.Build(mergedSnapshot);
+            var mergedJson = JsonSerializer.Serialize(mergedSnapshot, RevisionJsonOptions);
+            var activeSessions = await LoadActiveSessionSummariesAsync(_db, token).ConfigureAwait(false);
+            var impact = ConfigurationDiffEngine.ComputeImpact(currentSnapshot, mergedSnapshot, activeSessions);
+
+            var pilotRevision = new ConfigurationRevision
+            {
+                ConfigVersion = newVersion,
+                BaseVersion = command.ExpectedVersion,
+                CreatedAt = now,
+                PublishedAt = now,
+                UserName = actor,
+                Reason = $"[试运行: {string.Join(",", pilotCodes)}] {reason}",
+                Action = "PublishPilotConfigurationDraft",
+                EntityType = "ConfigurationVersion",
+                EntityKey = command.DraftId.ToString(CultureInfo.InvariantCulture),
+                ValidationResult = $"Passed: pilot merge ({string.Join(",", pilotCodes)}) snapshot, relational and address validation",
+                Status = ConfigurationVersionState.Published,
+                RolloutStage = ConfigurationRolloutStage.Pilot,
+                SourceDraftId = command.DraftId,
+                PilotStationsJson = JsonSerializer.Serialize(pilotCodes, RevisionJsonOptions),
+                VerificationStatus = ConfigurationVerificationStatus.Pending,
+                ContentHash = mergedBundle.ContentHash,
+                ParentRevisionId = latestPublished?.Id,
+                SnapshotJson = mergedJson,
+                ComponentsJson = ConfigurationSnapshotJson.Serialize(mergedBundle),
+                ImpactScopeJson = ConfigurationSnapshotJson.Serialize(impact),
+                DiffJson = ConfigurationRevisionDiff.Build(latestPublished?.SnapshotJson, mergedJson, latestPublished?.Id)
+            };
+            var previousPublished = await _db.ConfigurationRevisions
+                .Where(x => x.Status == ConfigurationVersionState.Published)
+                .ToListAsync(token).ConfigureAwait(false);
+            foreach (var previous in previousPublished)
+            {
+                TransitionConfigurationVersion(
+                    previous,
+                    ConfigurationVersionTransitions.TriggerDeprecate,
+                    actor,
+                    now,
+                    $"被试点试运行版本 v{newVersion}（工站：{string.Join(",", pilotCodes)}）取代");
+            }
+
+            _db.ConfigurationRevisions.Add(pilotRevision);
+            await _db.SaveChangesAsync(token).ConfigureAwait(false);
+            WriteConfigurationAudit(
+                actor,
+                "PublishPilotConfigurationDraft",
+                "ConfigurationVersion",
+                pilotRevision.Id.ToString(CultureInfo.InvariantCulture),
+                $"Draft #{command.DraftId}",
+                $"configVersion=v{newVersion}; pilotStations={string.Join(",", pilotCodes)}; contentHash={pilotRevision.ContentHash}; reason={reason}");
+            await _db.SaveChangesAsync(token).ConfigureAwait(false);
+            return ToVersionSnapshot(pilotRevision, mergedSnapshot);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<ConfigurationVersionSnapshot> UpdateRevisionVerificationAsync(
+        UpdateConfigurationVerificationCommand command,
+        CancellationToken cancellationToken = default)
+    {
+        return await InTransactionAsync(async token =>
+        {
+            var revision = await _db.ConfigurationRevisions
+                .FirstOrDefaultAsync(x => x.Id == command.RevisionId, token).ConfigureAwait(false)
+                ?? throw new InvalidOperationException($"配置修订 #{command.RevisionId} 不存在");
+
+            var previousStatus = revision.VerificationStatus;
+            revision.VerificationStatus = command.Status;
+            revision.VerificationSummaryJson = command.VerificationSummaryJson;
+            revision.VerifiedAt = command.VerifiedAt;
+            revision.RollbackRecommendationJson = command.RollbackRecommendationJson;
+
+            WriteConfigurationAudit(
+                "system",
+                "VerifyConfigurationRevision",
+                "ConfigurationVersion",
+                revision.Id.ToString(CultureInfo.InvariantCulture),
+                previousStatus.ToString(),
+                $"verificationStatus={command.Status}; hasRollbackAdvice={!string.IsNullOrWhiteSpace(command.RollbackRecommendationJson)}");
+            await _db.SaveChangesAsync(token).ConfigureAwait(false);
+            return ToVersionSnapshot(revision);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private static AppConfigurationSnapshot MergePilotStations(
+        AppConfigurationSnapshot current,
+        AppConfigurationSnapshot draft,
+        IReadOnlyList<string> pilotCodes)
+    {
+        var merged = ConfigurationCandidateFactory.Clone(current);
+        var clonedDraft = ConfigurationCandidateFactory.Clone(draft);
+        var pilotSet = new HashSet<string>(pilotCodes, StringComparer.OrdinalIgnoreCase);
+
+        var stations = merged.Stations.Where(s => !pilotSet.Contains(s.Code)).ToList();
+        var pilotDraftStations = clonedDraft.Stations
+            .Where(s => pilotSet.Contains(s.Code))
+            .ToList();
+
+        // 确保试点工站引用的 PLC 连接存在于合并快照中。
+        var plcs = merged.PlcConnections.ToList();
+        foreach (var pilotStation in pilotDraftStations)
+        {
+            if (plcs.All(p => p.Id != pilotStation.PlcConnectionId))
+            {
+                var draftPlc = clonedDraft.PlcConnections.FirstOrDefault(p => p.Id == pilotStation.PlcConnectionId);
+                if (draftPlc is not null)
+                {
+                    plcs.Add(draftPlc);
+                }
+            }
+
+            stations.Add(pilotStation);
+        }
+
+        // 同步试点工站点位关联的配方覆盖限值。
+        var pilotTagIds = pilotDraftStations.SelectMany(s => s.Tags).Select(t => t.Id).ToHashSet();
+        var currentPilotTagIds = current.Stations
+            .Where(s => pilotSet.Contains(s.Code))
+            .SelectMany(s => s.Tags)
+            .Select(t => t.Id)
+            .ToHashSet();
+        var affectedTagIds = pilotTagIds.Union(currentPilotTagIds).ToHashSet();
+
+        var recipes = merged.Recipes.Select(copy =>
+        {
+            var draftRecipe = clonedDraft.Recipes.FirstOrDefault(dr =>
+                dr.Id == copy.Id || string.Equals(dr.Code, copy.Code, StringComparison.OrdinalIgnoreCase));
+            var preservedLimits = copy.Limits.Where(l => !affectedTagIds.Contains(l.TagId)).ToList();
+            if (draftRecipe is not null)
+            {
+                preservedLimits.AddRange(draftRecipe.Limits.Where(l => pilotTagIds.Contains(l.TagId)));
+            }
+
+            copy.Limits = preservedLimits;
+            return copy;
+        }).ToList();
+
+        return new AppConfigurationSnapshot
+        {
+            Version = merged.Version,
+            ConfigurationRevisionId = merged.ConfigurationRevisionId,
+            PlcConnections = plcs,
+            Stations = stations,
+            Recipes = recipes,
+            Settings = merged.Settings
+        };
     }
 
     public async Task<ConfigurationVersionSnapshot> DeprecateVersionAsync(
@@ -685,6 +927,15 @@ partial class ConfigRepository
         var components = ConfigurationSnapshotComponents.FromJson(revision.ComponentsJson, snapshot);
         var impact = NormalizeImpact(ConfigurationSnapshotJson.Deserialize<ConfigurationImpactScope>(revision.ImpactScopeJson));
         var contentHash = string.IsNullOrWhiteSpace(revision.ContentHash) ? components.ContentHash : revision.ContentHash;
+        var pilotStations = string.IsNullOrWhiteSpace(revision.PilotStationsJson)
+            ? null
+            : ConfigurationSnapshotJson.Deserialize<List<string>>(revision.PilotStationsJson);
+        var verificationResult = string.IsNullOrWhiteSpace(revision.VerificationSummaryJson)
+            ? null
+            : ConfigurationSnapshotJson.Deserialize<ConfigurationVerificationResult>(revision.VerificationSummaryJson);
+        var rollbackRecommendation = string.IsNullOrWhiteSpace(revision.RollbackRecommendationJson)
+            ? null
+            : ConfigurationSnapshotJson.Deserialize<ConfigurationRollbackRecommendation>(revision.RollbackRecommendationJson);
         return new ConfigurationVersionSnapshot(
             revision.Id,
             revision.ConfigVersion,
@@ -703,7 +954,13 @@ partial class ConfigRepository
             revision.DiffJson,
             components,
             impact,
-            snapshot);
+            snapshot,
+            revision.RolloutStage,
+            revision.SourceDraftId,
+            pilotStations,
+            revision.VerificationStatus,
+            verificationResult,
+            rollbackRecommendation);
     }
 
     private static ConfigurationImpactScope NormalizeImpact(ConfigurationImpactScope? impact)

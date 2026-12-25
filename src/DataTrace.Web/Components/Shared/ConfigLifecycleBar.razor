@@ -26,6 +26,22 @@
                  title="@($"{revision.Action} · {revision.Reason}")">
             最近修订：@StatusText(revision.Status)@(revision.ConfigVersion > 0 ? $" v{revision.ConfigVersion}" : "") · @revision.UserName · @revision.CreatedAt.ToString("MM-dd HH:mm")
         </MudChip>
+        @if (revision.RolloutStage != ConfigurationRolloutStage.None)
+        {
+            <MudChip T="string" Size="Size.Small"
+                     Color="@(revision.RolloutStage == ConfigurationRolloutStage.Pilot ? Color.Warning : Color.Success)"
+                     Variant="Variant.Outlined">
+                @(revision.RolloutStage == ConfigurationRolloutStage.Pilot ? "阶段：小范围试运行" : "阶段：全线发布")
+            </MudChip>
+        }
+        @if (revision.Status == ConfigurationVersionState.Published)
+        {
+            <MudChip T="string" Size="Size.Small"
+                     Color="@VerificationColor(revision.VerificationStatus)"
+                     Variant="@(revision.VerificationStatus == ConfigurationVerificationStatus.Failed ? Variant.Filled : Variant.Outlined)">
+                @VerificationText(revision.VerificationStatus)
+            </MudChip>
+        }
     }
     <MudChip T="string" Size="Size.Small" Color="@(HasDraft ? Color.Warning : Color.Default)"
              Variant="@(HasDraft ? Variant.Filled : Variant.Outlined)">
@@ -102,5 +118,19 @@
         ConfigurationVersionState.Validated => Color.Info,
         ConfigurationVersionState.Draft => Color.Warning,
         _ => Color.Default
+    };
+
+    private static string VerificationText(ConfigurationVerificationStatus status) => status switch
+    {
+        ConfigurationVerificationStatus.Passed => "发布后验证：通过",
+        ConfigurationVerificationStatus.Failed => "发布后验证：异常（建议回滚）",
+        _ => "发布后验证：待核验"
+    };
+
+    private static Color VerificationColor(ConfigurationVerificationStatus status) => status switch
+    {
+        ConfigurationVerificationStatus.Passed => Color.Success,
+        ConfigurationVerificationStatus.Failed => Color.Error,
+        _ => Color.Info
     };
 }

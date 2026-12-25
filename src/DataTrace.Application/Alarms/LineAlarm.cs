@@ -33,7 +33,16 @@ public enum LineAlarmKind
     MemoryHold = 15,
 
     /// <summary>月库与本地 spool 同时失败（双重存储故障）：即使应急缓存承接，也必须最高等级报警。</summary>
-    DualStorageFailure = 16
+    DualStorageFailure = 16,
+
+    /// <summary>自动备份失败、超过 RPO 阈值或最近恢复演练失败。</summary>
+    BackupFailed = 17,
+
+    /// <summary>HTTPS 证书即将过期、已过期或缺失。</summary>
+    CertificateExpiring = 18,
+
+    /// <summary>PLC 时钟与服务器偏差或工控机 NTP 偏差超过阈值。</summary>
+    ClockDrift = 19
 }
 
 /// <summary>某工站当前处于内存保护状态（原始请求未持久化）。</summary>

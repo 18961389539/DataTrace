@@ -9,6 +9,7 @@
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Evaluation
+@using DataTrace.Domain.Snapshots
 @using Microsoft.AspNetCore.Components.Authorization
 @using DataTrace.Application.Quality
 @inject IRuntimeStore Store
@@ -66,10 +67,24 @@ else
                      Color="@(_record.Judgement == Judgement.Ng ? Color.Error : _record.Judgement == Judgement.Ok ? Color.Success : Color.Default)">
                 @DisplayLabels.JudgementTextLong(_record.Judgement)
             </MudChip>
-            @if (!string.IsNullOrWhiteSpace(_record.RecipeCode))
+            @if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="Color.Error">快照损坏</MudChip>
+            }
+            else if (_frozenJudgment is { } headerSnapshot)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                    @(headerSnapshot.IsNoRecipe ? Recipe.NoRecipeDisplayName : $"型号 {headerSnapshot.EffectiveRecipeDisplay}")
+                </MudChip>
+            }
+            else if (!string.IsNullOrWhiteSpace(_record.RecipeCode))
             {
                 @* 限值随型号切换而变，判定依据必须能回溯。 *@
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">型号 @_record.RecipeCode</MudChip>
+            }
+            else
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@Recipe.NoRecipeDisplayName</MudChip>
             }
         </ChildContent>
         <Actions>
@@ -121,6 +136,19 @@ else
     @if (_navigationError is { } navigationError)
     {
         <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3">@navigationError</MudAlert>
+    }
+
+    @if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
+    {
+        <MudAlert Severity="Severity.Error" Variant="Variant.Outlined" Class="mb-3" data-alert="snapshot-corrupted">
+            配方与判定规则快照损坏（@_snapshotParseResult.Error）。历史记录已进入异常追溯状态，系统已禁止回退使用当前配方。
+        </MudAlert>
+    }
+    else if (_snapshotParseResult?.Status == SnapshotParseStatus.Missing)
+    {
+        <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Class="mb-3" data-alert="snapshot-missing">
+            该记录未包含完整的配方与判定规则快照（@_snapshotParseResult.Error），系统不会回退使用当前配方规则。
+        </MudAlert>
     }
 
     <MudPaper Class="pa-4">
@@ -237,6 +265,65 @@ else
             </li>
         </ol>
     </section>
+
+    @if (_frozenJudgment is { } snapshot)
+    {
+        var stationPoints = SnapshotPointsForStation(snapshot, _record);
+        var stationCurves = SnapshotCurvesForStation(snapshot, _record);
+        <MudPaper Class="pa-4 mt-3" data-section="judgment-snapshot">
+            <MudStack Row="true" AlignItems="AlignItems.Center" Class="flex-wrap gap-2 mb-2">
+                <MudText Typo="Typo.subtitle1">判定规则与配置快照摘要</MudText>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                    配置 v@(snapshot.ConfigVersion)@(snapshot.ConfigurationRevisionId is { } revId ? $" · 修订 #{revId}" : "")
+                </MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                    @snapshot.EffectiveRecipeDisplay
+                </MudChip>
+                @if (!string.IsNullOrWhiteSpace(snapshot.ContentHash))
+                {
+                    <MudTooltip Text="@($"内容哈希：{snapshot.ContentHash}")">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text">
+                            SHA256 @ShortHash(snapshot.ContentHash)
+                        </MudChip>
+                    </MudTooltip>
+                }
+            </MudStack>
+            <MudGrid>
+                <MudItem xs="12" sm="6" md="3">
+                    <MudText Typo="Typo.caption" Class="dt-muted">配方与型号</MudText>
+                    <MudText Typo="Typo.body2">@snapshot.EffectiveRecipeDisplay</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">@snapshot.RecipeVersion</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="3">
+                    <MudText Typo="Typo.caption" Class="dt-muted">算法与规则版本</MudText>
+                    <MudText Typo="Typo.body2">@snapshot.AlgorithmVersion</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">SPC @snapshot.SpcRuleVersion · 曲线 @snapshot.CurveTemplateVersion</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="3">
+                    <MudText Typo="Typo.caption" Class="dt-muted">生成时间与操作人</MudText>
+                    <MudText Typo="Typo.body2">@snapshot.EffectiveGeneratedAtUtc.ToLocalTime().ToString("yyyy-MM-dd HH:mm:ss")</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">操作人：@(snapshot.Operator ?? "历史未记录")</MudText>
+                </MudItem>
+                <MudItem xs="12" sm="6" md="3">
+                    <MudText Typo="Typo.caption" Class="dt-muted">规则摘要</MudText>
+                    <MudText Typo="Typo.body2">@BuildSnapshotRuleSummary(stationPoints, stationCurves)</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">@BuildSnapshotPurposeSummary(stationPoints)</MudText>
+                </MudItem>
+            </MudGrid>
+            @if (stationPoints.Count > 0)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted mt-2">
+                    点位规则（@stationPoints.Count 项）：@BuildSnapshotPointsPreview(stationPoints)
+                </MudText>
+            }
+            @if (stationCurves.Count > 0)
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted mt-1">
+                    曲线规则（@stationCurves.Count 条）：@BuildSnapshotCurvesPreview(stationCurves)
+                </MudText>
+            }
+        </MudPaper>
+    }
 
     @if (!string.IsNullOrWhiteSpace(_record.ArchivePath))
     {
@@ -670,6 +757,8 @@ else
     private AppConfigurationSnapshot? _pathSnapshot;
     private Station? _pathStation;
     private PalletSession? _pathSession;
+    private SnapshotParseResult? _snapshotParseResult;
+    private JudgmentSnapshot? _frozenJudgment => _snapshotParseResult?.Status == SnapshotParseStatus.Valid ? _snapshotParseResult.Snapshot : null;
     private string? _sessionError;
     private WorkOrder? _pathWorkOrder;
     private bool _pathWorkOrderBound;
@@ -775,6 +864,7 @@ else
         _pathSnapshot = null;
         _pathStation = null;
         _pathSession = null;
+        _snapshotParseResult = null;
         _sessionError = null;
         _pathWorkOrder = null;
         _pathWorkOrderBound = false;
@@ -817,12 +907,15 @@ else
         {
             try
             {
-                _pathSession = await Store.GetSessionAsync(MonthKey, record.PalletSessionId);
+                _pathSession = record.PalletSession ?? await Store.GetSessionAsync(MonthKey, record.PalletSessionId);
             }
             catch (Exception ex)
             {
+                _pathSession = record.PalletSession;
                 _sessionError = ErrorMessages.ToUserMessage(ex);
             }
+
+            _snapshotParseResult = JudgmentSnapshot.ParseSessionSnapshot(_pathSession?.RecipeSnapshot ?? record.PalletSession?.RecipeSnapshot);
 
             try
             {
@@ -950,25 +1043,48 @@ else
         ? $"{plc.Brand} · {plc.Host}:{plc.Port} · 超时 {plc.TimeoutMs} ms · {(plc.Enabled ? "启用" : "停用")}"
         : "工站配置中缺少 PLC 连接引用";
 
-    private string RecipePathValue => string.IsNullOrWhiteSpace(_record?.RecipeCode)
-        ? "未选型号（默认限值）"
-        : _record.RecipeCode;
+    private string RecipePathValue
+    {
+        get
+        {
+            if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
+            {
+                return "快照损坏（异常）";
+            }
+
+            if (_frozenJudgment is { } snap)
+            {
+                return snap.IsNoRecipe ? Recipe.NoRecipeDisplayName : snap.RecipeCode;
+            }
+
+            return string.IsNullOrWhiteSpace(_record?.RecipeCode)
+                ? Recipe.NoRecipeDisplayName
+                : _record.RecipeCode;
+        }
+    }
 
     private string RecipePathDetail
     {
         get
         {
-            var revision = _record?.ConfigurationRevisionId is { } revisionId ? $" · 配置修订 #{revisionId}" : "";
-            if (string.IsNullOrWhiteSpace(_record?.RecipeCode))
+            if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
             {
-                return $"判定按点位默认限值执行{revision}";
+                return $"快照校验失败：{_snapshotParseResult.Error}；已禁止回退当前配方";
             }
 
-            var recipe = _pathSnapshot?.Recipes.FirstOrDefault(item =>
-                string.Equals(item.Code, _record.RecipeCode, StringComparison.OrdinalIgnoreCase));
-            return recipe is null
-                ? $"当前型号表中未找到该编码（可能已改名或删除）{revision}"
-                : $"{recipe.Name} · 判定时冻结的型号编码{revision}";
+            if (_frozenJudgment is { } snap)
+            {
+                var revision = snap.ConfigurationRevisionId is { } revisionId ? $" · 修订 #{revisionId}" : "";
+                var configVer = $" · 配置 v{snap.ConfigVersion}";
+                return snap.IsNoRecipe
+                    ? $"{Recipe.NoRecipeDisplayName}（按点位默认限值执行）{configVer}{revision}"
+                    : $"{snap.RecipeName} · 冻结配方快照{configVer}{revision}";
+            }
+
+            var recordRevision = _record?.ConfigurationRevisionId is { } id ? $" · 配置修订 #{id}" : "";
+            return string.IsNullOrWhiteSpace(_record?.RecipeCode)
+                ? $"{Recipe.NoRecipeDisplayName}（历史未记录完整快照，不回查当前配方）{recordRevision}"
+                : $"历史未记录完整快照（不回查当前配方）{recordRevision}";
         }
     }
 
@@ -977,22 +1093,127 @@ else
     private string ValuesPathDetail
         => $"超限 {_outOfLimitCount} 项 · 预警 {_warningCount} 项 · 腔位 {_productRows.Count} 个 · 曲线 {_record?.Curves.Count ?? 0} 条 · 耗时 {DurationFormat.Text(_record?.DurationMs)}";
 
-    private string RulesPathValue => _record is null
-        ? "—"
-        : $"{DisplayLabels.JudgementTextLong(_record.Judgement)} · {ResultCodes.Describe(_record.ResultCode)}";
+    private string RulesPathValue
+    {
+        get
+        {
+            if (_record is null) return "—";
+            if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
+            {
+                return "快照损坏 · 规则不可信";
+            }
+
+            return $"{DisplayLabels.JudgementTextLong(_record.Judgement)} · {ResultCodes.Describe(_record.ResultCode)}";
+        }
+    }
 
     private string RulesPathDetail
     {
         get
         {
             if (_record is null) return "—";
+            if (_snapshotParseResult?.Status == SnapshotParseStatus.Corrupted)
+            {
+                return $"快照校验失败：{_snapshotParseResult.Error}；不允许静默使用当前配置";
+            }
+
             var judged = _record.TagValues.Count(value => value.LowerLimit is not null || value.UpperLimit is not null);
             var unjudged = _record.TagValues.Count(value => value.LowerLimit is null && value.UpperLimit is null);
-            var recipeText = string.IsNullOrWhiteSpace(_record.RecipeCode) ? "默认限值" : _record.RecipeCode;
+            var recipeText = _frozenJudgment is { } snap
+                ? snap.EffectiveRecipeDisplay
+                : string.IsNullOrWhiteSpace(_record.RecipeCode) ? Recipe.NoRecipeDisplayName : _record.RecipeCode;
             var unjudgedText = unjudged > 0 ? $"，未设置限值 {unjudged} 项" : "";
-            return $"结果码 {_record.ResultCode}；按判定时冻结的四道限值计算（型号 {recipeText}）；已判定 {judged} 项{unjudgedText}";
+            var versionText = _frozenJudgment is { } s
+                ? $"；配置 v{s.ConfigVersion}" + (s.ConfigurationRevisionId is { } rev ? $" #{rev}" : "") + $"（{s.AlgorithmVersion}）"
+                : "";
+            return $"结果码 {_record.ResultCode}；按冻结快照规则计算（{recipeText}）；已判定 {judged} 项{unjudgedText}{versionText}";
         }
     }
+
+    private static IReadOnlyList<JudgmentPointSnapshot> SnapshotPointsForStation(JudgmentSnapshot snapshot, CollectRecord record)
+    {
+        var byStation = snapshot.Points
+            .Where(p => p.StationId == record.StationId || string.Equals(p.StationCode, record.StationCode, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return byStation.Count > 0 ? byStation : snapshot.Points;
+    }
+
+    private static IReadOnlyList<JudgmentCurveSnapshot> SnapshotCurvesForStation(JudgmentSnapshot snapshot, CollectRecord record)
+    {
+        if (snapshot.Curves is not { Count: > 0 } curves)
+        {
+            return [];
+        }
+
+        var byStation = curves
+            .Where(c => c.StationId == record.StationId || string.Equals(c.StationCode, record.StationCode, StringComparison.OrdinalIgnoreCase))
+            .ToList();
+        return byStation.Count > 0 ? byStation : curves;
+    }
+
+    private static string BuildSnapshotRuleSummary(
+        IReadOnlyList<JudgmentPointSnapshot> points,
+        IReadOnlyList<JudgmentCurveSnapshot> curves)
+    {
+        var limitPoints = points.Count(p => p.LowerLimit is not null || p.UpperLimit is not null);
+        var activeCriteria = curves.Sum(c => c.Criteria.Count(k => k.Enabled));
+        return $"点位 {points.Count} 项（含限值 {limitPoints} 项）· 曲线 {curves.Count} 条（启用判据 {activeCriteria} 条）";
+    }
+
+    private static string BuildSnapshotPurposeSummary(IReadOnlyList<JudgmentPointSnapshot> points)
+    {
+        if (points.Count == 0)
+        {
+            return "无冻结质量点位";
+        }
+
+        var quality = points.Count(p => p.Purpose == TagPurpose.QualityMeasurement);
+        var discrete = points.Count(p => p.Purpose == TagPurpose.DiscreteResult);
+        var identity = points.Count(p => p.Purpose == TagPurpose.Identity);
+        var diagnostic = points.Count(p => p.Purpose == TagPurpose.Diagnostic);
+        return $"用途分布：质量 {quality} · 离散 {discrete} · 身份 {identity} · 诊断 {diagnostic}";
+    }
+
+    private static string BuildSnapshotPointsPreview(IReadOnlyList<JudgmentPointSnapshot> points)
+    {
+        var items = points.Take(6).Select(p =>
+        {
+            var mode = p.EvaluationMode switch
+            {
+                TagEvaluationMode.NumericRange => "数值区间",
+                TagEvaluationMode.Equals => "等于指定值",
+                TagEvaluationMode.NotEquals => "不等于指定值",
+                TagEvaluationMode.AllowedSet => "允许值集合",
+                TagEvaluationMode.ForbiddenSet => "禁止值集合",
+                TagEvaluationMode.StatusCodeMap => "状态码映射",
+                TagEvaluationMode.RecordOnly => "仅记录",
+                null => "历史未记录模式",
+                _ => p.EvaluationMode.Value.ToString()
+            };
+            var range = p.LowerLimit is not null || p.UpperLimit is not null
+                ? $"{p.LowerLimit?.ToString("0.####", CultureInfo.InvariantCulture) ?? "-∞"}~{p.UpperLimit?.ToString("0.####", CultureInfo.InvariantCulture) ?? "+∞"}"
+                : "无限值";
+            var unit = string.IsNullOrWhiteSpace(p.Unit) ? "" : $" {p.Unit}";
+            return $"{p.Name}[{p.DataType}/{mode}/{p.Purpose}: {range}{unit}]";
+        });
+        var suffix = points.Count > 6 ? $" 等 {points.Count} 项" : "";
+        return string.Join("；", items) + suffix;
+    }
+
+    private static string BuildSnapshotCurvesPreview(IReadOnlyList<JudgmentCurveSnapshot> curves)
+    {
+        var items = curves.Take(4).Select(c =>
+        {
+            var enabledCriteria = c.Criteria.Count(k => k.Enabled);
+            var baseline = c.HasBaselineTemplate ? "含基线模板" : "无基线模板";
+            return $"{c.Name}({c.Code}, 判据 {enabledCriteria} 条, {baseline})";
+        });
+        var suffix = curves.Count > 4 ? $" 等 {curves.Count} 条" : "";
+        return string.Join("；", items) + suffix;
+    }
+
+    private static string ShortHash(string hash)
+        => hash.Length > 16 ? $"{hash[..16]}…" : hash;
 
     private string AlarmPathValue
     {

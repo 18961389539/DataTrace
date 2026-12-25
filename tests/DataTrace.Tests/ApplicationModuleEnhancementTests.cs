@@ -333,6 +333,12 @@ public class ConfigurationEnhancementTests
         public Task<ConfigurationVersionSnapshot> PublishDraftAsync(ConfigurationPublishRequest request, CancellationToken cancellationToken = default)
             => Task.FromResult(draft with { RevisionId = request.DraftId, ConfigVersion = 3, Status = ConfigurationVersionState.Published, ContentHash = "pub" });
 
+        public Task<ConfigurationVersionSnapshot> PublishPilotAsync(PilotPublishRequest request, CancellationToken cancellationToken = default)
+            => Task.FromResult(draft with { RevisionId = request.DraftId, ConfigVersion = 3, Status = ConfigurationVersionState.Published, RolloutStage = ConfigurationRolloutStage.Pilot, ContentHash = "pilot" });
+
+        public Task<ConfigurationRolloutChecklist> GetRolloutChecklistAsync(long? draftId = null, CancellationToken cancellationToken = default)
+            => throw new NotImplementedException();
+
         public Task<ConfigurationVersionSnapshot?> GetVersionAsync(long revisionId, CancellationToken cancellationToken = default)
             => Task.FromResult<ConfigurationVersionSnapshot?>(source with { RevisionId = revisionId, ConfigVersion = 3, ContentHash = "pub" });
 

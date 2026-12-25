@@ -1,5 +1,6 @@
 using System.Data;
 using System.Diagnostics;
+using DataTrace.Application.Backup;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
@@ -110,6 +111,7 @@ public sealed class HealthProbe : IHealthProbe
     private readonly ICollectorHealthAggregator? _healthAggregator;
     private readonly IMesOutboxQueue? _mesOutbox;
     private readonly ICertificateExpiryMonitor? _certificateMonitor;
+    private readonly IDatabaseBackupService? _backupService;
 
     public HealthProbe(
         IDbContextFactory<ConfigDbContext> configFactory,
@@ -121,7 +123,8 @@ public sealed class HealthProbe : IHealthProbe
         IRuntimeMonthRecovery? monthRecovery = null,
         ICollectorHealthAggregator? healthAggregator = null,
         IMesOutboxQueue? mesOutbox = null,
-        ICertificateExpiryMonitor? certificateMonitor = null)
+        ICertificateExpiryMonitor? certificateMonitor = null,
+        IDatabaseBackupService? backupService = null)
     {
         _configFactory = configFactory;
         _paths = paths;
@@ -133,6 +136,7 @@ public sealed class HealthProbe : IHealthProbe
         _healthAggregator = healthAggregator;
         _mesOutbox = mesOutbox;
         _certificateMonitor = certificateMonitor;
+        _backupService = backupService;
     }
 
     /// <summary>
@@ -193,6 +197,11 @@ public sealed class HealthProbe : IHealthProbe
             CheckMesDelivery(),
             CheckDataFreshness()
         };
+
+        if (_backupService is not null)
+        {
+            checks.Add(CheckBackup());
+        }
 
         var cert = _certificateMonitor?.Current;
         if (cert is { Level: CertificateExpiryLevel.Warning or CertificateExpiryLevel.Expired or CertificateExpiryLevel.Missing })
@@ -406,6 +415,11 @@ public sealed class HealthProbe : IHealthProbe
 
         // 通过容量守卫的深度信息判断积压；死信需要读库，这里用最近一次快照的轻量近似。
         var depth = queue.Capacity.CurrentDepth;
+        if (!string.IsNullOrWhiteSpace(queue.Capacity.BacklogReason))
+        {
+            return new HealthCheck("mes-outbox", false, queue.Capacity.BacklogReason);
+        }
+
         return depth <= SystemDefaults.MesOutboxQueueCapacity / 2
             ? new HealthCheck("mes-outbox", true, "ok")
             : new HealthCheck("mes-outbox", false, $"MES 出站未完成约 {depth} 条");
@@ -425,5 +439,31 @@ public sealed class HealthProbe : IHealthProbe
         return age <= TimeSpan.FromSeconds(SystemDefaults.StaleHeartbeatSeconds * 2)
             ? new HealthCheck("data-freshness", true, "ok")
             : new HealthCheck("data-freshness", false, $"最近完成已过去 {age.TotalSeconds:F0} 秒");
+    }
+
+    private HealthCheck CheckBackup()
+    {
+        var status = _backupService!.GetStatus();
+        if (!status.Enabled)
+        {
+            return new HealthCheck("backup", true, "自动备份已禁用");
+        }
+
+        if (status.LastSucceeded == false)
+        {
+            return new HealthCheck("backup", false, $"最近一次备份失败：{status.LastError ?? "未知错误"}");
+        }
+
+        if (status.LastSuccessAt is not null && status.MaxRpoSeconds > 0 && status.CurrentRpoSeconds > status.MaxRpoSeconds)
+        {
+            return new HealthCheck("backup", false, $"备份已超 RPO 阈值（{status.CurrentRpoSeconds:F0}s > {status.MaxRpoSeconds:F0}s）");
+        }
+
+        if (status.LastRestoreDrillSuccess == false)
+        {
+            return new HealthCheck("backup", false, "最近一次恢复演练失败");
+        }
+
+        return new HealthCheck("backup", true, "ok");
     }
 }

@@ -42,4 +42,25 @@ public sealed class ConfigurationRevision
 
     /// <summary>相对前一版本的完整路径级差异。</summary>
     public string DiffJson { get; set; } = "[]";
+
+    /// <summary>分阶段发布阶段（None / Pilot / Full）。</summary>
+    public ConfigurationRolloutStage RolloutStage { get; set; } = ConfigurationRolloutStage.None;
+
+    /// <summary>试点发布时所源自的草稿修订 ID，便于试运行通过后继续全线发布同一草稿。</summary>
+    public long? SourceDraftId { get; set; }
+
+    /// <summary>试运行阶段选定的试点工站编码列表 JSON。</summary>
+    public string? PilotStationsJson { get; set; }
+
+    /// <summary>发布后自动验证状态（Pending / Passed / Failed）。</summary>
+    public ConfigurationVerificationStatus VerificationStatus { get; set; } = ConfigurationVerificationStatus.Pending;
+
+    /// <summary>发布后自动验证结果明细 JSON。</summary>
+    public string? VerificationSummaryJson { get; set; }
+
+    /// <summary>发布后自动验证完成时间。</summary>
+    public DateTime? VerifiedAt { get; set; }
+
+    /// <summary>验证异常时自动生成的回滚建议 JSON。</summary>
+    public string? RollbackRecommendationJson { get; set; }
 }

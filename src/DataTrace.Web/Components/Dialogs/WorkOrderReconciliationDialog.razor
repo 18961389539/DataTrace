@@ -1,0 +1,91 @@
+@using DataTrace.Application.Runtime
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">工单产量对账 · @Order.Code</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudStack Spacing="2">
+            <div class="d-flex align-center flex-wrap gap-2">
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@DisplayLabels.WorkOrderStatusText(Order.Status)</MudChip>
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">
+                    @(Order.BindingMode == WorkOrderBindingMode.Exact ? "精确绑定" : "台账估算")
+                </MudChip>
+                <MudText Typo="Typo.body2">型号/配方：@(Order.Model ?? Order.Recipe?.Model ?? "未指定")</MudText>
+            </div>
+
+            <MudGrid Spacing="2">
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">计划数量</MudText>
+                        <MudText Typo="Typo.h6">@(Progress.PlannedQuantity?.ToString() ?? "—")</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">已生产数量</MudText>
+                        <MudText Typo="Typo.h6">@Progress.ProducedQuantity</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">待生产数量</MudText>
+                        <MudText Typo="Typo.h6">@(Progress.RemainingQuantity?.ToString() ?? "—")</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">对账差异（实际-计划）</MudText>
+                        <MudText Typo="Typo.h6" Color="@VarianceColor">
+                            @(Progress.Variance is int v ? (v > 0 ? $"+{v}" : v.ToString()) : "—")
+                        </MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">在制（未完工）</MudText>
+                        <MudText Typo="Typo.h6">@Progress.InProgress</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="4">
+                    <MudPaper Class="pa-3" Outlined="true" Elevation="0">
+                        <MudText Typo="Typo.caption" Class="dt-muted">最终合格 / 报废</MudText>
+                        <MudText Typo="Typo.h6">@Progress.FinalQualified / @Progress.Scrapped</MudText>
+                    </MudPaper>
+                </MudItem>
+            </MudGrid>
+
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                统计口径：@Progress.UnitBasis；一次合格 @Progress.FirstPassQualified 件，返工 @Progress.Reworked 件。
+            </MudText>
+
+            <div class="d-flex align-center flex-wrap gap-2 mt-1">
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Timeline"
+                           Href="@($"/query?wo={Order.Id}")">追溯产品记录</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ReportProblem"
+                           Href="@($"/quality/incidents?workOrderCode={Uri.EscapeDataString(Order.Code)}")">关联质量异常</MudButton>
+            </div>
+        </MudStack>
+    </DialogContent>
+    <DialogActions>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Close">关闭</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public WorkOrder Order { get; set; } = new();
+    [Parameter] public WorkOrderProgress Progress { get; set; } = new(null, 0, 0, 0, 0, 0, 0);
+
+    private Color VarianceColor => Progress.Variance switch
+    {
+        null or 0 => Color.Success,
+        > 0 => Color.Warning,
+        < 0 => Color.Info
+    };
+
+    private void Close() => MudDialog?.Close();
+}

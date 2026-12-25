@@ -644,6 +644,14 @@
                             </MudText>
                             <MudSpacer />
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="BatchEditTags" Disabled="_busy">批量编辑</MudButton>
+                            @if (_lastBatchUndo is not null && _lastBatchUndo.StationId == _current.Id)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
+                                           StartIcon="@Icons.Material.Filled.Undo"
+                                           OnClick="UndoLastBatchAsync" Disabled="_busy">
+                                    撤销上次批量操作
+                                </MudButton>
+                            }
                             <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="OpenStationRecipeLimitsDialog"
                                        Disabled="@(_busy || _current.Id <= 0 || _current.Tags.Count == 0)"
                                        StartIcon="@Icons.Material.Filled.Tune">型号限值覆盖</MudButton>
@@ -2426,11 +2434,13 @@
                     batchChanges.Add(TagBatchChange.Delete(tag.Id, audit));
                 }
 
+                var snapshotBefore = CaptureBatchUndoSnapshot(station, $"批量删除 {deleteSel.TagsToDelete.Count} 个点位");
                 var batchAudit = await AuditOf(
                     "BatchDeleteTags", "TagDefinition", station.Code,
                     $"before={station.Tags.Count}",
                     $"deletes={deleteSel.TagsToDelete.Count}");
                 await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
+                _lastBatchUndo = snapshotBefore;
 
                 var tab = _tab;
                 await RefreshAfterChildChange(station, tab);
@@ -2471,11 +2481,13 @@
                 batchChanges.Add(TagBatchChange.Save(tag, audit));
             }
 
+            var snapshotBefore = CaptureBatchUndoSnapshot(station, $"批量编辑 {edited.Count} 个点位");
             var batchAudit = await AuditOf(
                 "BatchSaveTags", "TagDefinition", station.Code,
                 $"before={station.Tags.Count}",
                 $"mode=batch-edit; upserts={batchChanges.Count}");
             await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
+            _lastBatchUndo = snapshotBefore;
 
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);
@@ -2501,7 +2513,7 @@
             },
             new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
-        if (result is null || result.Canceled || result.Data is not TagImportPreview preview || !preview.HasApplicableChanges)
+        if (result is null || result.Canceled || result.Data is not TagImportPreview preview || !preview.HasApplicableChanges || preview.HasBlockingConflicts)
         {
             return;
         }
@@ -2563,15 +2575,66 @@
                 batchChanges.Add(TagBatchChange.Delete(tag.Id, audit));
             }
 
+            var snapshotBefore = CaptureBatchUndoSnapshot(station, $"导入点位（更新 {upserts.Count} / 删除 {deletes.Count}）");
             var batchAudit = await AuditOf(
                 "BatchImportTags", "TagDefinition", station.Code,
                 $"before={station.Tags.Count}",
                 $"mode=import; upserts={upserts.Count}; deletes={deletes.Count}");
             await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
+            _lastBatchUndo = snapshotBefore;
 
             var tab = _tab;
             await RefreshAfterChildChange(station, tab);
             Toast.Add($"导入完成：更新 {upserts.Count} 个点位，删除 {deletes.Count} 个点位", Severity.Success);
+        });
+    }
+
+    private sealed record TagBatchUndoSnapshot(int StationId, string StationCode, string Description, IReadOnlyList<TagDefinition> PreviousTags);
+    private TagBatchUndoSnapshot? _lastBatchUndo;
+
+    private static TagBatchUndoSnapshot CaptureBatchUndoSnapshot(Station station, string description)
+        => new(station.Id, station.Code, description, station.Tags.Select(t => t.Clone()).ToList());
+
+    private async Task UndoLastBatchAsync()
+    {
+        if (_current is null || _busy || _lastBatchUndo is not { } undo || undo.StationId != _current.Id)
+        {
+            return;
+        }
+
+        var station = _current;
+        await Run("撤销上次批量操作", async () =>
+        {
+            var currentTags = station.Tags.ToList();
+            var previousById = undo.PreviousTags.Where(t => t.Id > 0).ToDictionary(t => t.Id);
+            var batchChanges = new List<TagBatchChange>();
+
+            foreach (var cur in currentTags)
+            {
+                if (!previousById.ContainsKey(cur.Id))
+                {
+                    var delAudit = await AuditOf("Delete", "TagDefinition", $"{station.Code}/{cur.Name}", cur.Address, "undo batch");
+                    batchChanges.Add(TagBatchChange.Delete(cur.Id, delAudit));
+                }
+            }
+
+            foreach (var prev in undo.PreviousTags)
+            {
+                var restored = prev.Clone();
+                restored.StationId = station.Id;
+                var saveAudit = await AuditOf("Save", "TagDefinition", $"{station.Code}/{restored.Name}", null, $"undo batch: {undo.Description}");
+                batchChanges.Add(TagBatchChange.Save(restored, saveAudit));
+            }
+
+            if (batchChanges.Count > 0)
+            {
+                var batchAudit = await AuditOf("UndoBatchTags", "TagDefinition", station.Code, null, undo.Description);
+                await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
+            }
+
+            _lastBatchUndo = null;
+            await RefreshAfterChildChange(station, _tab);
+            Toast.Add($"已撤销：{undo.Description}", Severity.Info);
         });
     }
 
@@ -4197,6 +4260,7 @@
             parameters,
             new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
         await dialog.Result;
+        await ReloadList();
     }
 
     private async Task OpenRevisionDialog()

@@ -202,11 +202,11 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                     EventIdAddress = request.ConfirmationEventIdAddress,
                     ConfirmationRequestAddress = request.ConfirmationRequestAddress,
                     ConfirmationAckAddress = request.ConfirmationAckAddress,
-                    CreatedAt = DateTime.Now,
+                    CreatedAt = _clock.GetUtcNow().UtcDateTime,
                     Attempts = 0,
-                    NextAttemptAt = DateTime.Now,
+                    NextAttemptAt = _clock.GetUtcNow().UtcDateTime,
                     ManualReviewRequired = manual,
-                    ManualReviewRequiredAt = manual ? DateTime.Now : null,
+                    ManualReviewRequiredAt = manual ? _clock.GetUtcNow().UtcDateTime : null,
                     ManualReviewReason = manual ? "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对" : null
                 });
                 changed = true;
@@ -326,7 +326,7 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
             {
                 if (PalletSessionStateMachine.MarkAbnormal(
                         oldSession,
-                        DateTime.Now,
+                        _clock.GetUtcNow().UtcDateTime,
                         PalletSessionCloseReasons.SupersededByNextPallet))
                 {
                     await oldDb.SaveChangesAsync(cancellationToken).ConfigureAwait(false);

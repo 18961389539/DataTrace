@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 21;
+    public const int CurrentVersion = 23;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -278,6 +278,89 @@ public static class RuntimeSchema
             SqliteSchema.AddColumnIfMissing(ctx, "PalletSessions", "RouteSnapshot",
                 "ALTER TABLE \"PalletSessions\" ADD COLUMN \"RouteSnapshot\" TEXT NULL");
             WriteVersion(ctx, 21);
+        }
+
+        if (version < 22)
+        {
+            // 统一纯 UTC 存储与时间来源标识（与正式迁移 20270107000000_AddTimeSourceAndPureUtcStorage 一致）。
+            SqliteSchema.AddColumnIfMissing(ctx, "CollectRecords", "TriggerTimeSource",
+                "ALTER TABLE \"CollectRecords\" ADD COLUMN \"TriggerTimeSource\" INTEGER NOT NULL DEFAULT 0");
+            SqliteSchema.AddColumnIfMissing(ctx, "CollectRecords", "PlcClockTimeUtc",
+                "ALTER TABLE \"CollectRecords\" ADD COLUMN \"PlcClockTimeUtc\" TEXT NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "CollectRecords", "ServerTimeUtc",
+                "ALTER TABLE \"CollectRecords\" ADD COLUMN \"ServerTimeUtc\" TEXT NULL");
+            SqliteSchema.AddColumnIfMissing(ctx, "PalletSessions", "StartTimeSource",
+                "ALTER TABLE \"PalletSessions\" ADD COLUMN \"StartTimeSource\" INTEGER NOT NULL DEFAULT 0");
+
+            ctx.Database.ExecuteSqlRaw("""
+                UPDATE "CollectRecords"
+                SET "TriggerTime" = "TriggerTimeUtc"
+                WHERE "TriggerTimeUtc" IS NOT NULL AND "TriggerTime" <> "TriggerTimeUtc";
+                """);
+            ctx.Database.ExecuteSqlRaw("""
+                UPDATE "CollectRecords"
+                SET "CompleteTime" = "CompleteTimeUtc"
+                WHERE "CompleteTimeUtc" IS NOT NULL AND "CompleteTime" <> "CompleteTimeUtc";
+                """);
+            ctx.Database.ExecuteSqlRaw("""
+                UPDATE "CollectRecords"
+                SET "ServerTimeUtc" = COALESCE("TriggerTimeUtc", "TriggerTime")
+                WHERE "ServerTimeUtc" IS NULL;
+                """);
+            ctx.Database.ExecuteSqlRaw("""
+                UPDATE "PalletSessions"
+                SET "StartTime" = "StartTimeUtc"
+                WHERE "StartTimeUtc" IS NOT NULL AND "StartTime" <> "StartTimeUtc";
+                """);
+            ctx.Database.ExecuteSqlRaw("""
+                UPDATE "PalletSessions"
+                SET "EndTime" = "EndTimeUtc"
+                WHERE "EndTimeUtc" IS NOT NULL AND "EndTime" <> "EndTimeUtc";
+                """);
+            WriteVersion(ctx, 22);
+        }
+
+        if (version < 23)
+        {
+            ctx.Database.ExecuteSqlRaw("""
+                CREATE TABLE IF NOT EXISTS "CollectionEventReceipts" (
+                    "Id" INTEGER NOT NULL CONSTRAINT "PK_CollectionEventReceipts" PRIMARY KEY AUTOINCREMENT,
+                    "EventIdentity" TEXT NOT NULL,
+                    "DeviceEventId" INTEGER NULL,
+                    "SiteId" TEXT NOT NULL DEFAULT '',
+                    "DeviceId" INTEGER NULL,
+                    "DeviceBatch" TEXT NULL,
+                    "PlcConnectionId" INTEGER NULL,
+                    "PlcAddress" TEXT NOT NULL DEFAULT '',
+                    "DeviceTargetFingerprint" TEXT NULL,
+                    "StationId" INTEGER NOT NULL,
+                    "StationCode" TEXT NOT NULL DEFAULT '',
+                    "PalletCode" TEXT NOT NULL DEFAULT '',
+                    "SerialNo" TEXT NOT NULL DEFAULT '',
+                    "MonthKey" TEXT NOT NULL DEFAULT '',
+                    "TriggerTime" TEXT NOT NULL,
+                    "TriggerTimeUtc" TEXT NOT NULL,
+                    "ProtocolVersion" TEXT NOT NULL DEFAULT 'trigger-v1',
+                    "ConfigurationVersion" INTEGER NOT NULL,
+                    "ConfigurationRevisionId" INTEGER NULL,
+                    "ProcessingStatus" INTEGER NOT NULL,
+                    "ConfirmationStatus" INTEGER NOT NULL,
+                    "CollectRecordId" INTEGER NULL,
+                    "PalletSessionId" INTEGER NULL,
+                    "ResultCode" INTEGER NULL,
+                    "Attempts" INTEGER NOT NULL,
+                    "LastError" TEXT NULL,
+                    "CreatedAtUtc" TEXT NOT NULL,
+                    "UpdatedAtUtc" TEXT NOT NULL,
+                    "ConfirmedAtUtc" TEXT NULL
+                );
+                """);
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_EventIdentity" ON "CollectionEventReceipts" ("EventIdentity");""");
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_StationId_DeviceEventId" ON "CollectionEventReceipts" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL;""");
+            ctx.Database.ExecuteSqlRaw("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectionEventReceipts" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL;""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_ProcessingStatus_UpdatedAtUtc" ON "CollectionEventReceipts" ("ProcessingStatus", "UpdatedAtUtc");""");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_StationId_TriggerTimeUtc" ON "CollectionEventReceipts" ("StationId", "TriggerTimeUtc");""");
+            WriteVersion(ctx, 23);
         }
     }
 

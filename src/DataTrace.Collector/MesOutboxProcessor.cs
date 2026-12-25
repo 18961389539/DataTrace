@@ -23,6 +23,8 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
     private readonly IMesOutboxRelay _relay;
     private readonly ILogger<MesOutboxProcessor> _logger;
     private readonly int _maxResponseBytes;
+    private readonly TimeProvider _clock;
+    private readonly IMesInterfaceMetricsTracker? _metrics;
 
     // 停机流程（改进项 3）：出站循环的停止闸门与退出信号，供停机流水线按阶段驱动。
     private readonly CancellationTokenSource _stopDelivery = new();
@@ -38,13 +40,17 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         IHttpClientFactory httpFactory,
         IMesOutboxRelay relay,
         ILogger<MesOutboxProcessor> logger,
-        MesOutboxProcessorOptions? options = null)
+        MesOutboxProcessorOptions? options = null,
+        TimeProvider? timeProvider = null,
+        IMesInterfaceMetricsTracker? metrics = null)
     {
         _scopeFactory = scopeFactory;
         _httpFactory = httpFactory;
         _relay = relay;
         _logger = logger;
         _maxResponseBytes = (options ?? new MesOutboxProcessorOptions()).Normalize().MaxResponseBytes;
+        _clock = timeProvider ?? TimeProvider.System;
+        _metrics = metrics;
     }
 
     private static readonly IReadOnlySet<ShutdownPhase> OwnedShutdownPhases = new HashSet<ShutdownPhase>
@@ -116,6 +122,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
     {
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(stoppingToken, _stopDelivery.Token);
         var token = linked.Token;
+        var recoveredStartup = false;
         try
         {
             while (!token.IsCancellationRequested)
@@ -123,11 +130,21 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                 try
                 {
                     await using var scope = _scopeFactory.CreateAsyncScope();
+                    if (!recoveredStartup)
+                    {
+                        var startupQueue = scope.ServiceProvider.GetRequiredService<IMesOutboxQueue>();
+                        var recovered = await startupQueue.RecoverInFlightOnStartupAsync(token).ConfigureAwait(false);
+                        recoveredStartup = true;
+                        if (recovered > 0)
+                        {
+                            _logger.LogWarning("MES Outbox 启动恢复 {Count} 条滞留 Sending 消息为待重试", recovered);
+                        }
+                    }
                     var config = await scope.ServiceProvider.GetRequiredService<Application.Configuration.IConfigRepository>()
                         .GetSnapshotAsync(token).ConfigureAwait(false);
                     if (!config.Settings.MesEnabled || string.IsNullOrWhiteSpace(config.Settings.MesEndpoint))
                     {
-                        await Task.Delay(TimeSpan.FromSeconds(10), token).ConfigureAwait(false);
+                        await Task.Delay(TimeSpan.FromSeconds(10), _clock, token).ConfigureAwait(false);
                         continue;
                     }
 
@@ -160,11 +177,18 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
 
                     foreach (var item in pending)
                     {
+                        using var mesScope = CollectionLogScope.Begin(
+                            _logger,
+                            correlationId: string.IsNullOrWhiteSpace(item.EventId) ? item.Id.ToString() : item.EventId,
+                            serialNo: item.SerialNo,
+                            palletCode: item.PalletCode,
+                            configVersion: item.TargetConfigVersion,
+                            mesMessageId: item.EventId);
                         // 兼容旧消息：没有完整快照的记录才回退到当前系统配置。
                         var profile = ResolveProfile(item, config.Settings);
                         var client = ClientFor(profile);
                         var attemptCount = item.AttemptCount + 1;
-                        var attemptedAt = DateTime.Now;
+                        var attemptedAt = _clock.GetUtcNow().UtcDateTime;
                         var idempotencyKey = string.IsNullOrWhiteSpace(item.IdempotencyKey)
                             ? item.EventId
                             : item.IdempotencyKey;
@@ -198,8 +222,24 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 request.Headers.TryAddWithoutValidation("X-Message-Schema-Version", item.MessageSchemaVersion);
                             }
 
+                            request.Headers.TryAddWithoutValidation(
+                                MesRequestSigner.DefaultInterfaceVersionHeader,
+                                profile.InterfaceVersion);
+                            if (!string.IsNullOrWhiteSpace(profile.HmacSecret))
+                            {
+                                var (ts, sig) = MesRequestSigner.Sign(
+                                    profile.HmacSecret,
+                                    idempotencyKey ?? "",
+                                    profile.InterfaceVersion,
+                                    item.PayloadJson);
+                                request.Headers.TryAddWithoutValidation(MesRequestSigner.DefaultTimestampHeader, ts);
+                                request.Headers.TryAddWithoutValidation(profile.HmacHeaderName, sig);
+                            }
+
+                            var sw = System.Diagnostics.Stopwatch.StartNew();
                             using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
                                 .ConfigureAwait(false);
+                            sw.Stop();
                             var statusCode = (int)response.StatusCode;
                             var bodyRead = await ReadBodyLimitedAsync(response, _maxResponseBytes, timeoutCts.Token)
                                 .ConfigureAwait(false);
@@ -208,6 +248,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                             {
                                 // 旧接口约定：HTTP 2xx 即完成；历史消息即使当前已切换结构化模式也仍按旧协议确认。
                                 var succeeded = response.IsSuccessStatusCode;
+                                _metrics?.Record(profile.Endpoint, profile.InterfaceVersion, sw.Elapsed.TotalMilliseconds, succeeded);
                                 RecordAttempt(new MesOutboxAttempt
                                 {
                                     Id = item.Id,
@@ -218,7 +259,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                     ResponseStatusCode = statusCode,
                                     ResponseSummary = summary,
                                     FailureKind = succeeded ? MesOutboxFailureKind.None : ClassifyHttp(statusCode),
-                                    NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds),
+                                    NextAttemptAt = succeeded ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds, profile.BaseDelaySeconds),
                                     ShouldDeadLetter = !succeeded && ShouldDeadLetter(item, attemptCount, attemptedAt, profile)
                                 });
                             }
@@ -233,8 +274,10 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                         idempotencyKey: idempotencyKey,
                                         knownReceiptNo: item.CustomerReceiptNo,
                                         knownBusinessCode: item.BusinessCode);
-                                RecordAttempt(MapStructuredAttempt(
-                                    item, receipt, attemptCount, attemptedAt, summary, profile));
+                                var mappedAttempt = MapStructuredAttempt(
+                                    item, receipt, attemptCount, attemptedAt, summary, profile);
+                                _metrics?.Record(profile.Endpoint, profile.InterfaceVersion, sw.Elapsed.TotalMilliseconds, mappedAttempt.Succeeded);
+                                RecordAttempt(mappedAttempt);
                             }
                         }
                         catch (OperationCanceledException) when (token.IsCancellationRequested) { throw; }
@@ -244,6 +287,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                             var kind = timedOut ? MesOutboxFailureKind.Timeout : ClassifyException(ex);
                             var dead = ShouldDeadLetter(item, attemptCount, attemptedAt, profile);
                             var error = timedOut ? $"MES 请求超时（{profile.TimeoutSeconds}s）" : ex.Message;
+                            _metrics?.Record(profile.Endpoint, profile.InterfaceVersion, profile.TimeoutSeconds * 1000.0, false);
                             RecordAttempt(new MesOutboxAttempt
                             {
                                 Id = item.Id,
@@ -254,7 +298,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 Error = error,
                                 ResponseSummary = Truncate(error),
                                 FailureKind = kind,
-                                NextAttemptAt = dead ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds),
+                                NextAttemptAt = dead ? null : NextAttemptAt(attemptedAt, attemptCount, profile.BackoffCapSeconds, profile.BaseDelaySeconds),
                                 ShouldDeadLetter = dead
                             });
                             _logger.LogWarning(ex, "MES 推送失败 {Serial}", item.SerialNo);
@@ -277,7 +321,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                     }
 
                     // 逾期口径同样逐条按快照的已受理超时判断；旧消息没有快照时回退当前配置 cutoff。
-                    var cutoff = DateTime.Now.AddMinutes(-Math.Max(1, config.Settings.MesAcceptedTimeoutMinutes));
+                    var cutoff = _clock.GetUtcNow().UtcDateTime.AddMinutes(-Math.Max(1, config.Settings.MesAcceptedTimeoutMinutes));
                     var overdue = await queue.EscalateOverdueAcceptedAsync(cutoff, token).ConfigureAwait(false);
                     if (overdue > 0)
                     {
@@ -294,7 +338,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
 
                 try
                 {
-                    await Task.Delay(TimeSpan.FromSeconds(5), token).ConfigureAwait(false);
+                    await Task.Delay(TimeSpan.FromSeconds(5), _clock, token).ConfigureAwait(false);
                 }
                 catch (OperationCanceledException) when (token.IsCancellationRequested) { break; }
             }
@@ -347,7 +391,11 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                     : Math.Max(1, current.MesAcceptedTimeoutMinutes),
                 snapshot.MaxAttempts > 0 ? snapshot.MaxAttempts : SystemDefaults.MesOutboxMaxAttempts,
                 snapshot.MaxMessageAgeHours > 0 ? snapshot.MaxMessageAgeHours : SystemDefaults.MesOutboxMaxAgeHours,
-                snapshot.BackoffCapSeconds > 0 ? snapshot.BackoffCapSeconds : SystemDefaults.MesOutboxBackoffCapSeconds);
+                snapshot.BackoffCapSeconds > 0 ? snapshot.BackoffCapSeconds : SystemDefaults.MesOutboxBackoffCapSeconds,
+                snapshot.BaseDelaySeconds > 0 ? snapshot.BaseDelaySeconds : 2,
+                FirstNonEmpty(snapshot.InterfaceVersion, item.InterfaceVersion, MesContractVersions.InterfaceVersion) ?? MesContractVersions.InterfaceVersion,
+                snapshot.HmacSecret,
+                FirstNonEmpty(snapshot.HmacHeaderName, MesRequestSigner.DefaultSignatureHeader) ?? MesRequestSigner.DefaultSignatureHeader);
         }
 
         return new MesDeliveryProfile(
@@ -359,7 +407,11 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
             Math.Max(1, current.MesAcceptedTimeoutMinutes),
             SystemDefaults.MesOutboxMaxAttempts,
             SystemDefaults.MesOutboxMaxAgeHours,
-            SystemDefaults.MesOutboxBackoffCapSeconds);
+            SystemDefaults.MesOutboxBackoffCapSeconds,
+            2,
+            FirstNonEmpty(item.InterfaceVersion, MesContractVersions.InterfaceVersion) ?? MesContractVersions.InterfaceVersion,
+            null,
+            MesRequestSigner.DefaultSignatureHeader);
     }
 
     private static string? FirstNonEmpty(params string?[] values)
@@ -376,7 +428,11 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         int AcceptedTimeoutMinutes,
         int MaxAttempts,
         int MaxAgeHours,
-        int BackoffCapSeconds);
+        int BackoffCapSeconds,
+        int BaseDelaySeconds,
+        string InterfaceVersion,
+        string? HmacSecret,
+        string HmacHeaderName);
 
     private static MesOutboxFailureKind ClassifyHttp(int statusCode) => statusCode switch
     {
@@ -602,7 +658,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                 return;
             }
 
-            var attemptedAt = DateTime.Now;
+            var attemptedAt = _clock.GetUtcNow().UtcDateTime;
             var mapped = MapStructuredAttempt(item, receipt, item.AttemptCount, attemptedAt, summary, profile);
             var attempt = new MesOutboxAttempt
             {
@@ -715,6 +771,10 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         }
     }
 
-    private static DateTime NextAttemptAt(DateTime attemptedAt, int attemptCount, int backoffCapSeconds)
-        => attemptedAt.AddSeconds(Math.Min(Math.Max(1, backoffCapSeconds), Math.Pow(2, attemptCount)));
+    private static DateTime NextAttemptAt(DateTime attemptedAt, int attemptCount, int backoffCapSeconds, int baseDelaySeconds = 2)
+    {
+        var baseDelay = Math.Max(1, baseDelaySeconds);
+        var delay = Math.Min(Math.Max(1, backoffCapSeconds), baseDelay * Math.Pow(2, Math.Max(0, attemptCount - 1)));
+        return attemptedAt.AddSeconds(delay);
+    }
 }

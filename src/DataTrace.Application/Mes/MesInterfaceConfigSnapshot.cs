@@ -31,9 +31,13 @@ public sealed record MesInterfaceConfigSnapshot
     public int AcceptedTimeoutMinutes { get; init; } = 30;
     public int MaxAttempts { get; init; } = SystemDefaults.MesOutboxMaxAttempts;
     public int MaxMessageAgeHours { get; init; } = SystemDefaults.MesOutboxMaxAgeHours;
+    public int BaseDelaySeconds { get; init; } = 2;
     public int BackoffCapSeconds { get; init; } = SystemDefaults.MesOutboxBackoffCapSeconds;
     public string InterfaceVersion { get; init; } = MesContractVersions.InterfaceVersion;
     public string MessageSchemaVersion { get; init; } = MesContractVersions.DataSchemaVersion;
+    public string? HmacSecret { get; init; }
+    public string HmacHeaderName { get; init; } = MesRequestSigner.DefaultSignatureHeader;
+    public bool EnforceBusinessOrder { get; init; } = true;
 
     /// <summary>回执解析实际使用的映射：模式以 <see cref="ReceiptMode"/> 为准，字段缺省时回退默认值。</summary>
     public MesReceiptMapping EffectiveMapping

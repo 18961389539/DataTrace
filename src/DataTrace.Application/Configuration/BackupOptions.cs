@@ -32,6 +32,18 @@ public sealed class BackupOptions
     /// <summary>备份加密密钥环外部文件路径（不得放在仓库或备份目录内）；留空则不启用服务端加密。</summary>
     public string EncryptionKeyRingPath { get; set; } = "";
 
+    /// <summary>备份清单签名密钥文件路径（JSON 密钥环或纯文本密钥）；留空时尝试环境变量。</summary>
+    public string SigningKeyPath { get; set; } = "";
+
+    /// <summary>备份清单签名密钥环境变量名，默认 DATATRACE_BACKUP_SIGNING_KEY。</summary>
+    public string SigningKeyEnvVar { get; set; } = "DATATRACE_BACKUP_SIGNING_KEY";
+
+    /// <summary>RPO 目标上限（秒），默认 86400（24 小时）。</summary>
+    public double MaxRpoSeconds { get; set; } = 86400;
+
+    /// <summary>RTO 目标上限（秒），默认 300（5 分钟）。</summary>
+    public double MaxRtoSeconds { get; set; } = 300;
+
     public TimeOnly GetDailyTimeOrDefault()
     {
         if (TimeOnly.TryParse(DailyTime, out var t))

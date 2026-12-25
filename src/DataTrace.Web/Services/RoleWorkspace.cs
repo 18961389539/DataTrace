@@ -3,6 +3,14 @@ using DataTrace.Domain.Constants;
 
 namespace DataTrace.Web.Services;
 
+/// <summary>工作台三种业务视角模式：操作员、工程师、质量管理。</summary>
+public enum DashboardWorkspaceMode
+{
+    Operator = 0,
+    Engineer = 1,
+    Quality = 2
+}
+
 public sealed record WorkspaceCard(string Key, string Title, string Description, string Href, string Group);
 
 public sealed record RoleWorkspaceDefinition(
@@ -100,4 +108,34 @@ public sealed class RoleWorkspaceService
                     .Concat(principal?.FindAll("role").Select(c => c.Value) ?? []);
         return ForRoles(roles);
     }
+
+    public DashboardWorkspaceMode DefaultModeForPrincipal(ClaimsPrincipal? principal)
+    {
+        var roles = (principal?.FindAll(ClaimTypes.Role).Select(c => c.Value)
+                    .Concat(principal?.FindAll("role").Select(c => c.Value) ?? []) ?? [])
+            .Where(r => !string.IsNullOrWhiteSpace(r))
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        if (IsQualityEngineer(roles))
+        {
+            return DashboardWorkspaceMode.Quality;
+        }
+
+        if (roles.Contains(AppRoles.Engineer))
+        {
+            return DashboardWorkspaceMode.Engineer;
+        }
+
+        return DashboardWorkspaceMode.Operator;
+    }
+
+    public RoleWorkspaceDefinition ForMode(DashboardWorkspaceMode mode) => mode switch
+    {
+        DashboardWorkspaceMode.Engineer => new RoleWorkspaceDefinition(
+            AppRoles.Engineer, "工程师模式工作台", "设备配置、PLC 连接、点位诊断与补传队列", EngineerCards),
+        DashboardWorkspaceMode.Quality => new RoleWorkspaceDefinition(
+            AppRoles.QualityEngineer, "质量管理模式工作台", "质量异常、SPC 趋势、曲线基线与 CAPA 结案", QualityCards),
+        _ => new RoleWorkspaceDefinition(
+            AppRoles.Operator, "操作员模式工作台", "设备状态、报警接手、当前任务与托盘追溯", OperatorCards)
+    };
 }

@@ -1,0 +1,128 @@
+@using DataTrace.Application.Alarms
+@using DataTrace.Application.Realtime
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Web.Services
+
+<MudPaper Class="pa-3 mb-3 dt-mode-panel" Outlined="true" Elevation="0" data-mode="@Mode">
+    <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-2">
+        <div class="d-flex align-center gap-2">
+            <MudIcon Icon="@ModeIcon" Color="Color.Primary" Size="Size.Small" />
+            <MudText Typo="Typo.subtitle2" Class="font-weight-bold">@ModeTitle</MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted">@ModeSubtitle</MudText>
+        </div>
+        <div class="d-flex align-center gap-2 flex-wrap">
+            @if (Mode == DashboardWorkspaceMode.Operator)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/alarms">处理报警</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/lookup">托盘追溯</MudButton>
+            }
+            else if (Mode == DashboardWorkspaceMode.Engineer)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/config/plc">PLC 连接</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/config/stations">工站与点位</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/diagnostics">系统诊断</MudButton>
+            }
+            else
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/quality/incidents">质量异常</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/reports">SPC 与报表</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Href="/quality/incidents/closed-report">CAPA 结案</MudButton>
+            }
+        </div>
+    </div>
+
+    @* 三类异常明确分开显示：已恢复未接手 / 当前故障 / 质量风险 *@
+    <MudGrid Spacing="2" Class="mb-2">
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-2" Outlined="true" Elevation="0" data-bucket="recovered-unowned">
+                <div class="d-flex align-center justify-space-between">
+                    <MudText Typo="Typo.caption" Class="dt-muted">已恢复未接手</MudText>
+                    <MudChip T="string" Size="Size.Small" Color="@(RecoveredUnownedCount > 0 ? Color.Warning : Color.Default)" Variant="Variant.Outlined">
+                        @RecoveredUnownedCount 项
+                    </MudChip>
+                </div>
+                <MudText Typo="Typo.caption">条件已恢复但仍待现场确认接手的报警</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-2" Outlined="true" Elevation="0" data-bucket="current-fault">
+                <div class="d-flex align-center justify-space-between">
+                    <MudText Typo="Typo.caption" Class="dt-muted">当前故障</MudText>
+                    <MudChip T="string" Size="Size.Small" Color="@(CurrentFaultCount > 0 ? Color.Error : Color.Success)" Variant="Variant.Outlined">
+                        @CurrentFaultCount 项
+                    </MudChip>
+                </div>
+                <MudText Typo="Typo.caption">PLC 断线、工站故障或未解除的过程/设备报警</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="12" sm="4">
+            <MudPaper Class="pa-2" Outlined="true" Elevation="0" data-bucket="quality-risk">
+                <div class="d-flex align-center justify-space-between">
+                    <MudText Typo="Typo.caption" Class="dt-muted">质量风险</MudText>
+                    <MudChip T="string" Size="Size.Small" Color="@(QualityRiskCount > 0 ? Color.Warning : Color.Success)" Variant="Variant.Outlined">
+                        @QualityRiskCount 项
+                    </MudChip>
+                </div>
+                <MudText Typo="Typo.caption">连续 NG、点位超限/预警或待复核质量事件</MudText>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    @if (Mode == DashboardWorkspaceMode.Operator)
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            当前运行工站 @RunningStationCount / @TotalStationCount ·
+            @(CurrentWorkOrder is not null ? $"当前工单：{CurrentWorkOrder.Code}（已完成 {CurrentProduced}）" : "当前未绑定生产工单")
+        </MudText>
+    }
+    else if (Mode == DashboardWorkspaceMode.Engineer)
+    {
+        var connectedPlcs = Plcs.Count(p => p.Connected);
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            PLC 在线 @connectedPlcs / @Plcs.Count · 补传积压 @SpoolCount 件 · 点位/曲线与队列状态请前往「系统诊断」
+        </MudText>
+    }
+    else
+    {
+        <MudText Typo="Typo.caption" Class="dt-muted">
+            质量 NG 累计 @ShiftQualityNg 件 · 良率 @ShiftYieldText · 建议结合 SPC 趋势与 CAPA 结案追踪复发风险
+        </MudText>
+    }
+</MudPaper>
+
+@code {
+    [Parameter] public DashboardWorkspaceMode Mode { get; set; } = DashboardWorkspaceMode.Operator;
+    [Parameter] public int RecoveredUnownedCount { get; set; }
+    [Parameter] public int CurrentFaultCount { get; set; }
+    [Parameter] public int QualityRiskCount { get; set; }
+    [Parameter] public int RunningStationCount { get; set; }
+    [Parameter] public int TotalStationCount { get; set; }
+    [Parameter] public WorkOrder? CurrentWorkOrder { get; set; }
+    [Parameter] public int CurrentProduced { get; set; }
+    [Parameter] public IReadOnlyList<PlcRuntimeStatus> Plcs { get; set; } = [];
+    [Parameter] public int SpoolCount { get; set; }
+    [Parameter] public int ShiftQualityNg { get; set; }
+    [Parameter] public string ShiftYieldText { get; set; } = "—";
+
+    private string ModeTitle => Mode switch
+    {
+        DashboardWorkspaceMode.Engineer => "工程师模式",
+        DashboardWorkspaceMode.Quality => "质量管理模式",
+        _ => "操作员模式"
+    };
+
+    private string ModeSubtitle => Mode switch
+    {
+        DashboardWorkspaceMode.Engineer => "关注 PLC 连接、点位质量、补传与系统诊断",
+        DashboardWorkspaceMode.Quality => "关注质量异常、连续不良、SPC 趋势与 CAPA",
+        _ => "关注设备状态、报警接手与当前生产任务"
+    };
+
+    private string ModeIcon => Mode switch
+    {
+        DashboardWorkspaceMode.Engineer => Icons.Material.Filled.Engineering,
+        DashboardWorkspaceMode.Quality => Icons.Material.Filled.Verified,
+        _ => Icons.Material.Filled.PrecisionManufacturing
+    };
+}

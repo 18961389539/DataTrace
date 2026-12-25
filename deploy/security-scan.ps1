@@ -67,3 +67,34 @@ $sbom = [ordered]@{
 }
 $sbom | ConvertTo-Json -Depth 8 | Set-Content -Encoding UTF8 -Path $sbomPath
 Write-Host "依赖漏洞扫描通过，SBOM 已生成：$sbomPath"
+
+# 3. 配置文件与源码硬编码密钥扫描
+$secretHits = @()
+$scanPatterns = @(
+    @{ Name = 'PrivateKey'; Pattern = '-----BEGIN [A-Z ]*PRIVATE KEY-----' },
+    @{ Name = 'HardcodedToken'; Pattern = '\b(?:dtmcp_[A-Za-z0-9_]{12,}|ghp_[A-Za-z0-9]{36}|github_pat_[A-Za-z0-9_]{40,}|AKIA[0-9A-Z]{16}|sk-[A-Za-z0-9_-]{24,})\b' },
+    @{ Name = 'AppsettingsApiKey'; Pattern = '"ApiKey"\s*:\s*"(?!\s*")[^"]+' },
+    @{ Name = 'AppsettingsCertPassword'; Pattern = '"Certificate"\s*:\s*\{[^}]*"Password"\s*:\s*"(?!\s*")[^"]+' }
+)
+$scanFiles = Get-ChildItem -Path 'src' -Recurse -File -Include '*.json', '*.cs', '*.ps1' -ErrorAction SilentlyContinue |
+    Where-Object {
+        $_.FullName -notmatch '[\\/](?:bin|obj|wwwroot[\\/]lib)[\\/]' -and
+        $_.Name -ne 'SecretRedactor.cs'
+    }
+foreach ($file in $scanFiles) {
+    $content = Get-Content -LiteralPath $file.FullName -Raw -ErrorAction SilentlyContinue
+    if ([string]::IsNullOrEmpty($content)) { continue }
+    foreach ($rule in $scanPatterns) {
+        if ($content -match $rule.Pattern) {
+            $secretHits += [pscustomobject]@{ File = $file.FullName; Rule = $rule.Name }
+        }
+    }
+}
+$secretReportPath = Join-Path $OutputDirectory "secret-scan.json"
+$secretHits | ConvertTo-Json -Depth 4 | Set-Content -Encoding UTF8 -Path $secretReportPath
+if ($secretHits.Count -gt 0) {
+    Write-Host "检测到疑似硬编码密钥或配置文件明文凭据，详见 $secretReportPath" -ForegroundColor Red
+    $secretHits | Format-Table -AutoSize | Out-String | Write-Host
+    exit 3
+}
+Write-Host "硬编码密钥扫描通过（0 命中）：$secretReportPath"

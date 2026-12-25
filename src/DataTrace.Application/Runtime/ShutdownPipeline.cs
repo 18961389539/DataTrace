@@ -122,6 +122,12 @@ public interface IShutdownParticipant
     Task RunAsync(ShutdownPhase phase, CancellationToken budgetToken);
 }
 
+/// <summary>可选诊断接口：停机超时或结束时汇报尚未完成的任务列表。</summary>
+public interface IShutdownDiagnosticParticipant
+{
+    IReadOnlyList<string> GetIncompleteTasks();
+}
+
 /// <summary>单阶段执行记录。</summary>
 public sealed record ShutdownStepRecord(string Participant, ShutdownPhase Phase, TimeSpan Elapsed, bool Succeeded, string? Error);
 
@@ -132,6 +138,12 @@ public sealed class ShutdownReport
 
     /// <summary>是否有步骤失败（失败不阻断后续阶段）。</summary>
     public bool HasFailure => Steps.Any(s => !s.Succeeded);
+
+    /// <summary>停机总预算是否耗尽或有步骤被超时截断。</summary>
+    public bool TimedOut { get; init; }
+
+    /// <summary>停机结束时仍未完成的任务列表（用于超时诊断日志与人工核查）。</summary>
+    public IReadOnlyList<string> IncompleteTasks { get; init; } = [];
 
     /// <summary>总耗时。</summary>
     public TimeSpan Elapsed { get; init; }
@@ -200,9 +212,46 @@ public sealed class ShutdownPipeline
             }
         }
 
-        var report = new ShutdownReport { Steps = records, Elapsed = DateTime.UtcNow - startedAt };
-        _logger?.LogInformation("停机流水线结束：总耗时 {Elapsed}ms，{Failed} 个步骤失败",
-            (long)report.Elapsed.TotalMilliseconds, records.Count(r => !r.Succeeded));
+        var incompleteTasks = new List<string>();
+        foreach (var diagnostic in _participants.OfType<IShutdownDiagnosticParticipant>())
+        {
+            try
+            {
+                var items = diagnostic.GetIncompleteTasks();
+                if (items is { Count: > 0 })
+                {
+                    incompleteTasks.AddRange(items.Where(x => !string.IsNullOrWhiteSpace(x)));
+                }
+            }
+            catch (Exception ex)
+            {
+                _logger?.LogWarning(ex, "收集停机未完成任务列表失败");
+            }
+        }
+
+        var timedOut = _budget.IsExpired || records.Any(r => !r.Succeeded && r.Error == "停机总预算耗尽，步骤被截断");
+        var report = new ShutdownReport
+        {
+            Steps = records,
+            TimedOut = timedOut,
+            IncompleteTasks = incompleteTasks,
+            Elapsed = DateTime.UtcNow - startedAt
+        };
+        if (timedOut || incompleteTasks.Count > 0)
+        {
+            _logger?.LogWarning(
+                "停机流水线结束（超时={TimedOut}）：总耗时 {Elapsed}ms，{Failed} 个步骤失败，未完成任务 {IncompleteCount} 项：{IncompleteTasks}",
+                timedOut,
+                (long)report.Elapsed.TotalMilliseconds,
+                records.Count(r => !r.Succeeded),
+                incompleteTasks.Count,
+                incompleteTasks.Count > 0 ? string.Join("；", incompleteTasks) : "无");
+        }
+        else
+        {
+            _logger?.LogInformation("停机流水线结束：总耗时 {Elapsed}ms，{Failed} 个步骤失败",
+                (long)report.Elapsed.TotalMilliseconds, records.Count(r => !r.Succeeded));
+        }
         return report;
     }
 }

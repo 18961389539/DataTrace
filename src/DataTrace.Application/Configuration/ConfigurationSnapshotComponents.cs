@@ -50,7 +50,8 @@ public static class ConfigurationSnapshotJson
             Recipes = cloned.Recipes ?? [],
             ActiveRecipe = active is { Enabled: true } ? active : null,
             Version = cloned.Version,
-            ConfigurationRevisionId = cloned.ConfigurationRevisionId
+            ConfigurationRevisionId = cloned.ConfigurationRevisionId,
+            ConfigurationOperator = cloned.ConfigurationOperator ?? snapshot.ConfigurationOperator
         };
     }
 }

@@ -24,6 +24,7 @@
 @inject ILineAlarmBoard AlarmBoard
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
 @inject DataTrace.Web.Services.IDashboardLayoutStore Layouts
+@inject DataTrace.Web.Services.RoleWorkspaceService Workspaces
 @inject IServiceProvider Services
 
 <PageHeader Title="@PageTitles.Dashboard" HelpRoute="/" Busy="@_shiftBusy">
@@ -76,6 +77,17 @@
     <Actions>
         @if (!EffectiveShopFloor)
         {
+            <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined" aria-label="工作台模式切换">
+                <MudButton Color="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Operator ? Color.Primary : Color.Default)"
+                           Variant="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Operator ? Variant.Filled : Variant.Outlined)"
+                           OnClick="@(() => SetWorkspaceMode(DataTrace.Web.Services.DashboardWorkspaceMode.Operator))">操作员</MudButton>
+                <MudButton Color="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Engineer ? Color.Primary : Color.Default)"
+                           Variant="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Engineer ? Variant.Filled : Variant.Outlined)"
+                           OnClick="@(() => SetWorkspaceMode(DataTrace.Web.Services.DashboardWorkspaceMode.Engineer))">工程师</MudButton>
+                <MudButton Color="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Quality ? Color.Primary : Color.Default)"
+                           Variant="@(_workspaceMode == DataTrace.Web.Services.DashboardWorkspaceMode.Quality ? Variant.Filled : Variant.Outlined)"
+                           OnClick="@(() => SetWorkspaceMode(DataTrace.Web.Services.DashboardWorkspaceMode.Quality))">质量</MudButton>
+            </MudButtonGroup>
             <MudSelect T="string" Value="_layout.TimeRange" ValueChanged="OnQuickTimeRangeChangedAsync"
                        Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
                        Class="dt-dashboard-timerange" Style="min-width:118px;"
@@ -136,6 +148,21 @@
 }
 
 <div class="dt-dashboard-root" style="@DashboardColorStyle">
+@if (!EffectiveShopFloor)
+{
+    <DashboardModePanel Mode="@_workspaceMode"
+                        RecoveredUnownedCount="@RecoveredUnownedAlarmCount"
+                        CurrentFaultCount="@CurrentFaultAlarmCount"
+                        QualityRiskCount="@QualityRiskAlarmCount"
+                        RunningStationCount="@RunningStationCount"
+                        TotalStationCount="@_orderedStations.Count"
+                        CurrentWorkOrder="@_currentWorkOrder"
+                        CurrentProduced="@_currentProduced"
+                        Plcs="@_plcs"
+                        SpoolCount="@_spoolCount"
+                        ShiftQualityNg="@_shiftQualityNg"
+                        ShiftYieldText="@_shiftYieldText" />
+}
 @foreach (var cardKey in EffectiveCardOrder)
 {
     if (string.Equals(cardKey, "throughput", StringComparison.OrdinalIgnoreCase))
@@ -287,8 +314,10 @@ else
         }
         else
         {
+            var pagedStations = PagedStations(visibleStations);
+            var totalPages = StationTotalPages(visibleStations.Count);
             <MudGrid Class="dt-station-grid">
-                @foreach (var station in visibleStations)
+                @foreach (var station in pagedStations)
                 {
                     <MudItem xs="12" md="@StationColumnMd" lg="@StationColumnLg">
                         <StationCard @key="station.StationId" Station="station" ShiftCounts="@StationShiftCounts(station.StationId)"
@@ -302,6 +331,30 @@ else
                     </MudItem>
                 }
             </MudGrid>
+            @if (visibleStations.Count > DefaultStationPageSize)
+            {
+                <div class="d-flex align-center justify-space-between flex-wrap gap-2 mt-3 dt-station-pagination" aria-label="工站分页">
+                    <MudText Typo="Typo.caption" Class="dt-muted">
+                        @(_showAllStations
+                            ? $"显示全部 {visibleStations.Count} 台工站"
+                            : $"第 {EffectiveStationPage(totalPages)} / {totalPages} 页（每页 {DefaultStationPageSize} 台，共 {visibleStations.Count} 台）")
+                    </MudText>
+                    <div class="d-flex align-center gap-2">
+                        @if (!_showAllStations)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined"
+                                       Disabled="@(EffectiveStationPage(totalPages) <= 1)"
+                                       OnClick="PrevStationPage">上一页</MudButton>
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined"
+                                       Disabled="@(EffectiveStationPage(totalPages) >= totalPages)"
+                                       OnClick="@(() => NextStationPage(totalPages))">下一页</MudButton>
+                        }
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ToggleShowAllStations">
+                            @(_showAllStations ? $"分页（每页 {DefaultStationPageSize} 台）" : "显示全部")
+                        </MudButton>
+                    </div>
+                </div>
+            }
         }
     </section>
 }
@@ -411,6 +464,52 @@ else
     private bool _fullDetailMode;
     /// <summary>异常优先视图：只在用户主动选择时改变排列，默认始终按工艺顺序。</summary>
     private bool _abnormalFirst;
+    private DataTrace.Web.Services.DashboardWorkspaceMode _workspaceMode = DataTrace.Web.Services.DashboardWorkspaceMode.Operator;
+    private const int DefaultStationPageSize = 9;
+    private int _stationPage = 1;
+    private bool _showAllStations;
+
+    private void SetWorkspaceMode(DataTrace.Web.Services.DashboardWorkspaceMode mode)
+    {
+        _workspaceMode = mode;
+    }
+
+    private int StationTotalPages(int totalCount)
+        => Math.Max(1, (int)Math.Ceiling(totalCount / (double)DefaultStationPageSize));
+
+    private int EffectiveStationPage(int totalPages)
+        => Math.Clamp(_stationPage, 1, Math.Max(1, totalPages));
+
+    private IReadOnlyList<StationRuntimeStatus> PagedStations(IReadOnlyList<StationRuntimeStatus> all)
+    {
+        if (_showAllStations || all.Count <= DefaultStationPageSize)
+        {
+            return all;
+        }
+
+        var page = EffectiveStationPage(StationTotalPages(all.Count));
+        return all.Skip((page - 1) * DefaultStationPageSize).Take(DefaultStationPageSize).ToList();
+    }
+
+    private void PrevStationPage() => _stationPage = Math.Max(1, _stationPage - 1);
+    private void NextStationPage(int totalPages) => _stationPage = Math.Min(totalPages, _stationPage + 1);
+    private void ToggleShowAllStations()
+    {
+        _showAllStations = !_showAllStations;
+        _stationPage = 1;
+    }
+
+    private int _recoveredUnownedCount;
+    private int RecoveredUnownedAlarmCount => _recoveredUnownedCount;
+
+    private int CurrentFaultAlarmCount
+        => AlarmBoard.Current.Alarms.Count(a => a.Kind is not (LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift))
+           + _plcs.Count(p => !p.Connected)
+           + _orderedStations.Count(s => s.State == StationRuntimeState.Fault);
+
+    private int QualityRiskAlarmCount
+        => AlarmBoard.Current.Alarms.Count(a => a.Kind is LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift)
+           + _orderedStations.Count(s => s.LastJudgement == Judgement.Ng || s.LastTags.Any(t => t.OutOfLimit || t.Warning));
 
     private int StationColumnMd => _fullDetailMode ? 12 : (_layout.Columns is 1 ? 12 : 6);
     private int StationColumnLg => _fullDetailMode ? 12 : _layout.Columns switch
@@ -555,11 +654,27 @@ else
             ? "数据最后更新：数据暂不可用（暂无成功记录）"
             : $"数据最后更新：数据暂不可用（上次成功 {_shiftFetchedAt:HH:mm:ss}）";
 
-    private string ShiftUpdatedText => _shiftAvailable
-        ? $"统计更新于 {_shiftFetchedAt:HH:mm:ss}"
-        : _shiftFetchedAt == DateTime.MinValue
-            ? "暂无成功记录"
-            : $"数据暂不可用 · 上次成功 {_shiftFetchedAt:HH:mm:ss}";
+    private string ShiftUpdatedText
+    {
+        get
+        {
+            if (_shiftAvailable)
+            {
+                return $"统计更新于 {_shiftFetchedAt:HH:mm:ss}";
+            }
+
+            if (_shiftFetchedAt == DateTime.MinValue)
+            {
+                return "暂无成功记录";
+            }
+
+            var age = DateTime.Now - _shiftFetchedAt;
+            var ageText = age.TotalMinutes >= 1
+                ? $"{Math.Floor(age.TotalMinutes):0} 分钟"
+                : $"{Math.Max(1, (int)Math.Ceiling(age.TotalSeconds))} 秒";
+            return $"数据已过期 · 上次成功 {_shiftFetchedAt:HH:mm:ss}（已过期 {ageText}）";
+        }
+    }
 
     private string WorkOrderUpdatedText => _workOrderLoadFailed
         ? _workOrderFetchedAt == DateTime.MinValue
@@ -617,6 +732,7 @@ else
                 _isAdmin = auth.User?.IsInRole("Administrator") == true;
                 _canManageRecipes = _isAdmin || auth.User?.IsInRole("Engineer") == true;
                 _currentUserName = auth.User?.Identity?.Name ?? "anonymous";
+                _workspaceMode = Workspaces.DefaultModeForPrincipal(auth.User);
                 _layout = Layouts.Load(_currentUserName).Normalize();
                 var bak = BackupService.GetStatus();
                 _backupStale = bak.IsStaleOrFailed(TimeSpan.FromHours(SystemDefaults.BackupStaleHours));
@@ -1384,6 +1500,7 @@ else
         try
         {
             var list = await incidents.ListAttentionAsync(_disposeCts.Token);
+            _recoveredUnownedCount = list.Count(item => !item.StillActive && item.NeedsOwner);
             _ackedAlarmKeys = list
                 .Where(item => item.AcknowledgedAt is not null)
                 .Select(item => item.Key)

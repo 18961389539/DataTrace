@@ -90,14 +90,14 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                             {
                                 PalletSessionStateMachine.CompleteLastStation(
                                     existing,
-                                    request.UpsertSession.EndTime ?? DateTime.Now,
+                                    request.UpsertSession.EndTime ?? _clock.GetUtcNow().UtcDateTime,
                                     closeReason: PalletSessionCloseReasons.LastStationCompleted);
                             }
                             else if (request.UpsertSession.Status == SessionStatus.Abnormal)
                             {
                                 PalletSessionStateMachine.MarkAbnormal(
                                     existing,
-                                    request.UpsertSession.EndTime ?? DateTime.Now,
+                                    request.UpsertSession.EndTime ?? _clock.GetUtcNow().UtcDateTime,
                                     PalletSessionCloseReasons.ProcessAbnormal);
                             }
                         }
@@ -202,7 +202,7 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                                     request.ActiveSession),
                                 IndexIntentJsonOptions)
                             : JsonSerializer.Serialize(request.ActiveSession, IndexIntentJsonOptions),
-                    CreatedAt = DateTime.Now
+                    CreatedAt = _clock.GetUtcNow().UtcDateTime
                 };
                 db.SessionIndexIntents.Add(indexIntent);
             }
@@ -232,11 +232,11 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                     EventIdAddress = request.ConfirmationEventIdAddress,
                     ConfirmationRequestAddress = request.ConfirmationRequestAddress,
                     ConfirmationAckAddress = request.ConfirmationAckAddress,
-                    CreatedAt = DateTime.Now,
+                    CreatedAt = _clock.GetUtcNow().UtcDateTime,
                     Attempts = 0,
-                    NextAttemptAt = DateTime.Now,
+                    NextAttemptAt = _clock.GetUtcNow().UtcDateTime,
                     ManualReviewRequired = request.RequiresManualReviewOnPersistence,
-                    ManualReviewRequiredAt = request.RequiresManualReviewOnPersistence ? DateTime.Now : null,
+                    ManualReviewRequiredAt = request.RequiresManualReviewOnPersistence ? _clock.GetUtcNow().UtcDateTime : null,
                     ManualReviewReason = request.RequiresManualReviewOnPersistence
                         ? "月库与本地缓存曾同时不可用；设备事件身份未经确认，等待现场人工核对"
                         : null

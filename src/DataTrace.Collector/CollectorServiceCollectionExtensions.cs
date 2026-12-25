@@ -1,7 +1,9 @@
 using DataTrace.Application.Acquisition;
+using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Runtime.CollectionReplay;
 using DataTrace.Domain.Validation;
 using DataTrace.Plc;
 using DataTrace.Plc.Security;
@@ -40,6 +42,9 @@ public static class CollectorServiceCollectionExtensions
         // 失败留证的窄投影：诊断服务要把它和月库、报警放在一起看，
         // 但不能反向依赖采集器程序集，因此这里只暴露应用层定义的端口。
         services.AddSingleton<ICollectFailureEvidenceSource, CollectFailureEvidenceSource>();
+        services.AddSingleton<PlcRecordingCoordinator>();
+        services.AddSingleton<IPlcRecordingController>(sp => sp.GetRequiredService<PlcRecordingCoordinator>());
+        services.AddScoped<ICollectionSessionReplayService, CollectionReplayService>();
         services.AddSingleton<StationCollectPipeline>();
         services.AddSingleton<IMemoryHoldSource>(sp => sp.GetRequiredService<StationCollectPipeline>());
         services.AddScoped<IConfirmationRecoveryService, ConfirmationRecoveryService>();
@@ -92,6 +97,11 @@ public static class CollectorServiceCollectionExtensions
         services.TryAddSingleton<StationIsolationGovernor>();
         services.AddSingleton(new CollectorFaultInjector());
         services.AddSingleton<INonProductionWorkGate>(sp => sp.GetRequiredService<CollectionHostedService>());
+        // 现场网络与时钟诊断：独立低频探测 + 低优先级时钟读取，不影响正常采集。
+        services.TryAddSingleton<INtpStatusProvider, NtpStatusProvider>();
+        services.AddSingleton<NetworkAndClockDiagnosticService>();
+        services.AddSingleton<INetworkAndClockDiagnosticsStore>(sp => sp.GetRequiredService<NetworkAndClockDiagnosticService>());
+        services.AddHostedService(sp => sp.GetRequiredService<NetworkAndClockDiagnosticService>());
         return services;
     }
 

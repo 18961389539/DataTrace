@@ -1,3 +1,5 @@
+using DataTrace.Application.Assets;
+using DataTrace.Domain.Assets;
 using DataTrace.Domain.Entities;
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Identity;
@@ -18,6 +20,7 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
     private readonly IConfigurationRuntimeReloadState _reload;
     private readonly IConfigurationVersionService? _versions;
     private readonly IConfigurationDualReviewService? _dualReview;
+    private readonly IAssetManagementService? _assets;
 
     public ConfigurationChangeService(IConfigRepository repository, IAuditLogger audit)
         : this(repository, audit, null, null, null, null)
@@ -34,7 +37,8 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
         ConfigurationDualReviewPolicy? dualReviewPolicy = null,
         IConfigurationRuntimeReloadState? reloadState = null,
         IConfigurationVersionService? versions = null,
-        IConfigurationDualReviewService? dualReview = null)
+        IConfigurationDualReviewService? dualReview = null,
+        IAssetManagementService? assets = null)
     {
         _repository = repository;
         _audit = audit;
@@ -46,16 +50,53 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
         _reload = reloadState ?? new ConfigurationRuntimeReloadState();
         _versions = versions;
         _dualReview = dualReview;
+        _assets = assets;
     }
 
     public Task SaveStationAsync(Station station, ConfigAudit audit, CancellationToken cancellationToken = default)
         => Change(
             async () =>
             {
+                var previous = station.Id > 0
+                    ? await _repository.GetStationAsync(station.Id, cancellationToken).ConfigureAwait(false)
+                    : null;
                 station.Id = await _repository.SaveStationAsync(SaveStationCommand.From(station), cancellationToken)
                     .ConfigureAwait(false);
                 station.Code = station.Code.Trim();
                 station.Name = station.Name.Trim();
+
+                if (_assets is not null && previous is not null)
+                {
+                    var prevJson = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        previous.PlcConnectionId,
+                        previous.TriggerAddress,
+                        previous.DeviceStateAddress,
+                        previous.PalletCodeAddress,
+                        previous.EventIdAddress
+                    });
+                    var newJson = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        station.PlcConnectionId,
+                        station.TriggerAddress,
+                        station.DeviceStateAddress,
+                        station.PalletCodeAddress,
+                        station.EventIdAddress
+                    });
+                    if (!string.Equals(prevJson, newJson, StringComparison.Ordinal))
+                    {
+                        await _assets.RecordPlcOrStationConfigChangeAsync(
+                            station.PlcConnectionId,
+                            station.Id,
+                            PlcChangeType.AddressChanged,
+                            prevJson,
+                            newJson,
+                            $"工站 {station.Code} 地址/PLC配置变更",
+                            audit.UserName,
+                            null,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
             },
             audit,
             cancellationToken,
@@ -254,9 +295,45 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
         => Change(
             async () =>
             {
+                var previous = connection.Id > 0
+                    ? await _repository.GetPlcConnectionAsync(connection.Id, cancellationToken).ConfigureAwait(false)
+                    : null;
                 connection.Id = await _repository.SavePlcConnectionAsync(SavePlcConnectionCommand.From(connection), cancellationToken)
                     .ConfigureAwait(false);
                 connection.Name = connection.Name.Trim();
+
+                if (_assets is not null && previous is not null)
+                {
+                    var prevJson = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        previous.Name,
+                        previous.Brand,
+                        previous.Host,
+                        previous.Port,
+                        previous.Enabled
+                    });
+                    var newJson = System.Text.Json.JsonSerializer.Serialize(new
+                    {
+                        connection.Name,
+                        connection.Brand,
+                        connection.Host,
+                        connection.Port,
+                        connection.Enabled
+                    });
+                    if (!string.Equals(prevJson, newJson, StringComparison.Ordinal))
+                    {
+                        await _assets.RecordPlcOrStationConfigChangeAsync(
+                            connection.Id,
+                            null,
+                            PlcChangeType.HostPortChanged,
+                            prevJson,
+                            newJson,
+                            $"PLC {connection.Name} 连接配置变更",
+                            audit.UserName,
+                            null,
+                            cancellationToken).ConfigureAwait(false);
+                    }
+                }
             },
             audit,
             cancellationToken,
@@ -284,6 +361,26 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
 
     public Task SetCurrentWorkOrderAsync(int? id, ConfigAudit audit, CancellationToken cancellationToken = default)
         => ChangeBusinessData(() => _repository.SetCurrentWorkOrderAsync(id, cancellationToken), audit, cancellationToken);
+
+    public Task PauseWorkOrderAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
+        => ChangeBusinessData(() => _repository.PauseWorkOrderAsync(id, cancellationToken), audit, cancellationToken);
+
+    public Task CompleteWorkOrderAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
+        => ChangeBusinessData(() => _repository.CompleteWorkOrderAsync(id, cancellationToken), audit, cancellationToken);
+
+    public async Task<DataTrace.Application.Runtime.WorkOrderImportResult> ImportWorkOrdersAsync(
+        IReadOnlyList<WorkOrder> orders,
+        bool updateExisting,
+        ConfigAudit audit,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new DataTrace.Application.Runtime.WorkOrderImportResult(0, 0, 0);
+        await ChangeBusinessData(
+            async () => result = await _repository.ImportWorkOrdersAsync(orders, updateExisting, cancellationToken).ConfigureAwait(false),
+            audit,
+            cancellationToken).ConfigureAwait(false);
+        return result;
+    }
 
     public async Task SetCurrentWorkOrderAndRecipeAsync(
         int? id,

@@ -140,6 +140,51 @@ public sealed class ShutdownPipelineTests
         Assert.True(shortBudget.Remaining <= TimeSpan.Zero);
     }
 
+    [Fact]
+    public async Task Timeout_reports_timed_out_and_collects_incomplete_tasks()
+    {
+        var trace = new List<string>();
+        var diagnostic = new DiagnosticBlockingParticipant("采集宿主", trace, ShutdownPhase.AwaitInflightTasks);
+        var pipeline = new ShutdownPipeline(
+            new IShutdownParticipant[]
+            {
+                diagnostic,
+                new RecordingParticipant("库", trace, ShutdownPhase.CloseDatabase)
+            },
+            new ShutdownBudget(TimeSpan.FromMilliseconds(120)));
+
+        var report = await pipeline.RunAsync(CancellationToken.None);
+
+        Assert.True(report.TimedOut);
+        Assert.Contains("工站任务(StationId=10, TaskId=99, Phase=Executing)", report.IncompleteTasks);
+        Assert.Contains("库:CloseDatabase", trace);
+    }
+
+    private sealed class DiagnosticBlockingParticipant : IShutdownParticipant, IShutdownDiagnosticParticipant
+    {
+        private readonly List<string> _trace;
+
+        public DiagnosticBlockingParticipant(string name, List<string> trace, params ShutdownPhase[] phases)
+        {
+            Name = name;
+            _trace = trace;
+            Phases = phases.ToHashSet();
+        }
+
+        public string Name { get; }
+
+        public IReadOnlySet<ShutdownPhase> Phases { get; }
+
+        public IReadOnlyList<string> GetIncompleteTasks()
+            => ["工站任务(StationId=10, TaskId=99, Phase=Executing)"];
+
+        public async Task RunAsync(ShutdownPhase phase, CancellationToken budgetToken)
+        {
+            _trace.Add($"{Name}:{phase}");
+            await Task.Delay(Timeout.InfiniteTimeSpan, budgetToken);
+        }
+    }
+
     private sealed class RecordingParticipant : IShutdownParticipant
     {
         private readonly List<string> _trace;

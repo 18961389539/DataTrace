@@ -159,6 +159,32 @@ public sealed class McpTokenAuthenticationTests
         Assert.Contains("mcp.token.revoke_all", actions);
     }
 
+    [Fact]
+    public async Task Forced_max_expiry_and_batch_revocation_work()
+    {
+        using var host = new McpTokenTestHost();
+        using var scope = host.CreateScope();
+        var store = scope.ServiceProvider.GetRequiredService<IMcpTokenStore>();
+
+        await Assert.ThrowsAsync<InvalidOperationException>(() =>
+            store.CreateAsync("admin", "超长有效期", [McpScopes.Read], 180, "admin"));
+
+        var t1 = await store.CreateAsync("admin", "批量1", [McpScopes.Read], 30, "admin");
+        var t2 = await store.CreateAsync("admin", "批量2", [McpScopes.Read], 30, "admin");
+        var t3 = await store.CreateAsync("admin", "保留3", [McpScopes.Read], 30, "admin");
+
+        var batchRevoked = await store.RevokeBatchAsync([t1.Summary.Id, t2.Summary.Id], "admin");
+        Assert.Equal(2, batchRevoked);
+
+        Assert.Null(await store.ValidateAsync(t1.Plaintext));
+        Assert.Null(await store.ValidateAsync(t2.Plaintext));
+        Assert.NotNull(await store.ValidateAsync(t3.Plaintext));
+
+        var byUser = await store.RevokeByUserAsync("admin", "admin");
+        Assert.Equal(1, byUser);
+        Assert.Null(await store.ValidateAsync(t3.Plaintext));
+    }
+
     private static async Task<AuthenticateResult> AuthenticateAsync(
         IServiceProvider services,
         string? authorization,

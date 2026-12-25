@@ -26,17 +26,20 @@ public sealed class CurveBaselineRefresher : BackgroundService
     private readonly ICurveBaselineCache _cache;
     private readonly ILogger<CurveBaselineRefresher> _logger;
     private readonly bool _requireApproval;
+    private readonly TimeProvider _clock;
 
     public CurveBaselineRefresher(
         IServiceScopeFactory scopeFactory,
         ICurveBaselineCache cache,
         ILogger<CurveBaselineRefresher> logger,
-        bool requireApproval = false)
+        bool requireApproval = false,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _cache = cache;
         _logger = logger;
         _requireApproval = requireApproval;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -61,7 +64,7 @@ public sealed class CurveBaselineRefresher : BackgroundService
 
             try
             {
-                await Task.Delay(Interval, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(Interval, _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -85,7 +88,7 @@ public sealed class CurveBaselineRefresher : BackgroundService
         else
         {
             var factory = scope.ServiceProvider.GetRequiredService<CurveBaselineFactory>();
-            snapshot = await factory.BuildAsync(DateTime.Now, cancellationToken).ConfigureAwait(false);
+            snapshot = await factory.BuildAsync(_clock.GetUtcNow().UtcDateTime, cancellationToken).ConfigureAwait(false);
         }
 
         _cache.Replace(snapshot);

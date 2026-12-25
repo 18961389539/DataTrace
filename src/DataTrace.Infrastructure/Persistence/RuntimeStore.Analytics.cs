@@ -12,10 +12,11 @@ partial class RuntimeStore
 {
     public async Task<IReadOnlyList<CollectRecord>> QueryForReportAsync(DateTime from, DateTime to, CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<CollectRecord>(
             "report.records",
             async (db, _, ct) => (IReadOnlyList<CollectRecord>)await db.CollectRecords.AsNoTracking()
-                .Where(x => x.TriggerTime >= from && x.TriggerTime <= to)
+                .Where(x => x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc)
                 .Include(x => x.Products)
                 .Include(x => x.TagValues)
                 .ToListAsync(ct),
@@ -28,14 +29,16 @@ partial class RuntimeStore
         CancellationToken cancellationToken = default)
     {
         var maxRecords = query.MaxRecords <= 0 ? 20000 : query.MaxRecords;
-        var fromMonth = query.From.ToString("yyyyMM");
-        var toMonth = query.To.ToString("yyyyMM");
+        var businessZone = ResolveBusinessTimeZone(null);
+        var (fromUtc, toUtc) = ResolveUtcRange(businessZone, query.From, query.To);
+        var fromMonth = businessZone.MonthKey(new DateTimeOffset(fromUtc, TimeSpan.Zero));
+        var toMonth = businessZone.MonthKey(new DateTimeOffset(toUtc, TimeSpan.Zero));
         var aggregation = await _queries.AggregateAsync<ConfigurationBacktestRecordRow>(
             "config.backtest.records",
             async (db, month, ct) =>
             {
                 var records = db.CollectRecords.AsNoTracking()
-                    .Where(x => x.TriggerTime >= query.From && x.TriggerTime <= query.To);
+                    .Where(x => x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc);
                 if (query.StationId is { } stationId)
                 {
                     records = records.Where(x => x.StationId == stationId);
@@ -83,12 +86,14 @@ partial class RuntimeStore
         string? recipeCode = null,
         CancellationToken cancellationToken = default)
     {
+        var businessZone = ResolveBusinessTimeZone(null);
+        var (fromUtc, toUtc) = ResolveUtcRange(businessZone, from, to);
         var aggregation = await _queries.AggregateAsync<JudgementCount>(
             "report.count.judgements",
             async (db, _, ct) =>
             {
                 var query = db.CollectRecords.AsNoTracking()
-                    .Where(x => x.TriggerTime >= from && x.TriggerTime <= to);
+                    .Where(x => x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc);
                 if (stationId is { } sid)
                 {
                     query = query.Where(x => x.StationId == sid);
@@ -96,8 +101,8 @@ partial class RuntimeStore
 
                 query = ApplyRecipeFilter(query, recipeCode);
 
-                // 数格子交给 SQLite：区间内几万条记录只回十几行（日 × 型号 × 判定）。
-                // 日期按 年/月/日 三个字段分组，翻译出来是 strftime，不会把整行拉回来在内存里算日期。
+                // 数格子交给 SQLite：区间内几万条记录只回几十行（UTC 小时 × 型号 × 判定），
+                // 再由业务时区换算到当地日/小时，保证跨时区与夏令时结果一致。
                 var part = await query
                     .GroupBy(x => new { x.TriggerTime.Year, x.TriggerTime.Month, x.TriggerTime.Day, x.TriggerTime.Hour, x.RecipeCode, x.Judgement })
                     .Select(g => new
@@ -113,13 +118,18 @@ partial class RuntimeStore
                     .ToListAsync(ct)
                     .ConfigureAwait(false);
 
-                return part.Select(x => new JudgementCount
+                return part.Select(x =>
                 {
-                    Day = new DateTime(x.Year, x.Month, x.Day),
-                    Hour = x.Hour,
-                    RecipeCode = x.RecipeCode ?? "",
-                    Judgement = x.Judgement,
-                    Count = x.Count
+                    var utcBucket = new DateTimeOffset(x.Year, x.Month, x.Day, x.Hour, 0, 0, TimeSpan.Zero);
+                    var localBucket = businessZone.ToLocal(utcBucket);
+                    return new JudgementCount
+                    {
+                        Day = localBucket.Date,
+                        Hour = localBucket.Hour,
+                        RecipeCode = x.RecipeCode ?? "",
+                        Judgement = x.Judgement,
+                        Count = x.Count
+                    };
                 }).ToList();
             },
             cancellationToken).ConfigureAwait(false);
@@ -133,12 +143,13 @@ partial class RuntimeStore
         DateTime to,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<StationJudgementRow>(
             "report.count.station-judgements",
             async (db, _, ct) =>
             {
                 var part = await db.CollectRecords.AsNoTracking()
-                    .Where(x => x.CompleteTime >= from && x.CompleteTime <= to)
+                    .Where(x => x.CompleteTime >= fromUtc && x.CompleteTime <= toUtc)
                     .GroupBy(x => new { x.StationId, x.StationCode, x.Judgement })
                     .Select(g => new { g.Key.StationId, g.Key.StationCode, g.Key.Judgement, Count = g.Count() })
                     .ToListAsync(ct)
@@ -181,6 +192,7 @@ partial class RuntimeStore
         string? recipeCode = null,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<FinishedPieceObservation>(
             "report.finished-pieces",
             async (db, month, ct) =>
@@ -189,8 +201,8 @@ partial class RuntimeStore
                 var sessions = await db.PalletSessions.AsNoTracking()
                     .Where(session => session.Status == SessionStatus.Closed
                                       && session.EndTime != null
-                                      && session.EndTime >= from
-                                      && session.EndTime <= to)
+                                      && session.EndTime >= fromUtc
+                                      && session.EndTime <= toUtc)
                     .Select(session => new
                     {
                         session.Id,
@@ -326,10 +338,11 @@ partial class RuntimeStore
         DateTime to,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<StationPass>(
             "report.station-passes",
             async (db, month, ct) => (IReadOnlyList<StationPass>)await db.CollectRecords.AsNoTracking()
-                .Where(record => record.CompleteTime >= from && record.CompleteTime <= to)
+                .Where(record => record.CompleteTime >= fromUtc && record.CompleteTime <= toUtc)
                 .Select(record => new StationPass
                 {
                     MonthKey = month,
@@ -340,6 +353,85 @@ partial class RuntimeStore
                 })
                 .ToListAsync(ct),
             cancellationToken).ConfigureAwait(false);
+        return aggregation.Items;
+    }
+
+    public async Task<IReadOnlyList<DataTrace.Application.Reporting.Oee.OeePassObservation>> ListOeePassesAsync(
+        DateTime from,
+        DateTime to,
+        IReadOnlyCollection<int>? stationIds = null,
+        int? workOrderId = null,
+        string? workOrderCode = null,
+        string? recipeCode = null,
+        CancellationToken cancellationToken = default)
+    {
+        var businessZone = ResolveBusinessTimeZone(null);
+        var (fromUtc, toUtc) = ResolveUtcRange(businessZone, from, to);
+        var fromMonth = businessZone.MonthKey(new DateTimeOffset(fromUtc, TimeSpan.Zero));
+        var toMonth = businessZone.MonthKey(new DateTimeOffset(toUtc, TimeSpan.Zero));
+        var stationSet = stationIds is { Count: > 0 } ? stationIds.ToList() : null;
+        var trimmedWo = string.IsNullOrWhiteSpace(workOrderCode) ? null : workOrderCode.Trim();
+
+        var aggregation = await _queries.AggregateAsync<DataTrace.Application.Reporting.Oee.OeePassObservation>(
+            "report.oee-passes",
+            async (db, _, ct) =>
+            {
+                var query = db.CollectRecords.AsNoTracking()
+                    .Where(r => r.CompleteTime >= fromUtc && r.CompleteTime <= toUtc);
+
+                if (stationSet is not null)
+                {
+                    query = query.Where(r => stationSet.Contains(r.StationId));
+                }
+
+                if (workOrderId is { } wid)
+                {
+                    query = query.Where(r => r.WorkOrderId == wid);
+                }
+                else if (trimmedWo is not null)
+                {
+                    query = query.Where(r => r.WorkOrderCodeSnapshot == trimmedWo);
+                }
+
+                query = ApplyRecipeFilter(query, recipeCode);
+
+                var rows = await query
+                    .Select(r => new
+                    {
+                        r.PalletSessionId,
+                        r.StationId,
+                        r.StationCode,
+                        r.CompleteTime,
+                        r.Judgement,
+                        r.RecipeCode,
+                        r.WorkOrderId,
+                        r.WorkOrderCodeSnapshot
+                    })
+                    .ToListAsync(ct)
+                    .ConfigureAwait(false);
+
+                return rows.Select(r =>
+                {
+                    var utc = DateTime.SpecifyKind(r.CompleteTime, DateTimeKind.Utc);
+                    var local = businessZone.ToBusinessLocal(utc);
+                    return new DataTrace.Application.Reporting.Oee.OeePassObservation
+                    {
+                        SessionId = r.PalletSessionId,
+                        StationId = r.StationId,
+                        StationCode = r.StationCode,
+                        CompleteTimeUtc = utc,
+                        CompleteTime = local,
+                        Judgement = r.Judgement,
+                        RecipeCode = r.RecipeCode ?? "",
+                        WorkOrderId = r.WorkOrderId,
+                        WorkOrderCode = r.WorkOrderCodeSnapshot
+                    };
+                }).ToList();
+            },
+            cancellationToken,
+            fromMonth,
+            toMonth).ConfigureAwait(false);
+
         return aggregation.Items;
     }
 
@@ -456,10 +548,11 @@ partial class RuntimeStore
         DateTime to,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<string>(
             "report.recipe-codes",
             async (db, _, ct) => await db.CollectRecords.AsNoTracking()
-                .Where(x => x.TriggerTime >= from && x.TriggerTime <= to)
+                .Where(x => x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc)
                 .Select(x => x.RecipeCode)
                 .Distinct()
                 .ToListAsync(ct)
@@ -495,6 +588,7 @@ partial class RuntimeStore
         string? recipeCode,
         CancellationToken cancellationToken)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<TagIssuePoint>(
             "report.tag-issues",
             async (db, _, ct) =>
@@ -525,7 +619,7 @@ partial class RuntimeStore
                 }
 
                 return await issues
-                    .Where(x => x.record.TriggerTime >= from && x.record.TriggerTime <= to)
+                    .Where(x => x.record.TriggerTime >= fromUtc && x.record.TriggerTime <= toUtc)
                     .Select(x => new TagIssuePoint
                     {
                         TagName = x.tag.TagName,
@@ -552,6 +646,7 @@ partial class RuntimeStore
             return [];
         }
 
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<InSpecReading>(
             "report.in-spec",
             async (db, _, ct) =>
@@ -568,8 +663,8 @@ partial class RuntimeStore
                         session => session.Id,
                         (pair, session) => new { pair.tag, pair.record, session })
                     .Where(x => x.session.Status == SessionStatus.Closed
-                        && x.session.EndTime >= from
-                        && x.session.EndTime <= to
+                        && x.session.EndTime >= fromUtc
+                        && x.session.EndTime <= toUtc
                         && x.record.StationCode == stationCode
                         && x.tag.TagName == tagName
                         && x.tag.NumericValue != null
@@ -604,6 +699,7 @@ partial class RuntimeStore
         int take = 0,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         // take > 0 时从最新的月库往回取、凑够就停：每个月都取 take 条的话，
         // "单次最多 take 点"这个上限在跨年区间上会被放大十几倍（高频点位一年十几万条），
         // 而更早的月库不可能提供更新的点，取它们纯属白读。
@@ -628,8 +724,8 @@ partial class RuntimeStore
                                 && (x.tag.PurposeSnapshot == null
                                     || x.tag.PurposeSnapshot == TagPurpose.QualityMeasurement
                                     || x.tag.PurposeSnapshot == TagPurpose.DiscreteResult)
-                                && x.record.TriggerTime >= from
-                                && x.record.TriggerTime <= to);
+                                && x.record.TriggerTime >= fromUtc
+                                && x.record.TriggerTime <= toUtc);
 
                 if (recipeCode is not null)
                 {
@@ -684,6 +780,7 @@ partial class RuntimeStore
         string? recipeCode = null,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<TagQualitySample>(
             "report.tag-quality-samples",
             async (db, _, ct) =>
@@ -696,8 +793,8 @@ partial class RuntimeStore
                         record => record.Id,
                         (tag, record) => new { tag, record })
                     .Where(x => x.tag.TagId == tagId
-                                && x.record.TriggerTime >= from
-                                && x.record.TriggerTime <= to);
+                                && x.record.TriggerTime >= fromUtc
+                                && x.record.TriggerTime <= toUtc);
 
                 if (recipeCode is not null)
                 {
@@ -746,12 +843,13 @@ partial class RuntimeStore
         int? stationId = null,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<int>(
             "report.count.collect-records",
             async (db, _, ct) =>
             {
                 var query = db.CollectRecords.AsNoTracking()
-                    .Where(x => x.TriggerTime >= from && x.TriggerTime <= to);
+                    .Where(x => x.TriggerTime >= fromUtc && x.TriggerTime <= toUtc);
                 if (stationId is { } sid)
                 {
                     query = query.Where(x => x.StationId == sid);
@@ -781,6 +879,7 @@ partial class RuntimeStore
         // 型号过滤下推到 SQL，且必须在 Take 之前：take 要的是"最新 N 条"，
         // 取回内存再筛的话，另一种型号最近产量大一点就会把本型号整段挤出去。
         var codes = recipeCodes?.Where(c => c is not null).Distinct(StringComparer.Ordinal).ToList();
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
 
         // 倒序走月库、取够即停：每个月都取 take 条的话，跨年区间的读取量会按月份数放大，
         // 而更早的月库不可能提供更新的点。
@@ -803,8 +902,8 @@ partial class RuntimeStore
                         record => record.Id,
                         (x, record) => new { x.feature, x.curve, record })
                     .Where(x => x.curve.CurveDefinitionId == curveDefinitionId
-                                && x.record.TriggerTime >= from
-                                && x.record.TriggerTime <= to);
+                                && x.record.TriggerTime >= fromUtc
+                                && x.record.TriggerTime <= toUtc);
 
                 if (judgement is { } requiredJudgement)
                 {
@@ -882,6 +981,7 @@ partial class RuntimeStore
         DateTime to,
         CancellationToken cancellationToken = default)
     {
+        var (fromUtc, toUtc) = ResolveUtcRange(ResolveBusinessTimeZone(null), from, to);
         var aggregation = await _queries.AggregateAsync<CurveRecipeCountRow>(
             "report.curve-feature-recipes",
             async (db, _, ct) =>
@@ -899,8 +999,8 @@ partial class RuntimeStore
                         record => record.Id,
                         (x, record) => new { x.feature, x.curve, record })
                     .Where(x => x.curve.CurveDefinitionId == curveDefinitionId
-                                && x.record.TriggerTime >= from
-                                && x.record.TriggerTime <= to
+                                && x.record.TriggerTime >= fromUtc
+                                && x.record.TriggerTime <= toUtc
                                 && (seriesName == null || x.feature.SeriesName == seriesName))
                     .GroupBy(x => x.record.RecipeCode)
                     .Select(g => new

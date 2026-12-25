@@ -74,7 +74,7 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             .GroupBy(x => x.Code, StringComparer.OrdinalIgnoreCase)
             .ToDictionary(g => g.Key, g => g.First().Name ?? "", StringComparer.OrdinalIgnoreCase);
 
-        var stationHistory = BuildHistory(traces, stationById);
+        var stationHistory = BuildHistory(traces, stationById, reworkRecords);
         var measurements = BuildMeasurements(traces, stationById);
         var curves = BuildCurves(traces, stationById);
         var attachments = BuildAttachments(traces, stationById);
@@ -255,7 +255,7 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             ResolveStatusText(traces, anomalies),
             judgement);
 
-        return new ProductDigitalDossier
+        var dossier = new ProductDigitalDossier
         {
             SerialNo = serial,
             BasicInfo = basicInfo,
@@ -274,6 +274,27 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             SessionRoutes = sessionRoutes,
             JudgementHistory = judgementHistory,
             GeneratedAt = now
+        };
+        return new ProductDigitalDossier
+        {
+            SerialNo = dossier.SerialNo,
+            BasicInfo = dossier.BasicInfo,
+            StationHistory = dossier.StationHistory,
+            Measurements = dossier.Measurements,
+            Curves = dossier.Curves,
+            Attachments = dossier.Attachments,
+            Anomalies = dossier.Anomalies,
+            Alarms = dossier.Alarms,
+            QualityIncidents = dossier.QualityIncidents,
+            ReworkRecords = dossier.ReworkRecords,
+            MesUploads = dossier.MesUploads,
+            Genealogy = dossier.Genealogy,
+            ProcessSnapshots = dossier.ProcessSnapshots,
+            Equipment = dossier.Equipment,
+            SessionRoutes = dossier.SessionRoutes,
+            JudgementHistory = dossier.JudgementHistory,
+            IntegrityScore = ProductTraceIntegrityScorer.Evaluate(dossier),
+            GeneratedAt = dossier.GeneratedAt
         };
     }
 
@@ -759,14 +780,20 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
 
     private static List<ProductStationHistoryItem> BuildHistory(
         IReadOnlyList<CollectSessionTrace> traces,
-        IReadOnlyDictionary<int, StationInfo> stationById)
+        IReadOnlyDictionary<int, StationInfo> stationById,
+        IReadOnlyList<ProductReworkRecord> reworkRecords)
     {
+        var orderedReworks = reworkRecords
+            .OrderBy(r => r.OccurredAt)
+            .ThenBy(r => r.Id)
+            .ToList();
         var items = new List<ProductStationHistoryItem>();
         foreach (var trace in traces)
         {
             foreach (var record in trace.Records.OrderBy(x => x.TriggerTime).ThenBy(x => x.Id))
             {
                 var station = ResolveStation(record, stationById);
+                var reworkPhase = ResolveReworkPhase(record.TriggerTime, orderedReworks);
                 items.Add(new ProductStationHistoryItem(
                     trace.MonthKey,
                     record.Id,
@@ -785,11 +812,28 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
                     record.ErrorMessage,
                     record.TagValues.Count,
                     record.TagValues.Count(x => x.IsOutOfLimit),
-                    record.Curves.Count));
+                    record.Curves.Count,
+                    reworkPhase));
             }
         }
 
         return items.OrderBy(x => x.TriggerTime).ThenBy(x => x.RecordId).ToList();
+    }
+
+    private static string ResolveReworkPhase(DateTime triggerTime, IReadOnlyList<ProductReworkRecord> orderedReworks)
+    {
+        if (orderedReworks.Count == 0)
+        {
+            return "首轮";
+        }
+
+        var completedReworks = orderedReworks.Count(r => r.OccurredAt <= triggerTime);
+        if (completedReworks == 0)
+        {
+            return "返工前";
+        }
+
+        return orderedReworks.Count == 1 ? "返工后" : $"第{completedReworks}次返工后";
     }
 
     private static List<ProductMeasurementItem> BuildMeasurements(

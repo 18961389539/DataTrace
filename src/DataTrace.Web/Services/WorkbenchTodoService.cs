@@ -1,4 +1,5 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Assets;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Mes;
@@ -181,6 +182,16 @@ public sealed class WorkbenchTodoService
             dueEquipment.Count == 0
                 ? "暂无即将到期或已过期的测试设备"
                 : $"需关注：{Summarize(dueEquipment.Select(item => item.Label))}"));
+
+        var assetService = Resolve<IAssetManagementService>();
+        var assetReminders = assetService is null
+            ? []
+            : await SafeAsync(() => assetService.ListDueRemindersAsync(now, ct), [], notes, "设备维保", ct).ConfigureAwait(false);
+        items.Add(new WorkbenchTodoItem(
+            "asset-maintenance-due", "待处理设备保养/点检/校准", assetReminders.Count, "前往维保", "/assets",
+            assetReminders.Count == 0
+                ? "暂无临期或超期的设备维保与校准任务"
+                : $"需处理：{Summarize(assetReminders.Select(r => $"{r.AssetCode}({r.Kind})"))}"));
 
         var reviews = config is null
             ? []

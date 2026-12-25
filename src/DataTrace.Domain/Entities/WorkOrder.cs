@@ -61,5 +61,5 @@ public class WorkOrder
 
     public string? Remark { get; set; }
 
-    public DateTime CreatedAt { get; set; } = DateTime.Now;
+    public DateTime CreatedAt { get; set; } = DateTime.UtcNow;
 }

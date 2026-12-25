@@ -306,6 +306,102 @@ else if (_dossier is { } dossier)
             <MudText Typo="Typo.body2" Class="dt-muted mt-2">@dossier.BasicInfo.Judgement.Explanation</MudText>
         </MudPaper>
 
+        @if (dossier.IntegrityScore is { } integrity)
+        {
+            <MudPaper Class="pa-3 mb-3" Elevation="0" data-testid="dossier-integrity-score">
+                <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-2 flex-wrap">
+                    <MudText Typo="Typo.subtitle1">追溯链数据完整性评分</MudText>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Filled"
+                             Color="@(integrity.OverallScore >= 90 ? Color.Success : integrity.OverallScore >= 75 ? Color.Info : integrity.OverallScore >= 60 ? Color.Warning : Color.Error)">
+                        @($"{integrity.OverallScore} 分 · {integrity.Grade}")
+                    </MudChip>
+                </MudStack>
+                <MudAlert Severity="@(integrity.Issues.Any(i => i.Severity == "Error") ? Severity.Warning : Severity.Success)"
+                          Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                    @integrity.CoverageStatement
+                </MudAlert>
+                <MudGrid Spacing="2" Class="mb-2">
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">工序完成度</MudText>
+                        <MudText>@($"{integrity.RouteCompletionRate:P0}（{integrity.CompletedStationCount}/{integrity.ExpectedStationCount}）")</MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">已参与判定工站</MudText>
+                        <MudText>@($"{integrity.JudgedStationCount} 个")</MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">仅采集未判定工站</MudText>
+                        <MudText Color="@(integrity.CollectOnlyStationCount > 0 ? Color.Warning : Color.Default)">@($"{integrity.CollectOnlyStationCount} 个")</MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">缺失工站</MudText>
+                        <MudText Color="@(integrity.MissingStations.Count > 0 ? Color.Error : Color.Default)">
+                            @(integrity.MissingStations.Count == 0 ? "0 个" : string.Join("、", integrity.MissingStations))
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">重复采集</MudText>
+                        <MudText Color="@(integrity.DuplicateStations.Count > 0 ? Color.Warning : Color.Default)">
+                            @(integrity.DuplicateStations.Count == 0 ? "0 次" : string.Join("、", integrity.DuplicateStations))
+                        </MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">返工次数</MudText>
+                        <MudText>@($"{integrity.ReworkCount} 次")</MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">关联文件完整度</MudText>
+                        <MudText>@($"{integrity.AttachmentCompletenessRate:P0}（{integrity.ActualAttachmentCount}/{integrity.ExpectedAttachmentCount}）")</MudText>
+                    </MudItem>
+                    <MudItem xs="6" sm="3">
+                        <MudText Typo="Typo.caption" Class="dt-muted">MES 同步状态</MudText>
+                        <MudText>@integrity.MesSyncStatus</MudText>
+                    </MudItem>
+                </MudGrid>
+                @if (integrity.Issues.Count > 0)
+                {
+                    <MudSimpleTable Dense="true" Hover="true">
+                        <thead>
+                            <tr>
+                                <th>类别</th>
+                                <th>工站</th>
+                                <th>原因与缺口说明</th>
+                                <th>事件定位</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var issue in integrity.Issues)
+                            {
+                                <tr>
+                                    <td>@issue.Category</td>
+                                    <td>@issue.StationCode</td>
+                                    <td>@issue.Reason</td>
+                                    <td>
+                                        @if (issue.RecordId is { } rid && !string.IsNullOrWhiteSpace(issue.MonthKey))
+                                        {
+                                            <MudLink Href="@($"/records/{issue.MonthKey}/{rid}")">@($"{issue.MonthKey} / 记录 #{rid}")</MudLink>
+                                        }
+                                        else if (issue.BindingId is { } bid)
+                                        {
+                                            <span>@($"绑定 #{bid}{(string.IsNullOrWhiteSpace(issue.EventIdentity) ? "" : $" ({issue.EventIdentity})")}")</span>
+                                        }
+                                        else if (issue.SessionId is { } sid)
+                                        {
+                                            <span>@($"{issue.MonthKey ?? "—"} / 会话 #{sid}")</span>
+                                        }
+                                        else
+                                        {
+                                            <span>@(issue.EventIdentity ?? "—")</span>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+            </MudPaper>
+        }
+
         @* 1. 基本生产信息 *@
         <MudPaper Class="pa-3 mb-3" Elevation="0">
             <MudText Typo="Typo.subtitle1" Class="mb-2">1. 基本生产信息</MudText>
@@ -338,11 +434,17 @@ else if (_dossier is { } dossier)
             {
                 <MudTable T="ProductStationHistoryItem" Items="dossier.StationHistory" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="dt-trace-history">
                     <HeaderContent>
-                        <MudTh>工站</MudTh><MudTh>触发时间</MudTh><MudTh>耗时</MudTh><MudTh>判定</MudTh><MudTh>结果</MudTh>
+                        <MudTh>工站</MudTh><MudTh>阶段</MudTh><MudTh>触发时间</MudTh><MudTh>耗时</MudTh><MudTh>判定</MudTh><MudTh>结果</MudTh>
                         <MudTh>点位</MudTh><MudTh>超限</MudTh><MudTh>曲线</MudTh><MudTh></MudTh>
                     </HeaderContent>
                     <RowTemplate>
                         <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                        <MudTd DataLabel="阶段">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                     Color="@(context.ReworkPhase.Contains("返工后", StringComparison.Ordinal) ? Color.Info : context.ReworkPhase == "返工前" ? Color.Warning : Color.Default)">
+                                @context.ReworkPhase
+                            </MudChip>
+                        </MudTd>
                         <MudTd DataLabel="触发时间">@context.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
                         <MudTd DataLabel="耗时">@(context.DurationMs > 0 ? $"{context.DurationMs} ms" : "—")</MudTd>
                         <MudTd DataLabel="判定">

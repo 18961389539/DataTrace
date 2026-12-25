@@ -1,4 +1,5 @@
 using DataTrace.Domain.Enums;
+using DataTrace.Domain.Time;
 
 namespace DataTrace.Domain.Entities;
 
@@ -10,11 +11,14 @@ public class PalletSession
     public DateTime StartTime { get; set; }
     public DateTime? EndTime { get; set; }
 
-    /// <summary>会话开始时刻 UTC（与业务本地墙钟 StartTime 成对保存）。</summary>
+    /// <summary>会话开始时刻 UTC。</summary>
     public DateTime? StartTimeUtc { get; set; }
 
     /// <summary>会话结束时刻 UTC。</summary>
     public DateTime? EndTimeUtc { get; set; }
+
+    /// <summary>会话开始时间来源标识（ServerUtc 或 PlcClock）。</summary>
+    public TimeSource StartTimeSource { get; set; } = TimeSource.ServerUtc;
 
     /// <summary>会话所属业务时区标识。</summary>
     public string BusinessTimeZoneId { get; set; } = "";

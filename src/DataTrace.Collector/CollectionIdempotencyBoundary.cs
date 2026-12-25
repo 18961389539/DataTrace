@@ -1,3 +1,5 @@
+using DataTrace.Domain.Acquisition;
+
 namespace DataTrace.Collector;
 
 /// <summary>
@@ -74,6 +76,24 @@ public static class CollectionBoundaryCatalog
 
     public static CollectionBoundaryDefinition For(CollectionBoundaryPhase phase)
         => Ordered.First(x => x.Phase == phase);
+
+    /// <summary>将 11 个幂等边界映射到统一事件模型的 5 个核心处理状态（接收、判定、落库、回写、确认）。</summary>
+    public static CollectionEventProcessingStatus ToProcessingStatus(CollectionBoundaryPhase phase)
+        => phase switch
+        {
+            CollectionBoundaryPhase.TriggerRecognized or CollectionBoundaryPhase.EventLocked
+                => CollectionEventProcessingStatus.Received,
+            CollectionBoundaryPhase.PlcRead or CollectionBoundaryPhase.FileRead
+                or CollectionBoundaryPhase.FieldDecoded or CollectionBoundaryPhase.QualityEvaluated
+                or CollectionBoundaryPhase.RecordGenerated
+                => CollectionEventProcessingStatus.Evaluated,
+            CollectionBoundaryPhase.DatabaseCommitted or CollectionBoundaryPhase.SessionUpdated
+                or CollectionBoundaryPhase.MesOutboxed
+                => CollectionEventProcessingStatus.Persisted,
+            CollectionBoundaryPhase.WriteBackConfirmed
+                => CollectionEventProcessingStatus.WriteBack,
+            _ => CollectionEventProcessingStatus.Received
+        };
 
     /// <summary>校验边界表完整覆盖全部执行阶段且无重复映射。</summary>
     public static IReadOnlyList<string> Validate()

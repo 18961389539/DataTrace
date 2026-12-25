@@ -90,6 +90,27 @@
                                  HelperText="地址间隔小于该值时会合并成一次批量读取" />
                 <InfoHint Topic="HelpTexts.MergeGap" />
             </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_draft.SwitchPortRemark" Label="交换机端口备注" Immediate="true"
+                              Placeholder="如：SW-L1-01 / Gi1/0/8" aria-label="交换机端口备注"
+                              HelperText="记录网线所接交换机与端口号，便于现场排查丢包/断线" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudTextField @bind-Value="_draft.ClockAddress" Label="PLC 时钟地址（可选）" Immediate="true"
+                              Placeholder="如：SD210 / DB1.DBB0 / 40001" aria-label="PLC 时钟地址"
+                              HelperText="留空时按品牌默认方式尝试或跳过；填写后用于校准 PLC 与服务器时间差" />
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudSelect T="string" @bind-Value="_draft.ClockFormat" Label="时钟编码格式（可选）"
+                           Clearable="true" aria-label="时钟编码格式"
+                           HelperText="Auto 自动按品牌解码；或指定 BCD/Word 年月日时分秒、Unix 秒">
+                    <MudSelectItem T="string" Value="@("Auto")">自动（按品牌默认）</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("BcdYmdHms")">BCD 年月日时分秒 (4字)</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("WordYmdHms")">整数年月日时分秒 (6字)</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("UnixSeconds32")">Unix 时间戳 (32位秒)</MudSelectItem>
+                    <MudSelectItem T="string" Value="@("S7DateAndTime")">S7 DATE_AND_TIME (8字节)</MudSelectItem>
+                </MudSelect>
+            </MudItem>
             <MudItem xs="12" md="6" Class="d-flex align-center">
                 <MudSwitch @bind-Value="_draft.StringHighByteFirst" Label="字符串高字节在前" Color="Color.Primary"
                            aria-label="字符串高字节在前" />
@@ -157,7 +178,8 @@
     private string SerializeDraft() => JsonSerializer.Serialize(new PlcDraftPayload(
         _draft.Name, _draft.Brand, _draft.Host, _draft.Port, _draft.TimeoutMs, _draft.FloatWordOrder,
         _draft.StringHighByteFirst, _draft.MergeGapWords, _draft.Enabled, _draft.Extra,
-        HeartbeatAddress, HeartbeatIntervalMs, _heartbeatMode));
+        HeartbeatAddress, HeartbeatIntervalMs, _heartbeatMode,
+        _draft.SwitchPortRemark, _draft.ClockAddress, _draft.ClockFormat));
 
     private async Task SaveDraft()
     {
@@ -191,6 +213,9 @@
             _draft.MergeGapWords = payload.MergeGapWords;
             _draft.Enabled = payload.Enabled;
             _draft.Extra = payload.Extra;
+            _draft.SwitchPortRemark = payload.SwitchPortRemark;
+            _draft.ClockAddress = payload.ClockAddress;
+            _draft.ClockFormat = payload.ClockFormat;
             HeartbeatAddress = payload.HeartbeatAddress;
             HeartbeatIntervalMs = payload.HeartbeatIntervalMs;
             _heartbeatMode = payload.HeartbeatMode;
@@ -224,6 +249,9 @@
         MergeGapWords = source.MergeGapWords,
         Enabled = source.Enabled,
         Extra = source.Extra,
+        SwitchPortRemark = source.SwitchPortRemark,
+        ClockAddress = source.ClockAddress,
+        ClockFormat = source.ClockFormat,
         Stations = source.Stations,
         Heartbeat = source.Heartbeat is null
             ? null
@@ -378,6 +406,9 @@
         _draft.Heartbeat.Mode = _heartbeatMode;
         _draft.Heartbeat.Enabled = !string.IsNullOrWhiteSpace(_draft.Heartbeat.Address);
         _draft.Extra = string.IsNullOrWhiteSpace(_draft.Extra) ? null : _draft.Extra.Trim();
+        _draft.SwitchPortRemark = string.IsNullOrWhiteSpace(_draft.SwitchPortRemark) ? null : _draft.SwitchPortRemark.Trim();
+        _draft.ClockAddress = string.IsNullOrWhiteSpace(_draft.ClockAddress) ? null : _draft.ClockAddress.Trim();
+        _draft.ClockFormat = string.IsNullOrWhiteSpace(_draft.ClockFormat) ? null : _draft.ClockFormat.Trim();
         MudDialog?.Close(DialogResult.Ok(_draft));
     }
 
@@ -394,5 +425,8 @@
         string? Extra,
         string HeartbeatAddress,
         int HeartbeatIntervalMs,
-        HeartbeatMode HeartbeatMode);
+        HeartbeatMode HeartbeatMode,
+        string? SwitchPortRemark = null,
+        string? ClockAddress = null,
+        string? ClockFormat = null);
 }

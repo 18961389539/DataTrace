@@ -21,17 +21,20 @@ public sealed class AcquisitionStrategyHostedService : BackgroundService
     private readonly IStationTrialReader _trialReader;
     private readonly AcquisitionStrategyProcessor _processor;
     private readonly ILogger<AcquisitionStrategyHostedService> _logger;
+    private readonly TimeProvider _clock;
 
     public AcquisitionStrategyHostedService(
         IServiceScopeFactory scopeFactory,
         IStationTrialReader trialReader,
         AcquisitionStrategyProcessor processor,
-        ILogger<AcquisitionStrategyHostedService> logger)
+        ILogger<AcquisitionStrategyHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _trialReader = trialReader;
         _processor = processor;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -43,7 +46,7 @@ public sealed class AcquisitionStrategyHostedService : BackgroundService
         {
             try
             {
-                var now = DateTime.Now;
+                var now = _clock.GetUtcNow().UtcDateTime;
                 if (snapshot is null || now >= nextRefreshAt)
                 {
                     snapshot = await LoadSnapshotAsync(stoppingToken).ConfigureAwait(false);
@@ -63,7 +66,7 @@ public sealed class AcquisitionStrategyHostedService : BackgroundService
                         await _processor.TickAsync(
                             station,
                             snapshot,
-                            DateTime.Now,
+                            _clock.GetUtcNow().UtcDateTime,
                             (target, ct) => ReadStationAsync(snapshot, target, ct),
                             stoppingToken).ConfigureAwait(false);
                     }
@@ -80,7 +83,7 @@ public sealed class AcquisitionStrategyHostedService : BackgroundService
 
             try
             {
-                await Task.Delay(LoopTickMs, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromMilliseconds(LoopTickMs), _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -97,13 +100,13 @@ public sealed class AcquisitionStrategyHostedService : BackgroundService
         var connection = snapshot.PlcConnections.FirstOrDefault(x => x.Id == target.PlcConnectionId);
         if (connection is null)
         {
-            return Task.FromResult(StationTrialResult.Failed($"工站 {target.Code} 所属 PLC 连接不存在", DateTime.Now));
+            return Task.FromResult(StationTrialResult.Failed($"工站 {target.Code} 所属 PLC 连接不存在", _clock.GetUtcNow().UtcDateTime));
         }
 
         var unavailable = _trialReader.UnavailableReason(connection.Id);
         if (unavailable is not null)
         {
-            return Task.FromResult(StationTrialResult.Failed(unavailable, DateTime.Now));
+            return Task.FromResult(StationTrialResult.Failed(unavailable, _clock.GetUtcNow().UtcDateTime));
         }
 
         return _trialReader.ReadAsync(target, connection, cancellationToken);
@@ -131,15 +134,18 @@ public sealed class AcquisitionStrategyOperations : IAcquisitionStrategyOperatio
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStationTrialReader _trialReader;
     private readonly AcquisitionStrategyProcessor _processor;
+    private readonly TimeProvider _clock;
 
     public AcquisitionStrategyOperations(
         IServiceScopeFactory scopeFactory,
         IStationTrialReader trialReader,
-        AcquisitionStrategyProcessor processor)
+        AcquisitionStrategyProcessor processor,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _trialReader = trialReader;
         _processor = processor;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public Task<AcquisitionCaptureOutcome> CaptureManualAsync(
@@ -227,7 +233,7 @@ public sealed class AcquisitionStrategyOperations : IAcquisitionStrategyOperatio
                 return AcquisitionCaptureOutcome.Fail($"工站 {station.Code} 已停用，不能采集");
             }
 
-            return await action(snapshot, station, DateTime.Now, cancellationToken).ConfigureAwait(false);
+            return await action(snapshot, station, _clock.GetUtcNow().UtcDateTime, cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
         {
@@ -247,7 +253,7 @@ public sealed class AcquisitionStrategyOperations : IAcquisitionStrategyOperatio
         var connection = snapshot.PlcConnections.FirstOrDefault(x => x.Id == target.PlcConnectionId);
         if (connection is null)
         {
-            return Task.FromResult(StationTrialResult.Failed($"关联工站 {target.Code} 的 PLC 连接不存在", DateTime.Now));
+            return Task.FromResult(StationTrialResult.Failed($"关联工站 {target.Code} 的 PLC 连接不存在", _clock.GetUtcNow().UtcDateTime));
         }
 
         return _trialReader.ReadAsync(target, connection, cancellationToken);

@@ -74,6 +74,7 @@ public static class ProductQualityReportPdfBuilder
                     column.Spacing(10);
                     RenderHead(column, dossier, generatedAt, generatedBy);
                     RenderBasicInfo(column, dossier);
+                    RenderIntegrityScore(column, dossier);
                     RenderStationHistory(column, dossier);
                     RenderAnomalies(column, dossier);
                     RenderMeasurements(column, dossier);
@@ -146,6 +147,47 @@ public static class ProductQualityReportPdfBuilder
             ]);
     }
 
+    private static void RenderIntegrityScore(ColumnDescriptor column, ProductDigitalDossier dossier)
+    {
+        if (dossier.IntegrityScore is not { } integrity)
+        {
+            return;
+        }
+
+        Section(column, "1.1 追溯链数据完整性评分");
+        RenderTable(column,
+            [("指标", 1.1f), ("结果", 2.9f), ("指标", 1.1f), ("结果", 2.9f)],
+            [
+                new PdfRow(["综合评分", $"{integrity.OverallScore} 分（{integrity.Grade}）", "覆盖范围说明", integrity.CoverageStatement],
+                    AccentColumn: 1,
+                    AccentColor: integrity.OverallScore >= 90 ? ColorGood : integrity.OverallScore >= 60 ? ColorWarn : ColorBad),
+                new PdfRow(["工序完成度", $"{integrity.RouteCompletionRate:P0}（{integrity.CompletedStationCount}/{integrity.ExpectedStationCount}）",
+                    "已判定 / 仅采集工站", $"{integrity.JudgedStationCount} 个已判定 / {integrity.CollectOnlyStationCount} 个仅采集未判定"]),
+                new PdfRow(["缺失工站", integrity.MissingStations.Count == 0 ? "无" : string.Join("、", integrity.MissingStations),
+                    "重复采集", integrity.DuplicateStations.Count == 0 ? "无" : string.Join("、", integrity.DuplicateStations)]),
+                new PdfRow(["返工次数", $"{integrity.ReworkCount} 次",
+                    "关联文件完整度", $"{integrity.AttachmentCompletenessRate:P0}（{integrity.ActualAttachmentCount}/{integrity.ExpectedAttachmentCount}）"]),
+                new PdfRow(["MES 同步状态", integrity.MesSyncStatus,
+                    "缺口/异常项数", $"{integrity.Issues.Count} 项"])
+            ]);
+
+        if (integrity.Issues.Count > 0)
+        {
+            RenderTable(column,
+                [("类别", 0.9f), ("工站", 0.7f), ("原因说明", 2.4f), ("事件定位", 1.3f)],
+                integrity.Issues.Take(20).Select(issue => new PdfRow(
+                [
+                    issue.Category,
+                    issue.StationCode,
+                    issue.Reason,
+                    issue.RecordId is { } rid ? $"{issue.MonthKey ?? "—"} / 记录 #{rid}"
+                        : issue.BindingId is { } bid ? $"绑定 #{bid} {(issue.EventIdentity ?? "")}".Trim()
+                        : issue.SessionId is { } sid ? $"{issue.MonthKey ?? "—"} / 会话 #{sid}"
+                        : issue.EventIdentity ?? "—"
+                ])).ToList());
+        }
+    }
+
     private static void RenderStationHistory(ColumnDescriptor column, ProductDigitalDossier dossier)
     {
         Section(column, "2. 工站生产履历");
@@ -156,11 +198,12 @@ public static class ProductQualityReportPdfBuilder
         }
 
         RenderTable(column,
-            [("月库", 0.65f), ("工站", 1.05f), ("触发时间", 1.35f), ("耗时", 0.65f), ("判定", 0.55f), ("结果", 1.2f), ("点位", 0.45f), ("超限", 0.45f), ("曲线", 0.45f)],
+            [("月库", 0.6f), ("工站", 0.95f), ("阶段", 0.65f), ("触发时间", 1.3f), ("耗时", 0.6f), ("判定", 0.5f), ("结果", 1.1f), ("点位", 0.4f), ("超限", 0.4f), ("曲线", 0.4f)],
             dossier.StationHistory.Select(x => new PdfRow(
                 [
                     x.MonthKey,
                     $"{x.StationCode} {x.StationName}",
+                    x.ReworkPhase,
                     x.TriggerTime.ToString("yyyy-MM-dd HH:mm:ss"),
                     x.DurationMs > 0 ? $"{x.DurationMs} ms" : "—",
                     DisplayLabels.JudgementText(x.Judgement),
@@ -169,7 +212,7 @@ public static class ProductQualityReportPdfBuilder
                     x.OutOfLimitCount.ToString(),
                     x.CurveCount.ToString()
                 ],
-                AccentColumn: 4,
+                AccentColumn: 5,
                 AccentColor: JudgementColor(x.Judgement))).ToList());
     }
 

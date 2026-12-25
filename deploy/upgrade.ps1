@@ -106,6 +106,7 @@ Start-Sleep -Seconds 1
 $stamp = (Get-Date).ToString('yyyyMMdd-HHmmss')
 Write-DtInfo "Backing up data + binaries to backups\upgrade-$stamp ..."
 $backupDir = Backup-DtUpgrade -InstallDir $InstallDir -Stamp $stamp
+Write-DtUpgradeState -InstallDir $InstallDir -BackupDir $backupDir -Stage 'backup-complete' -PreviousVersion ([string]$prevVersion)
 Write-DtOk "Backup: $backupDir"
 
 # 3) Publish
@@ -126,7 +127,59 @@ if (-not (Test-Path (Join-Path $PublishDir 'DataTrace.Web.exe'))) {
 }
 $PublishDir = (Resolve-Path -LiteralPath $PublishDir).Path
 
+$releaseManifestPath = Join-Path $PublishDir 'release-manifest.json'
+if (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf) {
+    Write-DtInfo "Verifying release package manifest & signature..."
+    $rm = Get-Content -LiteralPath $releaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $pubPrefix = $PublishDir.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
+    $lines = @()
+    foreach ($rf in @($rm.files)) {
+        $rel = ([string]$rf.file).Replace('/', [IO.Path]::DirectorySeparatorChar)
+        $fp = Join-Path $PublishDir $rel
+        if (-not (Test-Path -LiteralPath $fp -PathType Leaf)) {
+            Write-DtFail "Release package missing file: $($rf.file)"
+            exit 1
+        }
+        $actualHash = (Get-FileHash -LiteralPath $fp -Algorithm SHA256).Hash.ToLowerInvariant()
+        if ($actualHash -cne ([string]$rf.sha256).ToLowerInvariant()) {
+            Write-DtFail "Release package tampered (SHA-256 mismatch): $($rf.file)"
+            exit 1
+        }
+        $lines += "$($rf.file)|$($rf.sizeBytes)|$($rf.sha256)"
+    }
+    $canonical = ($lines -join "`n")
+    $canonicalBytes = [System.Text.Encoding]::UTF8.GetBytes("appVersion=$($rm.appVersion)`nbuildCommit=$($rm.buildCommit)`npublishedAt=$($rm.publishedAt)`n$canonical")
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { $actualSha = ([BitConverter]::ToString($sha.ComputeHash($canonicalBytes))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
+    if ($actualSha -cne ([string]$rm.signature.canonicalSha256).ToLowerInvariant()) {
+        Write-DtFail "Release manifest canonical digest mismatch (tampered)"
+        exit 1
+    }
+    if ([string]$rm.signature.algorithm -eq 'hmac-sha256') {
+        $rk = $env:DATATRACE_RELEASE_SIGNING_KEY
+        if ([string]::IsNullOrWhiteSpace($rk)) {
+            Write-DtFail "Release manifest requires DATATRACE_RELEASE_SIGNING_KEY for HMAC verification"
+            exit 1
+        }
+        $hmac = New-Object System.Security.Cryptography.HMACSHA256 (,[System.Text.Encoding]::UTF8.GetBytes($rk.Trim()))
+        try { $expectedSig = ([BitConverter]::ToString($hmac.ComputeHash($canonicalBytes))).Replace('-', '').ToLowerInvariant() } finally { $hmac.Dispose() }
+        if ($expectedSig -cne ([string]$rm.signature.signature).ToLowerInvariant()) {
+            Write-DtFail "Release manifest HMAC-SHA256 signature verification failed"
+            exit 1
+        }
+    }
+    if ([bool]$rm.authenticodeSigned) {
+        $authSig = Get-AuthenticodeSignature -FilePath (Join-Path $PublishDir 'DataTrace.Web.exe')
+        if ($authSig.Status -ne 'Valid') {
+            Write-DtFail "DataTrace.Web.exe Authenticode signature invalid: $($authSig.Status)"
+            exit 1
+        }
+    }
+    Write-DtOk "Release package verified ($($rm.signature.algorithm), $($rm.files.Count) files)"
+}
+
 # 4) Copy binaries WITHOUT wiping data\ / branding\ / customer.json
+Write-DtUpgradeState -InstallDir $InstallDir -BackupDir $backupDir -Stage 'swapping-binaries' -PreviousVersion ([string]$prevVersion)
 Write-DtInfo "Copying binaries (preserve configured DataRoot/branding/customer.json)..."
 $upgradeDataRootSetting = Get-DtDataRootSetting -InstallDir $InstallDir -CustomerMeta $meta
 $upgradeDataRoot = Resolve-DtDataRoot -InstallDir $InstallDir -DataRoot $upgradeDataRootSetting
@@ -174,26 +227,30 @@ Write-DtInfo "DB schema: app startup runs idempotent EF MigrateAsync/bootstrap +
 
 # 6) Start + verify
 if (-not $SkipStart) {
+    Write-DtUpgradeState -InstallDir $InstallDir -BackupDir $backupDir -Stage 'starting' -PreviousVersion ([string]$prevVersion) -TargetVersion $newVersion
     Write-DtInfo "Starting upgraded instance..."
     & (Join-Path $PSScriptRoot 'start.ps1') -InstallDir $InstallDir -Replace
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 4) {
         Write-DtFail "start.ps1 failed exit $LASTEXITCODE; backup at $backupDir"
-        Write-DtInfo "Rollback: .\rollback.ps1 -InstallDir `"$InstallDir`" -BackupDir `"$backupDir`""
+        Write-DtInfo "Rollback: .\rollback.ps1 -InstallDir `"$InstallDir`" -Auto"
         exit $LASTEXITCODE
     }
     Start-Sleep -Seconds 2
 
     if (-not $SkipVerify) {
+        Write-DtUpgradeState -InstallDir $InstallDir -BackupDir $backupDir -Stage 'verifying' -PreviousVersion ([string]$prevVersion) -TargetVersion $newVersion
         & (Join-Path $PSScriptRoot 'verify.ps1') -InstallDir $InstallDir
         if ($LASTEXITCODE -ne 0) {
             Write-DtFail "verify failed; backup at $backupDir"
-            Write-DtInfo "Rollback: .\rollback.ps1 -InstallDir `"$InstallDir`" -BackupDir `"$backupDir`""
+            Write-DtInfo "Rollback: .\rollback.ps1 -InstallDir `"$InstallDir`" -Auto"
             exit $LASTEXITCODE
         }
         # 启动并校验成功说明本次版本迁移已应用；migrate.ps1 可据此避免重复重启。
         Write-DtSchemaState -InstallDir $InstallDir -AppVersion $newVersion -Status 'Applied'
     }
 }
+
+Clear-DtUpgradeState -InstallDir $InstallDir
 
 # Confirm demo untouched when this upgrade is not on 5080
 $demoAfter = Test-PortListening -Port $demoPort

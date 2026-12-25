@@ -16,15 +16,18 @@ public sealed class StationPublishPlanHostedService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly IStationPublishPlanStore _store;
     private readonly ILogger<StationPublishPlanHostedService> _logger;
+    private readonly TimeProvider _clock;
 
     public StationPublishPlanHostedService(
         IServiceScopeFactory scopeFactory,
         IStationPublishPlanStore store,
-        ILogger<StationPublishPlanHostedService> logger)
+        ILogger<StationPublishPlanHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _store = store;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -46,7 +49,7 @@ public sealed class StationPublishPlanHostedService : BackgroundService
 
             try
             {
-                await Task.Delay(PollInterval, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(PollInterval, _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {
@@ -58,11 +61,33 @@ public sealed class StationPublishPlanHostedService : BackgroundService
     public async Task ProcessOnceAsync(CancellationToken cancellationToken = default)
     {
         var plans = await _store.ListAsync(cancellationToken).ConfigureAwait(false);
-        var now = DateTime.Now;
+        var now = _clock.GetUtcNow().UtcDateTime;
         foreach (var plan in plans.Where(item =>
                      item.Status is StationPublishPlanStatus.Pending or StationPublishPlanStatus.WaitingForCollectionStop))
         {
             await ProcessPlanAsync(plan, now, cancellationToken).ConfigureAwait(false);
+        }
+
+        await VerifyLatestPublishedAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task VerifyLatestPublishedAsync(CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var verifier = scope.ServiceProvider.GetService<IConfigurationPostPublishVerifier>();
+        if (verifier is null)
+        {
+            return;
+        }
+
+        var repository = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
+        var history = await repository.GetRevisionHistoryAsync(0, 5, cancellationToken).ConfigureAwait(false);
+        var pending = history.FirstOrDefault(x =>
+            x.Status == Domain.Enums.ConfigurationVersionState.Published
+            && x.VerificationStatus == Domain.Enums.ConfigurationVerificationStatus.Pending);
+        if (pending is not null)
+        {
+            await verifier.VerifyRevisionAsync(pending.Id, cancellationToken).ConfigureAwait(false);
         }
     }
 
@@ -71,7 +96,7 @@ public sealed class StationPublishPlanHostedService : BackgroundService
         DateTime now,
         CancellationToken cancellationToken)
     {
-        using var scope = _scopeFactory.CreateScope();
+        await using var scope = _scopeFactory.CreateAsyncScope();
         var repository = scope.ServiceProvider.GetRequiredService<IConfigRepository>();
         var policy = scope.ServiceProvider.GetService<ConfigurationDualReviewPolicy>();
         var snapshot = await repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);

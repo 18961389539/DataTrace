@@ -41,6 +41,8 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
     private readonly ConcurrentDictionary<int, CollectExecutionTrace> _lastTraces = new();
     private readonly CollectStageRunner _stages;
     private readonly PlcWriteGuardRegistry _writeGuards;
+    private readonly PlcRecordingCoordinator? _recordingCoordinator;
+    private readonly TimeProvider _clock;
     private readonly object _planGate = new();
     private readonly Dictionary<(int Version, long? RevisionId, int StationId, int ConnectionId), StationAcquisitionPlan> _plans = new();
 
@@ -53,7 +55,9 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         IPendingWriteBackStore pending,
         ICollectFailureEvidenceStore evidence,
         ILogger<StationCollectPipeline> logger,
-        PlcWriteGuardRegistry? writeGuards = null)
+        PlcWriteGuardRegistry? writeGuards = null,
+        TimeProvider? timeProvider = null,
+        PlcRecordingCoordinator? recordingCoordinator = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -63,8 +67,10 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         _evidence = evidence;
         _logger = logger;
         _writeGuards = writeGuards ?? new PlcWriteGuardRegistry();
+        _recordingCoordinator = recordingCoordinator;
+        _clock = timeProvider ?? TimeProvider.System;
         _files = new FileSourceReader(archives, logger);
-        _sessions = new CollectSessionCoordinator(scopeFactory, logger);
+        _sessions = new CollectSessionCoordinator(scopeFactory, logger, _clock);
         _stages = new CollectStageRunner(logger);
     }
 
@@ -85,7 +91,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         var trace = new CollectExecutionTrace(station.Code, connection.Id);
         await using var diagnosticsScope = _scopeFactory.CreateAsyncScope();
         var diagnostics = diagnosticsScope.ServiceProvider.GetService<ICollectorDiagnostics>();
-        diagnostics?.BeginCollection(station.Code, DateTime.Now);
+        diagnostics?.BeginCollection(station.Code, _clock.GetUtcNow().UtcDateTime);
         try
         {
             await ExecuteCoreAsync(station, connection, config, queue, cancellationToken, trace).ConfigureAwait(false);

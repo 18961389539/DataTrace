@@ -1,0 +1,627 @@
+@page "/oee"
+@attribute [Authorize]
+@using DataTrace.Application.Configuration
+@using DataTrace.Application.Reporting.Oee
+@using DataTrace.Domain.Entities
+@using Microsoft.AspNetCore.Components.Authorization
+@inject IOeeService OeeService
+@inject IConfigRepository Config
+@inject AuthenticationStateProvider Auth
+@inject NavigationManager Nav
+@inject DtToast Toast
+
+<PageHeader Title="@PageTitles.Oee" HelpRoute="reports" Busy="_loading">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@DateRangeFilter.Format(_from, _to)</MudChip>
+        @if (_report is not null)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">产量 @_report.Summary.TotalCount 件</MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Assessment" OnClick="JumpToReports">
+            产量与良率报表
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ListAlt" OnClick="JumpToQuery">
+            采集明细
+        </MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Assignment" OnClick="@(() => Nav.NavigateTo("/config/workorders"))">
+            工单管理
+        </MudButton>
+    </Actions>
+</PageHeader>
+
+<div class="dt-page-toolbar" aria-label="OEE 筛选">
+    <MudPaper Class="dt-filter-card mb-3" Elevation="0" Outlined="true">
+        @if (_loading)
+        {
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-2" />
+        }
+        <DateRangeFilter @bind-From="_from" @bind-To="_to" OnRangeChanged="LoadAsync" IncludeShifts="true"
+                         ShiftStartHour="_shiftStartHour" ShiftLengthHours="_shiftLengthHours" Disabled="_loading" />
+
+        <MudGrid Class="dt-filters">
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="int?" Value="_lineId" ValueChanged="OnLineChanged" Label="产线（PLC 连接）" Clearable="true" Dense="true" Disabled="_loading">
+                    @foreach (var line in _lines)
+                    {
+                        <MudSelectItem T="int?" Value="@line.Id">@line.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="int?" Value="_stationId" ValueChanged="OnStationChanged" Label="工站" Clearable="true" Dense="true" Disabled="_loading">
+                    @foreach (var st in FilteredStations)
+                    {
+                        <MudSelectItem T="int?" Value="@st.Id">@st.Code @st.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="int?" Value="_workOrderId" ValueChanged="OnWorkOrderChanged" Label="工单" Clearable="true" Dense="true" Disabled="_loading">
+                    @foreach (var wo in _workOrders)
+                    {
+                        <MudSelectItem T="int?" Value="@wo.Id">@wo.Code @(string.IsNullOrEmpty(wo.Model) ? "" : $"({wo.Model})")</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6" md="3">
+                <MudSelect T="string" Value="_recipeCode" ValueChanged="OnRecipeChanged" Label="产品型号" Clearable="true" Dense="true" Disabled="_loading">
+                    @foreach (var r in _recipes)
+                    {
+                        <MudSelectItem T="string" Value="@r.Code">@r.Code @r.Name</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+
+        <MudStack Row="true" Spacing="2" Class="mt-2">
+            <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh" OnClick="LoadAsync" Disabled="_loading">
+                @(_loading ? "计算中…" : "刷新 OEE")
+            </MudButton>
+            <MudButton Variant="Variant.Outlined" Color="Color.Primary" StartIcon="@Icons.Material.Filled.EventBusy" OnClick="OpenNewPlannedDialog">
+                新增计划停机
+            </MudButton>
+        </MudStack>
+    </MudPaper>
+</div>
+
+@if (_report is not null)
+{
+    var s = _report.Summary;
+    <MudGrid Class="mb-3">
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">OEE（综合效率）</MudText>
+                <MudText Typo="Typo.h5" Color="@RateColor(s.Oee)">@s.Oee.ToString("P1")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">开动 × 性能 × 良率</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">开动率</MudText>
+                <MudText Typo="Typo.h5" Color="@RateColor(s.Availability)">@s.Availability.ToString("P1")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">运行 @s.OperatingMinutes.ToString("0.0") / 负荷 @s.PlannedProductionMinutes.ToString("0.0") 分</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">性能效率</MudText>
+                <MudText Typo="Typo.h5" Color="@RateColor(s.Performance)">@s.Performance.ToString("P1")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">理论 @s.TheoreticalCycleTimeSeconds.ToString("0.0")s / 实际 @s.ActualCycleTimeSeconds.ToString("0.0")s</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">良品率</MudText>
+                <MudText Typo="Typo.h5" Color="@RateColor(s.Quality)">@s.Quality.ToString("P1")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">OK @s.GoodCount / NG @s.NgCount</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">停机统计（分钟）</MudText>
+                <MudText Typo="Typo.h6">计划 @s.PlannedDowntimeMinutes.ToString("0.0") · 非计划 @s.UnplannedDowntimeMinutes.ToString("0.0")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">设备故障 @s.EquipmentFaultMinutes.ToString("0.0") 分 · 微停 @s.MicroStopCount 次</MudText>
+            </MudPaper>
+        </MudItem>
+        <MudItem xs="6" sm="4" md="3" lg="2">
+            <MudPaper Class="pa-3" Outlined="true">
+                <MudText Typo="Typo.caption" Class="dt-muted">工单达成率</MudText>
+                <MudText Typo="Typo.h5">@(s.WorkOrderAchievementRate is { } wr ? wr.ToString("P1") : "—")</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    @(s.WorkOrderPlannedQuantity is { } pq ? $"合格 {s.GoodCount} / 计划 {pq}" : $"共产出 {s.TotalCount} 件")
+                </MudText>
+            </MudPaper>
+        </MudItem>
+    </MudGrid>
+
+    <MudTabs @bind-ActivePanelIndex="_activeTab" Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-3">
+        <MudTabPanel Text="按班次">
+            <MudTable Items="_report.ByShift" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>班次</MudTh>
+                    <MudTh Class="dt-num">OEE</MudTh>
+                    <MudTh Class="dt-num">开动率</MudTh>
+                    <MudTh Class="dt-num">性能效率</MudTh>
+                    <MudTh Class="dt-num">良品率</MudTh>
+                    <MudTh Class="dt-num">计划停机(分)</MudTh>
+                    <MudTh Class="dt-num">非计划停机(分)</MudTh>
+                    <MudTh Class="dt-num">微停(次)</MudTh>
+                    <MudTh Class="dt-num">OK / 总数</MudTh>
+                    <MudTh>联动</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="班次">@context.ShiftLabel</MudTd>
+                    <MudTd DataLabel="OEE" Class="dt-num"><strong>@context.Metrics.Oee.ToString("P1")</strong></MudTd>
+                    <MudTd DataLabel="开动率" Class="dt-num">@context.Metrics.Availability.ToString("P1")</MudTd>
+                    <MudTd DataLabel="性能效率" Class="dt-num">@context.Metrics.Performance.ToString("P1")</MudTd>
+                    <MudTd DataLabel="良品率" Class="dt-num">@context.Metrics.Quality.ToString("P1")</MudTd>
+                    <MudTd DataLabel="计划停机" Class="dt-num">@context.Metrics.PlannedDowntimeMinutes.ToString("0.0")</MudTd>
+                    <MudTd DataLabel="非计划停机" Class="dt-num">@context.Metrics.UnplannedDowntimeMinutes.ToString("0.0")</MudTd>
+                    <MudTd DataLabel="微停" Class="dt-num">@context.Metrics.MicroStopCount</MudTd>
+                    <MudTd DataLabel="OK/总数" Class="dt-num">@context.Metrics.GoodCount / @context.Metrics.TotalCount</MudTd>
+                    <MudTd DataLabel="联动">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => JumpToReportsRange(context.ShiftStart, context.ShiftEnd.AddTicks(-1)))">
+                            产量/良率
+                        </MudButton>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="按工站 / 产线">
+            <MudTable Items="_report.ByStation" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>产线</MudTh>
+                    <MudTh>工站</MudTh>
+                    <MudTh Class="dt-num">OEE</MudTh>
+                    <MudTh Class="dt-num">开动率</MudTh>
+                    <MudTh Class="dt-num">性能效率</MudTh>
+                    <MudTh Class="dt-num">良品率</MudTh>
+                    <MudTh Class="dt-num">理论/实际节拍(s)</MudTh>
+                    <MudTh Class="dt-num">微停(次)</MudTh>
+                    <MudTh Class="dt-num">故障(分)</MudTh>
+                    <MudTh>联动</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="产线">@context.LineName</MudTd>
+                    <MudTd DataLabel="工站">@context.StationCode @context.StationName</MudTd>
+                    <MudTd DataLabel="OEE" Class="dt-num"><strong>@context.Metrics.Oee.ToString("P1")</strong></MudTd>
+                    <MudTd DataLabel="开动率" Class="dt-num">@context.Metrics.Availability.ToString("P1")</MudTd>
+                    <MudTd DataLabel="性能效率" Class="dt-num">@context.Metrics.Performance.ToString("P1")</MudTd>
+                    <MudTd DataLabel="良品率" Class="dt-num">@context.Metrics.Quality.ToString("P1")</MudTd>
+                    <MudTd DataLabel="节拍" Class="dt-num">@context.Metrics.TheoreticalCycleTimeSeconds.ToString("0.0") / @context.Metrics.ActualCycleTimeSeconds.ToString("0.0")</MudTd>
+                    <MudTd DataLabel="微停" Class="dt-num">@context.Metrics.MicroStopCount</MudTd>
+                    <MudTd DataLabel="故障" Class="dt-num">@context.Metrics.EquipmentFaultMinutes.ToString("0.0")</MudTd>
+                    <MudTd DataLabel="联动">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => JumpToReportsStation(context.StationId))">报表</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => JumpToQueryStation(context.StationId))">明细</MudButton>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="按工单">
+            <MudTable Items="_report.ByWorkOrder" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>工单号</MudTh>
+                    <MudTh>产品型号</MudTh>
+                    <MudTh Class="dt-num">计划数量</MudTh>
+                    <MudTh Class="dt-num">实际产出</MudTh>
+                    <MudTh Class="dt-num">合格</MudTh>
+                    <MudTh Class="dt-num">不良</MudTh>
+                    <MudTh Class="dt-num">工单达成率</MudTh>
+                    <MudTh Class="dt-num">良品率</MudTh>
+                    <MudTh Class="dt-num">实际节拍(s)</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="工单号">@context.WorkOrderCode</MudTd>
+                    <MudTd DataLabel="型号">@(context.Model ?? context.RecipeCode ?? "—")</MudTd>
+                    <MudTd DataLabel="计划" Class="dt-num">@(context.PlannedQuantity?.ToString() ?? "—")</MudTd>
+                    <MudTd DataLabel="产出" Class="dt-num">@context.TotalCount</MudTd>
+                    <MudTd DataLabel="合格" Class="dt-num">@context.GoodCount</MudTd>
+                    <MudTd DataLabel="不良" Class="dt-num">@context.NgCount</MudTd>
+                    <MudTd DataLabel="达成率" Class="dt-num">@(context.AchievementRate is { } ar ? ar.ToString("P1") : "—")</MudTd>
+                    <MudTd DataLabel="良品率" Class="dt-num">@context.QualityRate.ToString("P1")</MudTd>
+                    <MudTd DataLabel="节拍" Class="dt-num">@context.ActualCycleTimeSeconds.ToString("0.0")</MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"停机明细与修正 ({_report.DowntimeEvents.Count})")">
+            <MudTable Items="_report.DowntimeEvents" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>产线 / 工站</MudTh>
+                    <MudTh>开始时间</MudTh>
+                    <MudTh>结束时间</MudTh>
+                    <MudTh Class="dt-num">时长(分)</MudTh>
+                    <MudTh Class="dt-num">折损(件)</MudTh>
+                    <MudTh>类别</MudTh>
+                    <MudTh>原因与审计</MudTh>
+                    <MudTh>操作</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="工站">@context.LineName · @context.StationCode</MudTd>
+                    <MudTd DataLabel="开始">@context.StartTime.ToString("MM-dd HH:mm:ss")</MudTd>
+                    <MudTd DataLabel="结束">@context.EndTime.ToString("MM-dd HH:mm:ss")</MudTd>
+                    <MudTd DataLabel="时长" Class="dt-num">@context.DurationMinutes.ToString("0.0")</MudTd>
+                    <MudTd DataLabel="折损" Class="dt-num">@context.LostPieces</MudTd>
+                    <MudTd DataLabel="类别">
+                        <MudChip T="string" Size="Size.Small" Color="@CategoryColor(context.Category)" Variant="Variant.Text">
+                            @DowntimeCategoryRules.DisplayText(context.Category)
+                        </MudChip>
+                    </MudTd>
+                    <MudTd DataLabel="原因">
+                        <div>@context.Reason</div>
+                        @if (context.IsManuallyAdjusted)
+                        {
+                            <MudText Typo="Typo.caption" Class="dt-muted">
+                                已人工修正 · @context.AdjustedBy · @context.AdjustedAt?.ToString("MM-dd HH:mm")
+                            </MudText>
+                        }
+                    </MudTd>
+                    <MudTd DataLabel="操作">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="@(() => OpenAdjustDialog(context))">
+                            修正原因
+                        </MudButton>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudTabPanel>
+
+        <MudTabPanel Text="@($"计划停机维护 ({_report.PlannedSchedules.Count})")">
+            <MudStack Row="true" Class="mb-2">
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add" OnClick="OpenNewPlannedDialog">
+                    新增计划停机
+                </MudButton>
+            </MudStack>
+            <MudTable Items="_report.PlannedSchedules" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
+                <HeaderContent>
+                    <MudTh>名称</MudTh>
+                    <MudTh>作用范围</MudTh>
+                    <MudTh>开始</MudTh>
+                    <MudTh>结束</MudTh>
+                    <MudTh>类别</MudTh>
+                    <MudTh>原因</MudTh>
+                    <MudTh>操作</MudTh>
+                </HeaderContent>
+                <RowTemplate>
+                    <MudTd DataLabel="名称">@context.Name</MudTd>
+                    <MudTd DataLabel="范围">@context.LineName / @context.StationCode</MudTd>
+                    <MudTd DataLabel="开始">@context.StartTime.ToString("yyyy-MM-dd HH:mm")</MudTd>
+                    <MudTd DataLabel="结束">@context.EndTime.ToString("yyyy-MM-dd HH:mm")</MudTd>
+                    <MudTd DataLabel="类别">@context.Category</MudTd>
+                    <MudTd DataLabel="原因">@context.Reason</MudTd>
+                    <MudTd DataLabel="操作">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="@(() => EditPlanned(context))">编辑</MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="@(() => DeletePlannedAsync(context.Id))">删除</MudButton>
+                    </MudTd>
+                </RowTemplate>
+            </MudTable>
+        </MudTabPanel>
+    </MudTabs>
+}
+
+<MudDialog @bind-Visible="_adjustDialogOpen">
+    <TitleContent>修正停机原因（记录审计）</TitleContent>
+    <DialogContent>
+        @if (_editingEvent is not null)
+        {
+            <MudText Typo="Typo.body2" Class="mb-2">
+                @_editingEvent.LineName · @_editingEvent.StationCode（@_editingEvent.StartTime.ToString("MM-dd HH:mm:ss") – @_editingEvent.EndTime.ToString("MM-dd HH:mm:ss")）
+            </MudText>
+            <MudSelect T="DowntimeCategory" @bind-Value="_adjustCategory" Label="停机类别" Class="mb-2">
+                <MudSelectItem Value="DowntimeCategory.Planned">计划停机（不计入故障）</MudSelectItem>
+                <MudSelectItem Value="DowntimeCategory.EquipmentFault">设备故障</MudSelectItem>
+                <MudSelectItem Value="DowntimeCategory.Changeover">换型调试</MudSelectItem>
+                <MudSelectItem Value="DowntimeCategory.MaterialWait">待料/堵料</MudSelectItem>
+                <MudSelectItem Value="DowntimeCategory.OtherUnplanned">其他非计划停机</MudSelectItem>
+            </MudSelect>
+            <MudTextField @bind-Value="_adjustReason" Label="修正原因说明" Lines="2" Required="true" />
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => _adjustDialogOpen = false)">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SaveAdjustmentAsync">保存并记录审计</MudButton>
+    </DialogActions>
+</MudDialog>
+
+<MudDialog @bind-Visible="_plannedDialogOpen">
+    <TitleContent>@(_editingPlanned.Id > 0 ? "编辑计划停机" : "新增计划停机")</TitleContent>
+    <DialogContent>
+        <MudTextField @bind-Value="_editingPlanned.Name" Label="计划名称" Required="true" Class="mb-2" />
+        <MudSelect T="int?" @bind-Value="_editingPlanned.LineId" Label="产线（留空=全部产线）" Clearable="true" Class="mb-2">
+            @foreach (var line in _lines)
+            {
+                <MudSelectItem T="int?" Value="@line.Id">@line.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudSelect T="int?" @bind-Value="_editingPlanned.StationId" Label="工站（留空=全部工站）" Clearable="true" Class="mb-2">
+            @foreach (var st in _stations)
+            {
+                <MudSelectItem T="int?" Value="@st.Id">@st.Code @st.Name</MudSelectItem>
+            }
+        </MudSelect>
+        <MudTextField @bind-Value="_plannedStartText" Label="开始时间 (yyyy-MM-dd HH:mm)" Class="mb-2" />
+        <MudTextField @bind-Value="_plannedEndText" Label="结束时间 (yyyy-MM-dd HH:mm)" Class="mb-2" />
+        <MudSelect T="string" @bind-Value="_editingPlanned.Category" Label="类别" Class="mb-2">
+            <MudSelectItem Value="@("PlannedMaintenance")">计划保养</MudSelectItem>
+            <MudSelectItem Value="@("ScheduledBreak")">班间休息</MudSelectItem>
+            <MudSelectItem Value="@("Meeting")">班前会/点检</MudSelectItem>
+            <MudSelectItem Value="@("PlannedChangeover")">计划换型</MudSelectItem>
+            <MudSelectItem Value="@("Other")">其他计划停机</MudSelectItem>
+        </MudSelect>
+        <MudTextField @bind-Value="_editingPlanned.Reason" Label="原因备注" Lines="2" />
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="@(() => _plannedDialogOpen = false)">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="SavePlannedAsync">保存</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [SupplyParameterFromQuery(Name = "from")] public string? FromQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "to")] public string? ToQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "line")] public int? LineQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "station")] public int? StationQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "workOrder")] public int? WorkOrderQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "recipe")] public string? RecipeQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "tab")] public int? TabQuery { get; set; }
+
+    private DateTime? _from = DateTime.Today;
+    private DateTime? _to = DateTime.Today.AddDays(1).AddTicks(-1);
+    private int? _lineId;
+    private int? _stationId;
+    private int? _workOrderId;
+    private string? _recipeCode;
+    private int _activeTab;
+    private bool _loading;
+
+    private int _shiftStartHour = 8;
+    private int _shiftLengthHours = 12;
+    private IReadOnlyList<PlcConnection> _lines = [];
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<WorkOrder> _workOrders = [];
+    private IReadOnlyList<Recipe> _recipes = [];
+    private OeeReport? _report;
+
+    private bool _adjustDialogOpen;
+    private DowntimeEventItem? _editingEvent;
+    private DowntimeCategory _adjustCategory = DowntimeCategory.EquipmentFault;
+    private string _adjustReason = "";
+
+    private bool _plannedDialogOpen;
+    private PlannedDowntimeScheduleDto _editingPlanned = new();
+    private string _plannedStartText = "";
+    private string _plannedEndText = "";
+
+    private IEnumerable<Station> FilteredStations =>
+        _lineId is int lid ? _stations.Where(s => s.PlcConnectionId == lid) : _stations;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var snapshot = await Config.GetSnapshotAsync();
+        _lines = snapshot.PlcConnections.OrderBy(c => c.Name).ToList();
+        _stations = snapshot.Stations.Where(s => s.Enabled).OrderBy(s => s.Sequence).ToList();
+        _recipes = snapshot.Recipes.Where(r => r.Enabled).OrderBy(r => r.Code).ToList();
+        _workOrders = await Config.GetWorkOrdersAsync();
+        _shiftStartHour = snapshot.Settings.ShiftStartHour;
+        _shiftLengthHours = snapshot.Settings.ShiftLengthHours;
+
+        if (DateTime.TryParse(FromQuery, out var f)) _from = f;
+        if (DateTime.TryParse(ToQuery, out var t)) _to = t;
+        if (LineQuery is > 0) _lineId = LineQuery;
+        if (StationQuery is > 0) _stationId = StationQuery;
+        if (WorkOrderQuery is > 0) _workOrderId = WorkOrderQuery;
+        if (!string.IsNullOrWhiteSpace(RecipeQuery)) _recipeCode = RecipeQuery;
+        if (TabQuery is >= 0 and <= 4) _activeTab = TabQuery.Value;
+
+        await LoadAsync();
+    }
+
+    private async Task LoadAsync()
+    {
+        _loading = true;
+        try
+        {
+            var from = _from ?? DateTime.Today;
+            var to = _to ?? from.AddDays(1).AddTicks(-1);
+            if (to.TimeOfDay == TimeSpan.Zero && to.Date >= from.Date)
+            {
+                to = to.Date.AddDays(1).AddTicks(-1);
+            }
+
+            _report = await OeeService.GetOeeReportAsync(new OeeQuery
+            {
+                From = from,
+                To = to,
+                LineId = _lineId,
+                StationId = _stationId,
+                WorkOrderId = _workOrderId,
+                RecipeCode = _recipeCode
+            });
+        }
+        catch (Exception ex)
+        {
+            Toast.Error($"OEE 计算失败：{ex.Message}");
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private Task OnLineChanged(int? lineId)
+    {
+        _lineId = lineId;
+        if (_stationId is int sid && !_stations.Any(s => s.Id == sid && (_lineId is null || s.PlcConnectionId == _lineId)))
+        {
+            _stationId = null;
+        }
+        return LoadAsync();
+    }
+
+    private Task OnStationChanged(int? stationId)
+    {
+        _stationId = stationId;
+        return LoadAsync();
+    }
+
+    private Task OnWorkOrderChanged(int? workOrderId)
+    {
+        _workOrderId = workOrderId;
+        return LoadAsync();
+    }
+
+    private Task OnRecipeChanged(string? recipeCode)
+    {
+        _recipeCode = recipeCode;
+        return LoadAsync();
+    }
+
+    private void OpenAdjustDialog(DowntimeEventItem ev)
+    {
+        _editingEvent = ev;
+        _adjustCategory = ev.Category;
+        _adjustReason = ev.Reason;
+        _adjustDialogOpen = true;
+    }
+
+    private async Task SaveAdjustmentAsync()
+    {
+        if (_editingEvent is null) return;
+        var auth = await Auth.GetAuthenticationStateAsync();
+        var user = auth.User.Identity?.Name ?? "operator";
+        await OeeService.AdjustDowntimeReasonAsync(new AdjustDowntimeReasonRequest
+        {
+            EventKey = _editingEvent.EventKey,
+            LineId = _editingEvent.LineId,
+            StationId = _editingEvent.StationId,
+            StartTimeUtc = _editingEvent.StartTimeUtc,
+            EndTimeUtc = _editingEvent.EndTimeUtc,
+            Category = _adjustCategory,
+            Reason = _adjustReason
+        }, user);
+        _adjustDialogOpen = false;
+        Toast.Success("停机原因已修正并写入审计日志。");
+        await LoadAsync();
+    }
+
+    private void OpenNewPlannedDialog()
+    {
+        var now = DateTime.Now;
+        _editingPlanned = new PlannedDowntimeScheduleDto
+        {
+            LineId = _lineId,
+            StationId = _stationId,
+            StartTime = now,
+            EndTime = now.AddMinutes(30),
+            Category = "PlannedMaintenance",
+            IsActive = true
+        };
+        _plannedStartText = _editingPlanned.StartTime.ToString("yyyy-MM-dd HH:mm");
+        _plannedEndText = _editingPlanned.EndTime.ToString("yyyy-MM-dd HH:mm");
+        _plannedDialogOpen = true;
+    }
+
+    private void EditPlanned(PlannedDowntimeScheduleDto dto)
+    {
+        _editingPlanned = new PlannedDowntimeScheduleDto
+        {
+            Id = dto.Id,
+            Name = dto.Name,
+            LineId = dto.LineId,
+            StationId = dto.StationId,
+            StartTime = dto.StartTime,
+            EndTime = dto.EndTime,
+            Category = dto.Category,
+            Reason = dto.Reason,
+            IsActive = dto.IsActive
+        };
+        _plannedStartText = dto.StartTime.ToString("yyyy-MM-dd HH:mm");
+        _plannedEndText = dto.EndTime.ToString("yyyy-MM-dd HH:mm");
+        _plannedDialogOpen = true;
+    }
+
+    private async Task SavePlannedAsync()
+    {
+        if (!DateTime.TryParse(_plannedStartText, out var start) || !DateTime.TryParse(_plannedEndText, out var end))
+        {
+            Toast.Warning("请输入有效的时间格式（yyyy-MM-dd HH:mm）。");
+            return;
+        }
+
+        _editingPlanned.StartTime = start;
+        _editingPlanned.EndTime = end;
+        var auth = await Auth.GetAuthenticationStateAsync();
+        var user = auth.User.Identity?.Name ?? "operator";
+        await OeeService.SavePlannedDowntimeAsync(_editingPlanned, user);
+        _plannedDialogOpen = false;
+        Toast.Success("计划停机已保存。");
+        await LoadAsync();
+    }
+
+    private async Task DeletePlannedAsync(int id)
+    {
+        var auth = await Auth.GetAuthenticationStateAsync();
+        var user = auth.User.Identity?.Name ?? "operator";
+        await OeeService.DeletePlannedDowntimeAsync(id, user);
+        Toast.Success("计划停机已删除。");
+        await LoadAsync();
+    }
+
+    private void JumpToReports() => JumpToReportsRange(_from ?? DateTime.Today, _to ?? DateTime.Today);
+
+    private void JumpToReportsStation(int stationId)
+    {
+        var qs = BuildReportQuery(_from ?? DateTime.Today, _to ?? DateTime.Today, stationId);
+        Nav.NavigateTo($"/reports{qs}");
+    }
+
+    private void JumpToReportsRange(DateTime from, DateTime to)
+    {
+        var qs = BuildReportQuery(from, to, _stationId);
+        Nav.NavigateTo($"/reports{qs}");
+    }
+
+    private string BuildReportQuery(DateTime from, DateTime to, int? stationId)
+    {
+        var parts = new List<string>
+        {
+            $"from={Uri.EscapeDataString(from.ToString("yyyy-MM-dd HH:mm:ss"))}",
+            $"to={Uri.EscapeDataString(to.ToString("yyyy-MM-dd HH:mm:ss"))}"
+        };
+        if (stationId is int sid) parts.Add($"station={sid}");
+        if (!string.IsNullOrWhiteSpace(_recipeCode)) parts.Add($"recipe={Uri.EscapeDataString(_recipeCode)}");
+        return "?" + string.Join("&", parts);
+    }
+
+    private void JumpToQuery()
+    {
+        var parts = new List<string>();
+        if (_from is { } f) parts.Add($"from={Uri.EscapeDataString(f.ToString("yyyy-MM-dd"))}");
+        if (_to is { } t) parts.Add($"to={Uri.EscapeDataString(t.ToString("yyyy-MM-dd"))}");
+        if (_stationId is int sid) parts.Add($"station={sid}");
+        Nav.NavigateTo("/query" + (parts.Count > 0 ? "?" + string.Join("&", parts) : ""));
+    }
+
+    private void JumpToQueryStation(int stationId)
+    {
+        var parts = new List<string> { $"station={stationId}" };
+        if (_from is { } f) parts.Add($"from={Uri.EscapeDataString(f.ToString("yyyy-MM-dd"))}");
+        if (_to is { } t) parts.Add($"to={Uri.EscapeDataString(t.ToString("yyyy-MM-dd"))}");
+        Nav.NavigateTo("/query?" + string.Join("&", parts));
+    }
+
+    private static Color RateColor(double rate) => rate >= 0.85 ? Color.Success : rate >= 0.65 ? Color.Warning : Color.Error;
+
+    private static Color CategoryColor(DowntimeCategory category) => category switch
+    {
+        DowntimeCategory.Planned => Color.Info,
+        DowntimeCategory.EquipmentFault => Color.Error,
+        DowntimeCategory.Changeover => Color.Warning,
+        DowntimeCategory.MaterialWait => Color.Secondary,
+        _ => Color.Default
+    };
+}

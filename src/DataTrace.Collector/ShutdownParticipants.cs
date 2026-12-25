@@ -15,10 +15,11 @@ namespace DataTrace.Collector;
 /// 服务集合延迟到执行时解析：构造期解析 <see cref="IEnumerable{IHostedService}"/> 会与
 /// <see cref="ShutdownPipelineHostedService"/> 的构造形成环。
 /// </remarks>
-public sealed class HostedServiceDrainParticipant : IShutdownParticipant
+public sealed class HostedServiceDrainParticipant : IShutdownParticipant, IShutdownDiagnosticParticipant
 {
     private readonly IServiceProvider _services;
     private readonly ILogger<HostedServiceDrainParticipant>? _logger;
+    private readonly List<string> _incompleteServices = new();
 
     public HostedServiceDrainParticipant(IServiceProvider services, ILogger<HostedServiceDrainParticipant>? logger = null)
     {
@@ -33,8 +34,11 @@ public sealed class HostedServiceDrainParticipant : IShutdownParticipant
         ShutdownPhase.SaveIntermediateState
     };
 
+    public IReadOnlyList<string> GetIncompleteTasks() => _incompleteServices;
+
     public async Task RunAsync(ShutdownPhase phase, CancellationToken budgetToken)
     {
+        _incompleteServices.Clear();
         foreach (var service in _services.GetServices<IHostedService>())
         {
             if (service is CollectionHostedService or MesOutboxProcessor or ShutdownPipelineHostedService)
@@ -48,11 +52,15 @@ public sealed class HostedServiceDrainParticipant : IShutdownParticipant
             }
             catch (OperationCanceledException)
             {
-                _logger?.LogWarning("{Service} 收尾达到停机预算，继续停其余服务", service.GetType().Name);
+                var name = service.GetType().Name;
+                _incompleteServices.Add($"后台服务({name}: 停机超时)");
+                _logger?.LogWarning("{Service} 收尾达到停机预算，继续停其余服务", name);
             }
             catch (Exception ex)
             {
-                _logger?.LogError(ex, "{Service} 收尾失败，继续停其余服务", service.GetType().Name);
+                var name = service.GetType().Name;
+                _incompleteServices.Add($"后台服务({name}: {ex.Message})");
+                _logger?.LogError(ex, "{Service} 收尾失败，继续停其余服务", name);
             }
         }
     }
@@ -66,11 +74,16 @@ public sealed class ShutdownPipelineHostedService : IHostedService
 {
     private readonly ShutdownPipeline _pipeline;
     private readonly ILogger<ShutdownPipelineHostedService>? _logger;
+    private readonly TimeProvider _clock;
 
-    public ShutdownPipelineHostedService(ShutdownPipeline pipeline, ILogger<ShutdownPipelineHostedService>? logger = null)
+    public ShutdownPipelineHostedService(
+        ShutdownPipeline pipeline,
+        ILogger<ShutdownPipelineHostedService>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _pipeline = pipeline;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public Task StartAsync(CancellationToken cancellationToken) => Task.CompletedTask;
@@ -78,10 +91,13 @@ public sealed class ShutdownPipelineHostedService : IHostedService
     public async Task StopAsync(CancellationToken cancellationToken)
     {
         var report = await _pipeline.RunAsync(cancellationToken).ConfigureAwait(false);
-        if (report.HasFailure)
+        if (report.HasFailure || report.TimedOut || report.IncompleteTasks.Count > 0)
         {
-            _logger?.LogWarning("停机流水线有 {Count} 个步骤失败（详见上方分阶段日志）",
-                report.Steps.Count(s => !s.Succeeded));
+            _logger?.LogWarning(
+                "停机流水线完成：超时={TimedOut}，失败步骤={Failed}，未完成任务={Incomplete}",
+                report.TimedOut,
+                report.Steps.Count(s => !s.Succeeded),
+                report.IncompleteTasks.Count > 0 ? string.Join("；", report.IncompleteTasks) : "无");
         }
     }
 }

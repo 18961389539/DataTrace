@@ -8,10 +8,19 @@ namespace DataTrace.Web.Services;
 /// </summary>
 public sealed class AiAssistantUiState
 {
+    public string ModeDisplay { get; private set; }
+    public string ModelLabel { get; private set; }
+    public string PromptVersion { get; private set; }
+
     public AiAssistantUiState(AiAssistantOptions options)
     {
         IsOpen = options.DefaultExpanded;
         ReasoningEffort = options.ReasoningEffort?.Trim() ?? "";
+        ModeDisplay = options.ModeDisplay;
+        ModelLabel = options.Mode == AiAssistantMode.RulesOnly
+            ? "rules-engine"
+            : (string.IsNullOrWhiteSpace(options.Model) ? options.ModeDisplay : $"{options.Model} ({options.ModelVersion ?? "default"})");
+        PromptVersion = options.PromptVersion;
         var initial = new AiSessionRecord();
         Sessions.Add(initial);
         ActiveSessionId = initial.Id;

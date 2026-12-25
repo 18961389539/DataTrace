@@ -102,16 +102,42 @@ try {
         Add-BackupFile -Source $destination -RelativePath $RelativePath -Kind 'sqlite'
     }
 
+    $databaseMonths = New-Object 'System.Collections.Generic.List[string]'
     Backup-OneDatabase -Source $configDb -RelativePath 'config.db'
     $runtimeDir = Join-Path $dataRoot 'runtime'
     if (Test-Path -LiteralPath $runtimeDir -PathType Container) {
         foreach ($db in (Get-ChildItem -LiteralPath $runtimeDir -Filter 'data_*.db' -File | Sort-Object FullName)) {
             Backup-OneDatabase -Source $db.FullName -RelativePath ("runtime/" + $db.Name)
+            if ($db.Name -match '^data_(\d{6})\.db$') {
+                $databaseMonths.Add($Matches[1]) | Out-Null
+            }
         }
     }
 
+    # 若配置了独立 SpoolDirectory（位于 DataRoot 外），同样按 spool/ 归档
+    $externalSpoolDir = $null
+    foreach ($cfgName in @('appsettings.Production.json', 'customer.json')) {
+        $cfgPath = Join-Path $InstallDir $cfgName
+        if (-not (Test-Path -LiteralPath $cfgPath -PathType Leaf)) { continue }
+        try {
+            $cfg = Get-Content -LiteralPath $cfgPath -Raw -Encoding UTF8 | ConvertFrom-Json
+            foreach ($sec in @('Storage', 'DataRoot', 'Collector')) {
+                if ($cfg.PSObject.Properties[$sec] -and $cfg.$sec -and $cfg.$sec.PSObject.Properties['SpoolDirectory']) {
+                    $cand = [string]$cfg.$sec.SpoolDirectory
+                    if (-not [string]::IsNullOrWhiteSpace($cand)) {
+                        $externalSpoolDir = if ([IO.Path]::IsPathRooted($cand)) { $cand } else { Join-Path $dataRoot $cand }
+                    }
+                }
+            }
+        } catch {}
+    }
+
     foreach ($root in @('runtime', 'curves', 'archive', 'audit-archive', 'spool')) {
-        $sourceRoot = Join-Path $dataRoot $root
+        $sourceRoot = if ($root -eq 'spool' -and -not [string]::IsNullOrWhiteSpace($externalSpoolDir)) {
+            $externalSpoolDir
+        } else {
+            Join-Path $dataRoot $root
+        }
         if (-not (Test-Path -LiteralPath $sourceRoot -PathType Container)) { continue }
         foreach ($entry in (Get-ChildItem -LiteralPath $sourceRoot -Force -Recurse)) {
             if (($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) -ne 0) {
@@ -129,17 +155,45 @@ try {
         }
     }
 
-    $manifest = [ordered]@{
+    $exePath = Join-Path $InstallDir 'DataTrace.Web.exe'
+    $appVersion = Get-DtAppVersion -ExePath $exePath
+    if (-not $appVersion -and $meta -and $meta.PSObject.Properties['AppVersion']) { $appVersion = [string]$meta.AppVersion }
+    if (-not $appVersion) { $appVersion = '' }
+    $buildCommit = Get-DtBuildStamp -ExePath $exePath
+    if (-not $buildCommit) { $buildCommit = '' }
+    $softwareVersion = if ($buildCommit) { "$appVersion+$buildCommit" } else { $appVersion }
+    $spoolEntries = @($entries | Where-Object { $_.file -like 'spool/*' })
+    $nowIso = (Get-Date).ToString('o')
+    $taskId = [Guid]::NewGuid().ToString('N')
+
+    $manifest = [pscustomobject]@{
         formatVersion = 2
         backupType = 'full-data'
         complete = $true
-        appVersion = ''
-        createdAt = (Get-Date).ToString('o')
-        finishedAt = (Get-Date).ToString('o')
+        appVersion = $appVersion
+        softwareVersion = $softwareVersion
+        buildCommit = $buildCommit
+        configVersion = 0
+        configSchemaVersion = ''
+        backupTaskId = $taskId
+        generatedAt = $nowIso
+        createdAt = $nowIso
+        finishedAt = $nowIso
         dataRoot = $dataRoot
         roots = $script:FullBackupRoots
+        databaseMonths = @($databaseMonths | Sort-Object -Unique)
+        spoolIncluded = $true
+        spoolFileCount = $spoolEntries.Count
+        spoolBytes = [long](($spoolEntries | Measure-Object -Property sizeBytes -Sum).Sum)
+        mesOutboxIncluded = $true
+        mesOutboxTotalCount = 0
+        curveReferenceCount = 0
+        archiveReferenceCount = 0
+        referenceIntegrityOk = $true
         files = @($entries.ToArray())
+        signature = $null
     }
+    $manifest.signature = New-BackupManifestSignature -Manifest $manifest -InstallDir $InstallDir
     $manifest | ConvertTo-Json -Depth 8 | Set-Content -LiteralPath (Join-Path $staging 'manifest.json') -Encoding UTF8
     [IO.Directory]::Move($staging, $setDir)
     $staging = $null

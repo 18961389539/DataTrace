@@ -45,6 +45,95 @@ public class QueryPlanAndScaleEnhancementTests
         Assert.Equal(10_000_000, QueryPerformanceBaselines.ForRecords(10_000_000).RecordCount);
         Assert.Empty(QueryPerformanceBaselines.Evaluate(QueryPerformanceBaselines.ForRecords(1_000_000), 100, 200));
         Assert.Equal(2, QueryPerformanceBaselines.Evaluate(QueryPerformanceBaselines.ForRecords(1_000_000), 300, 700).Count);
+        Assert.Equal(36, QueryPerformanceBaselines.ThirtySixMonthBaseline.HistoricalMonthDatabases);
+    }
+
+    [Fact]
+    public async Task Runtime_query_supports_readonly_archived_tier_bounded_guards_and_monthly_health_report()
+    {
+        var root = Path.Combine(Path.GetTempPath(), $"datatrace-p19-{Guid.NewGuid():N}");
+        var runtimeDir = Path.Combine(root, "runtime");
+        var archiveDir = Path.Combine(root, "archive", "runtime");
+        Directory.CreateDirectory(runtimeDir);
+        Directory.CreateDirectory(archiveDir);
+        try
+        {
+            var factory = new RuntimeDbFactory(runtimeDir, archiveRoot: archiveDir);
+            await using (var hot = factory.Open("202612"))
+            {
+                hot.CollectRecords.Add(new CollectRecord
+                {
+                    StationId = 1,
+                    StationCode = "ST01",
+                    PalletCode = "P001",
+                    SerialNo = "SN-HOT-1",
+                    TriggerTime = new DateTime(2026, 12, 1, 10, 0, 0),
+                    CompleteTime = new DateTime(2026, 12, 1, 10, 0, 1),
+                    DurationMs = 100,
+                    Judgement = Judgement.Ok,
+                    ResultCode = 0
+                });
+                await hot.SaveChangesAsync();
+            }
+
+            await using (var coldSeed = factory.Open("202401"))
+            {
+                coldSeed.CollectRecords.Add(new CollectRecord
+                {
+                    StationId = 1,
+                    StationCode = "ST01",
+                    PalletCode = "P002",
+                    SerialNo = "SN-COLD-1",
+                    TriggerTime = new DateTime(2024, 1, 1, 10, 0, 0),
+                    CompleteTime = new DateTime(2024, 1, 1, 10, 0, 1),
+                    DurationMs = 100,
+                    Judgement = Judgement.Ok,
+                    ResultCode = 0
+                });
+                await coldSeed.SaveChangesAsync();
+            }
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            File.Move(factory.GetPath("202401"), factory.GetArchivedPath("202401"));
+
+            var service = new RuntimeQueryService(factory);
+            Assert.Equal(["202612"], service.ListMonthKeys(tier: MonthStorageTier.Hot));
+            Assert.Equal(["202401"], service.ListMonthKeys(tier: MonthStorageTier.Archived));
+            Assert.Equal(["202401", "202612"], service.ListMonthKeys(tier: MonthStorageTier.All));
+
+            // 归档库以只读模式打开，仍可追溯审计，但禁止写入。
+            await using (var ro = factory.OpenForQuery("202401"))
+            {
+                var count = await ro.CollectRecords.CountAsync();
+                Assert.Equal(1, count);
+                ro.CollectRecords.Add(new CollectRecord
+                {
+                    StationId = 1,
+                    StationCode = "ST01",
+                    PalletCode = "P003",
+                    SerialNo = "SN-FAIL",
+                    TriggerTime = DateTime.Now,
+                    CompleteTime = DateTime.Now
+                });
+                await Assert.ThrowsAnyAsync<Exception>(() => ro.SaveChangesAsync());
+            }
+
+            // 禁止无条件全表加载与深分页。
+            Assert.Throws<ArgumentOutOfRangeException>(() => RuntimeQueryService.GuardBoundedQuery(1000, 0, true, false));
+            Assert.Throws<InvalidOperationException>(() => RuntimeQueryService.GuardBoundedQuery(50, 60_000, true, false));
+            Assert.Throws<InvalidOperationException>(() => RuntimeQueryService.GuardBoundedQuery(200, 2000, false, false));
+
+            // 每月库容量与索引健康报告。
+            var health = await service.GetMonthlyHealthReportAsync();
+            Assert.Equal(2, health.TotalMonths);
+            Assert.Equal(2, health.TotalCollectRecords);
+            Assert.Contains(health.Months, m => m.MonthKey == "202401" && m.IsReadOnly && m.Tier == "Archived" && m.AllQueriesUseIndex);
+            Assert.Contains(health.Months, m => m.MonthKey == "202612" && !m.IsReadOnly && m.Tier == "Hot" && m.AllQueriesUseIndex);
+        }
+        finally
+        {
+            Microsoft.Data.Sqlite.SqliteConnection.ClearAllPools();
+            try { Directory.Delete(root, recursive: true); } catch { }
+        }
     }
 
     [Fact]

@@ -1,0 +1,644 @@
+@page "/assets"
+@attribute [Authorize(Roles = "Administrator,Engineer,Operator,Viewer")]
+@using DataTrace.Application.Alarms
+@using DataTrace.Application.Assets
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Assets
+@using DataTrace.Domain.Entities
+@using DataTrace.Web.Components.Dialogs.Assets
+@using DataTrace.Web.Services
+@inject IAssetManagementService AssetService
+@inject IConfigRepository ConfigRepo
+@inject IAlarmIncidents AlarmService
+@inject AuthenticationStateProvider Auth
+@inject IDialogService DialogService
+@inject DtToast Toast
+
+<PageHeader Title="@PageTitles.Assets"
+            Description="管理产线、工站、设备、PLC 与传感器全生命周期档案，覆盖维保点检、故障维修、MTBF/MTTR、备件校准及 PLC 变更历史。"
+            Busy="@_busy">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">资产 @_overview.TotalAssets 台</MudChip>
+        @if (_overview.TotalAttentionCount > 0)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Filled">
+                到期提醒 @_overview.TotalAttentionCount
+            </MudChip>
+        }
+        @if (_overview.OpenRepairCount > 0)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">
+                未关闭维修 @_overview.OpenRepairCount
+            </MudChip>
+        }
+    </ChildContent>
+    <Actions>
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.NotificationsActive" OnClick="RefreshRemindersAsync">
+            刷新提醒
+        </MudButton>
+        <AuthorizeView Roles="Administrator,Engineer">
+            <Authorized>
+                <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="() => OpenAssetDialogAsync(null, null)">
+                    新增资产
+                </MudButton>
+            </Authorized>
+        </AuthorizeView>
+    </Actions>
+</PageHeader>
+
+@if (_reminders.Count > 0)
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+        <MudText Typo="Typo.subtitle2">维护/校准到期提醒（@_reminders.Count 项）</MudText>
+        <div class="d-flex flex-wrap gap-2 mt-1">
+            @foreach (var rem in _reminders.Take(6))
+            {
+                <MudChip T="string" Size="Size.Small"
+                         Color="@(rem.IsOverdue ? Color.Error : Color.Warning)"
+                         OnClick="() => SelectAssetAsync(rem.AssetId)">
+                    [@rem.Kind] @rem.AssetCode - @rem.Title（@(rem.IsOverdue ? "已超期" : "即将到期") @rem.DueAt.ToLocalTime().ToString("MM-dd")）
+                </MudChip>
+            }
+        </div>
+    </MudAlert>
+}
+
+<MudGrid Spacing="3">
+    <MudItem xs="12" md="4">
+        <MudPaper Class="pa-3" Elevation="1">
+            <MudTextField @bind-Value="_search" Placeholder="搜索资产编号 / 名称 / 型号..." Adornment="Adornment.Start"
+                          AdornmentIcon="@Icons.Material.Filled.Search" Immediate="true" Clearable="true" Class="mb-2" />
+            <MudDivider Class="mb-2" />
+            @if (_tree.Count == 0)
+            {
+                <MudText Typo="Typo.body2" Class="dt-muted pa-4">暂无设备资产，请点击右上角「新增资产」建立产线/工站/设备层级。</MudText>
+            }
+            else
+            {
+                <div style="max-height: 68vh; overflow-y: auto;">
+                    @foreach (var node in _tree)
+                    {
+                        @RenderTreeNode(node, 0)
+                    }
+                </div>
+            }
+        </MudPaper>
+    </MudItem>
+
+    <MudItem xs="12" md="8">
+        @if (_detail is null)
+        {
+            <MudPaper Class="pa-6" Elevation="1">
+                <MudText Typo="Typo.body1" Class="dt-muted">请在左侧选择一台设备或层级节点查看全生命周期详情。</MudText>
+            </MudPaper>
+        }
+        else
+        {
+            var asset = _detail.Asset;
+            var rel = _detail.Reliability;
+
+            <MudGrid Spacing="2" Class="mb-3">
+                <MudItem xs="6" sm="3">
+                    <MudPaper Class="pa-3" Elevation="1">
+                        <MudText Typo="Typo.caption" Class="dt-muted">MTBF（近30天）</MudText>
+                        <MudText Typo="Typo.h6">@(rel.MtbfHours.HasValue ? $"{rel.MtbfHours:0.##} h" : "无故障")</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudPaper Class="pa-3" Elevation="1">
+                        <MudText Typo="Typo.caption" Class="dt-muted">MTTR（平均修复）</MudText>
+                        <MudText Typo="Typo.h6">@(rel.MttrMinutes.HasValue ? $"{rel.MttrMinutes:0.##} min" : "—")</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudPaper Class="pa-3" Elevation="1">
+                        <MudText Typo="Typo.caption" Class="dt-muted">停机次数 / 时长</MudText>
+                        <MudText Typo="Typo.h6">@rel.DowntimeCount 次 / @rel.TotalDowntimeMinutes.ToString("0.#") m</MudText>
+                    </MudPaper>
+                </MudItem>
+                <MudItem xs="6" sm="3">
+                    <MudPaper Class="pa-3" Elevation="1">
+                        <MudText Typo="Typo.caption" Class="dt-muted">设备可用率</MudText>
+                        <MudText Typo="Typo.h6">@rel.AvailabilityPercent.ToString("0.##")%</MudText>
+                    </MudPaper>
+                </MudItem>
+            </MudGrid>
+
+            <MudPaper Class="pa-3" Elevation="1">
+                <div class="d-flex justify-space-between align-center mb-2 flex-wrap gap-2">
+                    <div>
+                        <MudText Typo="Typo.h6">@asset.AssetCode · @asset.Name</MudText>
+                        <MudText Typo="Typo.caption" Class="dt-muted">
+                            @NodeTypeLabel(asset.NodeType) · 状态：@StatusLabel(asset.Status) · 位置：@(string.IsNullOrWhiteSpace(asset.Location) ? "—" : asset.Location)
+                        </MudText>
+                    </div>
+                    <AuthorizeView Roles="Administrator,Engineer">
+                        <Authorized>
+                            <div class="d-flex gap-2">
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => OpenAssetDialogAsync(null, asset.Id)">
+                                    + 子节点
+                                </MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="() => OpenAssetDialogAsync(asset, asset.ParentAssetId)">
+                                    编辑档案
+                                </MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Secondary" OnClick="() => OpenReplacePlcDialogAsync(asset)">
+                                    更换 PLC
+                                </MudButton>
+                            </div>
+                        </Authorized>
+                    </AuthorizeView>
+                </div>
+
+                <MudTabs Elevation="0" Rounded="true" ApplyEffectsToContainer="true" PanelClass="pt-3">
+                    <MudTabPanel Text="设备档案">
+                        <MudSimpleTable Dense="true" Bordered="true">
+                            <tbody>
+                                <tr><td><b>唯一资产编号</b></td><td>@asset.AssetCode</td><td><b>层级类型</b></td><td>@NodeTypeLabel(asset.NodeType)</td></tr>
+                                <tr><td><b>制造商</b></td><td>@OrDash(asset.Manufacturer)</td><td><b>型号</b></td><td>@OrDash(asset.Model)</td></tr>
+                                <tr><td><b>出厂序列号</b></td><td>@OrDash(asset.SerialNumber)</td><td><b>固件版本</b></td><td>@OrDash(asset.FirmwareVersion)</td></tr>
+                                <tr><td><b>安装日期</b></td><td>@(asset.InstallDate?.ToString("yyyy-MM-dd") ?? "—")</td><td><b>责任人</b></td><td>@OrDash(asset.Owner)</td></tr>
+                                <tr><td><b>当前关联 PLC</b></td><td>@ResolvePlcName(asset.PlcConnectionId)</td><td><b>当前关联工站</b></td><td>@ResolveStationName(asset.StationId)</td></tr>
+                                <tr><td><b>最近校准日期</b></td><td>@(asset.LastCalibrationAt?.ToString("yyyy-MM-dd") ?? "—")</td><td><b>下次校准到期</b></td><td>@(asset.NextCalibrationDueAt?.ToString("yyyy-MM-dd") ?? "—")</td></tr>
+                            </tbody>
+                        </MudSimpleTable>
+                    </MudTabPanel>
+
+                    <MudTabPanel Text="@($"保养与点检 ({_detail.Tasks.Count})")">
+                        <div class="d-flex justify-end mb-2">
+                            <AuthorizeView Roles="Administrator,Engineer">
+                                <Authorized>
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="() => OpenPlanDialogAsync(asset.Id)">
+                                        + 新增维保计划
+                                    </MudButton>
+                                </Authorized>
+                            </AuthorizeView>
+                        </div>
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">维保计划</MudText>
+                        <MudTable Items="_detail.Plans" Dense="true" Hover="true" Class="mb-3">
+                            <HeaderContent>
+                                <MudTh>编号</MudTh><MudTh>名称</MudTh><MudTh>周期</MudTh><MudTh>下次到期</MudTh><MudTh>操作</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.PlanCode</MudTd>
+                                <MudTd>@context.Title</MudTd>
+                                <MudTd>每 @context.IntervalValue 天（提前 @context.LeadReminderDays 天提醒）</MudTd>
+                                <MudTd>@(context.NextDueAt?.ToLocalTime().ToString("yyyy-MM-dd") ?? "—")</MudTd>
+                                <MudTd>
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="() => GenerateTaskAsync(context.Id)">生成任务</MudButton>
+                                </MudTd>
+                            </RowTemplate>
+                        </MudTable>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">点检/保养任务</MudText>
+                        <MudTable Items="_detail.Tasks" Dense="true" Hover="true">
+                            <HeaderContent>
+                                <MudTh>任务号</MudTh><MudTh>名称</MudTh><MudTh>到期时间</MudTh><MudTh>状态</MudTh><MudTh>完成人</MudTh><MudTh>操作</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.TaskNumber</MudTd>
+                                <MudTd>@context.Title</MudTd>
+                                <MudTd>@context.DueAt.ToLocalTime().ToString("yyyy-MM-dd")</MudTd>
+                                <MudTd>@TaskStatusLabel(context.Status)</MudTd>
+                                <MudTd>@OrDash(context.CompletedBy)</MudTd>
+                                <MudTd>
+                                    @if (context.Status != MaintenanceTaskStatus.Completed)
+                                    {
+                                        <MudButton Size="Size.Small" Color="Color.Success" Variant="Variant.Text"
+                                                   OnClick="() => CompleteTaskAsync(context.Id)">完成点检</MudButton>
+                                    }
+                                </MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    </MudTabPanel>
+
+                    <MudTabPanel Text="@($"故障维修与停机 ({_detail.Repairs.Count})")">
+                        <div class="d-flex justify-end mb-2">
+                            <AuthorizeView Roles="Administrator,Engineer,Operator">
+                                <Authorized>
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Warning" OnClick="() => OpenRepairDialogAsync(asset.Id)">
+                                        + 报修 / 新建维修单
+                                    </MudButton>
+                                </Authorized>
+                            </AuthorizeView>
+                        </div>
+                        <MudTable Items="_detail.Repairs" Dense="true" Hover="true" Class="mb-3">
+                            <HeaderContent>
+                                <MudTh>单号</MudTh><MudTh>故障标题</MudTh><MudTh>关联报警/停机</MudTh><MudTh>人员与时间</MudTh><MudTh>操作证据</MudTh><MudTh>操作</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.RepairNumber</MudTd>
+                                <MudTd>@context.Title</MudTd>
+                                <MudTd>
+                                    @(context.AlarmIncidentId.HasValue ? $"报警#{context.AlarmIncidentId}" : "—") /
+                                    @(context.DowntimeRecordId.HasValue ? $"停机#{context.DowntimeRecordId}" : "—")
+                                </MudTd>
+                                <MudTd>
+                                    报修:@context.ReportedBy (@context.ReportedAt.ToLocalTime().ToString("MM-dd HH:mm"))<br />
+                                    维修:@OrDash(context.AssignedTo ?? context.CompletedBy)
+                                </MudTd>
+                                <MudTd>
+                                    <span>@context.Attachments.Count 份</span>
+                                    <InputFile OnChange="e => UploadRepairEvidenceAsync(context.Id, e)" />
+                                </MudTd>
+                                <MudTd>
+                                    @if (context.Status != RepairOrderStatus.Closed)
+                                    {
+                                        <MudButton Size="Size.Small" Color="Color.Success" Variant="Variant.Text"
+                                                   OnClick="() => CloseRepairAsync(context.Id)">验收关闭</MudButton>
+                                    }
+                                    else
+                                    {
+                                        <MudChip T="string" Size="Size.Small" Color="Color.Success">已关闭</MudChip>
+                                    }
+                                </MudTd>
+                            </RowTemplate>
+                        </MudTable>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">停机记录</MudText>
+                        <MudTable Items="_detail.Downtimes" Dense="true" Hover="true">
+                            <HeaderContent>
+                                <MudTh>分类</MudTh><MudTh>开始时间</MudTh><MudTh>结束时间</MudTh><MudTh>时长(分)</MudTh><MudTh>原因</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.Category</MudTd>
+                                <MudTd>@context.StartedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</MudTd>
+                                <MudTd>@(context.EndedAt?.ToLocalTime().ToString("yyyy-MM-dd HH:mm") ?? "进行中")</MudTd>
+                                <MudTd>@context.DurationMinutes(DateTime.UtcNow).ToString("0.#")</MudTd>
+                                <MudTd>@context.Reason</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    </MudTabPanel>
+
+                    <MudTabPanel Text="@($"备件与校准 ({_detail.Calibrations.Count})")">
+                        <div class="d-flex justify-end mb-2">
+                            <AuthorizeView Roles="Administrator,Engineer">
+                                <Authorized>
+                                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="() => OpenCalibrationDialogAsync(asset.Id)">
+                                        + 登记校准记录
+                                    </MudButton>
+                                </Authorized>
+                            </AuthorizeView>
+                        </div>
+                        <MudTable Items="_detail.Calibrations" Dense="true" Hover="true" Class="mb-3">
+                            <HeaderContent>
+                                <MudTh>校准日期</MudTh><MudTh>下次到期</MudTh><MudTh>证书编号</MudTh><MudTh>机构</MudTh><MudTh>结论</MudTh><MudTh>校准人</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.CalibratedAt.ToString("yyyy-MM-dd")</MudTd>
+                                <MudTd>@(context.NextDueAt?.ToString("yyyy-MM-dd") ?? "—")</MudTd>
+                                <MudTd>@OrDash(context.CertificateNo)</MudTd>
+                                <MudTd>@OrDash(context.Agency)</MudTd>
+                                <MudTd>@(context.Passed ? "合格" : "不合格")</MudTd>
+                                <MudTd>@context.CalibratedBy</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+
+                        <MudText Typo="Typo.subtitle2" Class="mb-1">备件消耗记录</MudText>
+                        <MudTable Items="_detail.SparePartUsages" Dense="true" Hover="true">
+                            <HeaderContent>
+                                <MudTh>备件</MudTh><MudTh>数量</MudTh><MudTh>领用人</MudTh><MudTh>时间</MudTh><MudTh>备注</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.SparePart.PartCode - @context.SparePart.Name</MudTd>
+                                <MudTd>@context.Quantity @context.SparePart.Unit</MudTd>
+                                <MudTd>@context.UsedBy</MudTd>
+                                <MudTd>@context.UsedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</MudTd>
+                                <MudTd>@OrDash(context.Remark)</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    </MudTabPanel>
+
+                    <MudTabPanel Text="@($"PLC 与配置变更历史 ({_detail.PlcHistory.Count})")">
+                        <MudTable Items="_detail.PlcHistory" Dense="true" Hover="true">
+                            <HeaderContent>
+                                <MudTh>时间</MudTh><MudTh>变更类型</MudTh><MudTh>原 PLC</MudTh><MudTh>新 PLC</MudTh><MudTh>原因</MudTh><MudTh>操作人</MudTh>
+                            </HeaderContent>
+                            <RowTemplate>
+                                <MudTd>@context.ChangedAt.ToLocalTime().ToString("yyyy-MM-dd HH:mm")</MudTd>
+                                <MudTd>@context.ChangeType</MudTd>
+                                <MudTd>@OrDash(context.PreviousPlcName)</MudTd>
+                                <MudTd>@OrDash(context.NewPlcName)</MudTd>
+                                <MudTd>@context.Reason</MudTd>
+                                <MudTd>@context.ChangedBy</MudTd>
+                            </RowTemplate>
+                        </MudTable>
+                    </MudTabPanel>
+                </MudTabs>
+            </MudPaper>
+        }
+    </MudItem>
+</MudGrid>
+
+@code {
+    private bool _busy;
+    private string _search = "";
+    private string _actor = "system";
+    private IReadOnlyList<AssetTreeNode> _tree = [];
+    private IReadOnlyList<EquipmentAsset> _allAssets = [];
+    private IReadOnlyList<Station> _stations = [];
+    private IReadOnlyList<PlcConnection> _plcs = [];
+    private IReadOnlyList<AlarmIncident> _recentAlarms = [];
+    private IReadOnlyList<AssetReminderItem> _reminders = [];
+    private AssetOverviewSummary _overview = new(0, 0, 0, 0, 0, 0, 0, 0, 0);
+    private AssetDetailView? _detail;
+    private int? _selectedAssetId;
+
+    protected override async Task OnInitializedAsync()
+    {
+        var state = await Auth.GetAuthenticationStateAsync();
+        _actor = state.User.Identity?.Name ?? "system";
+        await LoadAllAsync();
+    }
+
+    private async Task LoadAllAsync()
+    {
+        _busy = true;
+        try
+        {
+            _tree = await AssetService.GetAssetTreeAsync();
+            _allAssets = await AssetService.ListAssetsAsync();
+            _overview = await AssetService.GetOverviewSummaryAsync();
+            _reminders = await AssetService.ListDueRemindersAsync();
+            _stations = await ConfigRepo.GetStationsAsync();
+            _plcs = await ConfigRepo.GetPlcConnectionsAsync();
+            _recentAlarms = await AlarmService.ListAttentionAsync();
+
+            if (_selectedAssetId is null && _allAssets.Count > 0)
+            {
+                _selectedAssetId = _allAssets[0].Id;
+            }
+
+            if (_selectedAssetId.HasValue)
+            {
+                _detail = await AssetService.GetAssetDetailAsync(_selectedAssetId.Value);
+            }
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private async Task SelectAssetAsync(int assetId)
+    {
+        _selectedAssetId = assetId;
+        _detail = await AssetService.GetAssetDetailAsync(assetId);
+    }
+
+    private async Task RefreshRemindersAsync()
+    {
+        var updated = await AssetService.RefreshDueRemindersAsync();
+        await LoadAllAsync();
+        Toast.Success($"提醒扫描完成（更新 {updated} 项）");
+    }
+
+    private RenderFragment RenderTreeNode(AssetTreeNode node, int depth) => __builder =>
+    {
+        var matchesSearch = string.IsNullOrWhiteSpace(_search)
+            || node.Asset.AssetCode.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || node.Asset.Name.Contains(_search, StringComparison.OrdinalIgnoreCase)
+            || node.Asset.Model.Contains(_search, StringComparison.OrdinalIgnoreCase);
+
+        if (matchesSearch)
+        {
+            var isSelected = _selectedAssetId == node.Asset.Id;
+            <div style="@($"padding-left: {depth * 14}px;")" class="mb-1">
+                <MudButton FullWidth="true"
+                           Variant="@(isSelected ? Variant.Filled : Variant.Text)"
+                           Color="@(isSelected ? Color.Primary : Color.Default)"
+                           Style="justify-content: flex-start; text-transform: none;"
+                           OnClick="() => SelectAssetAsync(node.Asset.Id)">
+                    <span class="d-flex justify-space-between align-center" style="width: 100%;">
+                        <span>[@NodeTypeShort(node.Asset.NodeType)] @node.Asset.AssetCode · @node.Asset.Name</span>
+                        <MudChip T="string" Size="Size.Small" Color="@StatusColor(node.Asset.Status)">@StatusLabel(node.Asset.Status)</MudChip>
+                    </span>
+                </MudButton>
+            </div>
+        }
+
+        @foreach (var child in node.Children)
+        {
+            @RenderTreeNode(child, depth + 1)
+        }
+    };
+
+    private async Task OpenAssetDialogAsync(EquipmentAsset? existing, int? defaultParentId)
+    {
+        var parameters = new DialogParameters<AssetEditDialog>
+        {
+            { x => x.Existing, existing },
+            { x => x.DefaultParentId, defaultParentId },
+            { x => x.AllAssets, _allAssets },
+            { x => x.Stations, _stations },
+            { x => x.PlcConnections, _plcs },
+            { x => x.Actor, _actor }
+        };
+        var dialog = await DialogService.ShowAsync<AssetEditDialog>(existing is null ? "新增资产" : "编辑资产", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: SaveAssetCommand cmd })
+        {
+            try
+            {
+                var id = await AssetService.SaveAssetAsync(cmd);
+                _selectedAssetId = id;
+                await LoadAllAsync();
+                Toast.Success("设备资产已保存");
+            }
+            catch (Exception ex)
+            {
+                Toast.Error(ex.Message);
+            }
+        }
+    }
+
+    private async Task OpenReplacePlcDialogAsync(EquipmentAsset asset)
+    {
+        var parameters = new DialogParameters<AssetReplacePlcDialog>
+        {
+            { x => x.Asset, asset },
+            { x => x.PlcConnections, _plcs },
+            { x => x.Actor, _actor }
+        };
+        var dialog = await DialogService.ShowAsync<AssetReplacePlcDialog>("更换设备 PLC", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: ReplaceAssetPlcCommand cmd })
+        {
+            try
+            {
+                await AssetService.ReplaceAssetPlcAsync(cmd);
+                await LoadAllAsync();
+                Toast.Success("已更换 PLC 并保留完整历史记录");
+            }
+            catch (Exception ex)
+            {
+                Toast.Error(ex.Message);
+            }
+        }
+    }
+
+    private async Task OpenPlanDialogAsync(int assetId)
+    {
+        var parameters = new DialogParameters<MaintenancePlanDialog>
+        {
+            { x => x.AssetId, assetId },
+            { x => x.Actor, _actor }
+        };
+        var dialog = await DialogService.ShowAsync<MaintenancePlanDialog>("新增维保计划", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: SaveMaintenancePlanCommand cmd })
+        {
+            await AssetService.SaveMaintenancePlanAsync(cmd);
+            await LoadAllAsync();
+            Toast.Success("维保计划已保存");
+        }
+    }
+
+    private async Task GenerateTaskAsync(int planId)
+    {
+        await AssetService.GenerateTaskFromPlanAsync(planId, _actor);
+        await LoadAllAsync();
+        Toast.Success("已生成点检/保养任务");
+    }
+
+    private async Task CompleteTaskAsync(long taskId)
+    {
+        await AssetService.CompleteMaintenanceTaskAsync(new CompleteMaintenanceTaskCommand(taskId, _actor, "[]", "现场已完成点检/保养"));
+        await LoadAllAsync();
+        Toast.Success("点检/保养任务已完成");
+    }
+
+    private async Task OpenRepairDialogAsync(int assetId)
+    {
+        var parameters = new DialogParameters<RepairRecordDialog>
+        {
+            { x => x.AssetId, assetId },
+            { x => x.Alarms, _recentAlarms },
+            { x => x.Actor, _actor }
+        };
+        var dialog = await DialogService.ShowAsync<RepairRecordDialog>("创建故障维修单", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: CreateRepairRecordCommand cmd })
+        {
+            await AssetService.CreateRepairAsync(cmd);
+            await LoadAllAsync();
+            Toast.Success("维修单已创建");
+        }
+    }
+
+    private async Task CloseRepairAsync(long repairId)
+    {
+        await AssetService.UpdateRepairAsync(new UpdateRepairRecordCommand(
+            repairId,
+            RepairOrderStatus.Closed,
+            "现场排查定位完成",
+            "已修复并恢复运行",
+            null,
+            "现场验收通过",
+            true,
+            DateTime.UtcNow,
+            _actor));
+        await LoadAllAsync();
+        Toast.Success("维修单已验收关闭，关联停机已结束");
+    }
+
+    private async Task UploadRepairEvidenceAsync(long repairId, InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        await using var stream = file.OpenReadStream(maxAllowedSize: 10 * 1024 * 1024);
+        using var ms = new MemoryStream();
+        await stream.CopyToAsync(ms);
+        await AssetService.AddRepairAttachmentAsync(new AddRepairAttachmentCommand(
+            repairId,
+            file.Name,
+            file.ContentType,
+            ms.ToArray(),
+            "ManualUpload",
+            _actor));
+        await LoadAllAsync();
+        Toast.Success($"已上传维修证据：{file.Name}");
+    }
+
+    private async Task OpenCalibrationDialogAsync(int assetId)
+    {
+        var parameters = new DialogParameters<CalibrationRecordDialog>
+        {
+            { x => x.AssetId, assetId },
+            { x => x.Actor, _actor }
+        };
+        var dialog = await DialogService.ShowAsync<CalibrationRecordDialog>("登记设备校准", parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Small, FullWidth = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: AddCalibrationRecordCommand cmd })
+        {
+            await AssetService.AddCalibrationAsync(cmd);
+            await LoadAllAsync();
+            Toast.Success("校准记录已保存");
+        }
+    }
+
+    private string ResolvePlcName(int? plcId)
+        => plcId.HasValue
+            ? _plcs.FirstOrDefault(p => p.Id == plcId.Value) is { } p ? $"{p.Name} ({p.Host}:{p.Port})" : $"PLC#{plcId}"
+            : "未绑定";
+
+    private string ResolveStationName(int? stationId)
+        => stationId.HasValue
+            ? _stations.FirstOrDefault(s => s.Id == stationId.Value) is { } s ? $"{s.Code} - {s.Name}" : $"工站#{stationId}"
+            : "未绑定";
+
+    private static string OrDash(string? value) => string.IsNullOrWhiteSpace(value) ? "—" : value;
+
+    private static string NodeTypeLabel(AssetNodeType type) => type switch
+    {
+        AssetNodeType.Line => "产线",
+        AssetNodeType.Station => "工站",
+        AssetNodeType.Equipment => "设备",
+        AssetNodeType.Plc => "PLC",
+        AssetNodeType.Sensor => "传感器",
+        _ => type.ToString()
+    };
+
+    private static string NodeTypeShort(AssetNodeType type) => type switch
+    {
+        AssetNodeType.Line => "线",
+        AssetNodeType.Station => "站",
+        AssetNodeType.Equipment => "备",
+        AssetNodeType.Plc => "PLC",
+        AssetNodeType.Sensor => "传",
+        _ => "?"
+    };
+
+    private static string StatusLabel(AssetStatus status) => status switch
+    {
+        AssetStatus.InService => "在役",
+        AssetStatus.Idle => "闲置",
+        AssetStatus.Maintenance => "维护中",
+        AssetStatus.Faulted => "故障",
+        AssetStatus.Decommissioned => "报废",
+        _ => status.ToString()
+    };
+
+    private static Color StatusColor(AssetStatus status) => status switch
+    {
+        AssetStatus.InService => Color.Success,
+        AssetStatus.Faulted => Color.Error,
+        AssetStatus.Maintenance => Color.Warning,
+        _ => Color.Default
+    };
+
+    private static string TaskStatusLabel(MaintenanceTaskStatus status) => status switch
+    {
+        MaintenanceTaskStatus.Scheduled => "已排期",
+        MaintenanceTaskStatus.DueSoon => "即将到期",
+        MaintenanceTaskStatus.Overdue => "已超期",
+        MaintenanceTaskStatus.InProgress => "执行中",
+        MaintenanceTaskStatus.Completed => "已完成",
+        MaintenanceTaskStatus.Skipped => "已跳过",
+        _ => status.ToString()
+    };
+}

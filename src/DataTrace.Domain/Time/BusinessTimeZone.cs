@@ -310,6 +310,36 @@ public sealed class BusinessTimeZone
     public DateTimeOffset ToBusiness(DateTimeOffset instant)
         => TimeZoneInfo.ConvertTime(instant, TimeZone);
 
+    /// <summary>将持久化 UTC 时刻按业务时区实时换算为带来源标识的展示时间。</summary>
+    public DisplayTime ToDisplay(DateTimeOffset instant, TimeSource originSource = TimeSource.ServerUtc)
+    {
+        var utc = instant.ToUniversalTime();
+        var business = TimeZoneInfo.ConvertTime(utc, TimeZone);
+        var local = DateTime.SpecifyKind(business.DateTime, DateTimeKind.Unspecified);
+        var dst = DstInfoAt(utc);
+        return new DisplayTime(
+            local,
+            business,
+            Id,
+            dst.UtcOffsetMinutes,
+            dst.AdjustmentMinutes,
+            dst.IsDaylightSaving,
+            originSource,
+            TimeSource.DisplayLocal);
+    }
+
+    /// <summary>将持久化 UTC DateTime 按业务时区实时换算为带来源标识的展示时间。</summary>
+    public DisplayTime ToDisplay(DateTime utcDateTime, TimeSource originSource = TimeSource.ServerUtc)
+    {
+        var utc = utcDateTime.Kind switch
+        {
+            DateTimeKind.Utc => new DateTimeOffset(utcDateTime, TimeSpan.Zero),
+            DateTimeKind.Local => new DateTimeOffset(utcDateTime).ToUniversalTime(),
+            _ => new DateTimeOffset(DateTime.SpecifyKind(utcDateTime, DateTimeKind.Utc), TimeSpan.Zero)
+        };
+        return ToDisplay(utc, originSource);
+    }
+
     /// <summary>UTC 瞬间所在的月库键（业务时区口径）。</summary>
     public string MonthKey(DateTimeOffset instant)
         => ToLocal(instant).ToString("yyyyMM", CultureInfo.InvariantCulture);

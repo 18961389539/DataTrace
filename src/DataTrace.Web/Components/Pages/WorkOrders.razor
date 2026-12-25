@@ -3,6 +3,7 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Runtime
 @using DataTrace.Domain.Enums
+@using DataTrace.Domain.Validation
 @using DataTrace.Web.Services
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
@@ -18,6 +19,7 @@
             Busy="@_saving">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_orders.Count 张</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" title="系统当前激活配方">当前配方 @ActiveModelText</MudChip>
         <InfoHint Topic="HelpTexts.WorkOrderScope" />
         @if (CurrentOrder is { } current)
         {
@@ -31,6 +33,11 @@
                    StartIcon="@Icons.Material.Filled.AutoAwesome"
                    OnClick="@(() => AiUi.AskQuestion("请查询当前工单列表与产出/良率情况，总结在制工单进度、拖累直通率的工站与潜在风险。"))">
             AI 分析工单
+        </MudButton>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Disabled="_saving"
+                   StartIcon="@Icons.Material.Filled.UploadFile"
+                   OnClick="ImportOrders">
+            导入工单
         </MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving"
                    StartIcon="@(_saving ? Icons.Material.Filled.Sync : Icons.Material.Filled.Add)"
@@ -107,13 +114,16 @@
     <MudPaper Class="dt-filter-card mb-3" Elevation="0">
         <div class="d-flex align-center flex-wrap gap-3" role="group" aria-label="当前工单进度">
             <MudText Typo="Typo.subtitle2">当前工单 @progressOrder.Code 进度</MudText>
-            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">计划件 @(progress.PlannedQuantity?.ToString() ?? "—")</MudChip>
-            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">完工件 @progress.Completed</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">计划 @(progress.PlannedQuantity?.ToString() ?? "—")</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">已生产 @progress.ProducedQuantity</MudChip>
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">待生产 @(progress.RemainingQuantity?.ToString() ?? "—")</MudChip>
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">一次合格 @progress.FirstPassQualified</MudChip>
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">返工 @progress.Reworked</MudChip>
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Success">最终合格 @progress.FinalQualified</MudChip>
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error">报废 @progress.Scrapped</MudChip>
             <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">在制 @progress.InProgress</MudChip>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                       OnClick="@(() => ShowReconciliation(progressOrder))">产量对账</MudButton>
             <MudText Typo="Typo.caption" Class="dt-muted">@progress.UnitBasis</MudText>
         </div>
     </MudPaper>
@@ -149,9 +159,9 @@
                 @if (_progressByOrder.TryGetValue(context.Id, out var rowProgress))
                 {
                     <span title="@rowProgress.UnitBasis">
-                        计划 @(rowProgress.PlannedQuantity?.ToString() ?? "—") · 完工 @rowProgress.Completed
-                        · 一次合格 @rowProgress.FirstPassQualified · 返工 @rowProgress.Reworked
-                        · 最终合格 @rowProgress.FinalQualified · 报废 @rowProgress.Scrapped · 在制 @rowProgress.InProgress
+                        计划 @(rowProgress.PlannedQuantity?.ToString() ?? "—") · 已生产 @rowProgress.ProducedQuantity
+                        · 待生产 @(rowProgress.RemainingQuantity?.ToString() ?? "—")
+                        · 合格 @rowProgress.FinalQualified · 报废 @rowProgress.Scrapped · 在制 @rowProgress.InProgress
                     </span>
                 }
                 else
@@ -223,10 +233,26 @@
                                aria-label="@($"把工单 {context.Code} 设为当前")"
                                OnClick="@(() => SetCurrent(context))">设为当前</MudButton>
                 }
+                @if (WorkOrderRules.CanPause(context.Status))
+                {
+                    <MudButton Size="Size.Small" Color="Color.Warning" Variant="Variant.Text" Disabled="_saving"
+                               aria-label="@($"暂停工单 {context.Code}")"
+                               OnClick="@(() => PauseOrder(context))">暂停</MudButton>
+                }
+                @if (WorkOrderRules.CanComplete(context.Status))
+                {
+                    <MudButton Size="Size.Small" Color="Color.Success" Variant="Variant.Text" Disabled="_saving"
+                               aria-label="@($"完成工单 {context.Code}")"
+                               OnClick="@(() => CompleteOrder(context))">完成</MudButton>
+                }
+                <MudButton Size="Size.Small" Color="Color.Default" Variant="Variant.Text" Disabled="_saving"
+                           aria-label="@($"工单 {context.Code} 产量对账")"
+                           OnClick="@(() => ShowReconciliation(context))">对账</MudButton>
                 <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Text" Disabled="_saving"
-                           aria-label="@($"编辑工单 {context.Code}")"
-                           OnClick="@(() => ShowEditor(context))">编辑</MudButton>
-                <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text" Disabled="_saving"
+                           aria-label="@($"{(WorkOrderRules.CanModify(context.Status) ? "编辑" : "查看")}工单 {context.Code}")"
+                           OnClick="@(() => ShowEditor(context))">@(WorkOrderRules.CanModify(context.Status) ? "编辑" : "查看")</MudButton>
+                <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text"
+                           Disabled="@(_saving || !WorkOrderRules.CanModify(context.Status))"
                            aria-label="@($"删除工单 {context.Code}")"
                            OnClick="@(() => DeleteOrder(context))">删除</MudButton>
             </MudTd>
@@ -357,6 +383,7 @@
     {
         WorkOrderStatus.InProgress => Color.Primary,
         WorkOrderStatus.Completed => Color.Success,
+        WorkOrderStatus.Paused => Color.Warning,
         WorkOrderStatus.Cancelled => Color.Default,
         _ => Color.Info
     };
@@ -538,14 +565,14 @@
     }
 
     private static bool CanBeCurrent(WorkOrder order)
-        => order.Status is WorkOrderStatus.Pending or WorkOrderStatus.InProgress;
+        => WorkOrderRules.CanBeCurrent(order.Status);
 
     /// <summary>
-    /// 设为当前；工单型号与当前型号不一致时先问一句，确认后一并切换当前型号。
+    /// 设为当前：先进入工单切换审核弹窗，展示当前在制影响、配方差异与必填切换原因。
     /// </summary>
     private async Task SetCurrent(WorkOrder order)
     {
-        if (_saving)
+        if (_saving || !CanBeCurrent(order))
         {
             return;
         }
@@ -553,42 +580,38 @@
         var targetRecipe = order.RecipeId is int recipeId
             ? _recipes.FirstOrDefault(recipe => recipe.Id == recipeId)
             : null;
-        var switchModel = false;
-        if (order.RecipeId is null)
+        var previousCurrent = CurrentOrder;
+        var parameters = new DialogParameters<WorkOrderSwitchReviewDialog>
         {
-            Toast.Add("该工单未指定型号，只标记当前工单，当前型号保持不变", Severity.Info);
-        }
-        else if (targetRecipe is null)
+            { x => x.TargetOrder, order },
+            { x => x.CurrentOrder, previousCurrent },
+            { x => x.CurrentProgress, _currentProgress },
+            { x => x.TargetRecipe, targetRecipe },
+            { x => x.ActiveRecipe, _activeRecipe }
+        };
+        var dialog = await DialogService.ShowAsync<WorkOrderSwitchReviewDialog>(
+            $"工单切换审核 · {order.Code}", parameters, FormOptions);
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not WorkOrderSwitchReviewDialog.WorkOrderSwitchReviewResult review)
         {
-            Toast.Add("工单引用的型号已不存在，只标记当前工单", Severity.Warning);
-        }
-        else if (_activeRecipe?.Id != targetRecipe.Id)
-        {
-            var answer = await DialogService.ShowMessageBox(
-                "当前型号不一致",
-                $"工单 {order.Code} 的型号为 {ModelText(targetRecipe)}，" +
-                $"当前型号是 {(_activeRecipe is null ? "未选择" : ModelText(_activeRecipe))}。\n\n" +
-                "是否同时把当前型号切换为该工单的型号？不切换也能继续，只会在页面顶部提示不一致。\n\n" +
-                "注意：旧在制件继续属于原工单，新增件才归新工单；两项切换在同一事务内完成，任一步失败均保持原值。",
-                yesText: "同时切换当前型号", noText: "只设当前工单", cancelText: "取消");
-            if (answer is null)
-            {
-                return;
-            }
-
-            switchModel = answer == true;
+            return;
         }
 
+        var switchModel = review.SwitchRecipe;
         await Write("设为当前工单", async () =>
         {
+            var oldState = previousCurrent is null
+                ? "current=false"
+                : $"current=false; previousCurrent={previousCurrent.Code}";
             var workOrderAudit = await AuditOf(
-                "Activate", order.Code, "current=false", "current=true; status=生产中");
+                "Activate", order.Code, oldState,
+                $"current=true; status=生产中; reason={review.Reason}");
             if (switchModel && targetRecipe is not null)
             {
                 var recipeAudit = await AuditOf(
                     "Activate", targetRecipe.Code,
                     _activeRecipe is null ? "(none)" : $"{_activeRecipe.Code}/{_activeRecipe.Name}",
-                    $"{targetRecipe.Code}/{targetRecipe.Name}", "Recipe");
+                    $"{targetRecipe.Code}/{targetRecipe.Name}; workOrder={order.Code}; reason={review.Reason}", "Recipe");
                 if (Changes is IAtomicWorkOrderActivation atomic)
                 {
                     await atomic.SetCurrentWorkOrderAndRecipeAsync(
@@ -607,7 +630,7 @@
 
             await Reload();
             Toast.Add(switchModel && targetRecipe is not null
-                ? $"工单 {order.Code} 已设为当前，当前型号同步为 {targetRecipe.Code}；旧在制件继续属于原工单，新增件才归新工单"
+                ? $"工单 {order.Code} 已设为当前，当前配方同步为 {targetRecipe.Code}；旧在制件继续属于原工单，新增件才归新工单"
                 : $"工单 {order.Code} 已设为当前（状态改为生产中）；旧在制件继续属于原工单，新增件才归新工单", Severity.Success);
         });
     }
@@ -656,4 +679,82 @@
         await Reload();
         Toast.Add($"工单 {order.Code} 已删除", Severity.Success);
     });
+
+    private Task PauseOrder(WorkOrder order) => Write("暂停工单", async () =>
+    {
+        var confirmed = await DialogService.ShowMessageBox(
+            "暂停工单",
+            $"确定暂停工单「{order.Code}」？若为当前工单将同步取消当前标记，已进入产线的在制件仍保留原工单归属。",
+            yesText: "确认暂停", cancelText: "取消");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await Changes.PauseWorkOrderAsync(order.Id, await AuditOf(
+            "Pause", order.Code, $"status={DisplayLabels.WorkOrderStatusText(order.Status)}; current={order.IsCurrent}", "status=已暂停; current=false"));
+        await Reload();
+        Toast.Add($"工单 {order.Code} 已暂停", Severity.Success);
+    });
+
+    private Task CompleteOrder(WorkOrder order) => Write("完成工单", async () =>
+    {
+        var confirmed = await DialogService.ShowMessageBox(
+            "完成工单",
+            $"确定将工单「{order.Code}」标记为已完成？完成后工单将锁定，不能再被直接修改或删除。",
+            yesText: "确认完成", cancelText: "取消");
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        await Changes.CompleteWorkOrderAsync(order.Id, await AuditOf(
+            "Complete", order.Code, $"status={DisplayLabels.WorkOrderStatusText(order.Status)}; current={order.IsCurrent}", "status=已完成; current=false"));
+        await Reload();
+        Toast.Add($"工单 {order.Code} 已完成并锁定", Severity.Success);
+    });
+
+    private async Task ImportOrders()
+    {
+        if (_saving)
+        {
+            return;
+        }
+
+        var parameters = new DialogParameters<WorkOrderImportDialog>
+        {
+            { x => x.Recipes, _recipes },
+            { x => x.ExistingOrders, _orders }
+        };
+        var dialog = await DialogService.ShowAsync<WorkOrderImportDialog>("批量导入工单", parameters, FormOptions);
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not WorkOrderImportDialog.WorkOrderImportDialogResult import)
+        {
+            return;
+        }
+
+        await Write("导入工单", async () =>
+        {
+            var summary = await Changes.ImportWorkOrdersAsync(
+                import.Orders,
+                import.UpdateExisting,
+                await AuditOf("Import", $"batch:{import.Orders.Count}", null,
+                    $"count={import.Orders.Count}; updateExisting={import.UpdateExisting}"));
+            await Reload();
+            Toast.Add($"导入完成：新增 {summary.Created} 张，更新 {summary.Updated} 张，跳过 {summary.Skipped} 张", Severity.Success);
+        });
+    }
+
+    private async Task ShowReconciliation(WorkOrder order)
+    {
+        var progress = _progressByOrder.TryGetValue(order.Id, out var cached)
+            ? cached
+            : new WorkOrderProgress(order.PlannedQuantity, 0, 0, 0, 0, 0, 0);
+        var parameters = new DialogParameters<WorkOrderReconciliationDialog>
+        {
+            { x => x.Order, order },
+            { x => x.Progress, progress }
+        };
+        await DialogService.ShowAsync<WorkOrderReconciliationDialog>($"产量对账 · {order.Code}", parameters, FormOptions);
+    }
 }

@@ -47,6 +47,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             var stageSw = Stopwatch.StartNew();
             var buffers = await StationBlockReader.ReadAsync(plan, queue, ct).ConfigureAwait(false);
             evidenceCapture.PlcBuffers = buffers;
+            evidenceCapture.PlcPlan = plan;
             var palletCode = StationSampleDecoder.PalletCode(station, connection, plan.Plan, buffers);
             if (!PalletCodeValidator.IsValid(palletCode, out var palletError))
             {
@@ -83,6 +84,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                 stageSw.Restart();
                 evaluatedBuffers = await StationBlockReader.ReadAsync(historical, queue, ct).ConfigureAwait(false);
                 evidenceCapture.PlcBuffers = evaluatedBuffers;
+                evidenceCapture.PlcPlan = historical;
                 var historicalPallet = StationSampleDecoder.PalletCode(evaluatedStation, evaluatedConnection, historical.Plan, evaluatedBuffers);
                 if (!string.Equals(historicalPallet, palletCode, StringComparison.Ordinal))
                     throw new InvalidDataException("当前 PLC 配置与在制快照解码出的托盘码不一致，判定已阻塞");

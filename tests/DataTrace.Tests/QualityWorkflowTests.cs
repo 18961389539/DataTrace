@@ -505,6 +505,148 @@ public class QualityWorkflowTests
         Assert.Empty(await store.GetRelatedAlarmsAsync(999999));
     }
 
+    [Fact]
+    public async Task Capa_closed_loop_tracks_owner_due_escalation_attachments_stats_and_full_trace()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var config = context.Scope.ServiceProvider.GetRequiredService<ConfigDbContext>();
+        var station = await config.Stations.AsNoTracking().FirstAsync();
+        var source = Record(301, station, "20261008-000301", Judgement.Ng);
+        var verification = Record(302, station, "20261008-000302", Judgement.Ok);
+        var collectQuery = new FakeCollectQuery
+        {
+            Records =
+            {
+                [("202610", source.Id)] = source,
+                [("202610", verification.Id)] = verification
+            }
+        };
+        var factory = context.Scope.ServiceProvider.GetRequiredService<IDbContextFactory<ConfigDbContext>>();
+        var store = new QualityIncidentStore(factory, collectQuery, new EmptyUserAdministration());
+        var operatorActor = new QualityIncidentActor("operator", [AppRoles.Operator]);
+        var engineer = new QualityIncidentActor("engineer", [AppRoles.Engineer]);
+
+        var dueAt = DateTime.Now.AddHours(6);
+        var id = await store.CreateAsync(new CreateQualityIncidentRequest
+        {
+            RequestId = Guid.NewGuid(),
+            MonthKey = "202610",
+            RecordId = source.Id,
+            Title = "CAPA 闭环压装压力超限",
+            Description = "连续压装压力超限",
+            Severity = QualityIncidentSeverity.High,
+            Owner = "operator",
+            DueAt = dueAt
+        }, operatorActor);
+
+        var created = (await store.GetAsync(id))!;
+        Assert.Equal("operator", created.Incident.Owner);
+        Assert.Equal(dueAt, created.Incident.DueAt);
+        Assert.Equal("压力", created.Incident.PrimaryTagName);
+        Assert.False(string.IsNullOrWhiteSpace(created.Incident.ShiftCode));
+        var sourceEvidence = Assert.Single(created.Evidence);
+        Assert.Equal(64, sourceEvidence.ContentHash.Length);
+        Assert.Equal("CollectRecord", sourceEvidence.SourceType);
+
+        // 超期自动升级：L1 -> L2 且幂等。
+        var l1Count = await store.EscalateOverdueAsync(dueAt.AddHours(1));
+        Assert.Equal(1, l1Count);
+        var afterL1 = (await store.GetAsync(id))!;
+        Assert.Equal(1, afterL1.Incident.EscalationLevel);
+        Assert.Equal(AppRoles.Engineer, afterL1.Incident.EscalatedTo);
+
+        var l1Repeat = await store.EscalateOverdueAsync(dueAt.AddHours(2));
+        Assert.Equal(0, l1Repeat);
+
+        var l2Count = await store.EscalateOverdueAsync(dueAt.AddHours(5));
+        Assert.Equal(1, l2Count);
+        var afterL2 = (await store.GetAsync(id))!;
+        Assert.Equal(2, afterL2.Incident.EscalationLevel);
+        Assert.Equal(AppRoles.Administrator, afterL2.Incident.EscalatedTo);
+
+        // 上传证据文件并校验 SHA-256 哈希。
+        var payload = "station,pressure\nST01,12.5\n"u8.ToArray();
+        var attachment = await store.AddAttachmentAsync(
+            id,
+            new QualityIncidentAttachmentUpload(
+                "pressure_trace.csv",
+                "text/csv",
+                payload,
+                "DeviceExport",
+                "PLC-LOG-001",
+                QualityWorkflowStep.TemporaryMeasures),
+            afterL2.Incident.Version,
+            operatorActor);
+        Assert.Equal(64, attachment.Sha256Hash.Length);
+        Assert.Equal("DeviceExport", attachment.SourceType);
+        Assert.Equal("PLC-LOG-001", attachment.SourceReference);
+
+        var verifiedAttachment = await store.VerifyAttachmentAsync(id, attachment.Id);
+        Assert.True(verifiedAttachment.FileExists);
+        Assert.True(verifiedAttachment.IsIntact);
+
+        // 走完 CAPA 全流程并关闭。
+        var detail = (await store.GetAsync(id))!;
+        var v = detail.Incident.Version;
+        v = (await store.CompleteStepAsync(id, new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.TemporaryMeasures,
+            TemporaryMeasures = "隔离本批次在制品"
+        }, v, operatorActor)).Version;
+        v = (await store.CompleteStepAsync(id, new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.RootCauseAnalysis,
+            RootCauseCategory = "设备故障",
+            RootCauseAnalysis = "伺服压装传感器漂移",
+            PrimaryTagName = "压力"
+        }, v, operatorActor)).Version;
+        v = (await store.CompleteStepAsync(id, new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.CorrectiveActions,
+            CorrectiveActions = "更换传感器并重新标定",
+            CorrectiveActionDueAt = DateTime.Now.AddDays(1),
+            PreventiveActions = "增加开机点检互锁",
+            HorizontalDeployment = "同型号全线 3 个压装工站同步排查"
+        }, v, operatorActor)).Version;
+        v = (await store.CompleteStepAsync(id, new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.EffectivenessVerification,
+            VerificationResult = "连续复测 5 件合格",
+            VerificationMonthKey = "202610",
+            VerificationRecordId = verification.Id
+        }, v, operatorActor)).Version;
+        await store.CompleteStepAsync(id, new QualityIncidentStepCommand
+        {
+            Step = QualityWorkflowStep.Review,
+            ReviewApproved = true,
+            ReviewComment = "CAPA 闭环完整，同意结案"
+        }, v, engineer);
+
+        // 四维根因统计。
+        var stats = await store.GetRootCauseStatsAsync(new QualityRootCauseStatsQuery(ClosedOnly: true));
+        Assert.Equal(1, stats.TotalIncidents);
+        Assert.Single(stats.ByStation);
+        Assert.Single(stats.ByRecipe);
+        Assert.Single(stats.ByTag);
+        Assert.Single(stats.ByShift);
+        Assert.Equal("设备故障", stats.ByTag[0].TopCauseCategory);
+
+        // 结案报表完整处理过程追溯。
+        var report = await store.ListClosedReportAsync(new QualityIncidentClosedReportQuery());
+        var row = Assert.Single(report.Items);
+        Assert.Equal("operator", row.Owner);
+        Assert.Equal("压力", row.PrimaryTagName);
+        Assert.Equal("隔离本批次在制品", row.TemporaryMeasures);
+        Assert.Equal("伺服压装传感器漂移", row.RootCauseAnalysis);
+        Assert.Equal("更换传感器并重新标定", row.CorrectiveActions);
+        Assert.Equal("增加开机点检互锁", row.PreventiveActions);
+        Assert.Equal("同型号全线 3 个压装工站同步排查", row.HorizontalDeployment);
+        Assert.Equal(verification.SerialNo, row.VerificationSerialNo);
+        Assert.True(row.WasEscalated);
+        Assert.Equal(1, row.AttachmentCount);
+        Assert.True(row.TraceSteps.Count >= 6);
+    }
+
     private static QualityIncident Incident(
         long id,
         string stationCode,

@@ -55,7 +55,8 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
     /// </summary>
     public async Task RetryHeldPersistenceAsync(int stationId, short observedTriggerValue, CancellationToken cancellationToken)
     {
-        if (!_heldPersistence.TryGetValue(stationId, out var held) || DateTime.UtcNow < held.NextAttemptAtUtc)
+        var nowUtc = _clock.GetUtcNow().UtcDateTime;
+        if (!_heldPersistence.TryGetValue(stationId, out var held) || nowUtc < held.NextAttemptAtUtc)
             return;
 
         held.Attempts++;
@@ -86,7 +87,7 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
         }
 
         var seconds = Math.Min(60, 2 << Math.Min(held.Attempts - 1, 5));
-        held.NextAttemptAtUtc = DateTime.UtcNow.AddSeconds(seconds);
+        held.NextAttemptAtUtc = _clock.GetUtcNow().UtcDateTime.AddSeconds(seconds);
         var previous = _status.Stations.FirstOrDefault(x => x.StationId == stationId);
         if (previous is not null)
         {

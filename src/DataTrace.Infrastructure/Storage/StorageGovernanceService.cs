@@ -824,11 +824,68 @@ public sealed class StorageGovernanceService : IStorageGovernanceService
                             $"在制会话索引引用不存在的月库（会话 {session.SessionId}，产品 {session.SerialNo}）",
                             true));
                     }
+                    else if (hotExists)
+                    {
+                        indexAssociations++;
+                    }
                 }
             }
             catch (Exception ex) when (ex is not OperationCanceledException)
             {
                 findings.Add(new StorageIntegrityFinding("config-check-error", "High", "config", $"在制会话索引检查失败：{ex.Message}"));
+            }
+        }
+
+        // 若存在已发布的备份清单，校验其防篡改签名与引用完整性标记。
+        var backupsDir = Path.Combine(_paths.Root, "backups");
+        if (Directory.Exists(backupsDir))
+        {
+            var latestBackup = Directory.GetDirectories(backupsDir)
+                .Select(d => new DirectoryInfo(d))
+                .Where(d => !d.Name.StartsWith('.') && !d.Name.StartsWith("pre-restore-", StringComparison.OrdinalIgnoreCase) && !d.Name.StartsWith("upgrade-", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(d => d.CreationTimeUtc)
+                .FirstOrDefault(d => File.Exists(Path.Combine(d.FullName, "manifest.json")));
+            if (latestBackup is not null)
+            {
+                try
+                {
+                    var manifestText = await File.ReadAllTextAsync(Path.Combine(latestBackup.FullName, "manifest.json"), cancellationToken).ConfigureAwait(false);
+                    var doc = JsonSerializer.Deserialize<DataTrace.Application.Backup.BackupManifestDocument>(manifestText, DatabaseBackupService.ManifestJsonOpts);
+                    if (doc is not null && doc.Complete)
+                    {
+                        if (doc.Signature is not null)
+                        {
+                            var sig = DataTrace.Application.Backup.BackupManifestSigner.Verify(
+                                doc,
+                                ver => BackupSigningKeyResolver.ResolveForVersion(new DataTrace.Application.Configuration.BackupOptions(), ver));
+                            if (!sig.Valid && sig.Algorithm != DataTrace.Application.Backup.BackupManifestSigner.HmacSha256Algorithm)
+                            {
+                                findings.Add(new StorageIntegrityFinding(
+                                    "backup-manifest-tampered",
+                                    "Critical",
+                                    latestBackup.Name,
+                                    $"最新备份清单校验失败：{sig.Detail}"));
+                            }
+                        }
+
+                        if (!doc.ReferenceIntegrityOk)
+                        {
+                            findings.Add(new StorageIntegrityFinding(
+                                "backup-reference-broken",
+                                "High",
+                                latestBackup.Name,
+                                "最新备份清单标记曲线或原始归档引用不完整"));
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or JsonException or UnauthorizedAccessException)
+                {
+                    findings.Add(new StorageIntegrityFinding(
+                        "backup-manifest-unreadable",
+                        "High",
+                        latestBackup.Name,
+                        $"最新备份清单无法解析：{ex.Message}"));
+                }
             }
         }
 

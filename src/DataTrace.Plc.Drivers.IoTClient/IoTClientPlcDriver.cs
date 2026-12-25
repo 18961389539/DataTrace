@@ -258,9 +258,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                     PlcMetrics.OpWrite,
                     () =>
                     {
-                        var bytes = _connection.Brand == PlcBrand.OmronFins
-                            ? ToBytesBigEndian(words)
-                            : ToBytes(words);
+                        var bytes = ToBytes(words);
                         if (_connection.Brand == PlcBrand.SiemensS7 && words.Length > 1)
                         {
                             // 与读路径同一件事的逆运算：IoTClient 写之前会把整段字节倒序，
@@ -538,8 +536,15 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
         return 1;
     }
 
-    private static string ToClientAddress(PlcAddress address) =>
-        string.IsNullOrWhiteSpace(address.Original) ? $"{address.Area}{address.Offset}" : address.Original;
+    private string ToClientAddress(PlcAddress address)
+    {
+        if (_connection.Brand == PlcBrand.OmronFins && address.Area == "DM" && !address.IsBit)
+        {
+            return $"D{address.Offset}";
+        }
+
+        return string.IsNullOrWhiteSpace(address.Original) ? $"{address.Area}{address.Offset}" : address.Original;
+    }
 
     private static ushort[] ToWords(byte[] data, int wordCount)
     {

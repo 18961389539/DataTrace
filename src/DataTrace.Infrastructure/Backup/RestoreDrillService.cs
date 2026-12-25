@@ -74,6 +74,18 @@ public sealed class RestoreDrillService : IRestoreDrillService
         var corruptedFiles = 0;
         var backupFileCount = 0;
         long backupSizeBytes = 0;
+        var signatureVerified = false;
+        var signatureAlgorithm = "";
+        var signatureDetail = "";
+        var configMonthMappingVerified = false;
+        var spoolIncluded = false;
+        var spoolFileCount = 0;
+        var mesOutboxIncluded = false;
+        long mesOutboxTotalCount = 0;
+        long mesOutboxPendingCount = 0;
+        long mesOutboxDeadLetterCount = 0;
+        var traceabilityChainVerified = false;
+        var traceabilityChainDetail = "";
 
         async Task<bool> ExecuteStepAsync(string name, Func<Task<(bool Ok, string Detail)>> action)
         {
@@ -172,7 +184,19 @@ public sealed class RestoreDrillService : IRestoreDrillService
                     return (false, $"不支持的备份清单格式版本 {parsed.FormatVersion}");
                 }
 
+                var sigResult = BackupManifestSigner.Verify(
+                    parsed,
+                    keyVersion => BackupSigningKeyResolver.ResolveForVersion(_options.CurrentValue, keyVersion, _logger));
+                signatureVerified = sigResult.Valid;
+                signatureAlgorithm = sigResult.Algorithm;
+                signatureDetail = sigResult.Detail;
+                if (!sigResult.Valid)
+                {
+                    return (false, $"备份清单防篡改校验失败：{sigResult.Detail}");
+                }
+
                 manifest = parsed;
+                spoolIncluded = parsed.SpoolIncluded || parsed.Roots.Contains("spool", StringComparer.OrdinalIgnoreCase);
                 backupFileCount = parsed.Files.Count;
                 backupSizeBytes = parsed.Files.Sum(file => file.SizeBytes);
                 backupFinishedAt = ParseTimestamp(parsed.FinishedAt)
@@ -455,7 +479,147 @@ public sealed class RestoreDrillService : IRestoreDrillService
                 return (true, $"曲线文件校验通过 {verifiedCurveFiles} 个，原始归档校验通过 {verifiedArchiveFiles} 个");
             }).ConfigureAwait(false);
 
-            // 8. 数据库与外置文件一致性（复用存储维护扫描）
+            // 8. 配置库与月库对应关系、spool 与 MES Outbox 校验
+            await ExecuteStepAsync("verify-config-month-and-queues", async () =>
+            {
+                if (readOnlyConnections.Count == 0)
+                {
+                    return (false, "没有可用的只读连接");
+                }
+
+                var config = readOnlyConnections[0].Connection;
+                var restoredMonths = readOnlyConnections.Skip(1).Select(x => x.Label).ToHashSet(StringComparer.Ordinal);
+                var missingActiveMonths = new List<string>();
+                if (await TableExistsAsync(config, "ActiveSessions", cancellationToken).ConfigureAwait(false))
+                {
+                    var activeMonths = await QueryRowsAsync(
+                        config,
+                        """SELECT DISTINCT "MonthKey" FROM "ActiveSessions" WHERE "MonthKey" IS NOT NULL AND "MonthKey" <> '';""",
+                        cancellationToken).ConfigureAwait(false);
+                    foreach (var row in activeMonths)
+                    {
+                        var monthKey = row[0]?.ToString() ?? "";
+                        if (!string.IsNullOrWhiteSpace(monthKey) && !restoredMonths.Contains(monthKey))
+                        {
+                            missingActiveMonths.Add(monthKey);
+                        }
+                    }
+                }
+
+                if (missingActiveMonths.Count > 0)
+                {
+                    return (false, $"配置库 ActiveSessions 引用了缺失的月库：{string.Join(", ", missingActiveMonths)}");
+                }
+
+                if (await TableExistsAsync(config, "MesOutboxItems", cancellationToken).ConfigureAwait(false))
+                {
+                    mesOutboxIncluded = true;
+                    mesOutboxTotalCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems";""", cancellationToken).ConfigureAwait(false);
+                    mesOutboxPendingCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
+                    mesOutboxDeadLetterCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
+                }
+
+                var spoolDir = Path.Combine(isolatedDirectory, "spool");
+                spoolFileCount = Directory.Exists(spoolDir)
+                    ? Directory.EnumerateFiles(spoolDir, "*", SearchOption.AllDirectories).Count()
+                    : 0;
+                configMonthMappingVerified = true;
+
+                return (true,
+                    $"配置与月库映射一致（月库 {restoredMonths.Count} 个）；MES Outbox={(mesOutboxIncluded ? $"已包含({mesOutboxTotalCount}条，待发{mesOutboxPendingCount}，死信{mesOutboxDeadLetterCount})" : "无表")}；spool={spoolFileCount} 个文件");
+            }).ConfigureAwait(false);
+
+            // 9. 端到端业务链查询验证（记录 -> 会话 -> 曲线/原始归档 -> 产品追溯链）
+            await ExecuteStepAsync("verify-traceability-chain", async () =>
+            {
+                if (readOnlyConnections.Count == 0)
+                {
+                    return (false, "没有可用的只读连接");
+                }
+
+                var config = readOnlyConnections[0].Connection;
+                var configTraceRoutes = await TableExistsAsync(config, "TraceRoutes", cancellationToken).ConfigureAwait(false)
+                    ? await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "TraceRoutes";""", cancellationToken).ConfigureAwait(false)
+                    : 0;
+
+                long checkedRecords = 0;
+                long checkedCurves = 0;
+                long checkedArchives = 0;
+                long checkedProducts = 0;
+
+                foreach (var (label, connection) in readOnlyConnections.Skip(1))
+                {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    var sampleCollects = await QueryRowsAsync(
+                        connection,
+                        """
+                        SELECT c."Id", c."SessionId", c."ArchivePath", c."HasCurve"
+                        FROM "CollectRecords" c
+                        ORDER BY c."Id" DESC
+                        LIMIT 10;
+                        """,
+                        cancellationToken).ConfigureAwait(false);
+
+                    foreach (var row in sampleCollects)
+                    {
+                        checkedRecords++;
+                        var collectId = Convert.ToInt64(row[0]);
+                        var sessionId = row[1] is null or DBNull ? (long?)null : Convert.ToInt64(row[1]);
+                        var archivePath = row[2]?.ToString() ?? "";
+
+                        if (sessionId is { } sid)
+                        {
+                            var sessionExists = await QueryScalarLongAsync(
+                                connection,
+                                $"""SELECT COUNT(*) FROM "PalletSessions" WHERE "Id" = {sid};""",
+                                cancellationToken).ConfigureAwait(false);
+                            if (sessionExists == 0)
+                            {
+                                return (false, $"月库 {label} 采集记录 {collectId} 关联的托盘会话 {sid} 不存在");
+                            }
+                        }
+
+                        if (!string.IsNullOrWhiteSpace(archivePath))
+                        {
+                            var fullArchive = ResolveChildPath(Path.Combine(isolatedDirectory, "archive"), archivePath);
+                            if (!File.Exists(fullArchive))
+                            {
+                                return (false, $"月库 {label} 采集记录 {collectId} 原始归档文件不可读：{archivePath}");
+                            }
+
+                            checkedArchives++;
+                        }
+
+                        var curvePaths = await QueryRowsAsync(
+                            connection,
+                            $"""SELECT "RelativePath" FROM "CurveRecords" WHERE "CollectRecordId" = {collectId} AND "RelativePath" <> '';""",
+                            cancellationToken).ConfigureAwait(false);
+                        foreach (var curveRow in curvePaths)
+                        {
+                            var relCurve = curveRow[0]?.ToString() ?? "";
+                            var fullCurve = ResolveChildPath(Path.Combine(isolatedDirectory, "curves"), relCurve);
+                            if (!File.Exists(fullCurve))
+                            {
+                                return (false, $"月库 {label} 采集记录 {collectId} 曲线文件不可读：{relCurve}");
+                            }
+
+                            checkedCurves++;
+                        }
+                    }
+
+                    var productCount = await QueryScalarLongAsync(
+                        connection, """SELECT COUNT(*) FROM "ProductRecords";""", cancellationToken).ConfigureAwait(false);
+                    checkedProducts += productCount;
+                }
+
+                traceabilityChainVerified = true;
+                traceabilityChainDetail = checkedRecords == 0
+                    ? $"空库结构与追溯路由（{configTraceRoutes} 条）就绪"
+                    : $"抽检 {checkedRecords} 条采集记录、{checkedCurves} 个曲线文件、{checkedArchives} 个原始归档、{checkedProducts} 条产品记录，追溯链完整可读";
+                return (true, traceabilityChainDetail);
+            }).ConfigureAwait(false);
+
+            // 10. 数据库与外置文件一致性（复用存储维护扫描）
             await ExecuteStepAsync("database-file-consistency", async () =>
             {
                 foreach (var (_, connection) in readOnlyConnections)
@@ -491,6 +655,10 @@ public sealed class RestoreDrillService : IRestoreDrillService
         var rpoSeconds = backupFinishedAt is { } backupAt
             ? Math.Max(0, (started - backupAt).TotalSeconds)
             : 0;
+        var maxRpoSeconds = _options.CurrentValue.MaxRpoSeconds > 0 ? _options.CurrentValue.MaxRpoSeconds : 86400;
+        var maxRtoSeconds = _options.CurrentValue.MaxRtoSeconds > 0 ? _options.CurrentValue.MaxRtoSeconds : 300;
+        var rpoSloMet = backupFinishedAt is not null && rpoSeconds <= maxRpoSeconds;
+        var rtoSloMet = rtoSeconds <= maxRtoSeconds;
         var softwareVersion = manifest?.SoftwareVersion ?? "";
         var appVersion = manifest?.AppVersion ?? "";
         var configVersion = manifest?.ConfigVersion ?? 0;
@@ -512,11 +680,29 @@ public sealed class RestoreDrillService : IRestoreDrillService
             RtoSeconds = Math.Round(rtoSeconds, 3),
             RpoSeconds = Math.Round(rpoSeconds, 3),
             BackupFinishedAt = backupFinishedAt,
+            BackupFormatVersion = manifest?.FormatVersion ?? 0,
             SoftwareVersion = softwareVersion,
             AppVersion = appVersion,
             ConfigVersion = configVersion,
+            ConfigSchemaVersion = manifest?.ConfigSchemaVersion,
             BackupFileCount = backupFileCount,
             BackupSizeBytes = backupSizeBytes,
+            SignatureVerified = signatureVerified,
+            SignatureAlgorithm = signatureAlgorithm,
+            SignatureDetail = signatureDetail,
+            ConfigMonthMappingVerified = configMonthMappingVerified,
+            SpoolIncluded = spoolIncluded,
+            SpoolFileCount = spoolFileCount,
+            MesOutboxIncluded = mesOutboxIncluded,
+            MesOutboxTotalCount = mesOutboxTotalCount,
+            MesOutboxPendingCount = mesOutboxPendingCount,
+            MesOutboxDeadLetterCount = mesOutboxDeadLetterCount,
+            TraceabilityChainVerified = traceabilityChainVerified,
+            TraceabilityChainDetail = traceabilityChainDetail,
+            MaxRpoSeconds = maxRpoSeconds,
+            MaxRtoSeconds = maxRtoSeconds,
+            RpoSloMet = rpoSloMet,
+            RtoSloMet = rtoSloMet,
             Steps = steps,
             Months = months,
             RestoredCollectRecords = restoredCollect,
@@ -558,10 +744,18 @@ public sealed class RestoreDrillService : IRestoreDrillService
         {
             var latestDirectory = Path.Combine(_paths.Root, "restore-drills");
             Directory.CreateDirectory(latestDirectory);
+            var reportJson = JsonSerializer.Serialize(report, ReportJsonOpts);
             await File.WriteAllTextAsync(
                 Path.Combine(latestDirectory, "latest-report.json"),
-                JsonSerializer.Serialize(report, ReportJsonOpts),
+                reportJson,
                 CancellationToken.None).ConfigureAwait(false);
+            if (report.Success)
+            {
+                await File.WriteAllTextAsync(
+                    Path.Combine(latestDirectory, "last-success-report.json"),
+                    reportJson,
+                    CancellationToken.None).ConfigureAwait(false);
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {

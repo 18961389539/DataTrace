@@ -270,7 +270,13 @@ public sealed class MesReconciliationService : IMesReconciliationService
             outbox.BusinessCode,
             outbox.LastError,
             outbox.ResolvedBy,
-            outbox.ResolveReason);
+            outbox.ResolveReason,
+            outbox.NextAttemptAt,
+            outbox.LastResponseStatusCode,
+            outbox.LastResponseSummary,
+            outbox.InterfaceVersion,
+            outbox.TargetEndpoint,
+            outbox.AttemptCount);
 
     private sealed class Bucket
     {

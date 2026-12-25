@@ -19,6 +19,8 @@ public sealed class QualityIncidentQuery
     public QualityIncidentStatus? Status { get; init; }
     public QualityIncidentSeverity? Severity { get; init; }
     public int? StationId { get; init; }
+    public int? WorkOrderId { get; init; }
+    public string? WorkOrderCode { get; init; }
     public string? Owner { get; init; }
     public string? Keyword { get; init; }
     public int Skip { get; init; }
@@ -51,6 +53,18 @@ public sealed class QualityIncidentListItem
 
     /// <summary>距处置时限不足 2 小时或已超时（仅未关闭单）。</summary>
     public bool IsNearTimeout { get; init; }
+
+    /// <summary>超期自动升级等级（0 = 正常，>=1 = 已升级）。</summary>
+    public int EscalationLevel { get; init; }
+
+    public DateTime? EscalatedAt { get; init; }
+    public string? EscalatedTo { get; init; }
+    public string? PrimaryTagName { get; init; }
+    public string? ShiftCode { get; init; }
+    public string? ShiftName { get; init; }
+    public int? WorkOrderId { get; init; }
+    public string? WorkOrderCodeSnapshot { get; init; }
+    public string? WorkOrderModelSnapshot { get; init; }
 }
 
 public sealed class QualityIncidentListResult
@@ -64,6 +78,7 @@ public sealed class QualityIncidentDetails
     public required QualityIncident Incident { get; init; }
     public required IReadOnlyList<QualityIncidentEvidence> Evidence { get; init; }
     public required IReadOnlyList<QualityIncidentActivity> Activities { get; init; }
+    public IReadOnlyList<QualityIncidentAttachment> Attachments { get; init; } = [];
 }
 
 public sealed class CreateQualityIncidentRequest
@@ -80,6 +95,11 @@ public sealed class CreateQualityIncidentRequest
     public long? SourceAlarmId { get; init; }
     public DateTime? ScopeFrom { get; init; }
     public DateTime? ScopeTo { get; init; }
+    public string? Owner { get; init; }
+    public DateTime? DueAt { get; init; }
+    public string? PrimaryTagName { get; init; }
+    public string? ShiftCode { get; init; }
+    public string? ShiftName { get; init; }
 }
 
 public sealed class QualityIncidentActionCommand
@@ -145,8 +165,78 @@ public sealed class QualityIncidentClosedReportItem
     public string? SourceSerialNo { get; init; }
     public string? SourcePalletCode { get; init; }
     public int EvidenceCount { get; init; }
+    public int AttachmentCount { get; init; }
     public double DurationHours { get; init; }
+    public DateTime? DueAt { get; init; }
+    public int EscalationLevel { get; init; }
+    public bool WasEscalated => EscalationLevel > 0;
+    public string? PrimaryTagName { get; init; }
+    public string? ShiftCode { get; init; }
+    public string? ShiftName { get; init; }
+    public string? TemporaryMeasures { get; init; }
+    public string? TemporaryMeasuresBy { get; init; }
+    public DateTime? TemporaryMeasuresAt { get; init; }
+    public string? RootCauseAnalysis { get; init; }
+    public string? RootCauseAnalyzedBy { get; init; }
+    public DateTime? RootCauseAnalyzedAt { get; init; }
+    public string? CorrectiveActions { get; init; }
+    public DateTime? CorrectiveActionDueAt { get; init; }
+    public string? CorrectiveActionsBy { get; init; }
+    public DateTime? CorrectiveActionsAt { get; init; }
+    public string? PreventiveActions { get; init; }
+    public string? HorizontalDeployment { get; init; }
+    public string? VerifiedBy { get; init; }
+    public DateTime? VerifiedAt { get; init; }
+    public string? VerificationSerialNo { get; init; }
+    public string? ReviewedBy { get; init; }
+    public DateTime? ReviewedAt { get; init; }
+    public IReadOnlyList<QualityClosedReportTraceStep> TraceSteps { get; init; } = [];
 }
+
+public sealed record QualityClosedReportTraceStep(
+    DateTime At,
+    string Kind,
+    string Actor,
+    string Summary);
+
+public sealed record QualityIncidentAttachmentUpload(
+    string FileName,
+    string ContentType,
+    byte[] Content,
+    string SourceType,
+    string? SourceReference,
+    QualityWorkflowStep WorkflowStep);
+
+public sealed record QualityIncidentAttachmentVerification(
+    long AttachmentId,
+    string FileName,
+    string ExpectedSha256,
+    string? ActualSha256,
+    bool FileExists,
+    bool IsIntact);
+
+public sealed record QualityRootCauseStatsQuery(
+    DateTime? From = null,
+    DateTime? To = null,
+    int? StationId = null,
+    string? RecipeCode = null,
+    bool ClosedOnly = false);
+
+public sealed record QualityRootCauseDimensionStat(
+    string Key,
+    string Label,
+    string TopCauseCategory,
+    int TotalIncidents,
+    int ClosedIncidents,
+    double AverageDurationHours,
+    IReadOnlyDictionary<string, int> CauseCounts);
+
+public sealed record QualityRootCauseStatsResult(
+    int TotalIncidents,
+    IReadOnlyList<QualityRootCauseDimensionStat> ByStation,
+    IReadOnlyList<QualityRootCauseDimensionStat> ByRecipe,
+    IReadOnlyList<QualityRootCauseDimensionStat> ByTag,
+    IReadOnlyList<QualityRootCauseDimensionStat> ByShift);
 
 public sealed class QualityIncidentClosedReportResult
 {
@@ -213,4 +303,10 @@ public interface IQualityIncidentService
     Task SubmitForReviewAsync(long id, QualityIncidentReviewSubmission command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default);
     Task ReviewAsync(long id, QualityIncidentReviewCommand command, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default);
     Task ReopenAsync(long id, string reason, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default);
+    Task UpdateDueAtAsync(long id, DateTime dueAt, string reason, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default);
+    Task<QualityIncidentAttachment> AddAttachmentAsync(long id, QualityIncidentAttachmentUpload upload, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default);
+    Task<(QualityIncidentAttachment Attachment, byte[] Content)> GetAttachmentContentAsync(long incidentId, long attachmentId, CancellationToken cancellationToken = default);
+    Task<QualityIncidentAttachmentVerification> VerifyAttachmentAsync(long incidentId, long attachmentId, CancellationToken cancellationToken = default);
+    Task<int> EscalateOverdueAsync(DateTime? now = null, CancellationToken cancellationToken = default);
+    Task<QualityRootCauseStatsResult> GetRootCauseStatsAsync(QualityRootCauseStatsQuery query, CancellationToken cancellationToken = default);
 }

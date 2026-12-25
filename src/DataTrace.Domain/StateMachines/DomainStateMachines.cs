@@ -133,6 +133,7 @@ public static class AlarmIncidentTransitions
     public const string TriggerSuppress = "Suppress";
     public const string TriggerEscalate = "Escalate";
     public const string TriggerClose = "Close";
+    public const string TriggerResume = "Resume";
     public const string TriggerReactivate = "Reactivate";
     public const string TriggerReactivateOwned = "ReactivateOwned";
 
@@ -166,6 +167,11 @@ public static class AlarmIncidentTransitions
         new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Recovered, TriggerClose, AlarmIncidentState.Closed, RequireReason: true),
         new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Suppressed, TriggerClose, AlarmIncidentState.Closed, RequireReason: true),
 
+        new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Suppressed, TriggerResume, AlarmIncidentState.Raised),
+        new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Suppressed, TriggerReactivate, AlarmIncidentState.Raised),
+        new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Suppressed, TriggerReactivateOwned, AlarmIncidentState.Acknowledged),
+        new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Suppressed, TriggerRecoverCondition, AlarmIncidentState.Recovered),
+
         new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Recovered, TriggerReactivate, AlarmIncidentState.Raised),
         new StateTransitionRule<AlarmIncidentState>(AlarmIncidentState.Recovered, TriggerReactivateOwned, AlarmIncidentState.Acknowledged)
     ]);
@@ -186,7 +192,7 @@ public static class AlarmIncidentTransitions
             return incident.Status;
         }
 
-        if (incident.SuppressedAt is not null)
+        if (incident.SuppressedAt is not null && incident.AutoResumedAt is null)
         {
             return AlarmIncidentState.Suppressed;
         }

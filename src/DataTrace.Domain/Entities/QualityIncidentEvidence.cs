@@ -18,4 +18,10 @@ public sealed class QualityIncidentEvidence
     public Judgement Judgement { get; set; }
     public short ResultCode { get; set; }
     public string TagSnapshotJson { get; set; } = "[]";
+    /// <summary>证据来源类型（如 CollectRecord / SourceAlarm / ManualLink）。</summary>
+    public string SourceType { get; set; } = "CollectRecord";
+    /// <summary>证据来源标识（如 monthKey:recordId）。</summary>
+    public string SourceReference { get; set; } = "";
+    /// <summary>证据快照 SHA-256 哈希，确保结构化证据不可篡改。</summary>
+    public string ContentHash { get; set; } = "";
 }

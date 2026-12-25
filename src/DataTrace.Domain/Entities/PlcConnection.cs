@@ -16,6 +16,15 @@ public class PlcConnection
     public bool Enabled { get; set; } = true;
     public string? Extra { get; set; }
 
+    /// <summary>现场交换机与端口备注（例如：SW-LINE1-02 / Gi1/0/8）。</summary>
+    public string? SwitchPortRemark { get; set; }
+
+    /// <summary>可选 PLC 系统时钟寄存器起始地址（留空则按品牌默认或跳过）。</summary>
+    public string? ClockAddress { get; set; }
+
+    /// <summary>可选 PLC 时钟编码格式（Auto / BcdYmdHms / WordYmdHms / UnixSeconds32 / S7DateAndTime）。</summary>
+    public string? ClockFormat { get; set; }
+
     public ICollection<Station> Stations { get; set; } = new List<Station>();
     public HeartbeatSettings? Heartbeat { get; set; }
 }

@@ -75,6 +75,19 @@ public interface IConfigurationChanges
 
     Task SetCurrentWorkOrderAsync(int? id, ConfigAudit audit, CancellationToken cancellationToken = default);
 
+    Task PauseWorkOrderAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    Task CompleteWorkOrderAsync(int id, ConfigAudit audit, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
+
+    Task<DataTrace.Application.Runtime.WorkOrderImportResult> ImportWorkOrdersAsync(
+        IReadOnlyList<WorkOrder> orders,
+        bool updateExisting,
+        ConfigAudit audit,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new DataTrace.Application.Runtime.WorkOrderImportResult(0, 0, 0));
+
     /// <summary>
     /// 单一应用命令：同一事务内设置当前工单，并可同时切换当前型号；任何一步失败两项均保持原值。
     /// switchRecipeId 为 null 时只设置当前工单，保留用户主动选择“只设工单”的分支。

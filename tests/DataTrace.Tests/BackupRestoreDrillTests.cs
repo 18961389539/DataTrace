@@ -319,6 +319,77 @@ public class RestoreDrillTests
         SqliteConnection.ClearAllPools();
     }
 
+    [Fact]
+    public async Task Signed_manifest_detects_tampering_and_preserves_last_successful_drill_timestamp()
+    {
+        using var workspace = new TempWorkspace();
+        var paths = new DataRootPaths(workspace.Path("data"));
+        Directory.CreateDirectory(paths.RuntimeDirectory);
+        await SeedConfigDatabaseAsync(paths.ConfigDbPath);
+        await SeedRuntimeAndFilesAsync(paths);
+        await File.WriteAllTextAsync(Path.Combine(paths.SpoolDirectory, "pending.spool.json"), "{}");
+
+        // 生成独立 HMAC 密钥环（位于 DataRoot 之外）
+        var keyFile = workspace.Path("secrets", "backup-signing-keys.json");
+        var keyRing = new BackupKeyRing(
+            [new BackupEncryptionKey(1, RandomNumberGenerator.GetBytes(32), DateTimeOffset.UtcNow)],
+            1);
+        keyRing.SaveToFile(keyFile);
+
+        var options = new StubBackupOptions(new BackupOptions { SigningKeyPath = keyFile });
+        var backupService = new DatabaseBackupService(
+            paths,
+            options,
+            new RuntimeDbFactory(paths.RuntimeDirectory),
+            new DataMaintenanceBarrier(),
+            NullLogger<DatabaseBackupService>.Instance);
+
+        var backup = await backupService.RunBackupAsync();
+        Assert.True(backup.Success, backup.Error);
+
+        var manifestPath = Path.Combine(backup.BackupPath!, "manifest.json");
+        var manifestDoc = JsonSerializer.Deserialize<BackupManifestDocument>(
+            await File.ReadAllTextAsync(manifestPath), DatabaseBackupService.ManifestJsonOpts)!;
+        Assert.NotNull(manifestDoc.Signature);
+        Assert.Equal(BackupManifestSigner.HmacSha256Algorithm, manifestDoc.Signature!.Algorithm);
+        Assert.True(manifestDoc.SpoolIncluded);
+        Assert.Equal(1, manifestDoc.SpoolFileCount);
+        Assert.True(manifestDoc.MesOutboxIncluded);
+        Assert.True(manifestDoc.ReferenceIntegrityOk);
+        Assert.NotNull(manifestDoc.ConfigMonthMapping);
+        Assert.Single(manifestDoc.ConfigMonthMapping!.Months);
+
+        var drill = new RestoreDrillService(paths, options, NullLogger<RestoreDrillService>.Instance);
+        var okReport = await drill.RunAsync(new RestoreDrillRequest { BackupSetPath = backup.BackupPath });
+        Assert.True(okReport.Success, okReport.FailureReason);
+        Assert.True(okReport.SignatureVerified);
+        Assert.Equal(BackupManifestSigner.HmacSha256Algorithm, okReport.SignatureAlgorithm);
+        Assert.True(okReport.ConfigMonthMappingVerified);
+        Assert.True(okReport.SpoolIncluded);
+        Assert.Equal(1, okReport.SpoolFileCount);
+        Assert.True(okReport.MesOutboxIncluded);
+        Assert.True(okReport.TraceabilityChainVerified);
+        Assert.True(okReport.RpoSloMet);
+        Assert.True(okReport.RtoSloMet);
+
+        var statusAfterSuccess = backupService.GetStatus();
+        Assert.NotNull(statusAfterSuccess.LastSuccessfulRestoreDrillAt);
+        var lastSuccessAt = statusAfterSuccess.LastSuccessfulRestoreDrillAt!.Value;
+
+        // 篡改 manifest.json 中的 configVersion（未重签 HMAC），演练必须识别并失败，且保留上次成功演练时间
+        manifestDoc.ConfigVersion = 999;
+        await File.WriteAllTextAsync(manifestPath, JsonSerializer.Serialize(manifestDoc, DatabaseBackupService.ManifestJsonOpts));
+
+        var tamperedReport = await drill.RunAsync(new RestoreDrillRequest { BackupSetPath = backup.BackupPath });
+        Assert.False(tamperedReport.Success);
+        Assert.False(tamperedReport.SignatureVerified);
+        Assert.Contains("防篡改", tamperedReport.FailureReason);
+
+        var statusAfterFailure = backupService.GetStatus();
+        Assert.False(statusAfterFailure.LastRestoreDrillSuccess);
+        Assert.Equal(lastSuccessAt, statusAfterFailure.LastSuccessfulRestoreDrillAt);
+    }
+
     private sealed class StubBackupOptions(BackupOptions value) : IOptionsMonitor<BackupOptions>
     {
         public BackupOptions CurrentValue { get; } = value;

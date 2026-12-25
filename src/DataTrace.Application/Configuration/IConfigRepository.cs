@@ -22,6 +22,9 @@ public sealed class AppConfigurationSnapshot
 
     /// <summary>Immutable configuration revision referenced by collection/session snapshots.</summary>
     public long? ConfigurationRevisionId { get; init; }
+
+    /// <summary>当前生效配置修订的操作人（来自最近一次发布的配置修订）。</summary>
+    public string? ConfigurationOperator { get; init; }
 }
 
 public sealed record ConfigurationRevisionSummary(
@@ -31,7 +34,14 @@ public sealed record ConfigurationRevisionSummary(
     ConfigurationVersionState Status = ConfigurationVersionState.Published,
     string ContentHash = "",
     DateTime? PublishedAt = null,
-    int? BaseVersion = null);
+    int? BaseVersion = null,
+    ConfigurationRolloutStage RolloutStage = ConfigurationRolloutStage.None,
+    long? SourceDraftId = null,
+    string? PilotStationsJson = null,
+    ConfigurationVerificationStatus VerificationStatus = ConfigurationVerificationStatus.Pending,
+    string? VerificationSummaryJson = null,
+    DateTime? VerifiedAt = null,
+    string? RollbackRecommendationJson = null);
 
 /// <summary>
 /// 单个托盘会话的 MES 出站状态：时序视图的终点要用的那一节。
@@ -259,6 +269,21 @@ public interface IConfigRepository
     /// <summary>设置当前工单（null = 取消）；最多一张，设为当前会同时把状态改为生产中。</summary>
     Task SetCurrentWorkOrderAsync(int? id, CancellationToken cancellationToken = default);
 
+    /// <summary>暂停生产中的工单；若为当前工单则自动取消当前标记。</summary>
+    Task PauseWorkOrderAsync(int id, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前仓储未实现工单暂停");
+
+    /// <summary>完成工单；完成后不可再直接修改或删除，若为当前工单则自动取消当前标记。</summary>
+    Task CompleteWorkOrderAsync(int id, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前仓储未实现工单完成");
+
+    /// <summary>批量导入工单；拒绝覆盖已完成工单。</summary>
+    Task<DataTrace.Application.Runtime.WorkOrderImportResult> ImportWorkOrdersAsync(
+        IReadOnlyList<WorkOrder> orders,
+        bool updateExisting = false,
+        CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("当前仓储未实现工单导入");
+
     /// <summary>
     /// 单一事务写入：设置当前工单并可选同时切换当前型号。第二步失败时两项都保持原值。
     /// 默认实现仅用于兼容旧替身，真实仓储必须原子实现。
@@ -360,6 +385,15 @@ public interface IConfigRepository
     /// 记录发布元数据与差异影响，并把旧版本标记为 Deprecated。
     /// </summary>
     Task<ConfigurationVersionSnapshot> PublishDraftRevisionAsync(PublishConfigurationDraftCommand command, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// 在同一事务内执行小范围工站试运行发布：仅将草稿中选定试点工站的变更合并到当前在线配置，
+    /// 生成独立不可变版本号与内容哈希，并保留原草稿供后续全线发布。
+    /// </summary>
+    Task<ConfigurationVersionSnapshot> PublishPilotDraftRevisionAsync(PublishPilotConfigurationDraftCommand command, CancellationToken cancellationToken = default);
+
+    /// <summary>写入发布后自动验证状态、验证结果明细与异常回滚建议。</summary>
+    Task<ConfigurationVersionSnapshot> UpdateRevisionVerificationAsync(UpdateConfigurationVerificationCommand command, CancellationToken cancellationToken = default);
 
     /// <summary>将已发布版本标记为 Deprecated（不改变在线配置内容）。</summary>
     Task<ConfigurationVersionSnapshot> DeprecateVersionAsync(DeprecateConfigurationVersionCommand command, CancellationToken cancellationToken = default);

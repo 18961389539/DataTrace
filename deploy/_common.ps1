@@ -790,3 +790,50 @@ function Backup-DtUpgrade {
 
     return $dest
 }
+
+function Get-DtUpgradeStatePath([string]$InstallDir) {
+    return (Join-Path (Join-Path $InstallDir 'backups') 'upgrade-in-progress.json')
+}
+
+function Write-DtUpgradeState {
+    param(
+        [Parameter(Mandatory)][string]$InstallDir,
+        [Parameter(Mandatory)][string]$BackupDir,
+        [Parameter(Mandatory)][string]$Stage,
+        [string]$PreviousVersion = '',
+        [string]$TargetVersion = ''
+    )
+    $statePath = Get-DtUpgradeStatePath -InstallDir $InstallDir
+    $dir = Split-Path -Parent $statePath
+    if (-not (Test-Path -LiteralPath $dir)) {
+        New-Item -ItemType Directory -Path $dir -Force | Out-Null
+    }
+    $state = [ordered]@{
+        BackupDir       = $BackupDir
+        Stage           = $Stage
+        PreviousVersion = $PreviousVersion
+        TargetVersion   = $TargetVersion
+        UpdatedAt       = (Get-Date).ToString('o')
+    }
+    [System.IO.File]::WriteAllText(
+        $statePath,
+        ($state | ConvertTo-Json -Depth 4),
+        [System.Text.UTF8Encoding]::new($false))
+}
+
+function Read-DtUpgradeState([string]$InstallDir) {
+    $statePath = Get-DtUpgradeStatePath -InstallDir $InstallDir
+    if (-not (Test-Path -LiteralPath $statePath -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $statePath -Raw -Encoding UTF8 | ConvertFrom-Json)
+    } catch {
+        return $null
+    }
+}
+
+function Clear-DtUpgradeState([string]$InstallDir) {
+    $statePath = Get-DtUpgradeStatePath -InstallDir $InstallDir
+    if (Test-Path -LiteralPath $statePath -PathType Leaf) {
+        Remove-Item -LiteralPath $statePath -Force -ErrorAction SilentlyContinue
+    }
+}

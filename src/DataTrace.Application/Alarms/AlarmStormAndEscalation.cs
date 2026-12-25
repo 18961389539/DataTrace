@@ -614,13 +614,65 @@ public sealed record AlarmAnalyticsRecord(
     DateTime? ClosedAt,
     AlarmIncidentState Status,
     int OccurrenceCount = 1,
-    bool CausedLineStop = false);
+    bool CausedLineStop = false,
+    string? CloseReason = null,
+    string? LineName = null,
+    bool IsRootCause = false,
+    long? RootIncidentId = null);
 
 public sealed record AlarmStationParetoItem(
     string Station,
     int Count,
     double Share,
     double CumulativeShare);
+
+public sealed record AlarmCloseReasonStat(
+    string Reason,
+    int Count,
+    double Share);
+
+public sealed record AlarmStationRankingItem(
+    int? StationId,
+    string Station,
+    int TotalCount,
+    int ActiveCount,
+    int RepeatedCount,
+    double Share,
+    double CumulativeShare);
+
+public sealed record AlarmLineRankingItem(
+    string LineName,
+    int TotalCount,
+    int ActiveCount,
+    int RepeatedCount,
+    double Share);
+
+public sealed record AlarmStormTimelineNode(
+    long IncidentId,
+    string Key,
+    LineAlarmKind Kind,
+    string Message,
+    DateTime OccurredAt,
+    AlarmIncidentState Status,
+    bool IsRootCause,
+    long? RootIncidentId,
+    int OccurrenceCount);
+
+public sealed record AlarmStormTimelineEntry(
+    long StormId,
+    string ClusterKey,
+    int? StationId,
+    string? StationCode,
+    string RootCauseKey,
+    LineAlarmKind RootCauseKind,
+    string RootCauseMessage,
+    DateTime StartedAt,
+    DateTime EndedAt,
+    int TotalIncidents,
+    int TotalOccurrences,
+    int DependentCount,
+    bool StillActive,
+    IReadOnlyList<AlarmStormTimelineNode> Nodes);
 
 public sealed record AlarmAnalyticsReport(
     int TotalAlarms,
@@ -631,9 +683,16 @@ public sealed record AlarmAnalyticsReport(
     IReadOnlyList<(string Alarm, int Count)> TopRepeated,
     IReadOnlyList<AlarmStationParetoItem> StationPareto,
     double TotalLineStopHours,
-    IReadOnlyDictionary<string, int> CountBySeverity);
+    IReadOnlyDictionary<string, int> CountBySeverity,
+    int RecoveredAlarms = 0,
+    int RepeatedAlarmCount = 0,
+    int AckSampleCount = 0,
+    int RecoverySampleCount = 0,
+    IReadOnlyList<AlarmCloseReasonStat>? CloseReasons = null,
+    IReadOnlyList<AlarmStationRankingItem>? StationRankings = null,
+    IReadOnlyList<AlarmLineRankingItem>? LineRankings = null);
 
-/// <summary>报警分析报表计算：次数、持续时间、接手/恢复平均时间、未处理数、重复 Top、工站 Pareto 与停线时长。</summary>
+/// <summary>报警分析报表计算：次数、持续时间、接手/恢复平均时间、未处理数、重复 Top、关闭原因、工站/产线排行榜与停线时长。</summary>
 public static class AlarmAnalyticsCalculator
 {
     public static AlarmAnalyticsReport Analyze(IEnumerable<AlarmAnalyticsRecord> records, int top = 5)
@@ -649,7 +708,9 @@ public static class AlarmAnalyticsCalculator
             .Select(x => (x.end!.Value - x.raised).TotalMinutes)
             .ToList();
 
+        // 已恢复（Recovered）与已关闭（Closed）均不计入当前未解除故障。
         var open = list.Count(x => x.Status is not (AlarmIncidentState.Closed or AlarmIncidentState.Recovered));
+        var recoveredCount = list.Count(x => x.Status == AlarmIncidentState.Recovered);
         var unacked = list.Count(x => x.AcknowledgedAt is null && x.Status is not (AlarmIncidentState.Closed or AlarmIncidentState.Recovered));
 
         var repeated = list
@@ -661,23 +722,71 @@ public static class AlarmAnalyticsCalculator
             .ToList();
 
         var total = list.Sum(x => Math.Max(1, x.OccurrenceCount));
+        var repeatedAlarmCount = list.Sum(x => Math.Max(0, Math.Max(1, x.OccurrenceCount) - 1));
+
         var byStation = list
-            .GroupBy(x => string.IsNullOrWhiteSpace(x.StationCode) ? (x.StationId?.ToString() ?? "未分站") : x.StationCode!)
-            .Select(g => (Station: g.Key, Count: g.Sum(x => Math.Max(1, x.OccurrenceCount))))
-            .OrderByDescending(x => x.Count)
+            .GroupBy(x => (
+                StationId: x.StationId is > 0 ? x.StationId : null,
+                Station: string.IsNullOrWhiteSpace(x.StationCode)
+                    ? (x.StationId is > 0 ? $"工站 #{x.StationId}" : "全线／系统")
+                    : x.StationCode!))
+            .Select(g => (
+                g.Key.StationId,
+                g.Key.Station,
+                TotalCount: g.Sum(x => Math.Max(1, x.OccurrenceCount)),
+                ActiveCount: g.Count(x => x.Status is not (AlarmIncidentState.Closed or AlarmIncidentState.Recovered or AlarmIncidentState.Suppressed)),
+                RepeatedCount: g.Sum(x => Math.Max(0, Math.Max(1, x.OccurrenceCount) - 1))))
+            .OrderByDescending(x => x.TotalCount)
             .ThenBy(x => x.Station, StringComparer.Ordinal)
             .ToList();
         var pareto = new List<AlarmStationParetoItem>();
+        var stationRankings = new List<AlarmStationRankingItem>();
         var running = 0;
         foreach (var item in byStation)
         {
-            running += item.Count;
-            pareto.Add(new AlarmStationParetoItem(
+            running += item.TotalCount;
+            var share = total == 0 ? 0 : (double)item.TotalCount / total;
+            var cumShare = total == 0 ? 0 : (double)running / total;
+            pareto.Add(new AlarmStationParetoItem(item.Station, item.TotalCount, share, cumShare));
+            stationRankings.Add(new AlarmStationRankingItem(
+                item.StationId,
                 item.Station,
-                item.Count,
-                total == 0 ? 0 : (double)item.Count / total,
-                total == 0 ? 0 : (double)running / total));
+                item.TotalCount,
+                item.ActiveCount,
+                item.RepeatedCount,
+                share,
+                cumShare));
         }
+
+        var lineRankings = list
+            .GroupBy(x => string.IsNullOrWhiteSpace(x.LineName)
+                ? (x.StationId is > 0 ? "产线工站区" : "整线公共系统")
+                : x.LineName!, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var count = g.Sum(x => Math.Max(1, x.OccurrenceCount));
+                return new AlarmLineRankingItem(
+                    g.Key,
+                    count,
+                    g.Count(x => x.Status is not (AlarmIncidentState.Closed or AlarmIncidentState.Recovered or AlarmIncidentState.Suppressed)),
+                    g.Sum(x => Math.Max(0, Math.Max(1, x.OccurrenceCount) - 1)),
+                    total == 0 ? 0 : (double)count / total);
+            })
+            .OrderByDescending(x => x.TotalCount)
+            .ThenBy(x => x.LineName, StringComparer.Ordinal)
+            .ToList();
+
+        var closedItems = list.Where(x => x.Status == AlarmIncidentState.Closed).ToList();
+        var closeReasonTotal = closedItems.Count;
+        var closeReasons = closedItems
+            .GroupBy(x => string.IsNullOrWhiteSpace(x.CloseReason) ? "未填写原因" : x.CloseReason.Trim(), StringComparer.Ordinal)
+            .Select(g => new AlarmCloseReasonStat(
+                g.Key,
+                g.Count(),
+                closeReasonTotal == 0 ? 0 : (double)g.Count() / closeReasonTotal))
+            .OrderByDescending(x => x.Count)
+            .ThenBy(x => x.Reason, StringComparer.Ordinal)
+            .ToList();
 
         var lineStopMinutes = list
             .Where(x => x.CausedLineStop || x.Status == AlarmIncidentState.Escalated || x.Kind is "HeartbeatStale" or "StationFault")
@@ -704,6 +813,13 @@ public static class AlarmAnalyticsCalculator
             repeated,
             pareto,
             lineStopMinutes / 60.0,
-            severity);
+            severity,
+            recoveredCount,
+            repeatedAlarmCount,
+            ackMinutes.Count,
+            recovery.Count,
+            closeReasons,
+            stationRankings,
+            lineRankings);
     }
 }

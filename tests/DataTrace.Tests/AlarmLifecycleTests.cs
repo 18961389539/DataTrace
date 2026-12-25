@@ -402,6 +402,128 @@ public class AlarmLifecycleTests
         Assert.Equal("operator", transitions.Single(t => t.Trigger == "Escalate").Actor);
     }
 
+    [Fact]
+    public async Task Hundred_simultaneous_alarms_cluster_and_identify_primary_root_cause()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var store = CreateStore(context);
+        var t0 = new DateTime(2026, 12, 25, 10, 0, 0);
+
+        var alarms = Enumerable.Range(1, 99)
+            .Select(i => new LineAlarm(
+                $"custom:23:{i}",
+                LineAlarmKind.CustomDevice,
+                $"设备派生报警 {i}",
+                StationId: 23,
+                TagDefinitionId: i,
+                DeviceId: "DEV-MAIN",
+                Severity: AlarmSeverity.High))
+            .Append(new LineAlarm(
+                "fault:23",
+                LineAlarmKind.StationFault,
+                "23号工站PLC通讯总故障",
+                StationId: 23,
+                DeviceId: "DEV-MAIN",
+                Severity: AlarmSeverity.Critical))
+            .ToList();
+
+        var attention = await store.ApplyAsync(alarms, t0);
+        Assert.Equal(100, attention.Count);
+
+        var root = Assert.Single(attention, item => item.IsRootCause);
+        Assert.Equal("fault:23", root.Key);
+        Assert.Null(root.RootIncidentId);
+        Assert.Null(root.ParentIncidentId);
+        Assert.All(attention.Where(item => item.Id != root.Id), dep =>
+        {
+            Assert.False(dep.IsRootCause);
+            Assert.Equal(root.Id, dep.RootIncidentId);
+            Assert.Equal(root.Id, dep.ParentIncidentId);
+            Assert.Equal(root.ClusterKey, dep.ClusterKey);
+        });
+
+        var primary = AlarmCorrelationRules.SelectPrimaryRootCause(attention);
+        Assert.NotNull(primary);
+        Assert.Equal(root.Id, primary!.Id);
+
+        var timeline = await store.ListStormTimelineAsync(10);
+        var storm = Assert.Single(timeline);
+        Assert.Equal("fault:23", storm.RootCauseKey);
+        Assert.Equal(100, storm.TotalIncidents);
+        Assert.Equal(99, storm.DependentCount);
+        Assert.True(storm.StillActive);
+    }
+
+    [Fact]
+    public async Task Suppress_requires_reason_and_expiry_and_auto_resumes_when_expired()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var store = CreateStore(context);
+        var t0 = DateTime.Now.AddHours(-2);
+        var alarm = DeviceAlarm();
+
+        await store.RaiseAsync(alarm, t0);
+        var item = Assert.Single(await store.ListAttentionAsync());
+
+        // 管理员暂挂也必须提供原因与有效失效时长。
+        await Assert.ThrowsAsync<AlarmPermissionDeniedException>(() =>
+            store.SuppressAsync(item.Id, "admin", "", TimeSpan.FromHours(1)));
+        await Assert.ThrowsAsync<AlarmPermissionDeniedException>(() =>
+            store.SuppressAsync(item.Id, "admin", "临时屏蔽", TimeSpan.Zero));
+
+        var suppressed = await store.SuppressAsync(item.Id, "engineer", "设备点检暂挂", TimeSpan.FromMinutes(30));
+        Assert.Equal(AlarmIncidentState.Suppressed, suppressed.ToStatus);
+
+        // 未到期前保持 Suppressed，即使条件短暂消失也不会提前变成当前故障。
+        var mid = await store.ApplyAsync([alarm], DateTime.Now.AddMinutes(5));
+        Assert.Equal(AlarmIncidentState.Suppressed, Assert.Single(mid).Status);
+
+        // 到期后自动恢复为 Raised，并写入 AutoResumedAt 与审计记录。
+        var afterExpiry = await store.ApplyAsync([alarm], DateTime.Now.AddHours(1));
+        var resumed = Assert.Single(afterExpiry);
+        Assert.Equal(AlarmIncidentState.Raised, resumed.Status);
+        Assert.True(resumed.NeedsOwner);
+        Assert.NotNull(resumed.AutoResumedAt);
+
+        var transitions = await store.ListTransitionsAsync(item.Id);
+        Assert.Contains(transitions, t => t.Trigger == AlarmIncidentTransitions.TriggerResume && t.Actor == "alarm-monitor");
+    }
+
+    [Fact]
+    public async Task Recovered_alarms_are_not_counted_as_current_faults_and_actor_is_required()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var store = CreateStore(context);
+        var t0 = DateTime.Now.AddMinutes(-20);
+
+        await store.RaiseAsync(DeviceAlarm(key: "custom:23:1", deviceId: "DEV-1"), t0);
+        var active = Assert.Single(await store.ListAttentionAsync());
+
+        // 每次接手、升级、关闭必须有操作人。
+        await Assert.ThrowsAsync<ArgumentException>(() => store.AcknowledgeAsync(active.Id, " "));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.EscalateAsync(active.Id, "", "升级原因"));
+        await Assert.ThrowsAsync<ArgumentException>(() => store.CloseAsync(active.Id, "", "关闭原因"));
+
+        await store.AcknowledgeAsync(active.Id, "operator");
+        // 条件消失 -> Recovered，不再是当前故障（StillActive == false）。
+        await store.ApplyAsync([], t0.AddMinutes(10));
+        var recovered = Assert.Single(await store.ListAttentionAsync());
+        Assert.Equal(AlarmIncidentState.Recovered, recovered.Status);
+        Assert.False(recovered.StillActive);
+
+        var analyticsBeforeClose = await store.GetAnalyticsAsync();
+        Assert.Equal(0, analyticsBeforeClose.OpenAlarms);
+        Assert.Equal(1, analyticsBeforeClose.RecoveredAlarms);
+        Assert.True(analyticsBeforeClose.AverageAcknowledgeMinutes >= 0);
+        Assert.True(analyticsBeforeClose.AverageRecoveryMinutes >= 9.9);
+
+        await store.CloseAsync(active.Id, "operator", "现场已复位");
+        var analyticsAfterClose = await store.GetAnalyticsAsync();
+        Assert.Contains(analyticsAfterClose.CloseReasons!, r => r.Reason == "现场已复位" && r.Count == 1);
+        Assert.NotEmpty(analyticsAfterClose.StationRankings!);
+        Assert.NotEmpty(analyticsAfterClose.LineRankings!);
+    }
+
     private static AlarmIncidentStore CreateStore(InfrastructureContext context)
     {
         var provider = context.Scope.ServiceProvider;

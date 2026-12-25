@@ -9,23 +9,26 @@ public sealed class AiShiftBriefingHostedService : BackgroundService
 {
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<AiShiftBriefingHostedService> _logger;
+    private readonly TimeProvider _clock;
 
     public string? LatestBriefing { get; private set; }
     public DateTime? GeneratedAt { get; private set; }
 
     public AiShiftBriefingHostedService(
         IServiceScopeFactory scopeFactory,
-        ILogger<AiShiftBriefingHostedService> logger)
+        ILogger<AiShiftBriefingHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public async Task RefreshNowAsync(CancellationToken ct = default)
     {
         try
         {
-            using var scope = _scopeFactory.CreateScope();
+            await using var scope = _scopeFactory.CreateAsyncScope();
             var assistant = scope.ServiceProvider.GetRequiredService<IAiAssistantService>();
             var answer = await assistant.AskAsync(
                 new AiChatRequest(
@@ -35,7 +38,7 @@ public sealed class AiShiftBriefingHostedService : BackgroundService
                 ct).ConfigureAwait(false);
 
             LatestBriefing = answer.Text;
-            GeneratedAt = DateTime.Now;
+            GeneratedAt = _clock.GetUtcNow().UtcDateTime;
         }
         catch (Exception ex)
         {
@@ -45,11 +48,17 @@ public sealed class AiShiftBriefingHostedService : BackgroundService
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        await Task.Delay(TimeSpan.FromSeconds(25), stoppingToken).ConfigureAwait(false);
-        while (!stoppingToken.IsCancellationRequested)
+        try
         {
-            await RefreshNowAsync(stoppingToken).ConfigureAwait(false);
-            await Task.Delay(TimeSpan.FromHours(4), stoppingToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(25), _clock, stoppingToken).ConfigureAwait(false);
+            while (!stoppingToken.IsCancellationRequested)
+            {
+                await RefreshNowAsync(stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromHours(4), _clock, stoppingToken).ConfigureAwait(false);
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
         }
     }
 }

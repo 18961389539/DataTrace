@@ -18,6 +18,13 @@ public sealed class RuntimeDbContext : DbContext
     public DbSet<MesOutboxIntent> MesOutboxIntents => Set<MesOutboxIntent>();
     public DbSet<SessionIndexIntent> SessionIndexIntents => Set<SessionIndexIntent>();
     public DbSet<PendingWriteBack> PendingWriteBacks => Set<PendingWriteBack>();
+    public DbSet<CollectionEventReceipt> CollectionEventReceipts => Set<CollectionEventReceipt>();
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+        configurationBuilder.Properties<DateTime?>().HaveConversion<NullableUtcDateTimeConverter>();
+    }
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -116,6 +123,19 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => new { x.ConfirmedAt, x.CreatedAt });
             e.HasIndex(x => new { x.ManualReviewRequired, x.ConfirmedAt });
             e.HasIndex(x => x.CollectRecordId).IsUnique();
+        });
+
+        builder.Entity<CollectionEventReceipt>(e =>
+        {
+            e.HasIndex(x => x.EventIdentity).IsUnique();
+            e.HasIndex(x => new { x.StationId, x.DeviceEventId })
+                .IsUnique()
+                .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NULL");
+            e.HasIndex(x => new { x.SiteId, x.DeviceId, x.DeviceBatch, x.StationId, x.DeviceEventId })
+                .IsUnique()
+                .HasFilter("\"DeviceEventId\" IS NOT NULL AND \"DeviceBatch\" IS NOT NULL");
+            e.HasIndex(x => new { x.ProcessingStatus, x.UpdatedAtUtc });
+            e.HasIndex(x => new { x.StationId, x.TriggerTimeUtc });
         });
     }
 }

@@ -18,6 +18,7 @@ public sealed class DatabaseBackupScheduleService : BackgroundService
     private readonly IOptionsMonitor<BackupOptions> _options;
     private readonly ILogger<DatabaseBackupScheduleService> _logger;
     private readonly SemaphoreSlim _scheduleGate = new(1, 1);
+    private readonly TimeProvider _clock;
 
     private IScheduler? _scheduler;
     private IDisposable? _optionsSubscription;
@@ -26,12 +27,14 @@ public sealed class DatabaseBackupScheduleService : BackgroundService
         ISchedulerFactory schedulerFactory,
         IDatabaseBackupService backup,
         IOptionsMonitor<BackupOptions> options,
-        ILogger<DatabaseBackupScheduleService> logger)
+        ILogger<DatabaseBackupScheduleService> logger,
+        TimeProvider? timeProvider = null)
     {
         _schedulerFactory = schedulerFactory;
         _backup = backup;
         _options = options;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -39,7 +42,7 @@ public sealed class DatabaseBackupScheduleService : BackgroundService
         try
         {
             // Let database seeding and migration finish before checking for a catch-up backup.
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken).ConfigureAwait(false);
+            await Task.Delay(TimeSpan.FromSeconds(15), _clock, stoppingToken).ConfigureAwait(false);
             _scheduler = await _schedulerFactory.GetScheduler(stoppingToken).ConfigureAwait(false);
             var job = JobBuilder.Create<DatabaseBackupJob>()
                 .WithIdentity(BackupJobKey)

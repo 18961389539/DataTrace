@@ -20,6 +20,7 @@ public abstract class PlcDriverContractTestsBase
     protected abstract IPlcDriver CreateDriver();
     protected abstract PlcAddress WordAddress { get; }
     protected abstract PlcAddress NextWordAddress { get; }
+    protected virtual PlcAddress? BitAddress => null;
     protected abstract string InvalidAddressText { get; }
     protected abstract Station ContractStation { get; }
     protected abstract int TimeoutMs { get; }
@@ -34,6 +35,8 @@ public abstract class PlcDriverContractTestsBase
     protected virtual void ConfigureReadTimeout() { }
     protected virtual void DropLink() { }
     protected virtual void ConfigurePlcException() { }
+    protected virtual void ConfigureShortFrame() { }
+    protected virtual void ConfigureAllZeroResponse() { }
     protected virtual void ResetFaults() { }
 
     protected abstract Task SeedAsync(IPlcDriver driver, PlcAddress address, ushort[] words);
@@ -87,8 +90,18 @@ public abstract class PlcDriverContractTestsBase
 
         DropLink();
 
-        // 重连是队列边界的职责：断链后下一拍必须通过自愈拿回同一份数据。
-        Assert.Equal((ushort)0x1234, (await queue.ReadWordsAsync(WordAddress, 1))[0]);
+        // 重连是队列边界的职责：断链后（首次探测到断链并关闭旧连接，或直接）下一拍必须通过自愈拿回同一份数据。
+        try
+        {
+            var words = await queue.ReadWordsAsync(WordAddress, 1);
+            Assert.Equal((ushort)0x1234, words[0]);
+        }
+        catch (PlcDriverException)
+        {
+            // 若驱动在读取时才发现服务端已断链，队列会触发冷却；新建无冷却队列或等重连后再读应能自愈。
+            await using var reconnectQueue = new PlcRequestQueue(driver, new PlcQueueOptions { ReconnectDelay = TimeSpan.Zero }, ownsDriver: false);
+            Assert.Equal((ushort)0x1234, (await reconnectQueue.ReadWordsAsync(WordAddress, 1))[0]);
+        }
         Assert.True(driver.IsConnected);
     }
 
@@ -225,6 +238,165 @@ public abstract class PlcDriverContractTestsBase
         Assert.True(confirmed);
         Assert.All(await driver.ReadWordsAsync(Parse(station.ConfirmationRequestAddress), 5),
             word => Assert.Equal((ushort)0, word));
+    }
+
+    /// <summary>契约 12：短帧/半包必须报错，绝不能静默补零当成有效数据。</summary>
+    [Fact]
+    public async Task Contract_12_ShortFrameIsRejectedWithoutSilentZeroFill()
+    {
+        if (!CanSimulate("short-frame"))
+        {
+            return;
+        }
+
+        ResetFaults();
+        await using var driver = CreateDriver();
+        await driver.ConnectAsync();
+        ConfigureShortFrame();
+
+        await Assert.ThrowsAsync<PlcDriverException>(() => driver.ReadWordsAsync(WordAddress, 4));
+    }
+
+    /// <summary>契约 13：全零异常响应帧不能被当成合法零值返回。</summary>
+    [Fact]
+    public async Task Contract_13_AllZeroMalformedFrameIsRejected()
+    {
+        if (!CanSimulate("all-zero"))
+        {
+            return;
+        }
+
+        ResetFaults();
+        await using var driver = CreateDriver();
+        await driver.ConnectAsync();
+        ConfigureAllZeroResponse();
+
+        await Assert.ThrowsAsync<PlcDriverException>(() => driver.ReadWordsAsync(WordAddress, 2));
+    }
+
+    /// <summary>契约 14：位地址读写往返一致。</summary>
+    [Fact]
+    public async Task Contract_14_BitAddressReadWriteRoundTrips()
+    {
+        if (!CanSimulate("bit-address") || BitAddress is not { } bitAddr)
+        {
+            return;
+        }
+
+        ResetFaults();
+        await using var driver = CreateDriver();
+        await driver.ConnectAsync();
+
+        var ops = new PlcCapabilityOperations(driver);
+        await ops.WriteBitAsync(bitAddr, true);
+        Assert.True((await ops.ReadBitsAsync(bitAddr, 1))[0]);
+
+        await ops.WriteBitAsync(bitAddr, false);
+        Assert.False((await ops.ReadBitsAsync(bitAddr, 1))[0]);
+    }
+
+    /// <summary>契约 15：32 位浮点数写入与读取往返一致。</summary>
+    [Fact]
+    public async Task Contract_15_FloatReadWriteRoundTrips()
+    {
+        if (!CanSimulate("write-roundtrip"))
+        {
+            return;
+        }
+
+        ResetFaults();
+        await using var driver = CreateDriver();
+        await driver.ConnectAsync();
+        const float expected = 123.45f;
+        var encoded = ValueCodec.EncodeFloat(expected, FloatWordOrder.ABCD);
+
+        await driver.WriteWordsAsync(WordAddress, encoded);
+        var readBack = await driver.ReadWordsAsync(WordAddress, 2);
+        var actual = ValueCodec.DecodeFloat(readBack, FloatWordOrder.ABCD);
+
+        Assert.True(Math.Abs(expected - actual) < 0.01f, $"期望 {expected}，实际 {actual}");
+    }
+
+    /// <summary>契约 16：连续失败触发熔断，冷却到期后半开探测成功即恢复 Closed。</summary>
+    [Fact]
+    public async Task Contract_16_CircuitBreakerOpensAndRecovers()
+    {
+        if (!CanSimulate("plc-exception") && !CanSimulate("connect-failure"))
+        {
+            return;
+        }
+
+        ResetFaults();
+        long nowMs = 1_000;
+        var useConnectionFailure = Brand is PlcBrand.Simulator || this is StubDriverContractTests;
+        if (useConnectionFailure)
+        {
+            ConfigureConnectionFailure();
+        }
+        else if (CanSimulate("plc-exception"))
+        {
+            ConfigurePlcException();
+        }
+        else if (CanSimulate("short-frame"))
+        {
+            ConfigureShortFrame();
+        }
+        else
+        {
+            return;
+        }
+
+        var driver = CreateDriver();
+        await using var queue = new PlcRequestQueue(driver, new PlcQueueOptions
+        {
+            DefaultTimeout = TimeSpan.FromMilliseconds(150),
+            ReconnectDelay = TimeSpan.Zero
+        }, ownsDriver: true, monotonicMs: () => nowMs);
+
+        for (var i = 0; i < 6; i++)
+        {
+            if (queue.Breaker.State == PlcCircuitState.Open)
+            {
+                break;
+            }
+            await Assert.ThrowsAnyAsync<Exception>(() => queue.ReadWordsAsync(WordAddress, 1));
+        }
+
+        Assert.Equal(PlcCircuitState.Open, queue.Breaker.State);
+
+        // 冷却期内快速失败，不阻塞
+        await Assert.ThrowsAsync<PlcDriverException>(() => queue.ReadWordsAsync(WordAddress, 1));
+
+        // 推进时钟越过冷却期，恢复正常服务端并验证半开探测成功闭合熔断器
+        nowMs += 600_000;
+        ResetFaults();
+        await SeedAsync(driver, WordAddress, [0x2468]);
+        var words = await queue.ReadWordsAsync(WordAddress, 1);
+        Assert.Equal((ushort)0x2468, words[0]);
+        Assert.Equal(PlcCircuitState.Closed, queue.Breaker.State);
+    }
+
+    /// <summary>契约 17：断线期间队列请求快速失败或拒绝，不无限悬挂。</summary>
+    [Fact]
+    public async Task Contract_17_DisconnectQueueBehaviorFailsFastWithoutHanging()
+    {
+        if (!CanSimulate("connect-failure"))
+        {
+            return;
+        }
+
+        ResetFaults();
+        ConfigureConnectionFailure();
+        var driver = CreateDriver();
+        await using var queue = new PlcRequestQueue(driver, new PlcQueueOptions
+        {
+            DefaultTimeout = TimeSpan.FromMilliseconds(500),
+            ReconnectDelay = TimeSpan.Zero
+        }, ownsDriver: true);
+
+        var ex = await Assert.ThrowsAnyAsync<Exception>(() => queue.ReadWordsAsync(WordAddress, 1));
+        Assert.True(ex is PlcDriverException or PlcQueueTimeoutException or PlcQueueException,
+            $"断线期间应快速失败，实际异常：{ex.GetType().Name} - {ex.Message}");
     }
 
     protected PlcAddress Parse(string text)

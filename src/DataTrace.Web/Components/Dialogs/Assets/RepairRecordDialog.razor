@@ -1,0 +1,78 @@
+@using DataTrace.Application.Assets
+@using DataTrace.Domain.Assets
+@using DataTrace.Domain.Entities
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <MudText Typo="Typo.h6">创建故障维修单</MudText>
+    </TitleContent>
+    <DialogContent>
+        <MudGrid Spacing="2">
+            <MudItem xs="12">
+                <MudTextField @bind-Value="Title" Label="故障标题" Required="true" />
+            </MudItem>
+            <MudItem xs="12">
+                <MudTextField @bind-Value="FaultDescription" Label="故障现象描述" Lines="3" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="long?" @bind-Value="AlarmIncidentId" Label="关联报警事件（可选）" Clearable="true">
+                    @foreach (var alarm in Alarms)
+                    {
+                        <MudSelectItem T="long?" Value="@((long?)alarm.Id)">#@alarm.Id - @alarm.Message</MudSelectItem>
+                    }
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudTextField @bind-Value="AssignedTo" Label="指派维修人员" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudCheckBox @bind-Value="CreateDowntime" Label="同步创建停机记录" Color="Color.Warning" />
+            </MudItem>
+            <MudItem xs="12" sm="6">
+                <MudSelect T="DowntimeCategory" @bind-Value="DowntimeCategory" Label="停机分类" Disabled="@(!CreateDowntime)">
+                    <MudSelectItem Value="DowntimeCategory.UnplannedFault">非计划故障停机</MudSelectItem>
+                    <MudSelectItem Value="DowntimeCategory.EmergencyStop">急停</MudSelectItem>
+                    <MudSelectItem Value="DowntimeCategory.PlannedMaintenance">计划维护</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit">创建维修单</MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+
+    [Parameter] public int AssetId { get; set; }
+    [Parameter] public IReadOnlyList<AlarmIncident> Alarms { get; set; } = [];
+    [Parameter] public string Actor { get; set; } = "system";
+
+    private string Title { get; set; } = "";
+    private string FaultDescription { get; set; } = "";
+    private long? AlarmIncidentId { get; set; }
+    private string? AssignedTo { get; set; }
+    private bool CreateDowntime { get; set; } = true;
+    private DowntimeCategory DowntimeCategory { get; set; } = DowntimeCategory.UnplannedFault;
+
+    private void Cancel() => MudDialog.Cancel();
+
+    private void Submit()
+    {
+        var cmd = new CreateRepairRecordCommand(
+            AssetId: AssetId,
+            Title: Title,
+            FaultDescription: FaultDescription,
+            AlarmIncidentId: AlarmIncidentId,
+            CreateDowntime: CreateDowntime,
+            DowntimeCategory: DowntimeCategory,
+            DowntimeStartedAt: DateTime.UtcNow,
+            AssignedTo: AssignedTo,
+            ReportedBy: Actor);
+
+        MudDialog.Close(DialogResult.Ok(cmd));
+    }
+}

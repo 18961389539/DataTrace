@@ -116,11 +116,11 @@ public static class SessionRecipe
                 if (doc.RootElement.ValueKind == JsonValueKind.Object
                     && doc.RootElement.TryGetProperty("kind", out var kind)
                     && kind.ValueKind == JsonValueKind.String && kind.GetString() == "None")
-                    return "";
+                    return Recipe.NoRecipeCode;
             }
             catch (JsonException) { /* caller blocks corrupted snapshots before persisting */ }
         }
-        return RecordCode(false, frozenCode, active);
+        return frozenCode?.Trim() ?? Recipe.NoRecipeCode;
     }
 
     // ---------- 快照（v4：完整采集/判定/基线/版本；v1：明确的旧覆盖行兼容路径）----------
@@ -177,18 +177,22 @@ public static class SessionRecipe
     public static string Snapshot(
         AppConfigurationSnapshot config,
         CurveBaselineSnapshot? baseline = null,
-        DateTimeOffset? collectedAtUtc = null)
+        DateTimeOffset? collectedAtUtc = null,
+        string? operatorName = null)
     {
         var active = config.ActiveRecipe;
         var frozenBaseline = FreezeBaseline(config, baseline);
         var collectedAt = collectedAtUtc?.ToUniversalTime() ?? DateTimeOffset.UtcNow;
+        var effectiveOperator = string.IsNullOrWhiteSpace(operatorName)
+            ? (string.IsNullOrWhiteSpace(config.ConfigurationOperator) ? "system" : config.ConfigurationOperator.Trim())
+            : operatorName.Trim();
         var dto = new RecipeSnapshotDtoV4(
-            SchemaVersion: 5,
+            SchemaVersion: 6,
             ConfigVersion: config.Version,
             ConfigurationRevisionId: config.ConfigurationRevisionId,
             AlgorithmVersion: EvaluationVersions.Evaluator,
             Kind: active is null ? "None" : "Recipe",
-            Code: active?.Code ?? "",
+            Code: active?.Code ?? Recipe.NoRecipeCode,
             Name: active?.Name ?? "",
             Limits: config.Stations
                 .SelectMany(s => s.Tags)
@@ -204,7 +208,7 @@ public static class SessionRecipe
                 ? new FrozenBaselineDto(frozen.RecipeCode, frozen.RefreshedAt,
                     frozen.Templates.Select(x => new FrozenBaselineTemplateDto(x.Key.CurveDefinitionId, x.Key.SeriesName, x.Value)).ToList())
                 : null,
-            Judgment: BuildJudgmentSnapshot(config, frozenBaseline, collectedAt));
+            Judgment: BuildJudgmentSnapshot(config, frozenBaseline, collectedAt, effectiveOperator));
 
         return JsonSerializer.Serialize(dto, SnapshotJsonOptions);
     }
@@ -212,7 +216,8 @@ public static class SessionRecipe
     private static JudgmentSnapshot BuildJudgmentSnapshot(
         AppConfigurationSnapshot config,
         CurveBaselineSnapshot? baseline,
-        DateTimeOffset collectedAtUtc)
+        DateTimeOffset collectedAtUtc,
+        string operatorName)
     {
         var active = config.ActiveRecipe;
         var points = config.Stations
@@ -221,6 +226,7 @@ public static class SessionRecipe
                 .Select(tag => ToJudgmentPoint(station, tag, active)))
             .OrderBy(point => point.TagId)
             .ToList();
+        var curves = BuildCurveSnapshots(config, baseline);
         var recipeVersion = string.Create(
             CultureInfo.InvariantCulture,
             $"config:{config.Version};revision:{config.ConfigurationRevisionId?.ToString(CultureInfo.InvariantCulture) ?? "none"};recipe:{active?.Code ?? "none"}");
@@ -231,8 +237,8 @@ public static class SessionRecipe
         }
 
         return JudgmentSnapshot.Create(
-            recipeCode: active?.Code ?? "",
-            recipeName: active?.Name ?? "",
+            recipeCode: active?.Code ?? Recipe.NoRecipeCode,
+            recipeName: active?.Name ?? Recipe.NoRecipeDisplayName,
             recipeModel: active?.Model,
             recipeVersion: recipeVersion,
             configVersion: config.Version,
@@ -242,7 +248,61 @@ public static class SessionRecipe
             collectedAtUtc: collectedAtUtc,
             curveTemplateVersion: CurveTemplateVersionOf(baseline),
             algorithmVersion: EvaluationVersions.Evaluator,
-            spcRuleVersion: EvaluationVersions.SpcRules);
+            spcRuleVersion: EvaluationVersions.SpcRules,
+            curves: curves,
+            generatedBy: operatorName,
+            generatedAtUtc: collectedAtUtc);
+    }
+
+    private static IReadOnlyList<JudgmentCurveSnapshot> BuildCurveSnapshots(
+        AppConfigurationSnapshot config,
+        CurveBaselineSnapshot? baseline)
+    {
+        return config.Stations
+            .SelectMany(station => station.Curves.Select(curve => new JudgmentCurveSnapshot
+            {
+                CurveDefinitionId = curve.Id,
+                StationId = station.Id,
+                StationCode = station.Code,
+                Code = curve.Code,
+                Name = curve.Name,
+                PointCount = curve.PointCount,
+                PositionIndex = curve.PositionIndex,
+                Enabled = curve.Enabled,
+                HasBaselineTemplate = baseline is not null && baseline.Templates.Keys.Any(key => key.CurveDefinitionId == curve.Id),
+                Series = curve.Series
+                    .Select(s => new JudgmentCurveSeriesSnapshot
+                    {
+                        Name = s.Name,
+                        Role = s.Role,
+                        Unit = (s.Unit ?? "").Trim()
+                    })
+                    .ToList(),
+                Criteria = curve.Criteria
+                    .Select(c => new JudgmentCurveCriterionSnapshot
+                    {
+                        SeriesName = c.SeriesName,
+                        Enabled = c.Enabled,
+                        PeakMin = c.PeakMin,
+                        PeakMax = c.PeakMax,
+                        MeanMin = c.MeanMin,
+                        MeanMax = c.MeanMax,
+                        AreaMin = c.AreaMin,
+                        AreaMax = c.AreaMax,
+                        RiseSlopeMin = c.RiseSlopeMin,
+                        RiseSlopeMax = c.RiseSlopeMax,
+                        HoldSlopeMin = c.HoldSlopeMin,
+                        HoldSlopeMax = c.HoldSlopeMax,
+                        FallRatioMax = c.FallRatioMax,
+                        MaxStepMax = c.MaxStepMax,
+                        StdDevMax = c.StdDevMax,
+                        OscillationMax = c.OscillationMax
+                    })
+                    .ToList()
+            }))
+            .OrderBy(curve => curve.StationId)
+            .ThenBy(curve => curve.CurveDefinitionId)
+            .ToList();
     }
 
     private static JudgmentPointSnapshot ToJudgmentPoint(Station station, TagDefinition tag, Recipe? active)
@@ -278,6 +338,7 @@ public static class SessionRecipe
             TargetValue = limits.Target,
             LimitSource = resolved.Source,
             RuleVersion = RuleExplanation.DefaultRuleVersion,
+            EvaluationMode = tag.EvaluationMode,
             SpcRuleMask = tag.SpcRuleMask,
             ControlCenterLine = tag.ControlCenterLine,
             ControlUpperLimit = tag.ControlUpperLimit,
@@ -338,13 +399,7 @@ public static class SessionRecipe
         // （复审 F05 探针命中过的实际缺陷）。
         if (string.IsNullOrWhiteSpace(snapshotJson))
         {
-            // 旧会话（快照列引入前开的件）：没有冻结依据，只能按旧口径回落当前配置 ——
-            // 这是明确标注的兼容路径，不是对损坏的掩盖。
-            return new FrozenSelection(
-                Recipe: FindByCode(config, frozenCode),
-                FrozenLimits: null,
-                Kind: SelectionKind.LegacyFallback,
-                Error: null);
+            return Corrupted(frozenCode, "在制配方快照缺失，不允许回退当前配置");
         }
 
         try
@@ -356,22 +411,11 @@ public static class SessionRecipe
 
             if (!hasKind)
             {
-                // v1 覆盖行快照（升级前的会话）：冻结行叠当前默认值，旧行为原样保留。
-                var legacy = JsonSerializer.Deserialize<RecipeSnapshotDtoV1>(snapshotJson, SnapshotJsonOptions);
-                if (legacy is null)
-                {
-                    return Corrupted(frozenCode, "快照为空");
-                }
-
-                return new FrozenSelection(
-                    Recipe: FindByCode(config, legacy.Code) ?? FindByCode(config, frozenCode),
-                    FrozenLimits: null,
-                    Kind: SelectionKind.LegacyFallback,
-                    Error: null);
+                return Corrupted(frozenCode, "在制配方快照缺少 kind 字段或为不完整旧格式，不允许回退当前配置");
             }
 
             var dto = document.RootElement.Deserialize<RecipeSnapshotDtoV4>(SnapshotJsonOptions);
-            if (dto is null || dto.SchemaVersion is not (4 or 5))
+            if (dto is null || dto.SchemaVersion is not (4 or 5 or 6))
             {
                 return Corrupted(frozenCode, "schemaVersion 缺失或不支持");
             }

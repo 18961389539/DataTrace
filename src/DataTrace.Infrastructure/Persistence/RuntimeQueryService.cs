@@ -5,6 +5,33 @@ using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Infrastructure.Persistence;
 
+public enum MonthStorageTier
+{
+    All = 0,
+    Hot = 1,
+    Archived = 2
+}
+
+/// <summary>单个月度库容量与索引健康状态。</summary>
+public sealed record MonthlyDatabaseHealthEntry(
+    string MonthKey,
+    string Tier,
+    bool IsReadOnly,
+    long FileSizeBytes,
+    long CollectRecordCount,
+    long CurveRecordCount,
+    long PalletSessionCount,
+    int IndexCount,
+    bool AllQueriesUseIndex,
+    IReadOnlyList<string> Warnings);
+
+public sealed record MonthlyDatabaseHealthReport(
+    DateTime GeneratedAtUtc,
+    int TotalMonths,
+    long TotalSizeBytes,
+    long TotalCollectRecords,
+    IReadOnlyList<MonthlyDatabaseHealthEntry> Months);
+
 /// <summary>跨月查询的完整性报告：UnavailableMonths 非空表示至少一个月库损坏/被隔离而跳过。</summary>
 public sealed record MonthQueryReport(IReadOnlyList<string> UnavailableMonths, IReadOnlyList<MonthQueryIssue> Issues)
 {
@@ -40,15 +67,48 @@ public sealed class RuntimeQueryService
 
     public RuntimeDbFactory Factory => _factory;
 
-    /// <summary>按边界条件返回已存在的月份键（升序）。</summary>
-    public IReadOnlyList<string> ListMonthKeys(string? fromMonth = null, string? toMonth = null)
-        => _factory.ListMonthKeys()
+    public const int MaxSafePageSize = 500;
+    public const int MaxSafeOffsetWithoutCursor = 50_000;
+
+    /// <summary>按边界条件与冷热分层返回已存在的月份键（升序）。</summary>
+    public IReadOnlyList<string> ListMonthKeys(
+        string? fromMonth = null,
+        string? toMonth = null,
+        MonthStorageTier tier = MonthStorageTier.All)
+        => _factory.ListMonthKeys(includeArchived: tier != MonthStorageTier.Hot)
             .Where(RuntimeDbFactory.IsValidMonthKey)
-            .Where(_factory.Exists)
+            .Where(month => tier switch
+            {
+                MonthStorageTier.Hot => !_factory.IsArchivedMonth(month) && _factory.Exists(month),
+                MonthStorageTier.Archived => _factory.IsArchivedMonth(month),
+                _ => _factory.Exists(month) || _factory.IsArchivedMonth(month)
+            })
             .Where(month => fromMonth is null || string.CompareOrdinal(month, fromMonth) >= 0)
             .Where(month => toMonth is null || string.CompareOrdinal(month, toMonth) <= 0)
             .OrderBy(month => month, StringComparer.Ordinal)
             .ToList();
+
+    /// <summary>禁止无条件全表加载与深分页偏移拖慢采集：校验单页上限与游标使用。</summary>
+    public static void GuardBoundedQuery(int take, int skip, bool hasFilter, bool hasCursor)
+    {
+        if (take > MaxSafePageSize)
+        {
+            throw new ArgumentOutOfRangeException(nameof(take),
+                $"单次查询页大小不能超过 {MaxSafePageSize}，大数据导出请使用异步导出任务。");
+        }
+
+        if (!hasCursor && skip > MaxSafeOffsetWithoutCursor)
+        {
+            throw new InvalidOperationException(
+                $"深分页偏移量（Skip={skip}）超过安全上限 {MaxSafeOffsetWithoutCursor}，请改用游标分页或缩小时间范围。");
+        }
+
+        if (!hasFilter && !hasCursor && skip > 1000 && take > 100)
+        {
+            throw new InvalidOperationException(
+                "禁止无过滤条件的大跨度全表分页扫描，请至少指定时间范围、流水号、托盘号、工站或使用游标分页。");
+        }
+    }
 
     /// <summary>
     /// 统一超时包装：调用方取消以 <see cref="OperationCanceledException"/> 抛出；
@@ -166,7 +226,7 @@ public sealed class RuntimeQueryService
             await _monthReadGate.WaitAsync(token).ConfigureAwait(false);
             try
             {
-                await using var db = _factory.Open(monthKey);
+                await using var db = _factory.OpenForQuery(monthKey);
                 return await read(db, token).ConfigureAwait(false);
             }
             catch (MonthDatabaseCorruptException)
@@ -195,7 +255,7 @@ public sealed class RuntimeQueryService
         RuntimeDbContext? db = null;
         try
         {
-            db = _factory.Open(month);
+            db = _factory.OpenForQuery(month);
             return await readMonth(db, month, token).ConfigureAwait(false);
         }
         catch (MonthDatabaseCorruptException ex)
@@ -239,7 +299,7 @@ public sealed class RuntimeQueryService
         RuntimeDbContext? db = null;
         try
         {
-            db = _factory.Open(month);
+            db = _factory.OpenForQuery(month);
             await action(db, month, token).ConfigureAwait(false);
         }
         catch (MonthDatabaseCorruptException ex)
@@ -268,6 +328,68 @@ public sealed class RuntimeQueryService
 
             _monthReadGate.Release();
         }
+    }
+
+    /// <summary>生成每月库容量（含 WAL）与索引健康报告，覆盖热库与只读归档库。</summary>
+    public async Task<MonthlyDatabaseHealthReport> GetMonthlyHealthReportAsync(CancellationToken cancellationToken = default)
+    {
+        var months = ListMonthKeys(tier: MonthStorageTier.All);
+        var entries = new List<MonthlyDatabaseHealthEntry>(months.Count);
+        foreach (var month in months)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var isArchived = _factory.IsArchivedMonth(month);
+            var dbPath = isArchived && !File.Exists(_factory.GetPath(month))
+                ? _factory.GetArchivedPath(month)
+                : _factory.GetPath(month);
+            var sizeBytes = 0L;
+            if (File.Exists(dbPath))
+            {
+                sizeBytes += new FileInfo(dbPath).Length;
+                if (File.Exists(dbPath + "-wal")) sizeBytes += new FileInfo(dbPath + "-wal").Length;
+            }
+
+            try
+            {
+                var entry = await ReadMonthAsync("health.report", month, async (db, ct) =>
+                {
+                    var records = await db.CollectRecords.AsNoTracking().LongCountAsync(ct).ConfigureAwait(false);
+                    var curves = await db.CurveRecords.AsNoTracking().LongCountAsync(ct).ConfigureAwait(false);
+                    var sessions = await db.PalletSessions.AsNoTracking().LongCountAsync(ct).ConfigureAwait(false);
+                    var indexCount = QueryPlanAnalyzer.CountIndexes(db);
+                    var plan = QueryPlanAnalyzer.Analyze(db, QueryPlanAnalyzer.RuntimeQueries);
+                    return new MonthlyDatabaseHealthEntry(
+                        month,
+                        isArchived ? "Archived" : "Hot",
+                        isArchived,
+                        sizeBytes,
+                        records,
+                        curves,
+                        sessions,
+                        indexCount,
+                        plan.AllUseIndex,
+                        plan.Warnings);
+                }, cancellationToken, quarantineOnQueryCorruption: false).ConfigureAwait(false);
+                entries.Add(entry);
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                entries.Add(new MonthlyDatabaseHealthEntry(
+                    month,
+                    isArchived ? "Archived" : "Hot",
+                    isArchived,
+                    sizeBytes,
+                    0, 0, 0, 0, false,
+                    [$"健康检查失败：{ex.Message}"]));
+            }
+        }
+
+        return new MonthlyDatabaseHealthReport(
+            DateTime.UtcNow,
+            entries.Count,
+            entries.Sum(x => x.FileSizeBytes),
+            entries.Sum(x => x.CollectRecordCount),
+            entries);
     }
 
     private MonthQuarantineInfo? TryQuarantine(string month, Exception ex)

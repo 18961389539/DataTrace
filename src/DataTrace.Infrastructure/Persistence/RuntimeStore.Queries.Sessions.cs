@@ -67,6 +67,7 @@ partial class RuntimeStore
                 monthKey,
                 (db, ct) => db.CollectRecords
                     .AsNoTracking()
+                    .Include(x => x.PalletSession)
                     .Include(x => x.Products)
                     .Include(x => x.TagValues)
                     .Include(x => x.Curves).ThenInclude(c => c.Features)

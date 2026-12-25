@@ -11,6 +11,9 @@ namespace DataTrace.Application.Runtime;
 public interface IBusinessTimeZoneProvider
 {
     BusinessTimeZone Current { get; }
+
+    /// <summary>配置变更后使缓存失效，下次读取重新解析业务时区。</summary>
+    void Invalidate() { }
 }
 
 public sealed class CollectSaveRequest
@@ -250,6 +253,15 @@ public sealed class CollectRecordListItem
 {
     public required string MonthKey { get; init; }
     public required CollectRecord Record { get; init; }
+
+    /// <summary>触发时刻按业务时区实时换算的展示时间（显式标注展示来源与原始采集来源）。</summary>
+    public DisplayTime? DisplayTriggerTime { get; init; }
+
+    /// <summary>完成时刻按业务时区实时换算的展示时间。</summary>
+    public DisplayTime? DisplayCompleteTime { get; init; }
+
+    /// <summary>触发时间来源（ServerUtc / PlcClock）。</summary>
+    public TimeSource TriggerTimeSource { get; init; } = TimeSource.ServerUtc;
 }
 
 /// <summary>
@@ -310,6 +322,15 @@ public sealed class SessionListItem
 
     /// <summary>会话关联的型号编码（取会话内任意一条记录的 RecipeCode；无记录时为空）。</summary>
     public string RecipeCode { get; init; } = "";
+
+    /// <summary>会话开始时刻按业务时区实时换算的展示时间。</summary>
+    public DisplayTime? DisplayStartTime { get; init; }
+
+    /// <summary>会话结束时刻按业务时区实时换算的展示时间。</summary>
+    public DisplayTime? DisplayEndTime { get; init; }
+
+    /// <summary>会话开始时间来源（ServerUtc / PlcClock）。</summary>
+    public TimeSource StartTimeSource { get; init; } = TimeSource.ServerUtc;
 }
 
 public sealed class SessionQueryResult
@@ -326,6 +347,9 @@ public sealed class SessionQueryResult
     public IReadOnlyList<MonthQueryIssue> Issues { get; init; } = [];
 
     public bool IsComplete => UnavailableMonths.Count == 0;
+
+    /// <summary>本次查询与展示时间换算所使用的业务时区 ID。</summary>
+    public string BusinessTimeZoneId { get; init; } = "";
 }
 
 public sealed class CollectQueryResult
@@ -341,6 +365,9 @@ public sealed class CollectQueryResult
     public IReadOnlyList<MonthQueryIssue> Issues { get; init; } = [];
 
     public bool IsComplete => UnavailableMonths.Count == 0;
+
+    /// <summary>本次查询与展示时间换算所使用的业务时区 ID。</summary>
+    public string BusinessTimeZoneId { get; init; } = "";
 }
 
 /// <summary>
@@ -657,6 +684,17 @@ public interface IRuntimeAnalytics
     /// 调用方要多取班次两端以外的记录，才能看见跨过班次边界的那一段停顿。
     /// </summary>
     Task<IReadOnlyList<StationPass>> ListStationPassesAsync(DateTime from, DateTime to, CancellationToken cancellationToken = default);
+
+    /// <summary>OEE 窄投影查询：返回区间内的工站完成事件（含判定、配方与工单快照）。</summary>
+    Task<IReadOnlyList<DataTrace.Application.Reporting.Oee.OeePassObservation>> ListOeePassesAsync(
+        DateTime from,
+        DateTime to,
+        IReadOnlyCollection<int>? stationIds = null,
+        int? workOrderId = null,
+        string? workOrderCode = null,
+        string? recipeCode = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<DataTrace.Application.Reporting.Oee.OeePassObservation>>([]);
 
     /// <summary>区间内按工站统计 OK/NG/未判定的采集记录数（按完成时刻圈定）。</summary>
     Task<IReadOnlyList<StationJudgementCount>> CountStationJudgementsAsync(

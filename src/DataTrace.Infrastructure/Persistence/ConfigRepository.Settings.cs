@@ -41,6 +41,7 @@ partial class ConfigRepository
         }
 
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        _timeZoneProvider?.Invalidate();
         await BumpVersionAsync(cancellationToken).ConfigureAwait(false);
     }
 

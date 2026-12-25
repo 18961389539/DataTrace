@@ -1,5 +1,7 @@
+using System.Diagnostics;
 using DataTrace.Application.Configuration;
 using DataTrace.Domain.Entities;
+using Microsoft.AspNetCore.Http;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -8,15 +10,20 @@ public sealed class AuditLogger : IAuditLogger
 {
     private readonly ConfigDbContext _db;
     private readonly IDbContextFactory<ConfigDbContext>? _factory;
+    private readonly IHttpContextAccessor? _httpContextAccessor;
 
     /// <summary>
     /// 写入必须落在调用方共享的 scoped <see cref="ConfigDbContext"/> 上，才能随配置事务一起提交/回滚；
     /// 只读查询走工厂创建独立上下文，避免与同作用域内的写入或其他查询并发使用同一个 DbContext。
     /// </summary>
-    public AuditLogger(ConfigDbContext db, IDbContextFactory<ConfigDbContext>? factory = null)
+    public AuditLogger(
+        ConfigDbContext db,
+        IDbContextFactory<ConfigDbContext>? factory = null,
+        IHttpContextAccessor? httpContextAccessor = null)
     {
         _db = db;
         _factory = factory;
+        _httpContextAccessor = httpContextAccessor;
     }
 
     public async Task WriteAsync(
@@ -32,6 +39,17 @@ public sealed class AuditLogger : IAuditLogger
         string? sourceIp = null,
         string? correlationId = null)
     {
+        var httpContext = _httpContextAccessor?.HttpContext;
+        var resolvedIp = !string.IsNullOrWhiteSpace(sourceIp)
+            ? sourceIp
+            : httpContext?.Connection.RemoteIpAddress?.ToString();
+        var resolvedCorrelationId = !string.IsNullOrWhiteSpace(correlationId)
+            ? correlationId
+            : Activity.Current?.Id ?? httpContext?.TraceIdentifier ?? Guid.NewGuid().ToString("N");
+        var resolvedSource = string.IsNullOrWhiteSpace(source)
+            ? (httpContext is not null ? "HTTP" : "System")
+            : source;
+
         _db.AuditLogs.Add(new AuditLog
         {
             Time = DateTime.Now,
@@ -41,10 +59,10 @@ public sealed class AuditLogger : IAuditLogger
             EntityKey = entityKey,
             OldValue = oldValue,
             NewValue = newValue,
-            Outcome = outcome,
-            Source = source,
-            SourceIp = sourceIp,
-            CorrelationId = correlationId ?? Guid.NewGuid().ToString("N")
+            Outcome = string.IsNullOrWhiteSpace(outcome) ? "Success" : outcome,
+            Source = resolvedSource,
+            SourceIp = resolvedIp,
+            CorrelationId = resolvedCorrelationId
         });
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }

@@ -23,15 +23,18 @@ public sealed class TagQualityDiagnosisHostedService : BackgroundService
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ITagQualityDiagnosisCache _cache;
     private readonly ILogger<TagQualityDiagnosisHostedService> _logger;
+    private readonly TimeProvider _clock;
 
     public TagQualityDiagnosisHostedService(
         IServiceScopeFactory scopeFactory,
         ITagQualityDiagnosisCache cache,
-        ILogger<TagQualityDiagnosisHostedService> logger)
+        ILogger<TagQualityDiagnosisHostedService> logger,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _cache = cache;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -56,7 +59,7 @@ public sealed class TagQualityDiagnosisHostedService : BackgroundService
 
             try
             {
-                await Task.Delay(Interval, stoppingToken).ConfigureAwait(false);
+                await Task.Delay(Interval, _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException)
             {

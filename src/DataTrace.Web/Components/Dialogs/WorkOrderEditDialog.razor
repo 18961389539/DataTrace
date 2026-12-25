@@ -10,7 +10,13 @@
         <h2 class="dt-section-title">@Title</h2>
     </TitleContent>
     <DialogContent>
-        @if (_pendingDraft is { } pending)
+        @if (IsCompletedLocked)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
+                已完成工单不能被直接修改，当前仅支持只读查看。
+            </MudAlert>
+        }
+        @if (_pendingDraft is { } pending && !IsCompletedLocked)
         {
             <MudAlert Severity="Severity.Info" Dense="true" Variant="Variant.Outlined" Class="mb-3" role="status">
                 <div class="d-flex align-center flex-wrap gap-2">
@@ -81,9 +87,12 @@
                 ? $"草稿已保存于 {savedAt:HH:mm:ss}（尚未发布）"
                 : IsDirty ? "草稿：有未发布改动" : SubmitHint)
         </MudText>
-        <MudButton OnClick="SaveDraft">存为草稿</MudButton>
-        <MudButton OnClick="Cancel">取消</MudButton>
-        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">确定</MudButton>
+        <MudButton OnClick="SaveDraft" Disabled="IsCompletedLocked">存为草稿</MudButton>
+        <MudButton OnClick="Cancel">@(IsCompletedLocked ? "关闭" : "取消")</MudButton>
+        @if (!IsCompletedLocked)
+        {
+            <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">确定</MudButton>
+        }
     </DialogActions>
 </MudDialog>
 
@@ -113,6 +122,7 @@
     private bool _showErrors;
 
     private int SourceId => WorkOrder.Id;
+    private bool IsCompletedLocked => WorkOrder.Id > 0 && !WorkOrderRules.CanModify(WorkOrder.Status);
     private string _initialJson = "";
     private ConfigLocalDraft? _pendingDraft;
     private DateTime? _draftSavedAt;
@@ -236,11 +246,12 @@
         _dateError = WorkOrderRules.DateRangeError(_startDate, _endDate);
     }
 
-    private bool CanSubmit => _codeError is null && _quantityError is null && _dateError is null
+    private bool CanSubmit => !IsCompletedLocked && _codeError is null && _quantityError is null && _dateError is null
                               && !string.IsNullOrWhiteSpace(_code);
 
     /// <summary>按钮变灰时在左侧说清楚原因，避免用户盯着灰按钮猜。</summary>
-    private string SubmitHint => CanSubmit ? ""
+    private string SubmitHint => IsCompletedLocked ? "已完成工单不能被直接修改"
+        : CanSubmit ? ""
         : _showErrors ? (_codeError ?? _quantityError ?? _dateError ?? "")
         : "请先完善表单内容";
 

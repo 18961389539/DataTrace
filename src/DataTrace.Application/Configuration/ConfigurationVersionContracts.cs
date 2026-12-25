@@ -105,6 +105,52 @@ public sealed record ConfigurationPreview(
     public bool AffectsInProgressPallets => Impact.AffectsInProgressPallets;
 }
 
+/// <summary>发布后自动验证异常时生成的回滚建议。</summary>
+public sealed record ConfigurationRollbackRecommendation(
+    long TargetRevisionId,
+    int TargetConfigVersion,
+    string Reason,
+    IReadOnlyList<string> AffectedStations,
+    DateTime GeneratedAtUtc,
+    IReadOnlyList<string> TriggerMetrics);
+
+/// <summary>配置发布后自动验证结果（运行时加载一致性 + 观测窗口健康度检查）。</summary>
+public sealed record ConfigurationVerificationResult(
+    long RevisionId,
+    int ConfigVersion,
+    ConfigurationRolloutStage RolloutStage,
+    ConfigurationVerificationStatus Status,
+    DateTime CheckedAtUtc,
+    bool RuntimeReloadConsistent,
+    int SampledRecords,
+    int FailedRecords,
+    double FailureRate,
+    IReadOnlyList<string> CheckedStations,
+    IReadOnlyList<string> Findings,
+    ConfigurationRollbackRecommendation? RollbackRecommendation = null);
+
+/// <summary>9 步发布流水线单步状态。</summary>
+public sealed record ConfigurationRolloutStep(
+    int Order,
+    string Key,
+    string Title,
+    string Status,
+    string Detail);
+
+/// <summary>9 步配置发布与回滚流程总览。</summary>
+public sealed record ConfigurationRolloutChecklist(
+    long? DraftId,
+    int CurrentVersion,
+    long? CurrentRevisionId,
+    ConfigurationRolloutStage CurrentStage,
+    ConfigurationVerificationStatus VerificationStatus,
+    IReadOnlyList<string> PilotStations,
+    IReadOnlyList<string> AffectedStations,
+    IReadOnlyList<string> AffectedTags,
+    IReadOnlyList<ActiveSessionSummary> ActivePallets,
+    ConfigurationRollbackRecommendation? RollbackRecommendation,
+    IReadOnlyList<ConfigurationRolloutStep> Steps);
+
 /// <summary>指定配置版本的不可变快照读取结果：包含元数据、拆分组件、完整快照与影响范围。</summary>
 public sealed record ConfigurationVersionSnapshot(
     long RevisionId,
@@ -124,7 +170,13 @@ public sealed record ConfigurationVersionSnapshot(
     string DiffJson,
     ConfigurationSnapshotBundle Components,
     ConfigurationImpactScope Impact,
-    AppConfigurationSnapshot? FullSnapshot);
+    AppConfigurationSnapshot? FullSnapshot,
+    ConfigurationRolloutStage RolloutStage = ConfigurationRolloutStage.None,
+    long? SourceDraftId = null,
+    IReadOnlyList<string>? PilotStations = null,
+    ConfigurationVerificationStatus VerificationStatus = ConfigurationVerificationStatus.Pending,
+    ConfigurationVerificationResult? VerificationResult = null,
+    ConfigurationRollbackRecommendation? RollbackRecommendation = null);
 
 /// <summary>在制托盘摘要：预览判断配置变更是否影响正在进行的托盘。</summary>
 public sealed record ActiveSessionSummary(
@@ -152,6 +204,14 @@ public sealed record ConfigurationPublishRequest(
     string Actor,
     string Reason);
 
+/// <summary>小范围工站试运行发布请求：从已校验草稿合并选定试点工站的变更并生成独立不可变试点版本。</summary>
+public sealed record PilotPublishRequest(
+    long DraftId,
+    int ExpectedVersion,
+    string Actor,
+    string Reason,
+    IReadOnlyList<string> PilotStationCodes);
+
 public sealed record CreateConfigurationDraftCommand(
     string SnapshotJson,
     string ComponentsJson,
@@ -176,6 +236,20 @@ public sealed record PublishConfigurationDraftCommand(
     int ExpectedVersion,
     string Actor,
     string Reason);
+
+public sealed record PublishPilotConfigurationDraftCommand(
+    long DraftId,
+    int ExpectedVersion,
+    string Actor,
+    string Reason,
+    IReadOnlyList<string> PilotStationCodes);
+
+public sealed record UpdateConfigurationVerificationCommand(
+    long RevisionId,
+    ConfigurationVerificationStatus Status,
+    string VerificationSummaryJson,
+    DateTime VerifiedAt,
+    string? RollbackRecommendationJson);
 
 public sealed record DeprecateConfigurationVersionCommand(
     long RevisionId,
@@ -215,6 +289,16 @@ public interface IConfigurationVersionService
     /// <summary>发布 Validated 草稿：版本并发校验、完整事务落库、生成新配置版本号并把旧版本置为 Deprecated。</summary>
     Task<ConfigurationVersionSnapshot> PublishDraftAsync(
         ConfigurationPublishRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>小范围工站试运行：仅合并试点工站变更生成不可变试点版本并原子落库，保留原草稿用于后续全线发布。</summary>
+    Task<ConfigurationVersionSnapshot> PublishPilotAsync(
+        PilotPublishRequest request,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>汇总配置发布 9 步流水线状态与受影响工站/点位/在制产品。</summary>
+    Task<ConfigurationRolloutChecklist> GetRolloutChecklistAsync(
+        long? draftId = null,
         CancellationToken cancellationToken = default);
 
     /// <summary>把已发布版本标记为 Deprecated（不改变在线配置内容）。</summary>

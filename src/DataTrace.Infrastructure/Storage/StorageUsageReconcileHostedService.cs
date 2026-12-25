@@ -12,20 +12,23 @@ public sealed class StorageUsageReconcileHostedService : BackgroundService
 {
     private readonly IStorageUsageMonitor _monitor;
     private readonly ILogger<StorageUsageReconcileHostedService>? _logger;
+    private readonly TimeProvider _clock;
 
     public StorageUsageReconcileHostedService(
         IStorageUsageMonitor monitor,
-        ILogger<StorageUsageReconcileHostedService>? logger = null)
+        ILogger<StorageUsageReconcileHostedService>? logger = null,
+        TimeProvider? timeProvider = null)
     {
         _monitor = monitor;
         _logger = logger;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     public TimeSpan Interval { get; init; } = TimeSpan.FromHours(6);
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
-        using var timer = new PeriodicTimer(Interval);
+        using var timer = new PeriodicTimer(Interval, _clock);
         while (!stoppingToken.IsCancellationRequested)
         {
             try

@@ -9,6 +9,7 @@ using DataTrace.Infrastructure.Seeding;
 using DataTrace.Infrastructure.Storage;
 using DataTrace.Collector;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
 if (args.Length != 2)
@@ -20,10 +21,16 @@ if (args.Length != 2)
 var scenario = args[0];
 var root = Path.GetFullPath(args[1]);
 Directory.CreateDirectory(root);
-using var services = new ServiceCollection()
+var servicesBuilder = new ServiceCollection()
     .AddLogging()
-    .AddDataTraceInfrastructure(root)
-    .BuildServiceProvider();
+    .AddSingleton<IHostApplicationLifetime, ProbeHostApplicationLifetime>()
+    .AddDataTraceInfrastructure(root);
+
+using var services = servicesBuilder.BuildServiceProvider(new ServiceProviderOptions
+    {
+        ValidateScopes = true,
+        ValidateOnBuild = true
+    });
 
 await using (var seedScope = services.CreateAsyncScope())
     await seedScope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync();
@@ -304,4 +311,12 @@ sealed class AlwaysOkPlcProbe : IRecoveryPlcProbe
 {
     public Task<RecoveryStepResult> ConfirmCurrentStateAsync(AppConfigurationSnapshot snapshot, CancellationToken cancellationToken = default)
         => Task.FromResult(RecoveryStepResult.Success(RecoveryStep.ConfirmPlcState, "PLC 状态正常"));
+}
+
+sealed class ProbeHostApplicationLifetime : IHostApplicationLifetime
+{
+    public CancellationToken ApplicationStarted => CancellationToken.None;
+    public CancellationToken ApplicationStopping => CancellationToken.None;
+    public CancellationToken ApplicationStopped => CancellationToken.None;
+    public void StopApplication() { }
 }

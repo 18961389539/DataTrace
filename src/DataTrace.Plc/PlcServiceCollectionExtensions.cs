@@ -1,4 +1,5 @@
 using DataTrace.Plc.Abstractions;
+using DataTrace.Plc.Diagnostics;
 using DataTrace.Plc.Factory;
 using DataTrace.Plc.Security;
 using DataTrace.Plc.Simulator;
@@ -13,6 +14,9 @@ public static class PlcServiceCollectionExtensions
         services.AddSingleton<SimulatorCatalog>();
         services.AddSingleton<IPlcDriverFactory, PlcDriverFactory>();
         services.AddSingleton<PlcWriteGuardRegistry>();
+        services.AddSingleton<IPlcNetworkProber, PlcNetworkProber>();
+        services.AddSingleton<IPlcClockReader, PlcClockReader>();
+        services.AddSingleton<PlcConnectionRetryTracker>();
         return services;
     }
 }

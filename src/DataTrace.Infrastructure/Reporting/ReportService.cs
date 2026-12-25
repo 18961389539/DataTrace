@@ -20,19 +20,22 @@ public sealed class ReportService : IReportService
     private readonly IReportResultCache _cache;
     private readonly ReportCacheOptions _options;
     private readonly TimeProvider _clock;
+    private readonly IBusinessTimeZoneProvider? _timeZoneProvider;
 
     public ReportService(
         IRuntimeAnalytics store,
         IConfigRepository? config = null,
         IReportResultCache? cache = null,
         ReportCacheOptions? options = null,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        IBusinessTimeZoneProvider? timeZoneProvider = null)
     {
         _store = store;
         _config = config;
         _cache = cache ?? new ReportResultCache(options);
         _options = (options ?? new ReportCacheOptions()).Normalize();
         _clock = clock ?? TimeProvider.System;
+        _timeZoneProvider = timeZoneProvider;
     }
 
     public Task<ThroughputReport> GetThroughputAsync(DateTime from, DateTime to, int? stationId, string? recipeCode = null, CancellationToken cancellationToken = default)
@@ -142,7 +145,8 @@ public sealed class ReportService : IReportService
             async () =>
             {
                 var (startHour, lengthHours) = await ShiftAsync(cancellationToken).ConfigureAwait(false);
-                var now = _clock.GetLocalNow().DateTime;
+                var zone = _timeZoneProvider?.Current ?? DataTrace.Domain.Time.BusinessTimeZone.Local;
+                var now = zone.ToLocal(_clock.GetUtcNow());
                 var asOf = to < now ? to : now;
                 var horizon = TimeSpan.FromHours(lengthHours);
                 var loadFrom = from - horizon;

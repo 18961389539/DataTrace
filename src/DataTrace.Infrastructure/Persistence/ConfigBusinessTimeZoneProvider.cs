@@ -14,34 +14,71 @@ public sealed class ConfigBusinessTimeZoneProvider : IBusinessTimeZoneProvider
 {
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly RuntimeDbFactory? _runtimeFactory;
+    private readonly TimeProvider _clock;
+    private readonly object _gate = new();
+    private BusinessTimeZone? _cached;
+    private long _cachedAtTimestamp;
+    private static readonly TimeSpan CacheTtl = TimeSpan.FromSeconds(30);
 
-    public ConfigBusinessTimeZoneProvider(IDbContextFactory<ConfigDbContext> factory, RuntimeDbFactory? runtimeFactory = null)
+    public ConfigBusinessTimeZoneProvider(
+        IDbContextFactory<ConfigDbContext> factory,
+        RuntimeDbFactory? runtimeFactory = null,
+        TimeProvider? clock = null)
     {
         _factory = factory;
         _runtimeFactory = runtimeFactory;
+        _clock = clock ?? TimeProvider.System;
     }
 
     public BusinessTimeZone Current
     {
         get
         {
-            try
+            lock (_gate)
             {
-                using var db = _factory.CreateDbContext();
-                var configured = db.SystemSettings.AsNoTracking()
-                    .Select(x => x.BusinessTimeZoneId)
-                    .FirstOrDefault();
-                if (!string.IsNullOrWhiteSpace(configured))
+                if (_cached is not null && _clock.GetElapsedTime(_cachedAtTimestamp) < CacheTtl)
                 {
-                    return BusinessTimeZone.Resolve(configured);
+                    return _cached;
                 }
+            }
 
-                return BusinessTimeZone.Resolve(DetectLegacyTimeZoneId());
-            }
-            catch
+            var resolved = ResolveCore();
+            lock (_gate)
             {
-                return BusinessTimeZone.Local;
+                _cached = resolved;
+                _cachedAtTimestamp = _clock.GetTimestamp();
             }
+
+            return resolved;
+        }
+    }
+
+    public void Invalidate()
+    {
+        lock (_gate)
+        {
+            _cached = null;
+        }
+    }
+
+    private BusinessTimeZone ResolveCore()
+    {
+        try
+        {
+            using var db = _factory.CreateDbContext();
+            var configured = db.SystemSettings.AsNoTracking()
+                .Select(x => x.BusinessTimeZoneId)
+                .FirstOrDefault();
+            if (!string.IsNullOrWhiteSpace(configured))
+            {
+                return BusinessTimeZone.Resolve(configured);
+            }
+
+            return BusinessTimeZone.Resolve(DetectLegacyTimeZoneId());
+        }
+        catch
+        {
+            return BusinessTimeZone.Local;
         }
     }
 

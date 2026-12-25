@@ -51,7 +51,13 @@ public sealed record MesReconciliationDifference(
     string? BusinessCode = null,
     string? LastError = null,
     string? ResendActor = null,
-    string? ResendReason = null)
+    string? ResendReason = null,
+    DateTime? NextAttemptAt = null,
+    int? LastResponseStatusCode = null,
+    string? LastResponseSummary = null,
+    string? InterfaceVersion = null,
+    string? TargetEndpoint = null,
+    int AttemptCount = 0)
 {
     public bool CanResend => OutboxId is not null && OutboxStatus is
         MesOutboxStatus.DeadLetter or MesOutboxStatus.BusinessRejected or MesOutboxStatus.ManualReview

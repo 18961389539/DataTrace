@@ -80,7 +80,27 @@ public sealed record AlarmIncidentDraft
 
     public long? QualityIncidentId { get; init; }
 
+    public long? ParentIncidentId { get; init; }
+
+    public long? RootIncidentId { get; init; }
+
+    public bool IsRootCause { get; init; }
+
+    public string? ClusterKey { get; init; }
+
+    public long? StormId { get; init; }
+
+    public DateTime? AutoResumedAt { get; init; }
+
     public int EvidenceCount { get; init; }
+
+    /// <summary>响应时长（首次接手减去首次发生）。</summary>
+    public TimeSpan? ResponseDuration => AcknowledgedAt is { } ack && ack >= RaisedAt ? ack - RaisedAt : null;
+
+    /// <summary>恢复时长（条件恢复或关闭减去首次发生）。</summary>
+    public TimeSpan? RecoveryDuration => (ClearedAt ?? (IsClosed ? ClosedAt : null)) is { } end && end >= RaisedAt
+        ? end - RaisedAt
+        : null;
 
     /// <summary>
     /// 显式落库的生命周期状态；旧测试/旧数据未提供时按时间戳兼容推导，
@@ -187,6 +207,42 @@ public static class AlarmIncidentRules
             seen.Add(alarm.Key);
             if (byKey.TryGetValue(alarm.Key, out var existing))
             {
+                if (existing.Status == AlarmIncidentState.Suppressed)
+                {
+                    if (existing.SuppressedUntil is { } until && until <= now)
+                    {
+                        var resumedStatus = existing.AcknowledgedAt is not null
+                            ? AlarmIncidentState.Acknowledged
+                            : AlarmIncidentState.Raised;
+                        result.Add(existing with
+                        {
+                            Kind = alarm.Kind,
+                            Message = alarm.Message,
+                            ClearedAt = null,
+                            AutoResumedAt = now,
+                            ExplicitStatus = resumedStatus,
+                            OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1,
+                            LastOccurredAt = now,
+                            DeviceState = alarm.DeviceState ?? existing.DeviceState,
+                            RawValue = alarm.RawValue ?? existing.RawValue
+                        });
+                    }
+                    else
+                    {
+                        result.Add(existing with
+                        {
+                            Kind = alarm.Kind,
+                            Message = alarm.Message,
+                            OccurrenceCount = Math.Max(1, existing.OccurrenceCount) + 1,
+                            LastOccurredAt = now,
+                            DeviceState = alarm.DeviceState ?? existing.DeviceState,
+                            RawValue = alarm.RawValue ?? existing.RawValue
+                        });
+                    }
+
+                    continue;
+                }
+
                 var wasRecovered = existing.Status == AlarmIncidentState.Recovered;
                 var reactivated = wasRecovered
                     ? existing with
@@ -249,6 +305,25 @@ public static class AlarmIncidentRules
             if (existing.Status is AlarmIncidentState.Recovered or AlarmIncidentState.Closed)
             {
                 result.Add(existing);
+                continue;
+            }
+
+            if (existing.Status == AlarmIncidentState.Suppressed)
+            {
+                if (existing.SuppressedUntil is { } until && until <= now)
+                {
+                    result.Add(existing with
+                    {
+                        ClearedAt = existing.ClearedAt ?? now,
+                        AutoResumedAt = now,
+                        ExplicitStatus = AlarmIncidentState.Recovered
+                    });
+                }
+                else
+                {
+                    result.Add(existing);
+                }
+
                 continue;
             }
 

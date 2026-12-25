@@ -29,7 +29,16 @@ public sealed record WorkOrderProgress(
     int FinalQualified,
     int Scrapped,
     int InProgress,
-    string UnitBasis = "件（按托盘会话/产品计数，不按工站采集行数累加）");
+    string UnitBasis = "件（按托盘会话/产品计数，不按工站采集行数累加）")
+{
+    public int ProducedQuantity => Completed;
+
+    public int? RemainingQuantity => PlannedQuantity is { } planned ? Math.Max(0, planned - Completed) : null;
+
+    public int? Variance => PlannedQuantity is { } planned ? Completed - planned : null;
+}
+
+public sealed record WorkOrderImportResult(int Created, int Updated, int Skipped);
 
 /// <summary>工单进度查询条件：精确绑定按工单标识/快照，台账模式按型号与时间窗推断。</summary>
 public sealed record WorkOrderProgressQuery(

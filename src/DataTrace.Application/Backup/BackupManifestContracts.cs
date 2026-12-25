@@ -38,5 +38,61 @@ public sealed class BackupManifestDocument
     public List<string> DatabaseMonths { get; set; } = [];
     public List<string> CustomerConfigFiles { get; set; } = [];
     public Dictionary<string, int> RuntimeSchemaVersions { get; set; } = new(StringComparer.Ordinal);
+
+    /// <summary>配置库与月度运行库的对应关系及业务行数摘要。</summary>
+    public ConfigMonthMappingInfo? ConfigMonthMapping { get; set; }
+
+    /// <summary>是否已将本地/外置 spool 故障缓存纳入备份。</summary>
+    public bool SpoolIncluded { get; set; }
+    public int SpoolFileCount { get; set; }
+    public long SpoolBytes { get; set; }
+
+    /// <summary>是否已将 config.db 中的 MES Outbox 队列纳入备份。</summary>
+    public bool MesOutboxIncluded { get; set; }
+    public long MesOutboxTotalCount { get; set; }
+    public long MesOutboxPendingCount { get; set; }
+    public long MesOutboxDeadLetterCount { get; set; }
+
+    /// <summary>月库引用的曲线与原始归档文件数及引用完整性。</summary>
+    public long CurveReferenceCount { get; set; }
+    public long ArchiveReferenceCount { get; set; }
+    public bool ReferenceIntegrityOk { get; set; } = true;
+
+    /// <summary>清单防篡改签名。</summary>
+    public BackupManifestSignature? Signature { get; set; }
+
     public List<BackupManifestFile> Files { get; set; } = [];
+}
+
+public sealed class ConfigMonthMappingInfo
+{
+    public int ConfigVersion { get; set; }
+    public string? ConfigSchemaVersion { get; set; }
+    public int StationCount { get; set; }
+    public int TagCount { get; set; }
+    public List<string> ActiveSessionMonths { get; set; } = [];
+    public List<string> MissingReferencedMonths { get; set; } = [];
+    public List<BackupMonthSummary> Months { get; set; } = [];
+}
+
+public sealed class BackupMonthSummary
+{
+    public string MonthKey { get; set; } = "";
+    public int? RuntimeSchemaVersion { get; set; }
+    public long CollectRecords { get; set; }
+    public long PalletSessions { get; set; }
+    public long CurveRecords { get; set; }
+    public long ProductRecords { get; set; }
+    public long CurveReferenceCount { get; set; }
+    public long ArchiveReferenceCount { get; set; }
+}
+
+public sealed class BackupManifestSignature
+{
+    public string Algorithm { get; set; } = "";
+    public int KeyVersion { get; set; }
+    public string KeySource { get; set; } = "";
+    public string CanonicalSha256 { get; set; } = "";
+    public string Signature { get; set; } = "";
+    public string SignedAt { get; set; } = "";
 }

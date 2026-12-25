@@ -22,6 +22,9 @@ public class Recipe
     /// <summary>停用的型号不能被设为当前型号。</summary>
     public bool Enabled { get; set; } = true;
 
+    /// <summary>可选：该型号的理论节拍（秒/件），优先于工站默认理论节拍。</summary>
+    public double? TheoreticalCycleTimeSeconds { get; set; }
+
     public string? Remark { get; set; }
 
     /// <summary>
@@ -31,4 +34,13 @@ public class Recipe
     public string? PreviousCodes { get; set; }
 
     public ICollection<RecipeLimit> Limits { get; set; } = new List<RecipeLimit>();
+
+    /// <summary>未选择型号时的编码约定（空串）。</summary>
+    public const string NoRecipeCode = "";
+
+    /// <summary>未选择型号时的显式规则标识。</summary>
+    public const string NoRecipeDisplayName = "无型号规则";
+
+    /// <summary>判断配方编码是否属于“未选择型号”。</summary>
+    public static bool IsNoRecipe(string? recipeCode) => string.IsNullOrWhiteSpace(recipeCode);
 }

@@ -96,6 +96,10 @@ partial class ConfigRepository
                 .FirstOrDefaultAsync(x => x.Id == workOrder.Id, cancellationToken)
                 .ConfigureAwait(false)
                 ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+            if (!WorkOrderRules.CanModify(existing.Status))
+            {
+                throw new InvalidOperationException($"工单「{existing.Code}」已完成，不能被直接修改");
+            }
             existing.Code = workOrder.Code;
             existing.RecipeId = workOrder.RecipeId;
             existing.Model = workOrder.Model;
@@ -139,6 +143,10 @@ partial class ConfigRepository
                 .FirstOrDefaultAsync(x => x.Id == workOrderId, cancellationToken)
                 .ConfigureAwait(false)
                 ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+            if (!WorkOrderRules.CanBeCurrent(target.Status))
+            {
+                throw new InvalidOperationException($"状态为「{StatusLabel(target.Status)}」的工单不能设为当前");
+            }
             target.IsCurrent = true;
             target.CurrentSince = DateTime.Now;
             target.Status = WorkOrderStatus.InProgress;
@@ -169,6 +177,10 @@ partial class ConfigRepository
         {
             target = await _db.WorkOrders.FirstOrDefaultAsync(x => x.Id == workOrderId, cancellationToken).ConfigureAwait(false)
                 ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+            if (!WorkOrderRules.CanBeCurrent(target.Status))
+            {
+                throw new InvalidOperationException($"状态为「{StatusLabel(target.Status)}」的工单不能设为当前");
+            }
         }
 
         SystemSettings? settings = null;
@@ -236,7 +248,185 @@ partial class ConfigRepository
             return;
         }
 
+        if (!WorkOrderRules.CanModify(existing.Status))
+        {
+            throw new InvalidOperationException($"工单「{existing.Code}」已完成，不能被删除");
+        }
+
         _db.WorkOrders.Remove(existing);
         await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
     }
+
+    public async Task PauseWorkOrderAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var existing = await _db.WorkOrders
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+        if (!WorkOrderRules.CanPause(existing.Status))
+        {
+            throw new InvalidOperationException($"只有生产中的工单才能暂停（当前为「{StatusLabel(existing.Status)}」）");
+        }
+
+        existing.Status = WorkOrderStatus.Paused;
+        existing.IsCurrent = false;
+        existing.CurrentSince = null;
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task CompleteWorkOrderAsync(int id, CancellationToken cancellationToken = default)
+    {
+        var existing = await _db.WorkOrders
+            .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new InvalidOperationException("工单不存在，可能已被删除");
+        if (!WorkOrderRules.CanComplete(existing.Status))
+        {
+            throw new InvalidOperationException($"只有生产中或已暂停的工单才能标记完成（当前为「{StatusLabel(existing.Status)}」）");
+        }
+
+        existing.Status = WorkOrderStatus.Completed;
+        existing.IsCurrent = false;
+        existing.CurrentSince = null;
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<DataTrace.Application.Runtime.WorkOrderImportResult> ImportWorkOrdersAsync(
+        IReadOnlyList<WorkOrder> orders,
+        bool updateExisting = false,
+        CancellationToken cancellationToken = default)
+    {
+        if (orders.Count == 0)
+        {
+            return new DataTrace.Application.Runtime.WorkOrderImportResult(0, 0, 0);
+        }
+
+        var recipeIds = await _db.Recipes.AsNoTracking()
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var recipeSet = recipeIds.ToHashSet();
+
+        var existingByCode = (await _db.WorkOrders
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false))
+            .ToDictionary(x => x.Code, StringComparer.OrdinalIgnoreCase);
+
+        var seenCodes = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var created = 0;
+        var updated = 0;
+        var skipped = 0;
+
+        foreach (var raw in orders)
+        {
+            var code = (raw.Code ?? "").Trim();
+            var model = string.IsNullOrWhiteSpace(raw.Model) ? null : raw.Model.Trim();
+            var remark = string.IsNullOrWhiteSpace(raw.Remark) ? null : raw.Remark.Trim();
+            var startDate = raw.StartDate?.Date;
+            var endDate = raw.EndDate?.Date;
+
+            if (WorkOrderRules.CodeError(code) is { } codeError)
+            {
+                throw new InvalidOperationException(codeError);
+            }
+
+            if (!seenCodes.Add(code))
+            {
+                throw new InvalidOperationException($"导入列表中存在重复工单号「{code}」");
+            }
+
+            if (WorkOrderRules.PlannedQuantityError(raw.PlannedQuantity) is { } quantityError)
+            {
+                throw new InvalidOperationException($"工单「{code}」：{quantityError}");
+            }
+
+            if (WorkOrderRules.DateRangeError(startDate, endDate) is { } dateError)
+            {
+                throw new InvalidOperationException($"工单「{code}」：{dateError}");
+            }
+
+            if (WorkOrderRules.StatusError(raw.Status) is { } statusError)
+            {
+                throw new InvalidOperationException($"工单「{code}」：{statusError}");
+            }
+
+            if (WorkOrderRules.RemarkError(remark) is { } remarkError)
+            {
+                throw new InvalidOperationException($"工单「{code}」：{remarkError}");
+            }
+
+            if (ProductModelRules.Error(model) is { } modelError)
+            {
+                throw new InvalidOperationException($"工单「{code}」：{modelError}");
+            }
+
+            if (raw.RecipeId is int recipeId && !recipeSet.Contains(recipeId))
+            {
+                throw new InvalidOperationException($"工单「{code}」所选产品型号不存在");
+            }
+
+            if (existingByCode.TryGetValue(code, out var existing))
+            {
+                if (!updateExisting)
+                {
+                    skipped++;
+                    continue;
+                }
+
+                if (!WorkOrderRules.CanModify(existing.Status))
+                {
+                    throw new InvalidOperationException($"工单「{code}」已完成，不能被导入覆盖");
+                }
+
+                existing.RecipeId = raw.RecipeId;
+                existing.Model = model;
+                existing.BindingMode = raw.BindingMode;
+                existing.PlannedQuantity = raw.PlannedQuantity;
+                existing.Status = raw.Status;
+                existing.StartDate = startDate;
+                existing.EndDate = endDate;
+                existing.Remark = remark;
+                if (existing.Status != WorkOrderStatus.InProgress)
+                {
+                    existing.IsCurrent = false;
+                    existing.CurrentSince = null;
+                }
+
+                updated++;
+            }
+            else
+            {
+                var entity = new WorkOrder
+                {
+                    Code = code,
+                    RecipeId = raw.RecipeId,
+                    Model = model,
+                    BindingMode = raw.BindingMode,
+                    PlannedQuantity = raw.PlannedQuantity,
+                    Status = raw.Status,
+                    IsCurrent = false,
+                    CurrentSince = null,
+                    StartDate = startDate,
+                    EndDate = endDate,
+                    Remark = remark,
+                    CreatedAt = DateTime.Now
+                };
+                _db.WorkOrders.Add(entity);
+                created++;
+            }
+        }
+
+        await _db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        return new DataTrace.Application.Runtime.WorkOrderImportResult(created, updated, skipped);
+    }
+
+    private static string StatusLabel(WorkOrderStatus status) => status switch
+    {
+        WorkOrderStatus.Pending => "待生产",
+        WorkOrderStatus.InProgress => "生产中",
+        WorkOrderStatus.Completed => "已完成",
+        WorkOrderStatus.Cancelled => "已取消",
+        WorkOrderStatus.Paused => "已暂停",
+        _ => status.ToString()
+    };
 }

@@ -1,6 +1,7 @@
 using System.ComponentModel.DataAnnotations.Schema;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.StateMachines;
+using DataTrace.Domain.Time;
 
 namespace DataTrace.Domain.Entities;
 
@@ -67,6 +68,15 @@ public class CollectRecord
 
     /// <summary>采集完成时刻对应的 UTC 时间。</summary>
     public DateTime? CompleteTimeUtc { get; set; }
+
+    /// <summary>触发时间来源标识（ServerUtc 或 PlcClock）。</summary>
+    public TimeSource TriggerTimeSource { get; set; } = TimeSource.ServerUtc;
+
+    /// <summary>PLC 设备时钟换算后的 UTC 时间（仅当设备提供时钟时记录）。</summary>
+    public DateTime? PlcClockTimeUtc { get; set; }
+
+    /// <summary>服务器 UTC 时钟记录的接收/触发时刻。</summary>
+    public DateTime? ServerTimeUtc { get; set; }
 
     /// <summary>业务时区标识（例如 Asia/Shanghai 或 Windows 时区 ID）。</summary>
     public string BusinessTimeZoneId { get; set; } = "";

@@ -17,7 +17,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # SDK 版本由仓库根的 global.json 固定（10.0.302，latestPatch）——目标框架统一为 net10.0 LTS。
+      # SDK 版本由仓库根的 global.json 固定（10.0.400，latestPatch）——目标框架统一为 net10.0 LTS。
       - name: 安装 .NET SDK（统一读取 global.json）
         uses: actions/setup-dotnet@v4
         with:

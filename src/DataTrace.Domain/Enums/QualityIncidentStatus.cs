@@ -44,7 +44,16 @@ public enum QualityIncidentActivityKind
     CorrectiveActionsDefined,
 
     /// <summary>效果验证完成，已关联独立验证记录。</summary>
-    EffectivenessVerified
+    EffectivenessVerified,
+
+    /// <summary>超期自动升级。</summary>
+    Escalated,
+
+    /// <summary>截止时间调整。</summary>
+    DueAtUpdated,
+
+    /// <summary>证据文件已上传并固化哈希。</summary>
+    AttachmentAdded
 }
 
 /// <summary>

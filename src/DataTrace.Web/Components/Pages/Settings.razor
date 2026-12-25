@@ -14,6 +14,7 @@
 @using System.Text.Json
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
+@inject IConfigurationPostPublishVerifier PostPublishVerifier
 @inject ISettingsSave SettingsSave
 @inject ILineSimulator Simulator
 @inject DtToast Toast
@@ -676,11 +677,25 @@ else
                     <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-2 flex-wrap">
                         <UiSectionTitle Title="配置修订历史" />
                         <MudSpacer />
+                        <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Info"
+                                   Disabled="_revisionLoading || _verifyingLatest" OnClick="VerifyLatestPublishedAsync">
+                            @(_verifyingLatest ? "验证中…" : "验证当前版本")
+                        </MudButton>
                         <MudButton Variant="Variant.Outlined" Size="Size.Small" Color="Color.Primary"
                                    Disabled="_revisionLoading" OnClick="@(() => LoadRevisionHistoryAsync(reset: true))">
                             @(_revisionLoading ? "读取中…" : "刷新记录")
                         </MudButton>
                     </MudStack>
+                    @if (_latestRollbackAdvice is { } advice)
+                    {
+                        <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                            <strong>自动回滚建议：</strong>@advice.Reason
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" Class="ml-2"
+                                       OnClick="@(() => SelectRecommendedRollbackAsync(advice))">
+                                按建议回滚到 v@advice.TargetConfigVersion
+                            </MudButton>
+                        </MudAlert>
+                    }
                     <MudText Typo="Typo.caption" Class="dt-muted mb-2">
                         每次配置事务都会保存完整快照和差异。选择“查看差异”可查看相对前一修订的变化；修订号、操作人、原因和校验结果用于追溯。
                     </MudText>
@@ -708,19 +723,37 @@ else
                     {
                         <MudTable Items="_revisionHistory" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm" Class="mb-2">
                             <HeaderContent>
-                                <MudTh>修订</MudTh>
+                                <MudTh>修订 / 哈希</MudTh>
                                 <MudTh>时间</MudTh>
                                 <MudTh>操作人</MudTh>
                                 <MudTh>动作 / 对象</MudTh>
+                                <MudTh>阶段 / 验证</MudTh>
                                 <MudTh>原因</MudTh>
                                 <MudTh>校验</MudTh>
                                 <MudTh>差异</MudTh>
                             </HeaderContent>
                             <RowTemplate>
-                                <MudTd DataLabel="修订">#@context.Id · v@context.ConfigVersion</MudTd>
+                                <MudTd DataLabel="修订 / 哈希">
+                                    #@context.Id · v@context.ConfigVersion
+                                    @if (!string.IsNullOrWhiteSpace(context.ContentHash))
+                                    {
+                                        <div class="dt-muted" style="font-size:0.75rem"><code>@context.ContentHash[..Math.Min(10, context.ContentHash.Length)]</code></div>
+                                    }
+                                </MudTd>
                                 <MudTd DataLabel="时间" Class="dt-nowrap">@context.CreatedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
                                 <MudTd DataLabel="操作人">@context.UserName</MudTd>
                                 <MudTd DataLabel="动作 / 对象">@context.Action · @context.EntityType @(context.EntityKey is null ? "" : $"/{context.EntityKey}")</MudTd>
+                                <MudTd DataLabel="阶段 / 验证">
+                                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                                             Color="@(context.RolloutStage == ConfigurationRolloutStage.Pilot ? Color.Warning : Color.Default)">
+                                        @(context.RolloutStage == ConfigurationRolloutStage.Pilot ? "试运行" : context.RolloutStage == ConfigurationRolloutStage.Full ? "全线" : "常规")
+                                    </MudChip>
+                                    <MudChip T="string" Size="Size.Small"
+                                             Color="@(context.VerificationStatus == ConfigurationVerificationStatus.Passed ? Color.Success : context.VerificationStatus == ConfigurationVerificationStatus.Failed ? Color.Error : Color.Info)"
+                                             Variant="Variant.Outlined">
+                                        @(context.VerificationStatus == ConfigurationVerificationStatus.Passed ? "已验证" : context.VerificationStatus == ConfigurationVerificationStatus.Failed ? "验证异常" : "待验证")
+                                    </MudChip>
+                                </MudTd>
                                 <MudTd DataLabel="原因">@context.Reason</MudTd>
                                 <MudTd DataLabel="校验">@context.ValidationResult</MudTd>
                                 <MudTd DataLabel="差异">
@@ -1264,6 +1297,11 @@ else
             _revisionHistory = _revisionHistory.Concat(revisions).ToList();
             _revisionHasMore = revisions.Count == _revisionTake;
             if (revisions.Count > 0) _revisionPage++;
+            var latestPublished = _revisionHistory.FirstOrDefault(x => x.Status == ConfigurationVersionState.Published);
+            _latestRollbackAdvice = latestPublished is not null
+                                    && !string.IsNullOrWhiteSpace(latestPublished.RollbackRecommendationJson)
+                ? ConfigurationSnapshotJson.Deserialize<ConfigurationRollbackRecommendation>(latestPublished.RollbackRecommendationJson)
+                : null;
         }
         catch (Exception ex)
         {
@@ -1317,6 +1355,65 @@ else
         {
             _revisionLoading = false;
         }
+    }
+
+    private bool _verifyingLatest;
+    private ConfigurationRollbackRecommendation? _latestRollbackAdvice;
+
+    private async Task VerifyLatestPublishedAsync()
+    {
+        var latest = _revisionHistory.FirstOrDefault(x => x.Status == ConfigurationVersionState.Published);
+        if (latest is null)
+        {
+            Toast.Add("暂无已发布修订可验证", Severity.Info);
+            return;
+        }
+
+        _verifyingLatest = true;
+        try
+        {
+            var result = await PostPublishVerifier.VerifyRevisionAsync(latest.Id);
+            await LoadRevisionHistoryAsync(reset: true);
+            Toast.Add(
+                result.Status == ConfigurationVerificationStatus.Passed
+                    ? $"版本 v{result.ConfigVersion} 发布后验证通过"
+                    : $"版本 v{result.ConfigVersion} 发布后验证发现异常，已生成回滚建议",
+                result.Status == ConfigurationVerificationStatus.Passed ? Severity.Success : Severity.Warning);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"发布后验证失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _verifyingLatest = false;
+        }
+    }
+
+    private async Task SelectRecommendedRollbackAsync(ConfigurationRollbackRecommendation advice)
+    {
+        var target = _revisionHistory.FirstOrDefault(x => x.Id == advice.TargetRevisionId);
+        if (target is null)
+        {
+            var fetched = await Config.GetRevisionAsync(advice.TargetRevisionId);
+            if (fetched is not null)
+            {
+                target = new ConfigurationRevisionSummary(
+                    fetched.Id, fetched.ConfigVersion, fetched.CreatedAt, fetched.UserName,
+                    fetched.Reason, fetched.Action, fetched.EntityType, fetched.EntityKey,
+                    fetched.ValidationResult, fetched.ParentRevisionId, fetched.DiffJson,
+                    fetched.Status, fetched.ContentHash, fetched.PublishedAt, fetched.BaseVersion);
+            }
+        }
+
+        if (target is null)
+        {
+            Toast.Add($"未找到建议回滚的目标修订 #{advice.TargetRevisionId}", Severity.Warning);
+            return;
+        }
+
+        await OpenRevisionAsync(target);
+        _revisionRestoreReason = advice.Reason;
     }
 
     private async Task RestoreSelectedRevisionAsync()

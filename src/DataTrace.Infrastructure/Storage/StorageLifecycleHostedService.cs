@@ -1,4 +1,5 @@
 using DataTrace.Application.Storage;
+using DataTrace.Infrastructure.Persistence;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -19,6 +20,7 @@ public sealed class StorageLifecycleHostedService : BackgroundService
     private readonly StorageLifecycleOptions _options;
     private readonly TimeProvider _clock;
     private readonly ILogger<StorageLifecycleHostedService> _logger;
+    private readonly RuntimeQueryService? _queries;
     private DateTime _lastMaintenance;
     private DateTime _lastTiering;
     private DateTime _lastRetention;
@@ -28,12 +30,14 @@ public sealed class StorageLifecycleHostedService : BackgroundService
         IStorageGovernanceService governance,
         StorageLifecycleOptions options,
         ILogger<StorageLifecycleHostedService> logger,
-        TimeProvider? clock = null)
+        TimeProvider? clock = null,
+        RuntimeQueryService? queries = null)
     {
         _governance = governance;
         _options = options;
         _clock = clock ?? TimeProvider.System;
         _logger = logger;
+        _queries = queries;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -123,6 +127,22 @@ public sealed class StorageLifecycleHostedService : BackgroundService
                 {
                     _logger.LogWarning("定期存储完整性检查发现 {Count} 项问题（严重 {Critical}，高 {High}）",
                         integrity.Findings.Count, integrity.CriticalCount, integrity.HighCount);
+                }
+
+                if (_queries is not null)
+                {
+                    var monthlyHealth = await _queries.GetMonthlyHealthReportAsync(cancellationToken).ConfigureAwait(false);
+                    var unhealthyMonths = monthlyHealth.Months.Where(m => !m.AllQueriesUseIndex || m.Warnings.Count > 0).ToList();
+                    if (unhealthyMonths.Count == 0)
+                    {
+                        _logger.LogInformation("每月库容量与索引健康检查通过：{Months} 个月库，共 {Records} 条记录，{Bytes} 字节",
+                            monthlyHealth.TotalMonths, monthlyHealth.TotalCollectRecords, monthlyHealth.TotalSizeBytes);
+                    }
+                    else
+                    {
+                        _logger.LogWarning("每月库容量与索引健康检查发现 {Count} 个异常月库：{Months}",
+                            unhealthyMonths.Count, string.Join("、", unhealthyMonths.Select(m => m.MonthKey)));
+                    }
                 }
             }
             catch (OperationCanceledException)

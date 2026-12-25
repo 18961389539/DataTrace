@@ -54,6 +54,15 @@ public sealed class BackupStatusSnapshot
     public int LastBackupFormatVersion { get; init; }
     public DateTimeOffset? NextScheduledAt { get; init; }
 
+    public DateTimeOffset? LastSuccessfulRestoreDrillAt { get; init; }
+    public DateTimeOffset? LastRestoreDrillAt { get; init; }
+    public bool? LastRestoreDrillSuccess { get; init; }
+    public double? LastRestoreDrillRtoSeconds { get; init; }
+    public double? LastRestoreDrillRpoSeconds { get; init; }
+    public double? CurrentRpoSeconds { get; init; }
+    public double MaxRpoSeconds { get; init; }
+    public double MaxRtoSeconds { get; init; }
+
     public bool IsStaleOrFailed(TimeSpan staleAfter)
     {
         if (LastSucceeded == false)

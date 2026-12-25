@@ -42,11 +42,33 @@ public sealed class RestoreDrillReport
     public double RpoSeconds { get; init; }
 
     public DateTimeOffset? BackupFinishedAt { get; init; }
+    public int BackupFormatVersion { get; init; }
     public string SoftwareVersion { get; init; } = "";
     public string AppVersion { get; init; } = "";
     public int ConfigVersion { get; init; }
+    public string? ConfigSchemaVersion { get; init; }
     public int BackupFileCount { get; init; }
     public long BackupSizeBytes { get; init; }
+
+    public bool SignatureVerified { get; init; }
+    public string SignatureAlgorithm { get; init; } = "";
+    public string SignatureDetail { get; init; } = "";
+
+    public bool ConfigMonthMappingVerified { get; init; }
+    public bool SpoolIncluded { get; init; }
+    public int SpoolFileCount { get; init; }
+    public bool MesOutboxIncluded { get; init; }
+    public long MesOutboxTotalCount { get; init; }
+    public long MesOutboxPendingCount { get; init; }
+    public long MesOutboxDeadLetterCount { get; init; }
+
+    public bool TraceabilityChainVerified { get; init; }
+    public string TraceabilityChainDetail { get; init; } = "";
+
+    public double MaxRpoSeconds { get; init; }
+    public double MaxRtoSeconds { get; init; }
+    public bool RpoSloMet { get; init; }
+    public bool RtoSloMet { get; init; }
 
     public IReadOnlyList<RestoreDrillStep> Steps { get; init; } = [];
     public IReadOnlyList<RestoredMonthCounts> Months { get; init; } = [];

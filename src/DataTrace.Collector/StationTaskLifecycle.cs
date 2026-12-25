@@ -249,6 +249,15 @@ public sealed class StationTaskRegistry
         return inflight.Count(t => !t.Completion.IsCompleted);
     }
 
+    /// <summary>返回当前仍在途且未完成的工站任务描述列表，用于停机超时诊断。</summary>
+    public IReadOnlyList<string> SnapshotIncompleteTasks()
+        => _entries.Values
+            .Where(t => !t.Completion.IsCompleted)
+            .OrderBy(t => t.StationId)
+            .ThenBy(t => t.TaskId)
+            .Select(t => $"工站任务(StationId={t.StationId}, TaskId={t.TaskId}, Phase={t.Phase})")
+            .ToList();
+
     /// <summary>
     /// 取消未开始任务：仅强制完成业务体尚未运行（Registered/Started）的任务（停机阶段「取消未开始任务」的原语）；
     /// 已在执行的不打断。被取消的登记全部按值匹配释放。

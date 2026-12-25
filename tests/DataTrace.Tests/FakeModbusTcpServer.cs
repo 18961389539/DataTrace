@@ -54,6 +54,12 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
     /// <summary>契约测试用：强制返回 Modbus 异常响应（功能码 | 0x80 + 异常码）。</summary>
     public byte? ForcedExceptionCode { get; set; }
 
+    /// <summary>契约测试用：把整条响应帧截断到指定字节数后断开，模拟短帧/半包。</summary>
+    public int? TruncateFrameBytes { get; set; }
+
+    /// <summary>契约测试用：返回全零响应帧，验证驱动不会把全零异常帧当成合法零值。</summary>
+    public bool AllZeroResponse { get; set; }
+
     /// <summary>契约测试用：断开当前所有连接，但监听仍在，可验证自动重连。</summary>
     public void DropConnections()
     {
@@ -156,10 +162,20 @@ internal sealed class FakeModbusTcpServer : IAsyncDisposable
                     await Task.Delay(ResponseDelay, _cts.Token).ConfigureAwait(false);
                 }
 
+                if (AllZeroResponse)
+                {
+                    Array.Clear(reply, 0, reply.Length);
+                }
+
+                if (TruncateFrameBytes is int truncateFrame)
+                {
+                    reply = reply[..Math.Min(reply.Length, truncateFrame)];
+                }
+
                 await stream.WriteAsync(reply, _cts.Token).ConfigureAwait(false);
                 await stream.FlushAsync(_cts.Token).ConfigureAwait(false);
 
-                if (DropConnectionAfterResponse)
+                if (DropConnectionAfterResponse || TruncateFrameBytes is not null)
                 {
                     return;
                 }

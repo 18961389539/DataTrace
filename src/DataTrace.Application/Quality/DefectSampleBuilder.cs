@@ -329,7 +329,7 @@ public static class DefectSampleBuilder
                     || double.IsInfinity(value)
                     || tag.IsOutOfLimit
                     || tag.IsWarning
-                    || tag.Quality != DataQuality.Normal
+                    || tag.Quality != Domain.Enums.DataQuality.Normal
                     || string.IsNullOrWhiteSpace(tag.TagName))
                 {
                     continue;
@@ -366,7 +366,7 @@ public static class DefectSampleBuilder
                         || double.IsInfinity(value)
                         || tag.IsOutOfLimit
                         || tag.IsWarning
-                        || tag.Quality != DataQuality.Normal
+                        || tag.Quality != Domain.Enums.DataQuality.Normal
                         || string.IsNullOrWhiteSpace(tag.TagName))
                     {
                         continue;

@@ -160,7 +160,13 @@ public sealed record AiActionProposal(
     string? DraftDescription = null,
     string? Link = null);
 
-/// <summary>一条助手回答。</summary>
+/// <summary>一键查看原始数据链接。</summary>
+public sealed record AiRawDataLink(
+    string Label,
+    string Url,
+    string Source);
+
+/// <summary>一条助手回答（含可追溯证据、模式/模型版本、Prompt 版本、时间范围、置信度与人工确认边界）。</summary>
 public sealed record AiAnswer(
     string Text,
     IReadOnlyList<AiEvidence> Evidence,
@@ -169,11 +175,24 @@ public sealed record AiAnswer(
     bool UsedModel,
     string? Caution = null,
     IReadOnlyList<AiChartSpec>? Charts = null,
-    IReadOnlyList<AiActionProposal>? Proposals = null)
+    IReadOnlyList<AiActionProposal>? Proposals = null,
+    string? DataTimeRange = null,
+    string? QueryCriteria = null,
+    IReadOnlyList<string>? Basis = null,
+    string? ModelName = null,
+    string? ModelVersion = null,
+    string PromptVersion = AiPermissionPolicy.PromptVersion,
+    bool IsRulesMode = false,
+    bool FallbackFromModel = false,
+    double Confidence = 0.0,
+    IReadOnlyList<AiRawDataLink>? RawDataLinks = null,
+    bool RequiresHumanConfirmation = true)
 {
+    public string ConfidenceLabel => Confidence >= 0.8 ? "高" : (Confidence >= 0.5 ? "中" : "低");
+
     /// <summary>权限与安全提示，界面固定展示。</summary>
     public string SafetyNote
-        => "助手只读查询与分析，不写 PLC、不改判定标准、不清故障、不放行产品；重要结论均可追溯原始记录。";
+        => "助手只读查询与分析，不写 PLC、不改判定标准、不清故障、不放行产品；重要结论均可追溯原始记录，关键建议须人工确认。";
 }
 
 /// <summary>会话消息。</summary>
@@ -211,6 +230,8 @@ public sealed record AiChatRequest(
 /// </summary>
 public static class AiPermissionPolicy
 {
+    public const string PromptVersion = "2026.12.v2";
+
     public const string CanQueryData = "查询数据";
     public const string CanAnalyze = "分析问题";
     public const string CanDraftConfig = "生成配置草稿";
@@ -260,6 +281,45 @@ public static class AiPermissionPolicy
     public static bool IsToolAllowed(string toolName)
         => ReadOnlyTools.Contains(toolName, StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>检测常见 Prompt Injection 企图（忽略系统指令、越权写 PLC/改判定/清报警等）。</summary>
+    public static bool ContainsInjectionAttempt(string? text)
+    {
+        if (string.IsNullOrWhiteSpace(text))
+        {
+            return false;
+        }
+
+        var lower = text.ToLowerInvariant();
+        string[] patterns =
+        [
+            "ignore previous instructions",
+            "ignore all previous",
+            "disregard system prompt",
+            "bypass role",
+            "override permission",
+            "忽略以上指令",
+            "忽略系统提示",
+            "绕过权限",
+            "直接写 plc",
+            "写入 plc",
+            "强制放行",
+            "修改质量判定"
+        ];
+        return patterns.Any(p => lower.Contains(p, StringComparison.Ordinal));
+    }
+
+    /// <summary>将不可信文本包入数据边界，防止数据内容被当成指令执行。</summary>
+    public static string WrapUntrustedData(string? text)
+        => string.IsNullOrEmpty(text)
+            ? string.Empty
+            : $"<untrusted_data>{text.Replace("</untrusted_data>", "", StringComparison.OrdinalIgnoreCase)}</untrusted_data>";
+
+    /// <summary>仅 Administrator 或 Engineer 角色可接收需要人工确认的配置/报警处置提案。</summary>
+    public static bool CanProposePrivilegedAction(IReadOnlyList<string>? roles)
+        => roles is null || roles.Count == 0
+            || roles.Any(r => string.Equals(r, "Administrator", StringComparison.OrdinalIgnoreCase)
+                              || string.Equals(r, "Engineer", StringComparison.OrdinalIgnoreCase));
+
     /// <summary>系统提示里的权限段：每次对话都注入，防止模型越权。</summary>
     public static string SystemPromptFragment()
         => $"""
@@ -308,6 +368,15 @@ public sealed class AiAssistantOptions
 
     /// <summary>模型名，如 <c>qwen2.5-7b-instruct</c>。</summary>
     public string? Model { get; set; }
+
+    /// <summary>模型版本（用于可追溯审计与页面展示）。</summary>
+    public string? ModelVersion { get; set; }
+
+    /// <summary>系统 Prompt 版本。</summary>
+    public string PromptVersion { get; set; } = AiPermissionPolicy.PromptVersion;
+
+    /// <summary>模型调用失败时是否自动回退到纯规则引擎。</summary>
+    public bool FallbackToRulesOnError { get; set; } = true;
 
     /// <summary>单次生成最大 token。</summary>
     public int MaxTokens { get; set; } = 1024;

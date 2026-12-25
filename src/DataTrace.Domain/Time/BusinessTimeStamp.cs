@@ -2,6 +2,46 @@ using System.Diagnostics;
 
 namespace DataTrace.Domain.Time;
 
+/// <summary>
+/// 时间来源标识：明确区分 PLC 设备时钟、服务器 UTC 时钟与业务时区展示时间。
+/// </summary>
+public enum TimeSource
+{
+    /// <summary>服务器 UTC 时钟（由 TimeProvider.GetUtcNow 获取）。</summary>
+    ServerUtc = 0,
+
+    /// <summary>PLC 设备时钟（无时区墙钟，按业务时区换算到 UTC）。</summary>
+    PlcClock = 1,
+
+    /// <summary>展示本地时间（由持久化 UTC 按业务时区实时换算）。</summary>
+    DisplayLocal = 2
+}
+
+/// <summary>带有明确来源标识的 UTC 绝对时刻。</summary>
+public readonly record struct SourcedTimestamp(DateTimeOffset Utc, TimeSource Source)
+{
+    public DateTime UtcDateTime => Utc.UtcDateTime;
+
+    public DisplayTime ToDisplay(BusinessTimeZone timeZone)
+    {
+        ArgumentNullException.ThrowIfNull(timeZone);
+        return timeZone.ToDisplay(Utc, Source);
+    }
+}
+
+/// <summary>
+/// 展示时间：由持久化 UTC 按业务时区实时换算得到，同时显式保留显示来源与原始采集来源。
+/// </summary>
+public sealed record DisplayTime(
+    DateTime LocalWallTime,
+    DateTimeOffset BusinessOffsetTime,
+    string TimeZoneId,
+    int UtcOffsetMinutes,
+    int DstAdjustmentMinutes,
+    bool IsDaylightSaving,
+    TimeSource OriginSource,
+    TimeSource Source = TimeSource.DisplayLocal);
+
 /// <summary>某业务时刻的夏令时调整信息。</summary>
 public readonly record struct BusinessDstInfo(
     bool IsDaylightSaving,

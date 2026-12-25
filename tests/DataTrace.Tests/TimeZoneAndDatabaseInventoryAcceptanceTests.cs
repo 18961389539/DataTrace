@@ -90,8 +90,8 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
         // 会话归档月按首站：末站触发在次月，但记录仍归档在首站月库。
         Assert.Equal("202601", lastResult.MonthKey);
         Assert.Equal(firstRecord.SerialNo, lastRecord.SerialNo);
-        Assert.Equal(triggerFirst, firstRecord.TriggerTime);
-        Assert.Equal(triggerLast, lastRecord.TriggerTime);
+        Assert.Equal(new DateTime(2026, 1, 31, 15, 59, 59, DateTimeKind.Utc), firstRecord.TriggerTime);
+        Assert.Equal(new DateTime(2026, 1, 31, 16, 0, 1, DateTimeKind.Utc), lastRecord.TriggerTime);
         Assert.Equal("Asia/Shanghai", firstRecord.BusinessTimeZoneId);
         Assert.Equal(new DateTime(2026, 1, 31, 15, 59, 59, DateTimeKind.Utc), firstRecord.TriggerTimeUtc);
         Assert.Equal(new DateTime(2026, 1, 31, 16, 0, 1, DateTimeKind.Utc), lastRecord.TriggerTimeUtc);
@@ -129,8 +129,11 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
         });
         Assert.Equal(1, jan.Total);
         Assert.Equal(firstRecord.Id, jan.Items.Single().Record.Id);
+        Assert.Equal(triggerFirst, jan.Items.Single().DisplayTriggerTime!.LocalWallTime);
+        Assert.Equal(TimeSource.DisplayLocal, jan.Items.Single().DisplayTriggerTime!.Source);
         Assert.Equal(1, feb.Total);
         Assert.Equal(lastRecord.Id, feb.Items.Single().Record.Id);
+        Assert.Equal(triggerLast, feb.Items.Single().DisplayTriggerTime!.LocalWallTime);
         Assert.Equal(lastRecord.SerialNo, feb.Items.Single().Record.SerialNo);
         Assert.Equal("202601", feb.Items.Single().MonthKey);
         Assert.Equal("20260131-2000", feb.Items.Single().Record.ShiftCode);
@@ -273,7 +276,7 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
         Assert.True(monthItem.WalSizeBytes >= 0);
         Assert.NotNull(monthItem.EarliestTriggerTime);
         Assert.NotNull(monthItem.LatestTriggerTime);
-        Assert.Equal(new DateTime(2026, 1, 31, 23, 59, 59), monthItem.EarliestTriggerTime);
+        Assert.Equal(new DateTime(2026, 1, 31, 15, 59, 59, DateTimeKind.Utc), monthItem.EarliestTriggerTime);
 
         var legacyItem = report.Items.Single(item => item.MonthKey == "209901");
         Assert.Equal(13, legacyItem.SchemaVersion);

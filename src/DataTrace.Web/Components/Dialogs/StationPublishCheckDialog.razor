@@ -152,6 +152,73 @@
             }
 
             <MudDivider Class="my-3" />
+            <MudText Typo="Typo.subtitle2">分阶段发布与验证流程（9 步闭环）</MudText>
+            @if (_checklist is not null)
+            {
+                <div class="d-flex flex-wrap gap-1 my-2" role="status" aria-label="分阶段发布流程进度">
+                    @foreach (var step in _checklist.Steps)
+                    {
+                        <MudChip T="string" Size="Size.Small"
+                                 Color="@StepColor(step.Status)"
+                                 Variant="@(step.Status == "Active" ? Variant.Filled : Variant.Outlined)"
+                                 title="@step.Detail">
+                            @($"{step.Order}.{step.Title}")
+                        </MudChip>
+                    }
+                </div>
+                <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                    当前在线：v@_checklist.CurrentVersion · 阶段：@StageText(_checklist.CurrentStage) ·
+                    影响工站：@_checklist.AffectedStations.Count 个 · 受影响点位：@_checklist.AffectedTags.Count 个 ·
+                    在制产品：@_checklist.ActivePallets.Count 件
+                    （<MudLink Href="/config/backtest" Target="_blank">打开历史数据回测</MudLink>）
+                </MudText>
+                @if (_checklist.RollbackRecommendation is { } rec)
+                {
+                    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                        @rec.Reason（建议到系统设置页「配置修订历史」一键回滚至 v@rec.TargetConfigVersion）
+                    </MudAlert>
+                }
+            }
+
+            <MudGrid Class="mb-2">
+                <MudItem xs="12" md="6">
+                    <MudTextField T="string" @bind-Value="_pilotStationsInput"
+                                  Label="试运行工站编码（逗号分隔）"
+                                  Immediate="true"
+                                  HelperText="默认当前工站；可填写多个试点工站编码先小范围试运行" />
+                </MudItem>
+                <MudItem xs="12" md="6" Class="d-flex align-center flex-wrap gap-2">
+                    <MudButton Variant="Variant.Outlined" Color="Color.Warning"
+                               Disabled="@(_rolloutBusy || _issues.Any(i => i.IsError) || string.IsNullOrWhiteSpace(_planReason) || string.IsNullOrWhiteSpace(_pilotStationsInput))"
+                               OnClick="PublishPilotNowAsync">
+                        @(_rolloutBusy ? "执行中…" : "小范围工站试运行")
+                    </MudButton>
+                    <MudButton Variant="Variant.Filled" Color="Color.Success"
+                               Disabled="@(_rolloutBusy || _issues.Any(i => i.IsError) || string.IsNullOrWhiteSpace(_planReason))"
+                               OnClick="PublishFullNowAsync">
+                        @(_rolloutBusy ? "执行中…" : "全线发布")
+                    </MudButton>
+                </MudItem>
+            </MudGrid>
+            @if (_lastPublished is not null)
+            {
+                <MudAlert Severity="@(_lastPublished.VerificationStatus == ConfigurationVerificationStatus.Failed ? Severity.Error : Severity.Success)"
+                          Dense="true" Variant="Variant.Outlined" Class="mb-2">
+                    已发布 v@_lastPublished.ConfigVersion（修订 #@_lastPublished.RevisionId · 阶段：@StageText(_lastPublished.RolloutStage) ·
+                    内容哈希：<code>@_lastPublished.ContentHash[..Math.Min(12, _lastPublished.ContentHash.Length)]</code>）·
+                    发布后验证：@VerificationText(_lastPublished.VerificationStatus)
+                    @if (_lastPublished.VerificationResult is { } vr && vr.Findings.Count > 0)
+                    {
+                        <div>@string.Join("；", vr.Findings)</div>
+                    }
+                    @if (_lastPublished.RollbackRecommendation is { } rr)
+                    {
+                        <div><strong>回滚建议：</strong>@rr.Reason</div>
+                    }
+                </MudAlert>
+            }
+
+            <MudDivider Class="my-3" />
             <MudText Typo="Typo.subtitle2">配置发布计划</MudText>
             <MudText Typo="Typo.caption" Class="dt-muted mb-2">
                 把当前工站配置保存为已校验草稿，在指定窗口自动发布：工站空闲（无在制托盘）或换班时生效。系统要求完整配置发布时采集已停用；如启用双人审核，还需审核通过后才会生效。
@@ -264,6 +331,11 @@
     private string? _planError;
     private string? _planMessage;
     private IReadOnlyList<StationPublishPlan> _plans = [];
+    private ConfigurationRolloutChecklist? _checklist;
+    private long? _activeDraftId;
+    private string _pilotStationsInput = "";
+    private bool _rolloutBusy;
+    private ConfigurationVersionSnapshot? _lastPublished;
 
     private string NextShiftText
         => $"计划将在 {StationPublishPlanRules.NextShiftBoundary(DateTime.Now, _snapshot.Settings):yyyy-MM-dd HH:mm} 换班后生效（且采集停用）";
@@ -313,6 +385,8 @@
 
         _issues = issues;
         _planReason = $"计划发布工站 {_candidate.Code} 配置";
+        _pilotStationsInput = _candidate.Code;
+        _checklist = await Versions.GetRolloutChecklistAsync(_activeDraftId);
         _plans = (await Plans.ListAsync())
             .OrderByDescending(plan => plan.CreatedAt)
             .Take(10)
@@ -449,6 +523,130 @@
             _planError = $"取消发布计划失败：{ErrorMessages.ToUserMessage(ex)}";
         }
     }
+
+    private async Task<long> EnsureValidatedDraftAsync(AppConfigurationSnapshot latest, string actor, string reason)
+    {
+        if (_activeDraftId is { } existingId)
+        {
+            var existing = await Versions.GetVersionAsync(existingId);
+            if (existing is { Status: ConfigurationVersionState.Validated }
+                && existing.BaseVersion == latest.Version)
+            {
+                return existing.RevisionId;
+            }
+        }
+
+        var candidateSnapshot = ConfigChangeSummary.WithStation(ConfigChangeSummary.Clone(latest), _candidate);
+        var draft = await Versions.CreateDraftAsync(
+            candidateSnapshot,
+            new ConfigurationDraftRequest(
+                actor,
+                reason,
+                "PublishStation",
+                "Station",
+                _candidate.Code,
+                BaseVersion: latest.Version,
+                RequireCollectionStopped: true));
+        var validated = await Versions.ValidateDraftAsync(draft.RevisionId, actor, reason);
+        _activeDraftId = validated.RevisionId;
+        return validated.RevisionId;
+    }
+
+    private async Task PublishPilotNowAsync()
+    {
+        if (_rolloutBusy || _issues.Any(i => i.IsError) || string.IsNullOrWhiteSpace(_planReason))
+        {
+            return;
+        }
+
+        var pilotCodes = _pilotStationsInput
+            .Split([',', '，', ';', ' '], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        if (pilotCodes.Count == 0)
+        {
+            _planError = "请至少填写一个试点工站编码";
+            return;
+        }
+
+        _rolloutBusy = true;
+        _planError = null;
+        _planMessage = null;
+        try
+        {
+            var latest = await Config.GetSnapshotAsync();
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var reason = _planReason.Trim();
+            var draftId = await EnsureValidatedDraftAsync(latest, actor, reason);
+            _lastPublished = await Versions.PublishPilotAsync(
+                new PilotPublishRequest(draftId, latest.Version, actor, reason, pilotCodes));
+            _checklist = await Versions.GetRolloutChecklistAsync(draftId);
+            _planMessage = $"小范围工站试运行已发布为 v{_lastPublished.ConfigVersion}（试点：{string.Join("、", pilotCodes)}）。";
+            Toast.Add(_planMessage, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _planError = $"试运行发布失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _rolloutBusy = false;
+        }
+    }
+
+    private async Task PublishFullNowAsync()
+    {
+        if (_rolloutBusy || _issues.Any(i => i.IsError) || string.IsNullOrWhiteSpace(_planReason))
+        {
+            return;
+        }
+
+        _rolloutBusy = true;
+        _planError = null;
+        _planMessage = null;
+        try
+        {
+            var latest = await Config.GetSnapshotAsync();
+            var actor = (await Auth.GetAuthenticationStateAsync()).User.Identity?.Name ?? "";
+            var reason = _planReason.Trim();
+            var draftId = await EnsureValidatedDraftAsync(latest, actor, reason);
+            _lastPublished = await Versions.PublishDraftAsync(
+                new ConfigurationPublishRequest(draftId, latest.Version, actor, reason));
+            _checklist = await Versions.GetRolloutChecklistAsync(draftId);
+            _planMessage = $"全线发布成功：v{_lastPublished.ConfigVersion}（修订 #{_lastPublished.RevisionId}）。";
+            Toast.Add(_planMessage, Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            _planError = $"全线发布失败：{ErrorMessages.ToUserMessage(ex)}";
+        }
+        finally
+        {
+            _rolloutBusy = false;
+        }
+    }
+
+    private static Color StepColor(string status) => status switch
+    {
+        "Done" => Color.Success,
+        "Active" => Color.Info,
+        "Failed" => Color.Error,
+        _ => Color.Default
+    };
+
+    private static string StageText(ConfigurationRolloutStage stage) => stage switch
+    {
+        ConfigurationRolloutStage.Pilot => "小范围试运行",
+        ConfigurationRolloutStage.Full => "全线发布",
+        _ => "常规"
+    };
+
+    private static string VerificationText(ConfigurationVerificationStatus status) => status switch
+    {
+        ConfigurationVerificationStatus.Passed => "验证通过",
+        ConfigurationVerificationStatus.Failed => "验证异常（已生成回滚建议）",
+        _ => "待验证"
+    };
 
     private void Close() => MudDialog?.Close();
 }

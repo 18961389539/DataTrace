@@ -932,10 +932,72 @@ public class AlarmsPageTests : WebTestBase
             CancellationToken cancellationToken = default)
             => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
 
+        public Task<AlarmTransitionResult> ResumeAsync(long id, string userName, string? reason = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(new AlarmTransitionResult { Found = true, Changed = true });
+
         public Task<IReadOnlyList<AlarmIncidentTransition>> ListTransitionsAsync(long incidentId, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<AlarmIncidentTransition>>([]);
 
         public Task<IReadOnlyList<AlarmOccurrenceEvidence>> ListEvidencesAsync(long incidentId, CancellationToken cancellationToken = default)
             => Task.FromResult<IReadOnlyList<AlarmOccurrenceEvidence>>([]);
+
+        public Task<AlarmAnalyticsReport> GetAnalyticsAsync(int recentClosedTake = 200, CancellationToken cancellationToken = default)
+            => Task.FromResult(AlarmAnalyticsCalculator.Analyze(
+                Attention.Concat(Recent).Select(item => new AlarmAnalyticsRecord(
+                    item.Id, item.Kind.ToString(), item.StationId, null, item.Message,
+                    item.RaisedAt, item.AcknowledgedAt, item.ClearedAt, item.ClosedAt, item.Status,
+                    item.OccurrenceCount, false, item.CloseReason, null, item.IsRootCause, item.RootIncidentId))));
+
+        public Task<IReadOnlyList<AlarmStormTimelineEntry>> ListStormTimelineAsync(int take = 20, CancellationToken cancellationToken = default)
+            => Task.FromResult<IReadOnlyList<AlarmStormTimelineEntry>>([]);
+    }
+
+    [Fact]
+    public void Governance_summary_displays_mttr_mtta_and_root_dependent_badges()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 10, Key = "fault:23", Kind = LineAlarmKind.StationFault,
+                    Message = "主设备通讯故障", RaisedAt = now.AddMinutes(-20),
+                    AcknowledgedAt = now.AddMinutes(-15), AcknowledgedBy = "engineer",
+                    IsRootCause = true, StationId = 23, OccurrenceCount = 3
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 11, Key = "custom:23:1", Kind = LineAlarmKind.CustomDevice,
+                    Message = "从属传感器异常", RaisedAt = now.AddMinutes(-19),
+                    RootIncidentId = 10, ParentIncidentId = 10, StationId = 23
+                }
+            ],
+            Recent =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 12, Key = "custom:23:2", Kind = LineAlarmKind.CustomDevice,
+                    Message = "已关闭报警", RaisedAt = now.AddHours(-2),
+                    AcknowledgedAt = now.AddHours(-1).AddMinutes(-50), AcknowledgedBy = "operator",
+                    ClearedAt = now.AddHours(-1).AddMinutes(-30), ClosedAt = now.AddHours(-1),
+                    ClosedBy = "operator", CloseReason = "复位恢复", ExplicitStatus = AlarmIncidentState.Closed
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+
+        var cut = RenderAlarms();
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("平均响应：", cut.Markup);
+            Assert.Contains("平均恢复：", cut.Markup);
+            Assert.Contains("重复报警：2 次", cut.Markup);
+            Assert.Contains("根因（连带 1 条）", cut.Markup);
+            Assert.Contains("从属 → #10", cut.Markup);
+        });
     }
 }

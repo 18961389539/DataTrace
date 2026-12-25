@@ -1,7 +1,9 @@
 using System.Net.Http.Json;
 using System.Text.Json;
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Backup;
 using DataTrace.Application.Configuration;
+using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Application.Storage;
@@ -36,7 +38,11 @@ public sealed class LineAlarmHostedService : BackgroundService
     private readonly QueueCapacityRegistry? _capacityRegistry;
     private readonly IMemoryHoldSource? _memoryHoldSource;
     private readonly IEmergencyCacheStore? _emergencyCache;
+    private readonly IDatabaseBackupService? _backupService;
+    private readonly ICertificateExpiryMonitor? _certificateMonitor;
+    private readonly INetworkAndClockDiagnosticsStore? _networkClockStore;
     private readonly Dictionary<string, DateTime> _lastSent = new(StringComparer.Ordinal);
+    private readonly TimeProvider _clock;
     private string? _rejectedUrl;
 
     public LineAlarmHostedService(
@@ -49,7 +55,11 @@ public sealed class LineAlarmHostedService : BackgroundService
         ICollectorDiagnostics? collectorDiagnostics = null,
         QueueCapacityRegistry? capacityRegistry = null,
         IMemoryHoldSource? memoryHoldSource = null,
-        IEmergencyCacheStore? emergencyCache = null)
+        IEmergencyCacheStore? emergencyCache = null,
+        IDatabaseBackupService? backupService = null,
+        TimeProvider? timeProvider = null,
+        ICertificateExpiryMonitor? certificateMonitor = null,
+        INetworkAndClockDiagnosticsStore? networkClockStore = null)
     {
         _scopeFactory = scopeFactory;
         _status = status;
@@ -61,6 +71,10 @@ public sealed class LineAlarmHostedService : BackgroundService
         _capacityRegistry = capacityRegistry;
         _memoryHoldSource = memoryHoldSource;
         _emergencyCache = emergencyCache;
+        _backupService = backupService;
+        _certificateMonitor = certificateMonitor;
+        _networkClockStore = networkClockStore;
+        _clock = timeProvider ?? TimeProvider.System;
     }
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
@@ -83,7 +97,7 @@ public sealed class LineAlarmHostedService : BackgroundService
 
             try
             {
-                await Task.Delay(TimeSpan.FromSeconds(SystemDefaults.AlarmPollSeconds), stoppingToken).ConfigureAwait(false);
+                await Task.Delay(TimeSpan.FromSeconds(SystemDefaults.AlarmPollSeconds), _clock, stoppingToken).ConfigureAwait(false);
             }
             catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
             {
@@ -107,7 +121,12 @@ public sealed class LineAlarmHostedService : BackgroundService
             && _capacityRegistry.TryGet(QueueCapacityKeys.MesOutbox, out var mesCapacity))
         {
             mesCapacity.ReportDepth(mes.PendingCount);
-            if (mes.PendingCount > 0 && mes.OldestPendingAt is { } mesOldest)
+            if (mes.DeadLetterCount > 0)
+            {
+                mesCapacity.SetBacklogReason(
+                    $"MES Outbox 存在 {mes.DeadLetterCount} 条死信待人工处理（当前积压 {mes.PendingCount} 条）");
+            }
+            else if (mes.PendingCount > 0 && mes.OldestPendingAt is { } mesOldest)
             {
                 mesCapacity.OnEnqueued(mesOldest, $"最老待推送（共 {mes.PendingCount} 条）");
                 if (mes.PendingCount >= SystemDefaults.MesOutboxQueueCapacity)
@@ -121,7 +140,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                 mesCapacity.ResetOldestIfIdle();
             }
         }
-        var now = DateTime.Now;
+        var now = _clock.GetUtcNow().UtcDateTime;
         var faults = _status.Stations
             .Where(station => station.State == StationRuntimeState.Fault)
             .Select(station => new StationFaultNotice(station.StationId, station.StationCode, FaultDetail(station)))
@@ -202,9 +221,14 @@ public sealed class LineAlarmHostedService : BackgroundService
             memoryHolds,
             dualStorage);
         var custom = StationCustomAlarmRules.Evaluate(snapshot.Stations, _status.Stations);
-        if (custom.Count > 0)
+        var backupAlarms = _backupService is not null
+            ? EvaluateBackupAlarms(_backupService.GetStatus())
+            : [];
+        var certAlarms = EvaluateCertificateAlarms(_certificateMonitor?.Current);
+        var clockDriftAlarms = ClockDriftAlarmRules.Evaluate(_networkClockStore?.GetSnapshot());
+        if (custom.Count > 0 || backupAlarms.Count > 0 || certAlarms.Count > 0 || clockDriftAlarms.Count > 0)
         {
-            active = new LineAlarmSnapshot(active.Alarms.Concat(custom).ToList());
+            active = new LineAlarmSnapshot(active.Alarms.Concat(custom).Concat(backupAlarms).Concat(certAlarms).Concat(clockDriftAlarms).ToList());
         }
 
         var incidents = scope.ServiceProvider.GetRequiredService<IAlarmIncidents>();
@@ -257,6 +281,72 @@ public sealed class LineAlarmHostedService : BackgroundService
         {
             _lastSent[alarm.Key] = mark;
         }
+    }
+
+    public static IReadOnlyList<LineAlarm> EvaluateBackupAlarms(BackupStatusSnapshot status)
+    {
+        if (!status.Enabled)
+        {
+            return [];
+        }
+
+        var list = new List<LineAlarm>();
+        if (status.LastSucceeded == false)
+        {
+            list.Add(new LineAlarm(
+                "backup:failed",
+                LineAlarmKind.BackupFailed,
+                $"最近一次数据备份失败：{status.LastError ?? "未知错误"}",
+                Severity: AlarmSeverity.Error));
+        }
+        else if (status.LastSuccessAt is not null && status.MaxRpoSeconds > 0 && status.CurrentRpoSeconds > status.MaxRpoSeconds)
+        {
+            list.Add(new LineAlarm(
+                "backup:stale",
+                LineAlarmKind.BackupFailed,
+                $"数据备份已超过 RPO 阈值（当前 {status.CurrentRpoSeconds:F0}s > {status.MaxRpoSeconds:F0}s）",
+                Severity: AlarmSeverity.Warning));
+        }
+
+        if (status.LastRestoreDrillSuccess == false)
+        {
+            list.Add(new LineAlarm(
+                "backup:restore-drill-failed",
+                LineAlarmKind.BackupFailed,
+                "最近一次恢复演练失败，请核查备份可恢复性",
+                Severity: AlarmSeverity.Error));
+        }
+
+        return list;
+    }
+
+    public static IReadOnlyList<LineAlarm> EvaluateCertificateAlarms(CertificateExpirySnapshot? cert)
+    {
+        if (cert is null)
+        {
+            return [];
+        }
+
+        return cert.Level switch
+        {
+            CertificateExpiryLevel.Warning =>
+            [
+                new LineAlarm(
+                    "security:certificate-expiring",
+                    LineAlarmKind.CertificateExpiring,
+                    cert.Message,
+                    Severity: AlarmSeverity.Warning)
+            ],
+            CertificateExpiryLevel.Expired or CertificateExpiryLevel.Missing =>
+            [
+                new LineAlarm(
+                    "security:certificate-expiring",
+                    LineAlarmKind.CertificateExpiring,
+                    cert.Message,
+                    Severity: AlarmSeverity.Error)
+            ],
+            _ => []
+        };
     }
 
     private static string FaultDetail(StationRuntimeStatus station)

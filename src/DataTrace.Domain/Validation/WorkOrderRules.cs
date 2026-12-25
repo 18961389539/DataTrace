@@ -7,6 +7,27 @@ public static class WorkOrderRules
 {
     public const int MaxCodeLength = 64;
     public const int MaxRemarkLength = 200;
+    public const int MaxSwitchReasonLength = 200;
+
+    public static bool CanModify(WorkOrderStatus status)
+        => status != WorkOrderStatus.Completed;
+
+    public static bool CanBeCurrent(WorkOrderStatus status)
+        => status is WorkOrderStatus.Pending or WorkOrderStatus.InProgress or WorkOrderStatus.Paused;
+
+    public static bool CanPause(WorkOrderStatus status)
+        => status == WorkOrderStatus.InProgress;
+
+    public static bool CanComplete(WorkOrderStatus status)
+        => status is WorkOrderStatus.InProgress or WorkOrderStatus.Paused;
+
+    public static string? SwitchReasonError(string? reason)
+    {
+        var value = (reason ?? "").Trim();
+        return value.Length == 0 ? "切换审核原因不能为空"
+            : value.Length > MaxSwitchReasonLength ? $"切换审核原因不能超过 {MaxSwitchReasonLength} 个字符"
+            : null;
+    }
 
     public static string? CodeError(string? code)
     {
