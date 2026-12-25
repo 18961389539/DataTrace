@@ -424,7 +424,6 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ICurveAnalysisService>(sp => sp.GetRequiredService<CurveAnalysisService>());
         services.AddScoped<ICurveBaselineVersionService>(sp => sp.GetRequiredService<CurveTemplateService>());
         services.AddScoped<DatabaseSeeder>();
-        services.AddScoped<ILegacyProductPositionMigrationService, DataTrace.Infrastructure.Seeding.LegacyProductPositionMigrationService>();
 
         services.AddSingleton(sp =>
         {

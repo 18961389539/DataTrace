@@ -412,13 +412,6 @@ public sealed class RuntimeDbFactory
                 }
             }
 
-            if (MigrationBootstrap.NeedsLegacyBootstrap(ctx))
-            {
-                ctx.Database.EnsureCreated();
-                RuntimeSchema.Upgrade(ctx);
-                MigrationBootstrap.MarkReviewedRuntimeMigrationsApplied(ctx);
-            }
-
             ctx.Database.Migrate();
             RuntimeSchema.Upgrade(ctx);
             ctx.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
