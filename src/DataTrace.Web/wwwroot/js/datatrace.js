@@ -552,3 +552,96 @@ window.dtAiShortcut = (function () {
         }
     };
 })();
+
+// 8.7 Deep Chat 开源 AI 问答控件桥接：同步页面上下文、历史消息与暗色主题。
+window.dtDeepChat = {
+    init: function (el, dotNetRef, options) {
+        if (!el) return;
+        var isDark = document.documentElement.classList.contains('dt-dark')
+            || (window.dtTheme && window.dtTheme.get && window.dtTheme.get());
+
+        el.chatStyle = {
+            width: '100%',
+            height: '100%',
+            border: 'none',
+            backgroundColor: 'transparent'
+        };
+        el.connect = {
+            url: '/api/ai/chat',
+            method: 'POST',
+            credentials: 'same-origin',
+            additionalBodyProps: { pageUri: options.pageUri || '/' }
+        };
+        el.textInput = {
+            placeholder: { text: '问产线数据…（Enter 发送，Shift+Enter 换行）' }
+        };
+        el.introMessage = {
+            text: options.introText || '你好！我是 DataTrace AI 助手，只读查询与分析产线数据。'
+        };
+        if (Array.isArray(options.history) && options.history.length > 0) {
+            el.history = options.history.map(function (m) {
+                return { role: m.role === 'user' ? 'user' : 'ai', text: m.text };
+            });
+        }
+        el.messageStyles = {
+            default: {
+                shared: {
+                    bubble: {
+                        maxWidth: '92%',
+                        borderRadius: '10px',
+                        padding: '10px 14px',
+                        fontSize: '14px',
+                        lineHeight: '1.55'
+                    }
+                },
+                user: {
+                    bubble: {
+                        backgroundColor: '#1976d2',
+                        color: '#ffffff'
+                    }
+                },
+                ai: {
+                    bubble: {
+                        backgroundColor: isDark ? '#1e293b' : '#f4f6f8',
+                        color: isDark ? '#e2e8f0' : '#1e293b',
+                        border: isDark ? '1px solid #334155' : '1px solid #e2e8f0'
+                    }
+                }
+            }
+        };
+        el.auxiliaryStyle = isDark
+            ? '::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:#475569;border-radius:3px} a{color:#60a5fa}'
+            : '::-webkit-scrollbar{width:6px}::-webkit-scrollbar-thumb{background:#cbd5e1;border-radius:3px} a{color:#1976d2}';
+
+        if (!el.__dtBound) {
+            el.__dtBound = true;
+            el.addEventListener('message', function (ev) {
+                var detail = ev && ev.detail;
+                if (!detail || !detail.message || detail.isHistory) return;
+                var msg = detail.message;
+                var role = msg.role === 'user' ? 'user' : 'assistant';
+                if (msg.text && dotNetRef) {
+                    dotNetRef.invokeMethodAsync('OnDeepChatMessage', role, msg.text);
+                }
+            });
+        }
+    },
+    updateContext: function (el, pageUri) {
+        if (!el || !el.connect) return;
+        el.connect = Object.assign({}, el.connect, {
+            additionalBodyProps: { pageUri: pageUri || '/' }
+        });
+    },
+    submitText: function (el, text) {
+        if (!el || !text) return;
+        if (typeof el.submitUserMessage === 'function') {
+            el.submitUserMessage({ text: text });
+        }
+    },
+    clear: function (el) {
+        if (!el) return;
+        if (typeof el.clearMessages === 'function') {
+            el.clearMessages(false);
+        }
+    }
+};

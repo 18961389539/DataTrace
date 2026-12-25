@@ -943,6 +943,86 @@ app.MapPost("/api/files/json-upload", async (HttpContext http, JsonUploadService
     });
 }).RequireAuthorization("Config").DisableAntiforgery();
 
+// 内置 AI 助手对话接口（供 deep-chat 控件调用，只读查询与分析）。
+app.MapPost("/api/ai/chat", async (
+    HttpContext http,
+    DataTrace.Application.AiAssistant.IAiAssistantService assistant,
+    CancellationToken cancellationToken) =>
+{
+    AiChatApiRequest? body;
+    try
+    {
+        body = await http.Request.ReadFromJsonAsync<AiChatApiRequest>(cancellationToken);
+    }
+    catch (Exception)
+    {
+        return Results.BadRequest(new { error = "请求格式无效" });
+    }
+
+    var incoming = body?.Messages ?? [];
+    var lastUser = incoming.LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase));
+    var question = lastUser?.Text?.Trim();
+    if (string.IsNullOrWhiteSpace(question))
+    {
+        return Results.BadRequest(new { error = "问题不能为空" });
+    }
+
+    var page = DataTrace.Application.AiAssistant.AiPageContextResolver.Refine(
+        DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve(body?.PageUri));
+
+    var history = incoming
+        .Take(Math.Max(0, incoming.Count - 1))
+        .Where(m => !string.IsNullOrWhiteSpace(m.Text))
+        .Select(m => new DataTrace.Application.AiAssistant.AiChatMessage(
+            string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase)
+                ? DataTrace.Application.AiAssistant.AiChatMessage.RoleUser
+                : DataTrace.Application.AiAssistant.AiChatMessage.RoleAssistant,
+            m.Text!.Trim(),
+            DateTime.Now))
+        .ToList();
+
+    var roles = http.User.Claims
+        .Where(c => c.Type == System.Security.Claims.ClaimTypes.Role)
+        .Select(c => c.Value)
+        .ToList();
+
+    var answer = await assistant.AskAsync(
+        new DataTrace.Application.AiAssistant.AiChatRequest(
+            Question: question,
+            Page: page,
+            History: history,
+            UserName: http.User.Identity?.Name,
+            Roles: roles),
+        cancellationToken);
+
+    var sb = new System.Text.StringBuilder(answer.Text.Trim());
+    if (!string.IsNullOrWhiteSpace(answer.Caution))
+    {
+        sb.AppendLine().AppendLine().Append("> ⚠ ").Append(answer.Caution.Trim());
+    }
+
+    if (answer.Evidence.Count > 0)
+    {
+        sb.AppendLine().AppendLine().AppendLine("**证据（可追溯）**");
+        foreach (var e in answer.Evidence)
+        {
+            var linkPart = !string.IsNullOrEmpty(e.Link) ? $" — [查看原始记录]({e.Link})" : string.Empty;
+            sb.AppendLine($"- `{e.Source}` {e.Title}：{e.Summary}{linkPart}");
+        }
+    }
+
+    var navActions = answer.Actions.Where(a => a.Kind == "navigate" && !string.IsNullOrEmpty(a.Link)).ToList();
+    if (navActions.Count > 0)
+    {
+        sb.AppendLine().Append("快捷入口：")
+          .Append(string.Join(" · ", navActions.Select(a => $"[{a.Label}]({a.Link})")));
+    }
+
+    sb.AppendLine().AppendLine().Append($"*{answer.SafetyNote}*");
+
+    return Results.Ok(new { text = sb.ToString() });
+}).RequireAuthorization().DisableAntiforgery();
+
 // 导出即拿即用，留一天足够应付下载失败重试；再久的基本都是崩溃残留。
 static void SweepStaleAuditExports(string tempDirectory)
 {
@@ -1040,3 +1120,7 @@ using var tray = TrayIconHost.TryStartIfEnabled(
     WindowsHosting.IsWindowsService());
 
 app.Run();
+
+internal sealed record AiChatApiMessage(string Role, string? Text);
+
+internal sealed record AiChatApiRequest(List<AiChatApiMessage>? Messages, string? PageUri);
