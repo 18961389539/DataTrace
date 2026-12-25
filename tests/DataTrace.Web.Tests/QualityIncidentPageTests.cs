@@ -747,6 +747,62 @@ public class QualityIncidentPageTests : WebTestBase
         Assert.Contains("草稿已保存于", cut.Markup);
     }
 
+    [Fact]
+    public void Severity_query_parameter_passes_severity_to_list_query_and_manual_refresh_updates_list()
+    {
+        RegisterServices();
+        UseRole(AppRoles.Engineer);
+        RenderPopoverHost();
+
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        nav.NavigateTo("/quality/incidents?severity=Critical");
+
+        var cut = Context.Render<QualityIncidents>();
+        cut.WaitForAssertion(() => Assert.Contains("更新于", cut.Markup));
+
+        _incidents.Verify(s => s.ListAsync(
+            It.Is<QualityIncidentQuery>(q => q.Severity == QualityIncidentSeverity.Critical),
+            It.IsAny<CancellationToken>()), Times.AtLeastOnce);
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "刷新").Click();
+        cut.WaitForAssertion(() => _incidents.Verify(s => s.ListAsync(
+            It.Is<QualityIncidentQuery>(q => q.Severity == QualityIncidentSeverity.Critical),
+            It.IsAny<CancellationToken>()), Times.AtLeast(2)));
+    }
+
+    [Fact]
+    public void Hot_station_and_recipe_chips_filter_incidents_on_click()
+    {
+        _incidents.Setup(s => s.GetWorkbenchAsync(It.IsAny<QualityIncidentWorkbenchQuery>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QualityIncidentWorkbenchResult
+            {
+                Counts = new QualityIncidentWorkbenchCounts { MyTodo = 1 },
+                Stations = [new QualityIncidentFrequencyGroup { Key = "2", Label = "ST020", Total = 4 }],
+                Recipes = [new QualityIncidentFrequencyGroup { Key = "MODEL-A", Label = "MODEL-A", Total = 3 }],
+                Items = new QualityIncidentListResult { Items = [], Total = 0 }
+            });
+        Config.Snapshot = new DataTrace.Application.Configuration.AppConfigurationSnapshot
+        {
+            Stations = [new Station { Id = 2, Code = "ST020", Name = "压装工站" }]
+        };
+        RegisterServices();
+        UseRole(AppRoles.Engineer);
+        RenderPopoverHost();
+
+        var cut = Context.Render<QualityIncidents>();
+        cut.WaitForAssertion(() => Assert.Contains("工站 ST020 · 4 张", cut.Markup));
+
+        cut.FindAll(".mud-chip").First(c => c.TextContent.Contains("工站 ST020")).Click();
+        cut.WaitForAssertion(() => _incidents.Verify(s => s.ListAsync(
+            It.Is<QualityIncidentQuery>(q => q.StationId == 2),
+            It.IsAny<CancellationToken>()), Times.AtLeastOnce));
+
+        cut.FindAll(".mud-chip").First(c => c.TextContent.Contains("型号 MODEL-A")).Click();
+        cut.WaitForAssertion(() => _incidents.Verify(s => s.ListAsync(
+            It.Is<QualityIncidentQuery>(q => q.Keyword == "MODEL-A"),
+            It.IsAny<CancellationToken>()), Times.AtLeastOnce));
+    }
+
     private void RegisterServices()
     {
         Context.Services.AddSingleton(_incidents.Object);

@@ -82,6 +82,11 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             incidents = incidents.Where(item => item.StationId == stationId);
         }
 
+        if (query.Severity is { } severity)
+        {
+            incidents = incidents.Where(item => item.Severity == severity);
+        }
+
         if (!string.IsNullOrWhiteSpace(query.Owner))
         {
             var owner = query.Owner.Trim();

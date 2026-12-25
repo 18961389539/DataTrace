@@ -16,11 +16,17 @@
 @inject IJSRuntime Js
 @inject NavigationManager Nav
 
-<PageHeader Title="@PageTitles.QualityIncidents" Description="@PageDescriptions.QualityIncidents" HelpRoute="quality/incidents">
+<PageHeader Title="@PageTitles.QualityIncidents" Description="@PageDescriptions.QualityIncidents" HelpRoute="quality/incidents" Busy="@_loading">
     <ChildContent>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_total 张</MudChip>
     </ChildContent>
     <Actions>
+        @if (_lastLoadedAt is { } loadedAt)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">更新于 @loadedAt.ToString("HH:mm:ss")</MudText>
+        }
+        <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="_loading" OnClick="RefreshAsync">刷新</MudButton>
         <MudButton Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Assessment"
                    Href="/quality/incidents/closed-report">结案报表</MudButton>
         @if (_canExport)
@@ -77,7 +83,8 @@
                 {
                     @foreach (var group in stations.Take(3))
                     {
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning"
+                                 OnClick="@(() => FilterHotStationAsync(group.Label))">
                             工站 @group.Label · @group.Total 张
                         </MudChip>
                     }
@@ -86,7 +93,8 @@
                 {
                     @foreach (var group in recipes.Take(3))
                     {
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info">
+                        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Info"
+                                 OnClick="@(() => FilterHotRecipeAsync(group.Label))">
                             型号 @group.Label · @group.Total 张
                         </MudChip>
                     }
@@ -94,19 +102,35 @@
             </MudStack>
         }
         <MudText Typo="Typo.caption" Class="dt-muted mt-1">“我的待办”显示当前负责人待处理单据；“待接手”只显示没有负责人的待处理单据；即将超时按严重度时限提前 2 小时提示；高频口径为近 30 天不少于 3 张。</MudText>
+        @if (!string.IsNullOrEmpty(_workbenchError))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-2">
+                工作台待办计数暂不可用（@_workbenchError），当前队列角标可能未更新。
+            </MudAlert>
+        }
     </MudPaper>
 }
 
 <div class="dt-page-toolbar" aria-label="异常单筛选">
 <MudPaper Class="dt-filter-card mb-0" Elevation="0" Outlined="true">
     <MudGrid Class="dt-filters">
-        <MudItem xs="12" sm="6" md="3">
+        <MudItem xs="12" sm="6" md="2">
             <MudSelect T="QualityIncidentStatus?" @bind-Value="_status" @bind-Value:after="OnFilterChanged"
                        ToStringFunc="@StatusFilterText"
                        Label="状态" HelperText="可用快捷队列聚焦待办" Clearable="true" Dense="true">
                 @foreach (var status in Enum.GetValues<QualityIncidentStatus>())
                 {
                     <MudSelectItem T="QualityIncidentStatus?" Value="@((QualityIncidentStatus?)status)">@StatusText(status)</MudSelectItem>
+                }
+            </MudSelect>
+        </MudItem>
+        <MudItem xs="12" sm="6" md="2">
+            <MudSelect T="QualityIncidentSeverity?" @bind-Value="_severity" @bind-Value:after="OnFilterChanged"
+                       ToStringFunc="@SeverityFilterText"
+                       Label="严重程度" Clearable="true" Dense="true">
+                @foreach (var severity in Enum.GetValues<QualityIncidentSeverity>())
+                {
+                    <MudSelectItem T="QualityIncidentSeverity?" Value="@((QualityIncidentSeverity?)severity)">@SeverityText(severity)</MudSelectItem>
                 }
             </MudSelect>
         </MudItem>
@@ -120,7 +144,7 @@
                 }
             </MudSelect>
         </MudItem>
-        <MudItem xs="12" sm="6" md="3">
+        <MudItem xs="12" sm="6" md="2">
             <MudTextField T="string" @bind-Value="_owner" @bind-Value:after="OnFilterChanged"
                           Label="负责人" Clearable="true" Immediate="true" />
         </MudItem>
@@ -257,17 +281,22 @@ else
     private IReadOnlyList<QualityIncidentListItem> _items = [];
     private IReadOnlyList<DataTrace.Domain.Entities.Station> _stations = [];
     private QualityIncidentStatus? _status;
+    private QualityIncidentSeverity? _severity;
     private int? _stationId;
     private string? _owner;
     private string? _keyword;
     private QualityIncidentActor? _actor;
     private string _queue = "all";
     private QualityIncidentWorkbenchResult? _workbench;
+    private string? _workbenchError;
     private IReadOnlyList<QualityIncidentListItem>? _queueCache;
     private int _page = 1;
     private int _pageSize = 25;
     private int _total;
     private bool _loading;
+    private bool _pendingReload;
+    private DateTime? _lastLoadedAt;
+    private CancellationTokenSource? _loadCts;
     private bool _exporting;
     private bool _canWork;
     private bool _canManage;
@@ -283,6 +312,8 @@ else
 
     [SupplyParameterFromQuery(Name = "status")] public string? StatusQuery { get; set; }
 
+    [SupplyParameterFromQuery(Name = "severity")] public string? SeverityQuery { get; set; }
+
     [SupplyParameterFromQuery(Name = "station")] public int? StationQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "owner")] public string? OwnerQuery { get; set; }
@@ -294,6 +325,9 @@ else
     [SupplyParameterFromQuery(Name = "size")] public int? SizeQuery { get; set; }
     private string StatusFilterText(QualityIncidentStatus? status)
         => status is null ? string.Empty : StatusText(status.Value);
+
+    private static string SeverityFilterText(QualityIncidentSeverity? severity)
+        => severity is null ? string.Empty : SeverityText(severity.Value);
 
     private string StationFilterText(int? stationId)
         => stationId is { } id && _stations.FirstOrDefault(station => station.Id == id) is { } station
@@ -334,6 +368,11 @@ else
             _status = status;
         }
 
+        if (Enum.TryParse<QualityIncidentSeverity>(SeverityQuery, ignoreCase: true, out var severity))
+        {
+            _severity = severity;
+        }
+
         if (_queue == "review")
         {
             _status = QualityIncidentStatus.PendingReview;
@@ -371,6 +410,7 @@ else
     {
         _queue = "all";
         _status = null;
+        _severity = null;
         _stationId = null;
         _owner = null;
         _keyword = null;
@@ -378,6 +418,34 @@ else
         _queueCache = null;
         await LoadAsync();
         SyncUrl();
+    }
+
+    private async Task RefreshAsync()
+    {
+        _queueCache = null;
+        await LoadAsync();
+    }
+
+    private async Task FilterHotStationAsync(string stationLabel)
+    {
+        var matched = _stations.FirstOrDefault(s =>
+            stationLabel.Contains(s.Code, StringComparison.OrdinalIgnoreCase)
+            || string.Equals($"{s.Code} {s.Name}", stationLabel, StringComparison.OrdinalIgnoreCase));
+        if (matched is not null)
+        {
+            _stationId = matched.Id;
+        }
+        else
+        {
+            _keyword = stationLabel;
+        }
+        await SearchAsync();
+    }
+
+    private async Task FilterHotRecipeAsync(string recipeLabel)
+    {
+        _keyword = recipeLabel;
+        await SearchAsync();
     }
 
     private async Task SelectQueueAsync(string queue)
@@ -438,6 +506,11 @@ else
         if (_queue == "all" && _status is { } status)
         {
             parts.Add($"status={status}");
+        }
+
+        if (_severity is { } severity)
+        {
+            parts.Add($"severity={severity}");
         }
 
         if (_stationId is { } station)
@@ -524,6 +597,8 @@ else
     {
         _disposed = true;
         _filterVersion++;
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
     }
 
     private async Task LoadAsync()
@@ -531,82 +606,121 @@ else
         _filterVersion++;
         if (_loading)
         {
+            _pendingReload = true;
             return;
         }
 
         _loading = true;
         try
         {
-            if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
+            do
             {
-                var view = _queue switch
+                _pendingReload = false;
+                if (_disposed)
                 {
-                    "timeout" => QualityIncidentWorkbenchView.NearTimeout,
-                    "duplicate" => QualityIncidentWorkbenchView.Duplicate,
-                    "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
-                    _ => QualityIncidentWorkbenchView.HighFrequencyRecipe
-                };
-                var workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
-                {
-                    View = view,
-                    Viewer = _actor?.UserName,
-                    StationId = _stationId,
-                    Keyword = _keyword,
-                    Skip = (_page - 1) * _pageSize,
-                    Take = _pageSize
-                });
-                _workbench = workbench;
-                _items = workbench?.Items.Items ?? [];
-                _total = workbench?.Items.Total ?? 0;
-            }
-            else if (_queue is "mine" or "unassigned")
-            {
-                _queueCache ??= await LoadQueueItemsAsync();
-                var resultItems = _queueCache;
-                _total = resultItems.Count;
-                _items = resultItems.Skip((_page - 1) * _pageSize).Take(_pageSize).ToList();
-            }
-            else
-            {
-                var result = await Incidents.ListAsync(new QualityIncidentQuery
-                {
-                    Status = _status,
-                    StationId = _stationId,
-                    Owner = _owner,
-                    Keyword = _keyword,
-                    Skip = (_page - 1) * _pageSize,
-                    Take = _pageSize
-                });
-                _items = result.Items;
-                _total = result.Total;
-            }
+                    return;
+                }
 
-            if (_page > PageCount)
-            {
-                _page = PageCount;
-            }
-            _hasAnyIncidents = _total > 0
-                               || (await Incidents.ListAsync(new QualityIncidentQuery { Skip = 0, Take = 1 })).Total > 0;
-            if (_queue is not ("timeout" or "duplicate" or "station-hot" or "recipe-hot"))
-            {
-                try
+                _loadCts?.Cancel();
+                _loadCts?.Dispose();
+                _loadCts = new CancellationTokenSource();
+                var ct = _loadCts.Token;
+
+                _workbenchError = null;
+
+                if (_queue is "timeout" or "duplicate" or "station-hot" or "recipe-hot")
                 {
-                    _workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                    var view = _queue switch
                     {
+                        "timeout" => QualityIncidentWorkbenchView.NearTimeout,
+                        "duplicate" => QualityIncidentWorkbenchView.Duplicate,
+                        "station-hot" => QualityIncidentWorkbenchView.HighFrequencyStation,
+                        _ => QualityIncidentWorkbenchView.HighFrequencyRecipe
+                    };
+                    var workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                    {
+                        View = view,
                         Viewer = _actor?.UserName,
                         StationId = _stationId,
                         Keyword = _keyword,
-                        Take = 1
-                    });
+                        Skip = _severity is null ? (_page - 1) * _pageSize : 0,
+                        Take = _severity is null ? _pageSize : 100
+                    }, ct);
+                    _workbench = workbench;
+                    if (_severity is { } sev)
+                    {
+                        var filtered = (workbench?.Items.Items ?? []).Where(i => i.Severity == sev).ToList();
+                        _total = filtered.Count;
+                        _items = filtered.Skip((_page - 1) * _pageSize).Take(_pageSize).ToList();
+                    }
+                    else
+                    {
+                        _items = workbench?.Items.Items ?? [];
+                        _total = workbench?.Items.Total ?? 0;
+                    }
                 }
-                catch
+                else if (_queue is "mine" or "unassigned")
                 {
-                    _workbench = null;
+                    _queueCache ??= await LoadQueueItemsAsync(ct);
+                    var resultItems = _queueCache;
+                    _total = resultItems.Count;
+                    _items = resultItems.Skip((_page - 1) * _pageSize).Take(_pageSize).ToList();
                 }
-            }
+                else
+                {
+                    var result = await Incidents.ListAsync(new QualityIncidentQuery
+                    {
+                        Status = _status,
+                        Severity = _severity,
+                        StationId = _stationId,
+                        Owner = _owner,
+                        Keyword = _keyword,
+                        Skip = (_page - 1) * _pageSize,
+                        Take = _pageSize
+                    }, ct);
+                    _items = result.Items;
+                    _total = result.Total;
+                }
 
-            _error = null;
-            _diagnosticDetails = null;
+                if (_page > PageCount)
+                {
+                    _page = PageCount;
+                }
+
+                _hasAnyIncidents = _total > 0
+                                   || (await Incidents.ListAsync(new QualityIncidentQuery { Skip = 0, Take = 1 }, ct)).Total > 0;
+                if (_queue is not ("timeout" or "duplicate" or "station-hot" or "recipe-hot"))
+                {
+                    try
+                    {
+                        _workbench = await Incidents.GetWorkbenchAsync(new QualityIncidentWorkbenchQuery
+                        {
+                            Viewer = _actor?.UserName,
+                            StationId = _stationId,
+                            Keyword = _keyword,
+                            Take = 1
+                        }, ct);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        throw;
+                    }
+                    catch (Exception ex)
+                    {
+                        _workbench = null;
+                        _workbenchError = ErrorMessages.ToUserMessage(ex);
+                    }
+                }
+
+                _lastLoadedAt = DateTime.Now;
+                _error = null;
+                _diagnosticDetails = null;
+            }
+            while (_pendingReload && !_disposed);
+        }
+        catch (OperationCanceledException)
+        {
+            // 被新查询或页面销毁取消
         }
         catch (Exception ex)
         {
@@ -620,7 +734,7 @@ else
         }
     }
 
-    private async Task<IReadOnlyList<QualityIncidentListItem>> LoadQueueItemsAsync()
+    private async Task<IReadOnlyList<QualityIncidentListItem>> LoadQueueItemsAsync(CancellationToken ct = default)
     {
         if (_queue == "unassigned")
         {
@@ -629,7 +743,7 @@ else
                 return [];
             }
 
-            var openItems = await FetchAllAsync(QualityIncidentStatus.Open, owner: null);
+            var openItems = await FetchAllAsync(QualityIncidentStatus.Open, owner: null, ct);
             return openItems.Where(item => string.IsNullOrWhiteSpace(item.Owner)).ToList();
         }
 
@@ -649,7 +763,7 @@ else
         var tasks = new List<QualityIncidentListItem>();
         foreach (var status in statuses)
         {
-            tasks.AddRange(await FetchAllAsync(status, _actor.UserName));
+            tasks.AddRange(await FetchAllAsync(status, _actor.UserName, ct));
         }
 
         return tasks.Where(item => item.Owner is { } ownerName
@@ -661,7 +775,7 @@ else
             .ToList();
     }
 
-    private async Task<IReadOnlyList<QualityIncidentListItem>> FetchAllAsync(QualityIncidentStatus status, string? owner)
+    private async Task<IReadOnlyList<QualityIncidentListItem>> FetchAllAsync(QualityIncidentStatus status, string? owner, CancellationToken ct = default)
     {
         const int fetchSize = 100;
         var items = new List<QualityIncidentListItem>();
@@ -673,12 +787,13 @@ else
             var page = await Incidents.ListAsync(new QualityIncidentQuery
             {
                 Status = status,
+                Severity = _severity,
                 StationId = _stationId,
                 Owner = owner,
                 Keyword = _keyword,
                 Skip = skip,
                 Take = fetchSize
-            });
+            }, ct);
             items.AddRange(page.Items);
             total = page.Total;
             fetched = page.Items.Count;

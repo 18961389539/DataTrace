@@ -17,6 +17,7 @@ public interface IQualityIncidentActorProvider
 public sealed class QualityIncidentQuery
 {
     public QualityIncidentStatus? Status { get; init; }
+    public QualityIncidentSeverity? Severity { get; init; }
     public int? StationId { get; init; }
     public string? Owner { get; init; }
     public string? Keyword { get; init; }
