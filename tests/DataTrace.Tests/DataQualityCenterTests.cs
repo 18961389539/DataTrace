@@ -6,7 +6,6 @@ using DataTrace.Infrastructure.Backup;
 using DataTrace.Infrastructure.Diagnostics;
 using DataTrace.Infrastructure.Persistence;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.Extensions.Time.Testing;
 
 namespace DataTrace.Tests;
 
@@ -100,7 +99,8 @@ public sealed class DataQualityCenterTests
             await SeedConfigAndRuntimeAsync(factory, paths, monthKey, baseUtc);
 
             var runtimeFactory = new RuntimeDbFactory(paths.RuntimeDirectory);
-            var configRepo = new ConfigRepository(factory, new Microsoft.Extensions.Caching.Memory.MemoryCache(new Microsoft.Extensions.Caching.Memory.MemoryCacheOptions()));
+            await using var repoDb = await factory.CreateDbContextAsync();
+            var configRepo = new ConfigRepository(repoDb, factory);
             var service = new DataQualityService(
                 factory,
                 runtimeFactory,
@@ -337,7 +337,7 @@ public sealed class DataQualityCenterTests
             Status = MesOutboxStatus.DeadLetter,
             LastError = "HTTP 500",
             CreatedAt = baseUtc,
-            UpdatedAt = baseUtc
+            LastAttemptAt = baseUtc
         });
         await configDb.SaveChangesAsync();
     }
@@ -348,5 +348,10 @@ public sealed class DataQualityCenterTests
         public ConfigDbContext CreateDbContext() => new(options);
         public Task<ConfigDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
             => Task.FromResult(new ConfigDbContext(options));
+    }
+
+    private sealed class FakeTimeProvider(DateTimeOffset utcNow) : TimeProvider
+    {
+        public override DateTimeOffset GetUtcNow() => utcNow;
     }
 }

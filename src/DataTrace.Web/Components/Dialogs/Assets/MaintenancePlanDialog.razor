@@ -42,7 +42,7 @@
 </MudDialog>
 
 @code {
-    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
 
     [Parameter] public int AssetId { get; set; }
     [Parameter] public string Actor { get; set; } = "system";

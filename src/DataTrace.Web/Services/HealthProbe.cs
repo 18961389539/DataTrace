@@ -414,10 +414,11 @@ public sealed class HealthProbe : IHealthProbe
         }
 
         // 通过容量守卫的深度信息判断积压；死信需要读库，这里用最近一次快照的轻量近似。
-        var depth = queue.Capacity.CurrentDepth;
-        if (!string.IsNullOrWhiteSpace(queue.Capacity.BacklogReason))
+        var capacity = queue.Capacity.Snapshot();
+        var depth = capacity.Depth;
+        if (!string.IsNullOrWhiteSpace(capacity.BacklogReason))
         {
-            return new HealthCheck("mes-outbox", false, queue.Capacity.BacklogReason);
+            return new HealthCheck("mes-outbox", false, capacity.BacklogReason);
         }
 
         return depth <= SystemDefaults.MesOutboxQueueCapacity / 2

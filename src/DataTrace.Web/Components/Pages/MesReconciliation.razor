@@ -270,8 +270,7 @@
             var actor = state.User.Identity?.Name ?? "unknown";
             await OutboxQueue.ResendAsync(preview.OutboxId, actor, _resendReason.Trim());
             _replayPreview = null;
-            Toast.Add($"已重发 {_resending.SerialNo}", Severity.Success);
-            _resending = null;
+            Toast.Add($"已重发 {preview.SerialNo}", Severity.Success);
             _resendReason = null;
             await LoadAsync();
         }

@@ -413,7 +413,7 @@ partial class RuntimeStore
                 return rows.Select(r =>
                 {
                     var utc = DateTime.SpecifyKind(r.CompleteTime, DateTimeKind.Utc);
-                    var local = businessZone.ToBusinessLocal(utc);
+                    var local = businessZone.ToLocal(utc);
                     return new DataTrace.Application.Reporting.Oee.OeePassObservation
                     {
                         SessionId = r.PalletSessionId,

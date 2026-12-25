@@ -28,5 +28,10 @@ public sealed class DtToast(ISnackbar snackbar)
         }, message);
     }
 
+    public void Success(string message) => Add(message, Severity.Success);
+    public void Error(string message) => Add(message, Severity.Error);
+    public void Warning(string message) => Add(message, Severity.Warning);
+    public void Info(string message) => Add(message, Severity.Info);
+
     public void Clear() => snackbar.Clear();
 }

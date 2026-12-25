@@ -4,6 +4,7 @@ using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using DataTrace.Application.Configuration;
+using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Infrastructure.Backup;
 using DataTrace.Security;

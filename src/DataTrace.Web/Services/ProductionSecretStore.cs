@@ -66,12 +66,6 @@ public sealed class ProductionSecretStore
             return trimmed;
         }
 
-        if (OperatingSystem.IsWindows())
-        {
-            var bytes = ProtectedData.Protect(Encoding.UTF8.GetBytes(trimmed), null, DataProtectionScope.LocalMachine);
-            return LegacyDpapiPrefix + Convert.ToBase64String(bytes);
-        }
-
         return ProtectedPrefix + _protector.Protect(trimmed);
     }
 
@@ -86,11 +80,7 @@ public sealed class ProductionSecretStore
         string? plaintext = null;
         if (trimmed.StartsWith(LegacyDpapiPrefix, StringComparison.Ordinal))
         {
-            if (OperatingSystem.IsWindows())
-            {
-                var cipher = Convert.FromBase64String(trimmed[LegacyDpapiPrefix.Length..]);
-                plaintext = Encoding.UTF8.GetString(ProtectedData.Unprotect(cipher, null, DataProtectionScope.LocalMachine));
-            }
+            throw new NotSupportedException("不再支持旧版 dpapi: 密文格式，请重新配置密钥。");
         }
         else if (trimmed.StartsWith(ProtectedPrefix, StringComparison.Ordinal))
         {

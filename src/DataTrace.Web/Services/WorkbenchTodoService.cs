@@ -235,8 +235,8 @@ public sealed class WorkbenchTodoService
 
         var assetService = Resolve<IAssetManagementService>();
         var (assetReminders, assetDegraded) = assetService is null
-            ? ((IReadOnlyList<AssetDueReminder>)[], false)
-            : await SafeWithStatusAsync(() => assetService.ListDueRemindersAsync(now, ct), (IReadOnlyList<AssetDueReminder>)[], notes, "设备维保", ct).ConfigureAwait(false);
+            ? ((IReadOnlyList<AssetReminderItem>)[], false)
+            : await SafeWithStatusAsync(() => assetService.ListDueRemindersAsync(now, ct), (IReadOnlyList<AssetReminderItem>)[], notes, "设备维保", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "asset-maintenance-due", "待处理设备保养/点检/校准", assetReminders.Count, "前往维保", "/assets",
             assetDegraded

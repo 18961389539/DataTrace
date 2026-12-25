@@ -157,7 +157,7 @@
                         RunningStationCount="@RunningStationCount"
                         TotalStationCount="@_orderedStations.Count"
                         CurrentWorkOrder="@_currentWorkOrder"
-                        CurrentProduced="@_currentProduced"
+                        CurrentProduced="@(_currentProduced ?? 0)"
                         Plcs="@_plcs"
                         SpoolCount="@_spoolCount"
                         ShiftQualityNg="@_shiftQualityNg"

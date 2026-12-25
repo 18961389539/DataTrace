@@ -59,6 +59,7 @@ public static class PersistenceBoundary
         "QualityIncidents",
         "QualityIncidentEvidence",
         "QualityIncidentActivities",
+        "QualityIncidentAttachments",
         // 产品追溯：零部件绑定、返工复测、测试设备校准
         "ProductGenealogyBindings",
         "ProductReworkRecords",
@@ -68,7 +69,28 @@ public static class PersistenceBoundary
         "ShiftHandoverAnomalies",
         "ShiftHandoverItems",
         // 设备故障知识库
-        "FaultKnowledgeCases"
+        "FaultKnowledgeCases",
+        // 设备资产全生命周期与维保
+        "EquipmentAssets",
+        "MaintenancePlans",
+        "MaintenanceTasks",
+        "RepairRecords",
+        "RepairAttachments",
+        "DowntimeRecords",
+        "SpareParts",
+        "SparePartUsages",
+        "CalibrationRecords",
+        "PlcAssetChangeHistories",
+        // OEE 与计划停机
+        "PlannedDowntimeSchedules",
+        "DowntimeClassificationOverrides",
+        // 数据质量中心
+        "DataQualityReports",
+        "DataQualityScoreEntries",
+        "DataQualityIssues",
+        // Webhook 订阅与投递出站
+        "WebhookSubscriptions",
+        "WebhookDeliveryOutbox"
     };
 
     /// <summary>运行库（每个月度库）拥有的表。</summary>
@@ -76,6 +98,7 @@ public static class PersistenceBoundary
     {
         "PalletSessions",
         "CollectRecords",
+        "CollectionEventReceipts",
         "ProductRecords",
         "TagValues",
         "CurveRecords",

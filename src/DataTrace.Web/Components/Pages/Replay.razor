@@ -59,7 +59,7 @@
         }
     </MudStack>
 
-    <MudGrid Spacing="2" AlignItems="AlignItems.Center">
+    <MudGrid Spacing="2" Class="align-center">
         <MudItem xs="12" md="3">
             <MudTextField T="string" Label="录制会话名称" @bind-Value="_recordName" Margin="Margin.Dense"
                           Variant="Variant.Outlined" Disabled="_status.IsRecording" Placeholder="留空自动按时间命名" />
@@ -186,7 +186,7 @@
                         <MudSelect T="long?" Label="候选配置修订/草稿" @bind-Value="_selectedDraftId" Dense="true" Variant="Variant.Outlined">
                             @foreach (var rev in _revisions)
                             {
-                                <MudSelectItem T="long?" Value="@((long?)rev.Id)">v@(rev.Version) · @rev.Summary (#@rev.Id)</MudSelectItem>
+                                <MudSelectItem T="long?" Value="@((long?)rev.Id)">v@(rev.ConfigVersion) · @rev.Reason (#@rev.Id)</MudSelectItem>
                             }
                         </MudSelect>
                     </MudItem>
@@ -407,7 +407,7 @@
         {
             _status = Recorder.GetStatus();
             _snapshot = await Config.GetSnapshotAsync();
-            _revisions = await Config.ListRevisionsAsync();
+            _revisions = await Config.GetRevisionHistoryAsync();
             _parameters = ConfigurationBacktestCandidateBuilder.ListParameters(_snapshot);
             if (_selectedParamKey is null && _parameters.Count > 0)
             {

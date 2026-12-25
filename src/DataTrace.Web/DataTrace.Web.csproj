@@ -56,6 +56,7 @@
     <ProjectReference Include="..\DataTrace.Tray\DataTrace.Tray.csproj" />
   </ItemGroup>
   <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="ModelContextProtocol.AspNetCore" />
     <PackageReference Include="MudBlazor" />
     <PackageReference Include="QuestPDF" />

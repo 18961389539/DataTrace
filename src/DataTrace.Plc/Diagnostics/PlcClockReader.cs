@@ -148,7 +148,7 @@ public sealed class PlcClockReader : IPlcClockReader
         _ => 6
     };
 
-    internal static bool TryDecodeClock(ushort[] words, string format, FloatWordOrder wordOrder, out DateTime time)
+    public static bool TryDecodeClock(ushort[] words, string format, FloatWordOrder wordOrder, out DateTime time)
     {
         time = default;
         if (words.Length == 0)

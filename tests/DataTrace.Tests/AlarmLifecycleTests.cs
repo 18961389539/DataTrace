@@ -486,7 +486,7 @@ public class AlarmLifecycleTests
         Assert.NotNull(resumed.AutoResumedAt);
 
         var transitions = await store.ListTransitionsAsync(item.Id);
-        Assert.Contains(transitions, t => t.Trigger == AlarmIncidentTransitions.TriggerResume && t.Actor == "alarm-monitor");
+        Assert.Contains(transitions, t => t.Trigger == DataTrace.Domain.StateMachines.AlarmIncidentTransitions.TriggerResume && t.Actor == "alarm-monitor");
     }
 
     [Fact]

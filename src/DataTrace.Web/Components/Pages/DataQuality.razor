@@ -172,7 +172,7 @@
         </MudSelect>
 
         <MudTextField T="string" @bind-Value="_keyword" Label="关键词（流水号/托盘/工站/点位）"
-                      Dense="true" Clearable="true" Style="min-width:220px" />
+                      Margin="Margin.Dense" Clearable="true" Style="min-width:220px" />
 
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                    OnClick="LoadIssuesAsync">查询</MudButton>
@@ -271,7 +271,7 @@
         </MudGrid>
 
         <MudTextField T="string" @bind-Value="_dispositionReason" Label="处置原因 / 修复说明（必填）"
-                      Variant="Variant.Outlined" Dense="true" Class="mb-3" />
+                      Variant="Variant.Outlined" Margin="Margin.Dense" Class="mb-3" />
 
         <div class="d-flex flex-wrap gap-2">
             <MudButton Variant="Variant.Filled" Color="Color.Warning" Disabled="@_busy"
@@ -305,7 +305,7 @@
     protected override async Task OnInitializedAsync()
     {
         var snapshot = await Config.GetSnapshotAsync();
-        var plcById = snapshot.Plcs.ToDictionary(p => p.Id);
+        var plcById = snapshot.PlcConnections.ToDictionary(p => p.Id);
         _stations = snapshot.Stations.OrderBy(s => s.Sequence).ToList();
         _lineNames = _stations
             .Select(s => DataQualityDetectorRules.ResolveLineName(s, plcById.GetValueOrDefault(s.PlcConnectionId)))

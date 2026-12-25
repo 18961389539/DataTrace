@@ -71,7 +71,7 @@ public sealed class OeeService : IOeeService
         var tz = _timeZoneProvider?.Current ?? BusinessTimeZone.Resolve(snapshot.Settings.BusinessTimeZoneId);
         var fromUtc = tz.ToUtc(effectiveFrom);
         var toUtc = tz.ToUtc(effectiveTo);
-        var asOfLocal = tz.ToBusinessLocal(_clock.GetUtcNow().UtcDateTime);
+        var asOfLocal = tz.ToLocal(_clock.GetUtcNow().UtcDateTime);
 
         var lineNames = snapshot.PlcConnections.ToDictionary(c => c.Id, c => c.Name);
         var stations = snapshot.Stations
@@ -142,8 +142,8 @@ public sealed class OeeService : IOeeService
                 p.Name,
                 p.LineId,
                 p.StationId,
-                tz.ToBusinessLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
-                tz.ToBusinessLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
+                tz.ToLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
+                tz.ToLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
                 p.Reason))
             .ToList();
 
@@ -159,7 +159,7 @@ public sealed class OeeService : IOeeService
                 DowntimeCategoryRules.Parse(o.Classification),
                 o.Reason,
                 o.UpdatedBy,
-                tz.ToBusinessLocal(DateTime.SpecifyKind(o.UpdatedAtUtc, DateTimeKind.Utc))));
+                tz.ToLocal(DateTime.SpecifyKind(o.UpdatedAtUtc, DateTimeKind.Utc))));
 
         var workOrders = await db.WorkOrders.AsNoTracking()
             .Include(w => w.Recipe)
@@ -194,15 +194,15 @@ public sealed class OeeService : IOeeService
             LineName = p.LineId is int lid && lineNames.TryGetValue(lid, out var ln) ? ln : "全部产线",
             StationId = p.StationId,
             StationCode = p.StationId is int sid && stationLookup.TryGetValue(sid, out var st) ? st.StationCode : "全部工站",
-            StartTime = tz.ToBusinessLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
-            EndTime = tz.ToBusinessLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
+            StartTime = tz.ToLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
+            EndTime = tz.ToLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
             Category = p.Category,
             Reason = p.Reason,
             IsActive = p.IsActive,
             CreatedBy = p.CreatedBy,
             UpdatedBy = p.UpdatedBy,
             UpdatedAt = p.UpdatedAtUtc is DateTime u
-                ? tz.ToBusinessLocal(DateTime.SpecifyKind(u, DateTimeKind.Utc))
+                ? tz.ToLocal(DateTime.SpecifyKind(u, DateTimeKind.Utc))
                 : null
         }).ToList();
 
@@ -283,7 +283,7 @@ public sealed class OeeService : IOeeService
             $"{token}: {request.Reason?.Trim()}",
             cancellationToken: cancellationToken).ConfigureAwait(false);
 
-        _cache.InvalidateAll();
+        _cache.Invalidate();
     }
 
     public async Task<IReadOnlyList<PlannedDowntimeScheduleDto>> ListPlannedDowntimesAsync(
@@ -297,7 +297,7 @@ public sealed class OeeService : IOeeService
         var tz = _timeZoneProvider?.Current ?? BusinessTimeZone.Resolve(snapshot.Settings.BusinessTimeZoneId);
         var fromUtc = tz.ToUtc(from);
         var toUtc = tz.ToUtc(to);
-        var lineNames = snapshot.Connections.ToDictionary(c => c.Id, c => c.Name);
+        var lineNames = snapshot.PlcConnections.ToDictionary(c => c.Id, c => c.Name);
         var stationCodes = snapshot.Stations.ToDictionary(s => s.Id, s => s.Code);
 
         await using var db = await _configDbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -318,15 +318,15 @@ public sealed class OeeService : IOeeService
                 LineName = p.LineId is int lid && lineNames.TryGetValue(lid, out var ln) ? ln : "全部产线",
                 StationId = p.StationId,
                 StationCode = p.StationId is int sid && stationCodes.TryGetValue(sid, out var sc) ? sc : "全部工站",
-                StartTime = tz.ToBusinessLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
-                EndTime = tz.ToBusinessLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
+                StartTime = tz.ToLocal(DateTime.SpecifyKind(p.StartTimeUtc, DateTimeKind.Utc)),
+                EndTime = tz.ToLocal(DateTime.SpecifyKind(p.EndTimeUtc, DateTimeKind.Utc)),
                 Category = p.Category,
                 Reason = p.Reason,
                 IsActive = p.IsActive,
                 CreatedBy = p.CreatedBy,
                 UpdatedBy = p.UpdatedBy,
                 UpdatedAt = p.UpdatedAtUtc is DateTime u
-                    ? tz.ToBusinessLocal(DateTime.SpecifyKind(u, DateTimeKind.Utc))
+                    ? tz.ToLocal(DateTime.SpecifyKind(u, DateTimeKind.Utc))
                     : null
             })
             .ToList();
@@ -349,8 +349,8 @@ public sealed class OeeService : IOeeService
 
         var snapshot = await _config.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var tz = _timeZoneProvider?.Current ?? BusinessTimeZone.Resolve(snapshot.Settings.BusinessTimeZoneId);
-        var startUtc = tz.ToUtc(schedule.StartTime);
-        var endUtc = tz.ToUtc(schedule.EndTime);
+        var startUtc = tz.ToUtc(schedule.StartTime).UtcDateTime;
+        var endUtc = tz.ToUtc(schedule.EndTime).UtcDateTime;
         var actor = string.IsNullOrWhiteSpace(actorUserName) ? "system" : actorUserName.Trim();
         var now = _clock.GetUtcNow().UtcDateTime;
 

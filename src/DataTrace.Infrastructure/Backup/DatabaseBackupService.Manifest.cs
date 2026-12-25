@@ -9,7 +9,7 @@ namespace DataTrace.Infrastructure.Backup;
 
 partial class DatabaseBackupService
 {
-    internal static readonly JsonSerializerOptions ManifestJsonOpts = new()
+    public static readonly JsonSerializerOptions ManifestJsonOpts = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
         WriteIndented = true

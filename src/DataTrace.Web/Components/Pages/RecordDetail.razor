@@ -495,7 +495,7 @@ else
             <MudTd DataLabel="预警限" Class="dt-num dt-nowrap">@DisplayLimitRange(context, warning: true)</MudTd>
             <MudTd DataLabel="数据质量">
                 <MudChip T="string" Size="Size.Small"
-                         Color="@(context.Quality == DataQuality.Normal ? Color.Success : context.Quality == DataQuality.Timeout || context.Quality == DataQuality.Substituted ? Color.Warning : Color.Error)"
+                         Color="@(context.Quality == DataTrace.Domain.Enums.DataQuality.Normal ? Color.Success : context.Quality == DataTrace.Domain.Enums.DataQuality.Timeout || context.Quality == DataTrace.Domain.Enums.DataQuality.Substituted ? Color.Warning : Color.Error)"
                          Variant="Variant.Text"
                          title="@(context.QualityReason ?? "")">@DataQualityRules.DisplayText(context.Quality)</MudChip>
             </MudTd>

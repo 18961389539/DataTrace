@@ -27,10 +27,10 @@ var servicesBuilder = new ServiceCollection()
     .AddDataTraceInfrastructure(root);
 
 using var services = servicesBuilder.BuildServiceProvider(new ServiceProviderOptions
-    {
-        ValidateScopes = true,
-        ValidateOnBuild = true
-    });
+{
+    ValidateScopes = true,
+    ValidateOnBuild = true
+});
 
 await using (var seedScope = services.CreateAsyncScope())
     await seedScope.ServiceProvider.GetRequiredService<DatabaseSeeder>().SeedAsync();

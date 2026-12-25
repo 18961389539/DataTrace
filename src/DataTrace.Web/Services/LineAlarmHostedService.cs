@@ -297,7 +297,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                 "backup:failed",
                 LineAlarmKind.BackupFailed,
                 $"最近一次数据备份失败：{status.LastError ?? "未知错误"}",
-                Severity: AlarmSeverity.Error));
+                Severity: AlarmSeverity.Critical));
         }
         else if (status.LastSuccessAt is not null && status.MaxRpoSeconds > 0 && status.CurrentRpoSeconds > status.MaxRpoSeconds)
         {
@@ -305,7 +305,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                 "backup:stale",
                 LineAlarmKind.BackupFailed,
                 $"数据备份已超过 RPO 阈值（当前 {status.CurrentRpoSeconds:F0}s > {status.MaxRpoSeconds:F0}s）",
-                Severity: AlarmSeverity.Warning));
+                Severity: AlarmSeverity.High));
         }
 
         if (status.LastRestoreDrillSuccess == false)
@@ -314,7 +314,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                 "backup:restore-drill-failed",
                 LineAlarmKind.BackupFailed,
                 "最近一次恢复演练失败，请核查备份可恢复性",
-                Severity: AlarmSeverity.Error));
+                Severity: AlarmSeverity.Critical));
         }
 
         return list;
@@ -335,7 +335,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                     "security:certificate-expiring",
                     LineAlarmKind.CertificateExpiring,
                     cert.Message,
-                    Severity: AlarmSeverity.Warning)
+                    Severity: AlarmSeverity.High)
             ],
             CertificateExpiryLevel.Expired or CertificateExpiryLevel.Missing =>
             [
@@ -343,7 +343,7 @@ public sealed class LineAlarmHostedService : BackgroundService
                     "security:certificate-expiring",
                     LineAlarmKind.CertificateExpiring,
                     cert.Message,
-                    Severity: AlarmSeverity.Error)
+                    Severity: AlarmSeverity.Critical)
             ],
             _ => []
         };

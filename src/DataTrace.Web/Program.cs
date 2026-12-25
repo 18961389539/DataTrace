@@ -28,6 +28,8 @@ using DataTrace.Tray;
 using DataTrace.Globalization;
 using DataTrace.Presentation;
 using DataTrace.Security;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.FileProviders;
@@ -1275,13 +1277,13 @@ if (mcpOptions.Enabled)
         .RequireAuthorization(McpPolicies.Read)
         .RequireRateLimiting("mcp");
 }
-
-app.MapDataTraceWebApi();
 else
 {
     // 未启用时明确 404；否则 POST 会落到 Blazor 的 soft-404 组件并返回 500。
     app.Map(mcpPath, () => Results.NotFound());
 }
+
+app.MapDataTraceWebApi();
 
 // Soft-404：未知路径交给 Pages/NotFound.razor 的 @page "/{*path:nonfile}" 渲染友好页，
 // 这里的组件映射同时兜住"真 404 返回空白"；客户端导航另走 Routes.razor 的 <NotFound>。

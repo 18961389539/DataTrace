@@ -14,16 +14,6 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
     {
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.AlterColumn<string>(
-                name: "Scopes",
-                table: "McpAccessTokens",
-                type: "TEXT",
-                maxLength: 512,
-                nullable: false,
-                oldClrType: typeof(string),
-                oldType: "TEXT",
-                oldMaxLength: 64);
-
             migrationBuilder.CreateTable(
                 name: "WebhookSubscriptions",
                 columns: table => new
@@ -99,16 +89,6 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
         {
             migrationBuilder.DropTable(name: "WebhookDeliveryOutbox");
             migrationBuilder.DropTable(name: "WebhookSubscriptions");
-
-            migrationBuilder.AlterColumn<string>(
-                name: "Scopes",
-                table: "McpAccessTokens",
-                type: "TEXT",
-                maxLength: 64,
-                nullable: false,
-                oldClrType: typeof(string),
-                oldType: "TEXT",
-                oldMaxLength: 512);
         }
     }
 }

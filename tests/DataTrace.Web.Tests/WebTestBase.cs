@@ -178,6 +178,17 @@ public abstract class WebTestBase : IAsyncLifetime
         Context.Services.AddSingleton<IDashboardLayoutStore>(DashboardLayouts);
         Context.Services.AddSingleton(new DataTrace.Application.AiAssistant.AiAssistantOptions());
         Context.Services.AddSingleton<AiAssistantUiState>();
+        Context.Services.AddSingleton(Mock.Of<DataTrace.Application.AiAssistant.IAiChatClient>());
+        var aiTestRoot = Path.Combine(Path.GetTempPath(), "dt-web-tests-ai");
+        Context.Services.AddSingleton(new AiOptionsStore(aiTestRoot, new ProductionSecretStore(aiTestRoot)));
+        var networkClockMock = new Mock<DataTrace.Application.Diagnostics.INetworkAndClockDiagnosticsStore>();
+        networkClockMock.Setup(n => n.GetSnapshot()).Returns(DataTrace.Application.Diagnostics.NetworkAndClockSnapshot.Empty);
+        Context.Services.AddSingleton(networkClockMock.Object);
+        Context.Services.AddSingleton(Mock.Of<IConfigurationPostPublishVerifier>());
+        var assetServiceMock = new Mock<DataTrace.Application.Assets.IAssetManagementService>();
+        assetServiceMock.Setup(a => a.ListDueRemindersAsync(It.IsAny<DateTime?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync([]);
+        Context.Services.AddSingleton(assetServiceMock.Object);
         Context.Services.AddSingleton<RoleWorkspaceService>();
         Context.Services.AddScoped<WorkbenchTodoService>();
         Context.Services.AddSingleton(sp => new AiShiftBriefingHostedService(

@@ -266,7 +266,7 @@ public sealed class HealthProbeTests
             await db.Database.EnsureCreatedAsync();
         }
         var status = new RuntimeStatusHub();
-        status.MarkReady();
+        status.SetCollectionReadiness(true);
         var probe = new HealthProbe(
             new TestConfigContextFactory(options),
             new DataRootPaths(root),

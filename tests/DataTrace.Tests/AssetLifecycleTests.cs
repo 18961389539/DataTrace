@@ -204,5 +204,7 @@ public sealed class AssetLifecycleTests : IDisposable
     private sealed class TestDbContextFactory(DbContextOptions<ConfigDbContext> options) : IDbContextFactory<ConfigDbContext>
     {
         public ConfigDbContext CreateDbContext() => new(options);
+        public Task<ConfigDbContext> CreateDbContextAsync(CancellationToken cancellationToken = default)
+            => Task.FromResult(new ConfigDbContext(options));
     }
 }

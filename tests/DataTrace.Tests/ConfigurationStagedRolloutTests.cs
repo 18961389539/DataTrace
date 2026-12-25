@@ -174,10 +174,10 @@ public class ConfigurationStagedRolloutTests
 
         var fakeRecords = new List<CollectRecord>
         {
-            new() { Id = 1, StationCode = "ST010", ResultCode = 1, Judgement = Judgement.OK, ConfigurationRevisionId = pilot.RevisionId },
-            new() { Id = 2, StationCode = "ST010", ResultCode = 5, Judgement = Judgement.NG, ConfigurationRevisionId = pilot.RevisionId },
-            new() { Id = 3, StationCode = "ST010", ResultCode = 6, Judgement = Judgement.NG, ConfigurationRevisionId = pilot.RevisionId },
-            new() { Id = 4, StationCode = "ST010", ResultCode = 1, Judgement = Judgement.OK, ConfigurationRevisionId = pilot.RevisionId }
+            new() { Id = 1, StationCode = "ST010", ResultCode = 1, Judgement = Judgement.Ok, ConfigurationRevisionId = pilot.RevisionId },
+            new() { Id = 2, StationCode = "ST010", ResultCode = 5, Judgement = Judgement.Ng, ConfigurationRevisionId = pilot.RevisionId },
+            new() { Id = 3, StationCode = "ST010", ResultCode = 6, Judgement = Judgement.Ng, ConfigurationRevisionId = pilot.RevisionId },
+            new() { Id = 4, StationCode = "ST010", ResultCode = 1, Judgement = Judgement.Ok, ConfigurationRevisionId = pilot.RevisionId }
         };
         var verifier = new ConfigurationPostPublishVerifier(repo, new StubCollectQuery(fakeRecords), reloadState);
 
@@ -240,7 +240,7 @@ public class ConfigurationStagedRolloutTests
                 MonthKey = "202612",
                 Record = r
             }).ToList();
-            return Task.FromResult(new CollectQueryResult(items, items.Count, false, null));
+            return Task.FromResult(new CollectQueryResult { Total = items.Count, Items = items });
         }
 
         public Task<SessionQueryResult> QuerySessionsAsync(SessionQueryRequest request, CancellationToken cancellationToken = default)

@@ -139,6 +139,12 @@ public sealed class FakeConfigRepository : IConfigRepository
     public Task<ConfigurationVersionSnapshot> PublishDraftRevisionAsync(PublishConfigurationDraftCommand command, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("Web 组件测试替身不实现配置草稿发布，由 DataTrace.Tests 真库用例覆盖。");
 
+    public Task<ConfigurationVersionSnapshot> PublishPilotDraftRevisionAsync(PublishPilotConfigurationDraftCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置试点发布，由 DataTrace.Tests 真库用例覆盖。");
+
+    public Task<ConfigurationVersionSnapshot> UpdateRevisionVerificationAsync(UpdateConfigurationVerificationCommand command, CancellationToken cancellationToken = default)
+        => throw new NotSupportedException("Web 组件测试替身不实现配置验证状态更新，由 DataTrace.Tests 真库用例覆盖。");
+
     public Task<ConfigurationVersionSnapshot> DeprecateVersionAsync(DeprecateConfigurationVersionCommand command, CancellationToken cancellationToken = default)
         => throw new NotSupportedException("Web 组件测试替身不实现配置版本废弃，由 DataTrace.Tests 真库用例覆盖。");
 

@@ -66,17 +66,17 @@ public sealed class DataQualityService : IDataQualityService
         var nowUtc = _clock.GetUtcNow().UtcDateTime;
         var snapshot = await _config.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var zone = BusinessTimeZone.Resolve(snapshot.Settings.BusinessTimeZoneId);
-        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone));
+        var localToday = DateOnly.FromDateTime(zone.ToLocal(nowUtc));
         var targetDate = reportDate ?? localToday;
 
         var localStart = targetDate.ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
         var localEnd = targetDate.AddDays(1).ToDateTime(TimeOnly.MinValue, DateTimeKind.Unspecified);
-        var windowStartUtc = TimeZoneInfo.ConvertTimeToUtc(localStart, zone);
-        var windowEndUtc = TimeZoneInfo.ConvertTimeToUtc(localEnd, zone);
+        var windowStartUtc = zone.ToUtc(localStart).UtcDateTime;
+        var windowEndUtc = zone.ToUtc(localEnd).UtcDateTime;
         var reportDateKey = targetDate.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
         var stations = snapshot.Stations.ToList();
-        var plcById = snapshot.Plcs.ToDictionary(p => p.Id);
+        var plcById = snapshot.PlcConnections.ToDictionary(p => p.Id);
         var stationById = stations.ToDictionary(s => s.Id);
         var stationByCode = stations
             .Where(s => !string.IsNullOrWhiteSpace(s.Code))
@@ -116,7 +116,7 @@ public sealed class DataQualityService : IDataQualityService
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
         var reworkKeys = reworkList
-            .Select(r => (r.ProductSerialNo, r.ReworkStationCode ?? ""))
+            .Select(r => (r.ProductSerialNo, r.StationCode ?? ""))
             .ToHashSet();
 
         var outboxItems = await configDb.MesOutbox.AsNoTracking()
@@ -358,7 +358,7 @@ public sealed class DataQualityService : IDataQualityService
         var snapshot = await _config.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
         var zone = BusinessTimeZone.Resolve(snapshot.Settings.BusinessTimeZoneId);
         var nowUtc = _clock.GetUtcNow().UtcDateTime;
-        var localToday = DateOnly.FromDateTime(TimeZoneInfo.ConvertTimeFromUtc(nowUtc, zone));
+        var localToday = DateOnly.FromDateTime(zone.ToLocal(nowUtc));
         var yesterday = localToday.AddDays(-1);
         var yesterdayKey = yesterday.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
 
@@ -658,7 +658,7 @@ public sealed class DataQualityService : IDataQualityService
                 var outbox = await configDb.MesOutbox
                     .FirstOrDefaultAsync(x => x.Id == issue.MesOutboxItemId.Value, cancellationToken)
                     .ConfigureAwait(false);
-                if (outbox is not null && outbox.Status is MesOutboxStatus.DeadLetter or MesOutboxStatus.Failed or MesOutboxStatus.AcceptedTimeout)
+                if (outbox is not null && outbox.Status is MesOutboxStatus.DeadLetter or MesOutboxStatus.RetryWaiting or MesOutboxStatus.BusinessRejected or MesOutboxStatus.ManualReview)
                 {
                     outbox.Status = MesOutboxStatus.Pending;
                     outbox.AttemptCount = 0;
@@ -1509,7 +1509,7 @@ public sealed class DataQualityService : IDataQualityService
                         JsonSerializer.Serialize(new { localStatus = session.Status.ToString(), mesStatus = "Missing" }, JsonOptions)));
                     count++;
                 }
-                else if (item.Status is MesOutboxStatus.Failed or MesOutboxStatus.DeadLetter or MesOutboxStatus.AcceptedTimeout)
+                else if (item.Status is MesOutboxStatus.RetryWaiting or MesOutboxStatus.DeadLetter or MesOutboxStatus.BusinessRejected or MesOutboxStatus.ManualReview)
                 {
                     var fp = DataQualityDetectorRules.ComputeFingerprint(
                         DataQualityIssueKind.MesLocalStateMismatch,
@@ -1534,7 +1534,7 @@ public sealed class DataQualityService : IDataQualityService
                         null,
                         item.Id,
                         null,
-                        item.UpdatedAt,
+                        item.LastAttemptAt ?? item.CreatedAt,
                         JsonSerializer.Serialize(new { localStatus = session.Status.ToString(), mesStatus = item.Status.ToString(), item.LastError }, JsonOptions)));
                     count++;
                 }
@@ -1552,21 +1552,21 @@ public sealed class DataQualityService : IDataQualityService
                         DataQualityIssueKind.MesLocalStateMismatch,
                         "recon",
                         diff.MonthKey,
-                        diff.PalletSessionId.ToString(CultureInfo.InvariantCulture),
-                        diff.Category);
+                        diff.PalletSessionId?.ToString(CultureInfo.InvariantCulture) ?? "",
+                        diff.Kind.ToString());
                     detected.Add(new DetectedCandidate(
                         fp,
                         DataQualityIssueKind.MesLocalStateMismatch,
                         DataQualitySeverity.Warning,
-                        $"MES 对账差异：{diff.Category}",
-                        $"{diff.SerialNo}（{diff.PalletCode}）：{diff.Description}",
+                        $"MES 对账差异：{diff.Kind}",
+                        $"{diff.SerialNo}（{diff.PalletCode}）：{diff.Reason ?? diff.LastError ?? diff.Kind.ToString()}",
                         resolveLine(null, null),
                         null,
                         null,
                         null,
                         null,
                         diff.MonthKey,
-                        diff.CollectRecordId,
+                        diff.RecordId,
                         diff.PalletSessionId,
                         diff.SerialNo,
                         diff.PalletCode,

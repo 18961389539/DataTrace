@@ -91,7 +91,7 @@
 </MudDialog>
 
 @code {
-    [CascadingParameter] private IMudDialogInstance MudDialog { get; set; } = default!;
+    [CascadingParameter] private MudDialogInstance MudDialog { get; set; } = default!;
 
     [Parameter] public EquipmentAsset? Existing { get; set; }
     [Parameter] public int? DefaultParentId { get; set; }

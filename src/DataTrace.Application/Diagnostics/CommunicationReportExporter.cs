@@ -20,7 +20,7 @@ public static class CommunicationReportExporter
         sb.AppendLine("# DataTrace 24 小时现场网络与时钟通信报告");
         sb.AppendLine($"# 生成时间,{snapshot.GeneratedAt:yyyy-MM-dd HH:mm:ss}");
         sb.AppendLine($"# 主故障域,{snapshot.Classification.PrimaryDomain},{EscapeCsv(snapshot.Classification.Summary)}");
-        sb.AppendLine($"# 工控机 NTP,{ (snapshot.Ntp.IsSynchronized ? "已同步" : "未同步") },{EscapeCsv(snapshot.Ntp.StatusMessage)}");
+        sb.AppendLine($"# 工控机 NTP,{(snapshot.Ntp.IsSynchronized ? "已同步" : "未同步")},{EscapeCsv(snapshot.Ntp.StatusMessage)}");
         sb.AppendLine();
 
         sb.AppendLine("PLC名称,主机,端口,交换机端口备注,连接状态,Ping最近(ms),PingP95(ms),TCP最近(ms),TCPP95(ms),丢包率(%),重试次数,断线次数,重连次数,读取P95(ms),读取P99(ms),失败率(%),PLC时间,服务器时间差(s),时钟状态,故障归因,预警状态");
