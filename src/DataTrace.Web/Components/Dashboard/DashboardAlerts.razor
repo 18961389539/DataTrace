@@ -1,0 +1,156 @@
+@using DataTrace.Application.Alarms
+@using DataTrace.Application.Realtime
+@using DataTrace.Application.Runtime
+@using DataTrace.Domain
+@using DataTrace.Domain.Constants
+@using DataTrace.Domain.Enums
+
+@if (Readiness is { Ready: false } readiness && readiness.IsRecovering)
+{
+    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" Variant="Variant.Filled">
+        @readiness.StatusText：启动恢复尚未完成，恢复完成前不会继续采集，页面数据暂按恢复前状态显示。
+    </MudAlert>
+}
+else if (Readiness is { Ready: false } blocked)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Filled">
+        @blocked.StatusText：@(blocked.Reason ?? "请检查运行日志并完成数据核对。")
+    </MudAlert>
+}
+
+@if (DataStale && Readiness is not { Ready: false })
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Filled">
+        连接中断或数据已停止更新，显示可能过期（采集心跳超过 @SystemDefaults.StaleHeartbeatSeconds 秒未刷新）。
+    </MudAlert>
+}
+
+@if (!CollectEnabled)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" Variant="Variant.Outlined">
+        「启用采集」当前是关闭的：PLC 不再被扫描，看板数值与「最近采集」都不会再变化。需要恢复请到「系统设置」打开。
+    </MudAlert>
+}
+
+@if (SpoolCount > 0)
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" Variant="Variant.Outlined">
+        有 @SpoolCount 件采集记录写库失败，正在补传。@(SpoolOldest is DateTime spoolOldest ? $"最早一笔 {spoolOldest:HH:mm:ss}。" : "")
+        超过 @SystemDefaults.SpoolBacklogWarnMinutes 分钟仍未入库时，所有页面会响铃，直到有人接手。
+    </MudAlert>
+}
+
+@{
+    var disconnectedPlcs = Plcs.Where(p => !p.Connected || !string.IsNullOrEmpty(p.LastError)).ToList();
+}
+@if (disconnectedPlcs.Count == 1)
+{
+    var plc = disconnectedPlcs[0];
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Outlined">
+        @plc.Name @(plc.State == PlcConnectionState.CoolingDown ? "断线冷却中" : "断开")@(string.IsNullOrEmpty(plc.LastError) ? "" : $"：{plc.LastError}")
+        @if (plc.State == PlcConnectionState.CoolingDown && plc.CooldownUntil is DateTime retryAt)
+        {
+            <span>，约 @(Math.Max(1, (int)Math.Ceiling((retryAt - DateTime.Now).TotalSeconds))) 秒后重试</span>
+        }
+        @if (plc.AffectedStations.Count > 0)
+        {
+            <div>影响工站：@string.Join("、", plc.AffectedStations)（共 @plc.AffectedStations.Count 个）</div>
+        }
+    </MudAlert>
+}
+else if (disconnectedPlcs.Count > 1)
+{
+    var affectedCount = disconnectedPlcs.SelectMany(p => p.AffectedStations).Distinct(StringComparer.Ordinal).Count();
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Outlined">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+            <span>
+                共有 @disconnectedPlcs.Count 台 PLC 连接异常（@string.Join("、", disconnectedPlcs.Select(p => p.Name))）@(affectedCount > 0 ? $"，影响 {affectedCount} 个工站" : "")
+            </span>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error"
+                       OnClick="() => _showDisconnectedPlcs = !_showDisconnectedPlcs">
+                @(_showDisconnectedPlcs ? "收起明细" : "展开明细")
+            </MudButton>
+        </div>
+        @if (_showDisconnectedPlcs)
+        {
+            <div class="mt-2">
+                @foreach (var plc in disconnectedPlcs)
+                {
+                    <div class="mb-1">
+                        <strong>@plc.Name</strong> @(plc.State == PlcConnectionState.CoolingDown ? "断线冷却中" : "断开")@(string.IsNullOrEmpty(plc.LastError) ? "" : $"：{plc.LastError}")
+                        @if (plc.State == PlcConnectionState.CoolingDown && plc.CooldownUntil is DateTime retryAt)
+                        {
+                            <span>（约 @(Math.Max(1, (int)Math.Ceiling((retryAt - DateTime.Now).TotalSeconds))) 秒后重试）</span>
+                        }
+                        @if (plc.AffectedStations.Count > 0)
+                        {
+                            <span> · 影响工站：@string.Join("、", plc.AffectedStations)</span>
+                        }
+                    </div>
+                }
+            </div>
+        }
+    </MudAlert>
+}
+
+@if (SecondaryAlertCount > 0)
+{
+    <MudExpansionPanels Class="mb-3 dt-dashboard-alerts" Dense="true" Elevation="0">
+        <MudExpansionPanel Text="@($"其他运行提醒 · {SecondaryAlertCount}")">
+            @if (InProcessNote is not null)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
+                    @InProcessNote
+                </MudAlert>
+            }
+            @if (BackupStale && IsAdmin)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
+                    <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                        <span>数据库备份异常或超过 48 小时未成功，请到「系统设置」查看并立即备份。</span>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                   EndIcon="@Icons.Material.Filled.ChevronRight" Href="/settings">
+                            系统设置
+                        </MudButton>
+                    </div>
+                </MudAlert>
+            }
+            @if (OpenSessions.Count > 0)
+            {
+                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
+                    @foreach (var session in OpenSessions)
+                    {
+                        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                            <span>托盘 @session.PalletCode（@(string.IsNullOrWhiteSpace(session.SerialNo) ? "无序列号" : session.SerialNo)）已在制 @session.OpenMinutes 分钟，停在 @session.StationCode，还没走到末站。</span>
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                       EndIcon="@Icons.Material.Filled.ChevronRight"
+                                       Href="@($"/trace?query={Uri.EscapeDataString(string.IsNullOrWhiteSpace(session.SerialNo) ? session.PalletCode : session.SerialNo)}")">
+                                产品追溯
+                            </MudButton>
+                        </div>
+                    }
+                </MudAlert>
+            }
+        </MudExpansionPanel>
+    </MudExpansionPanels>
+}
+
+@code {
+    [Parameter] public CollectionReadinessStatus? Readiness { get; set; }
+    [Parameter] public bool DataStale { get; set; }
+    [Parameter] public bool CollectEnabled { get; set; }
+    [Parameter] public int SpoolCount { get; set; }
+    [Parameter] public DateTime? SpoolOldest { get; set; }
+    [Parameter] public IReadOnlyList<PlcRuntimeStatus> Plcs { get; set; } = [];
+    [Parameter] public string? InProcessNote { get; set; }
+    [Parameter] public bool BackupStale { get; set; }
+    [Parameter] public bool IsAdmin { get; set; }
+    [Parameter] public IReadOnlyList<OpenSessionNotice> OpenSessions { get; set; } = [];
+
+    private bool _showDisconnectedPlcs;
+
+    private int SecondaryAlertCount
+        => (InProcessNote is null ? 0 : 1)
+           + (BackupStale && IsAdmin ? 1 : 0)
+           + OpenSessions.Count;
+}

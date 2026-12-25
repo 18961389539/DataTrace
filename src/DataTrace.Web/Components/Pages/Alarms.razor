@@ -31,6 +31,16 @@
         }
     </ChildContent>
     <Actions>
+        @if (_lastLoadedAt is { } loadedAt)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">更新于 @loadedAt.ToString("HH:mm:ss")</MudText>
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Outlined"
+                   StartIcon="@Icons.Material.Filled.Refresh"
+                   Disabled="_refreshing"
+                   OnClick="@(() => Reload(pushBoard: false))">
+            刷新
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                    StartIcon="@Icons.Material.Filled.AutoAwesome"
                    OnClick="@(() => AiUi.AskQuestion("请分析当前未关闭的报警是否有共同原因，并按优先级给出排查顺序。"))">
@@ -59,7 +69,7 @@ else
 <div class="dt-alarms-toolbar" aria-label="报警筛选">
 <MudPaper Class="dt-filter-card dt-alarms-filters pa-3 mb-2" Elevation="0" Outlined="true">
 <MudGrid Spacing="2">
-    <MudItem xs="12" sm="4">
+    <MudItem xs="12" sm="6" md="3">
         <MudSelect T="int?" @bind-Value="_stationFilter" @bind-Value:after="OnFiltersChanged"
                    ToStringFunc="@StationFilterText" Label="报警工站" Clearable="true" Dense="true">
             <MudSelectItem T="int?" Value="@((int?)0)">全线／会话报警</MudSelectItem>
@@ -69,7 +79,7 @@ else
             }
         </MudSelect>
     </MudItem>
-    <MudItem xs="12" sm="4">
+    <MudItem xs="12" sm="6" md="3">
         <MudSelect T="LineAlarmKind?" @bind-Value="_kindFilter" @bind-Value:after="OnFiltersChanged"
                    ToStringFunc="@KindFilterText" Label="报警类型" Clearable="true" Dense="true">
             @foreach (var kind in KindOptions)
@@ -78,7 +88,21 @@ else
             }
         </MudSelect>
     </MudItem>
-    <MudItem xs="12" sm="4" Class="d-flex align-center flex-wrap gap-2">
+    <MudItem xs="12" sm="6" md="2">
+        <MudSelect T="AlarmSeverity?" @bind-Value="_severityFilter" @bind-Value:after="OnFiltersChanged"
+                   ToStringFunc="@SeverityFilterText" Label="严重级别" Clearable="true" Dense="true">
+            <MudSelectItem T="AlarmSeverity?" Value="@((AlarmSeverity?)AlarmSeverity.Critical)">@AlarmLabels.SeverityCritical</MudSelectItem>
+            <MudSelectItem T="AlarmSeverity?" Value="@((AlarmSeverity?)AlarmSeverity.High)">@AlarmLabels.SeverityHigh</MudSelectItem>
+            <MudSelectItem T="AlarmSeverity?" Value="@((AlarmSeverity?)AlarmSeverity.Info)">@AlarmLabels.SeverityInfo</MudSelectItem>
+        </MudSelect>
+    </MudItem>
+    <MudItem xs="12" sm="6" md="2">
+        <MudTextField T="string" @bind-Value="_keywordFilter" @bind-Value:after="OnFiltersChanged"
+                      Label="关键字" Placeholder="内容 / 托盘 / 接手人"
+                      Immediate="true" Clearable="true" Margin="Margin.Dense"
+                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+    </MudItem>
+    <MudItem xs="12" md="2" Class="d-flex align-center flex-wrap gap-2">
         <MudCheckBox T="bool" @bind-Value="_mineOnly" @bind-Value:after="OnFiltersChanged" Label="我的已接手" Dense="true" />
         <MudButton StartIcon="@Icons.Material.Filled.FilterAltOff" Size="Size.Small" OnClick="ResetFilters">清空筛选</MudButton>
     </MudItem>
@@ -101,6 +125,20 @@ else
                      >
                 类型：@KindText(kindFilter)
                 <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close" aria-label="移除类型筛选" OnClick="ClearKindFilter" />
+            </MudChip>
+        }
+        @if (_severityFilter is { } severityFilter)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                级别：@AlarmLabels.SeverityText(severityFilter)
+                <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close" aria-label="移除级别筛选" OnClick="ClearSeverityFilter" />
+            </MudChip>
+        }
+        @if (!string.IsNullOrWhiteSpace(_keywordFilter))
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                关键字：@_keywordFilter.Trim()
+                <MudIconButton Size="Size.Small" Class="ml-1" Icon="@Icons.Material.Filled.Close" aria-label="移除关键字筛选" OnClick="ClearKeywordFilter" />
             </MudChip>
         }
         @if (_mineOnly)
@@ -136,7 +174,7 @@ else
         <InfoHint Topic="HelpTexts.AlarmLifecycle" />
     </div>
     <MudText Typo="Typo.caption" Class="dt-muted mt-1">
-        @_viewDescription；设备报警与系统规则分两区显示。工站、类型和“我的已接手”筛选会同步作用于计数与列表。最近已解除只查询最新 30 条。
+        @_viewDescription；设备报警与系统规则分两区显示。工站、类型、级别、关键字和“我的已接手”筛选会同步作用于计数与列表。最近已解除当前查询最新 @_recentLimit 条。
     </MudText>
 </section>
 <section class="dt-alarms-groups mb-2" aria-label="报警分组">
@@ -213,6 +251,16 @@ else
                 </span>
             </div>
         </div>
+        @if (!string.IsNullOrEmpty(_evidenceError))
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-3">
+                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                    <span>证据与流转审计加载失败：@_evidenceError</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                               OnClick="@(() => ShowEvidence(evidence))">重试</MudButton>
+                </div>
+            </MudAlert>
+        }
         @if (_evidenceTransitions.Count > 0)
         {
             <MudText Typo="Typo.subtitle2" Class="mt-3 mb-1">生命周期审计</MudText>
@@ -758,14 +806,22 @@ else
     <div class="dt-alarms-section dt-alarms-section--archive">
     <div class="dt-alarms-archive-head mb-2">
         <MudText Typo="Typo.subtitle1" Class="dt-archived-title dt-alarms-section-title mb-0">最近已解除 @FilteredRecent.Count</MudText>
-        @if (FilteredRecent.Count > 0)
-        {
-            <MudButton Size="Size.Small" Variant="Variant.Text" Class="dt-alarms-archive-toggle"
-                       StartIcon="@(_archiveExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
-                       OnClick="ToggleArchive" aria-expanded="@(_archiveExpanded ? "true" : "false")">
-                @(_archiveExpanded ? "收起" : "展开")
-            </MudButton>
-        }
+        <div class="d-flex align-center gap-2 ms-auto">
+            <MudSelect T="int" @bind-Value="_recentLimit" @bind-Value:after="OnRecentLimitChanged"
+                       Dense="true" Margin="Margin.Dense" Style="width: 120px;" aria-label="最近已解除查询条数">
+                <MudSelectItem T="int" Value="30">最近 30 条</MudSelectItem>
+                <MudSelectItem T="int" Value="100">最近 100 条</MudSelectItem>
+                <MudSelectItem T="int" Value="300">最近 300 条</MudSelectItem>
+            </MudSelect>
+            @if (FilteredRecent.Count > 0)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" Class="dt-alarms-archive-toggle"
+                           StartIcon="@(_archiveExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                           OnClick="ToggleArchive" aria-expanded="@(_archiveExpanded ? "true" : "false")">
+                    @(_archiveExpanded ? "收起" : "展开")
+                </MudButton>
+            }
+        </div>
     </div>
     @if (FilteredRecent.Count == 0)
     {
@@ -899,7 +955,17 @@ else
     private IReadOnlyList<Station> _stations = [];
     private int? _stationFilter;
     private LineAlarmKind? _kindFilter;
+    private AlarmSeverity? _severityFilter;
+    private string _keywordFilter = "";
     private bool _mineOnly;
+    private int _recentLimit = 30;
+    private DateTime? _lastLoadedAt;
+    private bool _pendingReload;
+    private bool _disposed;
+    private DateTime _lastBoardRefreshUtc = DateTime.MinValue;
+    private Timer? _throttleTimer;
+    private bool _trailingScheduled;
+    private string? _evidenceError;
     private AlarmView _alarmView = AlarmView.All;
     private AlarmGroupFilter _groupFilter = AlarmGroupFilter.All;
     private AlarmIncidentDraft? _evidence;
@@ -915,6 +981,10 @@ else
     [SupplyParameterFromQuery(Name = "station")] public int? StationQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "kind")] public string? KindQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "severity")] public string? SeverityQuery { get; set; }
+
+    [SupplyParameterFromQuery(Name = "q")] public string? KeywordQuery { get; set; }
 
     [SupplyParameterFromQuery(Name = "mine")] public int? MineQuery { get; set; }
 
@@ -1038,6 +1108,9 @@ else
     private string KindFilterText(LineAlarmKind? kind)
         => kind is null ? string.Empty : KindText(kind.Value);
 
+    private static string SeverityFilterText(AlarmSeverity? severity)
+        => severity is null ? string.Empty : AlarmLabels.SeverityText(severity.Value);
+
     private static int StationOf(AlarmIncidentDraft item)
         => LineAlarmStation.IdOf(item.Key, item.Kind);
 
@@ -1081,6 +1154,12 @@ else
     private bool MatchesBase(AlarmIncidentDraft item)
         => (_stationFilter is null || StationOf(item) == _stationFilter)
            && (_kindFilter is null || item.Kind == _kindFilter)
+           && (_severityFilter is null || item.Severity == _severityFilter)
+           && (string.IsNullOrWhiteSpace(_keywordFilter)
+               || item.Message.Contains(_keywordFilter.Trim(), StringComparison.OrdinalIgnoreCase)
+               || item.Key.Contains(_keywordFilter.Trim(), StringComparison.OrdinalIgnoreCase)
+               || (!string.IsNullOrEmpty(item.AcknowledgedBy)
+                   && item.AcknowledgedBy.Contains(_keywordFilter.Trim(), StringComparison.OrdinalIgnoreCase)))
            && (!_mineOnly || item.AcknowledgedAt is not null && !string.IsNullOrEmpty(_actor)
                && string.Equals(item.AcknowledgedBy, _actor, StringComparison.OrdinalIgnoreCase));
 
@@ -1176,6 +1255,8 @@ else
     {
         _stationFilter = null;
         _kindFilter = null;
+        _severityFilter = null;
+        _keywordFilter = "";
         _mineOnly = false;
         _groupFilter = AlarmGroupFilter.All;
         ResetPages();
@@ -1219,6 +1300,16 @@ else
         if (_kindFilter is { } kind)
         {
             parts.Add($"kind={kind}");
+        }
+
+        if (_severityFilter is { } severity)
+        {
+            parts.Add($"severity={severity}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(_keywordFilter))
+        {
+            parts.Add($"q={Uri.EscapeDataString(_keywordFilter.Trim())}");
         }
 
         if (_mineOnly)
@@ -1322,6 +1413,16 @@ else
             _kindFilter = kind;
         }
 
+        if (Enum.TryParse<AlarmSeverity>(SeverityQuery, ignoreCase: true, out var severity))
+        {
+            _severityFilter = severity;
+        }
+
+        if (!string.IsNullOrWhiteSpace(KeywordQuery))
+        {
+            _keywordFilter = KeywordQuery.Trim();
+        }
+
         _mineOnly = MineQuery == 1;
         if (Enum.TryParse<AlarmGroupFilter>(GroupQuery, ignoreCase: true, out var group))
         {
@@ -1349,7 +1450,57 @@ else
         _ = UpdateDurationAsync();
     }
 
-    private void OnChanged() => _ = InvokeAsync(() => Reload(pushBoard: false));
+    private void OnChanged()
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        var elapsed = now - _lastBoardRefreshUtc;
+        var cooldown = TimeSpan.FromMilliseconds(1500);
+        if (elapsed >= cooldown)
+        {
+            _lastBoardRefreshUtc = now;
+            _ = TriggerBoardRefreshAsync();
+            return;
+        }
+
+        if (_trailingScheduled)
+        {
+            return;
+        }
+
+        _trailingScheduled = true;
+        var remaining = cooldown - elapsed;
+        _throttleTimer ??= new Timer(_ =>
+        {
+            _trailingScheduled = false;
+            if (!_disposed)
+            {
+                _lastBoardRefreshUtc = DateTime.UtcNow;
+                _ = TriggerBoardRefreshAsync();
+            }
+        }, null, remaining, Timeout.InfiniteTimeSpan);
+        _throttleTimer.Change(remaining, Timeout.InfiniteTimeSpan);
+    }
+
+    private Task TriggerBoardRefreshAsync()
+        => InvokeAsync(async () =>
+        {
+            await Reload(pushBoard: false);
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        });
+
+    private async Task OnRecentLimitChanged()
+    {
+        _recentPage = 1;
+        await Reload(pushBoard: false);
+    }
 
     private async Task Take(AlarmIncidentDraft item)
     {
@@ -1474,23 +1625,35 @@ else
     {
         if (_refreshing)
         {
+            _pendingReload = true;
             return;
         }
 
         _refreshing = true;
         try
         {
-            _attention = await Incidents.ListAttentionAsync();
-            _recent = await Incidents.ListRecentClosedAsync(30);
-            if (_evidence is { } evidence)
+            do
             {
-                _evidence = _attention.Concat(_recent).FirstOrDefault(item => item.Id == evidence.Id);
+                _pendingReload = false;
+                if (_disposed)
+                {
+                    return;
+                }
+
+                _attention = await Incidents.ListAttentionAsync();
+                _recent = await Incidents.ListRecentClosedAsync(_recentLimit);
+                _lastLoadedAt = DateTime.Now;
+                if (_evidence is { } evidence)
+                {
+                    _evidence = _attention.Concat(_recent).FirstOrDefault(item => item.Id == evidence.Id);
+                }
+                _loadError = null;
+                if (pushBoard)
+                {
+                    Board.Replace(new LineAlarmSnapshot(_attention.Where(item => item.NeedsOwner).Select(ToAlarm).ToList()));
+                }
             }
-            _loadError = null;
-            if (pushBoard)
-            {
-                Board.Replace(new LineAlarmSnapshot(_attention.Where(item => item.NeedsOwner).Select(ToAlarm).ToList()));
-            }
+            while (_pendingReload && !_disposed);
         }
         catch (Exception ex)
         {
@@ -1538,6 +1701,7 @@ else
     private async Task ShowEvidence(AlarmIncidentDraft item)
     {
         _evidence = item;
+        _evidenceError = null;
         _evidenceTransitions = [];
         _evidenceEvidences = [];
         try
@@ -1545,15 +1709,17 @@ else
             _evidenceTransitions = await Incidents.ListTransitionsAsync(item.Id);
             _evidenceEvidences = await Incidents.ListEvidencesAsync(item.Id);
         }
-        catch (Exception)
+        catch (Exception ex)
         {
-            // 审计读取失败不遮挡报警本身；列表为空时仍可查看当前记录字段。
+            // 审计读取失败不遮挡报警本身；在抽屉内提示失败并允许重试。
+            _evidenceError = ErrorMessages.ToUserMessage(ex);
         }
     }
 
     private void CloseEvidence()
     {
         _evidence = null;
+        _evidenceError = null;
         _evidenceTransitions = [];
         _evidenceEvidences = [];
     }
@@ -1622,7 +1788,12 @@ else
     private int StaleUrgentOpenCount => FilteredAttention.Count(item =>
         PriorityRank(item.Kind) >= 3 && item.StillActive && _now - item.RaisedAt > SummaryRecentWindow);
 
-    private bool HasActiveFilters => _stationFilter is not null || _kindFilter is not null || _mineOnly;
+    private bool HasActiveFilters =>
+        _stationFilter is not null
+        || _kindFilter is not null
+        || _severityFilter is not null
+        || !string.IsNullOrWhiteSpace(_keywordFilter)
+        || _mineOnly;
 
     private static Color PriorityColor(LineAlarmKind kind) => PriorityRank(kind) switch
     {
@@ -1766,6 +1937,18 @@ else
         OnFiltersChanged();
     }
 
+    private void ClearSeverityFilter()
+    {
+        _severityFilter = null;
+        OnFiltersChanged();
+    }
+
+    private void ClearKeywordFilter()
+    {
+        _keywordFilter = "";
+        OnFiltersChanged();
+    }
+
     private void ClearKindFilter()
     {
         _kindFilter = null;
@@ -1872,7 +2055,9 @@ else
     }
     public void Dispose()
     {
+        _disposed = true;
         Board.Changed -= OnChanged;
+        _throttleTimer?.Dispose();
         _durationCts.Cancel();
         _durationCts.Dispose();
     }

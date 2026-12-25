@@ -1,8 +1,10 @@
 @namespace DataTrace.Web.Components.Dialogs
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
+@using DataTrace.Domain.Evaluation
 @using DataTrace.Web.Services
 @using MudBlazor
+@inject IDialogService DialogService
 
 <MudDialog>
     <TitleContent>
@@ -173,8 +175,17 @@
                 </RowTemplate>
             </MudTable>
         }
+        @if (!string.IsNullOrEmpty(_deleteError))
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-3" role="alert">
+                @_deleteError
+            </MudAlert>
+        }
     </DialogContent>
     <DialogActions>
+        <MudButton Color="Color.Error" Variant="Variant.Outlined" OnClick="ConfirmDeleteAsync"
+                   Disabled="@(_selectedIds.Count == 0)">批量删除选中（@_selectedIds.Count）</MudButton>
+        <MudSpacer />
         <MudButton OnClick="Cancel">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Confirm"
                    Disabled="@(Plan.Issues.Count > 0 || Plan.UpdatedTags.Count == 0)">应用批量修改（@Plan.UpdatedTags.Count）</MudButton>
@@ -187,6 +198,7 @@
     [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
 
     private readonly HashSet<int> _selectedIds = [];
+    private string? _deleteError;
     private bool _applyUnit;
     private string _unit = "";
     private bool _applyScale;
@@ -282,6 +294,39 @@
     private void ClearSelection() => _selectedIds.Clear();
 
     private void Cancel() => MudDialog?.Cancel();
+
+    private async Task ConfirmDeleteAsync()
+    {
+        _deleteError = null;
+        var toDelete = Tags.Where(t => _selectedIds.Contains(t.Id)).ToList();
+        if (toDelete.Count == 0)
+        {
+            return;
+        }
+
+        var remaining = Tags.Where(t => !_selectedIds.Contains(t.Id)).ToList();
+        var graph = CalculatedTagGraph.Build(remaining);
+        var deletedNames = toDelete.Select(t => t.Name).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        var depIssue = graph.Issues.FirstOrDefault(i =>
+            deletedNames.Any(n => i.Message.Contains($"「{n}」", StringComparison.Ordinal)));
+        if (depIssue is not null)
+        {
+            _deleteError = depIssue.Message;
+            return;
+        }
+
+        var ok = await DialogService.ShowMessageBox(
+            "确认批量删除点位",
+            $"确定要删除选中的 {toDelete.Count} 个点位（{string.Join("、", toDelete.Select(t => t.Name))}）吗？",
+            yesText: "确认删除",
+            cancelText: "取消");
+        if (ok != true)
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(new TagBatchDeleteSelection(toDelete)));
+    }
 
     private void Confirm()
     {

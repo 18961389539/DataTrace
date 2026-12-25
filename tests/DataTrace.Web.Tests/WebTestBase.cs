@@ -175,6 +175,38 @@ public abstract class WebTestBase : IAsyncLifetime
         // DtToast 只做"按严重度分档 + 同文案去重"，这里用真身，顺带把它对 ISnackbar 的用法一起测了。
         Context.Services.AddSingleton<DtToast>();
         Context.Services.AddSingleton<IQueryPresetStore, MemoryQueryPresetStore>();
+        Context.Services.AddSingleton<IDashboardLayoutStore>(DashboardLayouts);
+        Context.Services.AddSingleton(new DataTrace.Application.AiAssistant.AiAssistantOptions());
+        Context.Services.AddSingleton<AiAssistantUiState>();
+        Context.Services.AddSingleton<RoleWorkspaceService>();
+        Context.Services.AddScoped<WorkbenchTodoService>();
+        Context.Services.AddSingleton(sp => new AiShiftBriefingHostedService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AiShiftBriefingHostedService>.Instance));
+        Context.Services.AddSingleton(sp => new AiAlarmPreDiagnosisHostedService(
+            sp.GetRequiredService<IServiceScopeFactory>(),
+            NullLogger<AiAlarmPreDiagnosisHostedService>.Instance));
+    }
+
+    protected InMemoryDashboardLayoutStore DashboardLayouts { get; } = new();
+
+    protected sealed class InMemoryDashboardLayoutStore : IDashboardLayoutStore
+    {
+        private readonly Dictionary<string, DashboardLayoutConfig> _store = new(StringComparer.OrdinalIgnoreCase);
+
+        public DashboardLayoutConfig Load(string userName)
+            => _store.TryGetValue(userName, out var config)
+                ? config.Normalize()
+                : new DashboardLayoutConfig();
+
+        public DashboardLayoutConfig Save(string userName, DashboardLayoutConfig config)
+        {
+            var normalized = (config ?? new DashboardLayoutConfig()).Normalize();
+            _store[userName] = normalized;
+            return normalized;
+        }
+
+        public void Reset(string userName) => _store.Remove(userName);
     }
 
     /// <summary>只有环境名与内容根会被品牌存储读到，其余成员用不到。</summary>

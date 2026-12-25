@@ -591,6 +591,8 @@ public static class HelpTexts
             "quality/shift-handover" => [ShiftWindow, IncidentReview],
             "diagnostics/fault-knowledge" => [FaultTriageOrder, IncidentEvidence, IncidentReview],
             "config/mcp-tokens" => [McpTokenAccess, McpTokenLifetime],
+            "dashboard/config" => [TodayScope, StaleData, AlarmScope],
+            "workbench" => [AlarmScope, IncidentQueue, WorkOrderScope],
             _ => []
         };
     }
@@ -618,6 +620,24 @@ public static class HelpTexts
                 Section("大屏模式",
                     "顶栏右侧的大屏按钮会隐藏菜单与顶栏、放大看板字号，适合车间常亮屏。开关按浏览器记忆，换一台设备或换一个浏览器要各自设置一次。",
                     "大屏期间「最近采集」面板不可展开，右下角会保留一个「退出大屏」按钮，停在任意页面都能退出。")
+            ],
+            "dashboard/config" =>
+            [
+                Section("页面用途",
+                    "仪表盘配置按当前登录用户独立保存，用于定制实时看板的工站范围、每行列数、统计时间窗口、显示指标、报警筛选、刷新频率、状态颜色与大屏模式。",
+                    "修改后仅影响当前账号的看板视图，不会改动产线采集配置或影响其他用户。"),
+                Section("卡片布局与指标",
+                    "卡片布局支持勾选需要显示的看板区块并调整上下顺序；未选择任何指标时，看板默认展示全部可用指标。",
+                    "刷新频率限制在 5～300 秒之间，保存时会自动规范化超出范围的值并回显到界面。")
+            ],
+            "workbench" =>
+            [
+                Section("页面用途",
+                    "工作台按当前登录用户的角色（操作员、工程师、质量工程师、管理员或只读）汇总当日待办事项，并提供直达对应处理页面的快捷入口与常用功能卡片。",
+                    "顶部的「AI 当班巡检简报」会在后台定时生成，可展开查看摘要并直接向 AI 助手追问。"),
+                Section("待办刷新与筛选",
+                    "工作台会在采集状态或报警变化时自动节流刷新（约 2 秒合并一次），也可随时点击右上角「刷新」立即重算。打开「仅看有待办项」可隐藏数量为 0 的条目。",
+                    "若某项统计因依赖服务暂不可用而未取到数，底部提示区会列出具体说明，不影响其他待办项正常显示。")
             ],
             "diagnostics" =>
             [

@@ -1,28 +1,47 @@
 @page "/workbench"
 @attribute [Authorize]
+@using DataTrace.Application.Alarms
 @using DataTrace.Application.Realtime
 @using DataTrace.Globalization
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
 @inject RoleWorkspaceService Workspaces
-@inject IServiceProvider Services
+@inject WorkbenchTodoService TodoService
 @inject IRuntimeStatusHub RuntimeStatus
+@inject ILineAlarmBoard AlarmBoard
 @inject AuthenticationStateProvider AuthState
 @inject AiShiftBriefingHostedService BriefingService
 @inject AiAssistantUiState AiUi
 @implements IDisposable
-
-<PageTitle>@PageTitles.DocumentTitle("工作台")</PageTitle>
 
 <AuthorizeView>
     <Authorized>
         @{
             var workspace = _workspace ?? Workspaces.ForPrincipal(context.User);
         }
-        <div class="dt-page-header">
-            <h1 class="dt-page-title">@workspace.Title</h1>
-            <div class="dt-muted">@workspace.Subtitle</div>
-        </div>
+        <PageHeader Title="@workspace.Title"
+                    Description="@workspace.Subtitle"
+                    HelpRoute="workbench"
+                    Busy="@_loading">
+            <ChildContent>
+                @if (_report is { } headerReport)
+                {
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(headerReport.ActionableCount > 0 ? Color.Warning : Color.Default)"
+                             Variant="Variant.Outlined">
+                        @headerReport.ActionableCount 类待处理
+                    </MudChip>
+                }
+            </ChildContent>
+            <Actions>
+                <MudButton Variant="Variant.Outlined" Size="Size.Small"
+                           StartIcon="@Icons.Material.Filled.Refresh"
+                           Disabled="@_loading"
+                           OnClick="RefreshAsync">
+                    刷新
+                </MudButton>
+            </Actions>
+        </PageHeader>
 
         @if (!string.IsNullOrWhiteSpace(BriefingService.LatestBriefing))
         {
@@ -40,8 +59,24 @@
             </MudExpansionPanels>
         }
 
+        @if (!string.IsNullOrEmpty(_loadError))
+        {
+            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+                <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+                    <span>加载今日待办失败：@_loadError</span>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Error" OnClick="RefreshAsync" Disabled="@_loading">
+                        重试
+                    </MudButton>
+                </div>
+            </MudAlert>
+        }
+
         @if (_report is { } report)
         {
+            var visibleItems = _onlyActionable
+                ? report.Items.Where(i => i.Count > 0).ToList()
+                : report.Items;
+
             <section class="dt-workbench-todo" data-role="@report.Role" aria-label="今日待办">
                 <div class="dt-workbench-todo-head">
                     <div>
@@ -51,13 +86,27 @@
                     <div class="dt-workbench-todo-meta">
                         <span class="dt-workbench-total" data-testid="todo-total">共 @report.TotalCount 项待处理</span>
                         <span class="dt-workbench-updated" data-testid="todo-updated">更新于 @report.GeneratedAt.ToString("HH:mm:ss")</span>
-                        <button type="button" class="dt-workbench-refresh" @onclick="RefreshAsync" disabled="@_loading">刷新</button>
+                        @if (report.Items.Count > 0)
+                        {
+                            <MudSwitch T="bool" @bind-Value="_onlyActionable" Color="Color.Primary" Size="Size.Small"
+                                       Label="仅看有待办项" />
+                        }
+                        <MudButton Variant="Variant.Text" Size="Size.Small" class="dt-workbench-refresh"
+                                   OnClick="RefreshAsync" Disabled="@_loading">
+                            刷新
+                        </MudButton>
                     </div>
                 </div>
 
                 @if (report.Items.Count == 0)
                 {
                     <div class="dt-workbench-empty">当前角色暂无待办事项，可从下方常用入口查看数据。</div>
+                }
+                else if (visibleItems.Count == 0)
+                {
+                    <div class="dt-workbench-empty">
+                        当前没有待处理项（已筛选隐藏 @report.Items.Count 条零待办项）。
+                    </div>
                 }
                 else
                 {
@@ -71,7 +120,7 @@
                                 </tr>
                             </thead>
                             <tbody>
-                                @foreach (var item in report.Items)
+                                @foreach (var item in visibleItems)
                                 {
                                     <tr data-todo-key="@item.Key" class="@(item.Count > 0 ? "dt-todo-active" : "dt-todo-zero")">
                                         <td>
@@ -85,7 +134,11 @@
                                             <span class="dt-todo-count @(item.Count > 0 ? "is-active" : "is-zero")" data-testid="todo-count-@item.Key">@item.Count</span>
                                         </td>
                                         <td class="dt-todo-action-cell">
-                                            <a class="dt-workbench-todo-action" href="@item.Href">@item.ActionLabel</a>
+                                            <MudButton Href="@item.Href" Variant="Variant.Text" Color="Color.Primary"
+                                                       Size="Size.Small" EndIcon="@Icons.Material.Filled.ChevronRight"
+                                                       Class="dt-workbench-todo-action">
+                                                @item.ActionLabel
+                                            </MudButton>
                                         </td>
                                     </tr>
                                 }
@@ -105,7 +158,7 @@
                 }
             </section>
         }
-        else
+        else if (string.IsNullOrEmpty(_loadError))
         {
             <div class="dt-workbench-loading" role="status">正在汇总今日待办…</div>
         }
@@ -133,21 +186,29 @@
 </AuthorizeView>
 
 @code {
-    private readonly RoleWorkspaceService _workspaces = new();
+    private static readonly TimeSpan EventRefreshCooldown = TimeSpan.FromSeconds(2);
+
     private RoleWorkspaceDefinition? _workspace;
     private WorkbenchTodoReport? _report;
     private string? _userName;
     private bool _loading;
     private bool _pendingReload;
+    private bool _onlyActionable;
+    private string? _loadError;
     private bool _disposed;
+    private CancellationTokenSource? _loadCts;
+    private DateTime _lastEventRefreshUtc = DateTime.MinValue;
+    private Timer? _throttleTimer;
+    private bool _trailingScheduled;
 
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthState.GetAuthenticationStateAsync();
-        _workspace = _workspaces.ForPrincipal(state.User);
+        _workspace = Workspaces.ForPrincipal(state.User);
         _userName = state.User.Identity?.Name;
         await LoadAsync();
-        RuntimeStatus.Changed += OnRuntimeChanged;
+        RuntimeStatus.Changed += OnRealtimeEventChanged;
+        AlarmBoard.Changed += OnRealtimeEventChanged;
     }
 
     private async Task LoadAsync()
@@ -169,10 +230,22 @@
                     return;
                 }
 
-                _report = await new WorkbenchTodoService(Services)
-                    .BuildAsync(_workspace.Role, _userName);
+                _loadCts?.Cancel();
+                _loadCts?.Dispose();
+                _loadCts = new CancellationTokenSource();
+
+                _report = await TodoService.BuildAsync(_workspace.Role, _userName, cancellationToken: _loadCts.Token);
+                _loadError = null;
             }
             while (_pendingReload && !_disposed);
+        }
+        catch (OperationCanceledException)
+        {
+            // 组件销毁或新刷新取消了旧请求
+        }
+        catch (Exception ex)
+        {
+            _loadError = ex.Message;
         }
         finally
         {
@@ -180,14 +253,43 @@
         }
     }
 
-    private void OnRuntimeChanged()
+    private void OnRealtimeEventChanged()
     {
         if (_disposed)
         {
             return;
         }
 
-        _ = InvokeAsync(async () =>
+        var now = DateTime.UtcNow;
+        var elapsed = now - _lastEventRefreshUtc;
+        if (elapsed >= EventRefreshCooldown)
+        {
+            _lastEventRefreshUtc = now;
+            _ = TriggerEventRefreshAsync();
+            return;
+        }
+
+        if (_trailingScheduled)
+        {
+            return;
+        }
+
+        _trailingScheduled = true;
+        var remaining = EventRefreshCooldown - elapsed;
+        _throttleTimer ??= new Timer(_ =>
+        {
+            _trailingScheduled = false;
+            if (!_disposed)
+            {
+                _lastEventRefreshUtc = DateTime.UtcNow;
+                _ = TriggerEventRefreshAsync();
+            }
+        }, null, remaining, Timeout.InfiniteTimeSpan);
+        _throttleTimer.Change(remaining, Timeout.InfiniteTimeSpan);
+    }
+
+    private Task TriggerEventRefreshAsync()
+        => InvokeAsync(async () =>
         {
             await LoadAsync();
             if (!_disposed)
@@ -195,7 +297,6 @@
                 StateHasChanged();
             }
         });
-    }
 
     private async Task RefreshAsync()
     {
@@ -209,6 +310,10 @@
     public void Dispose()
     {
         _disposed = true;
-        RuntimeStatus.Changed -= OnRuntimeChanged;
+        RuntimeStatus.Changed -= OnRealtimeEventChanged;
+        AlarmBoard.Changed -= OnRealtimeEventChanged;
+        _throttleTimer?.Dispose();
+        _loadCts?.Cancel();
+        _loadCts?.Dispose();
     }
 }

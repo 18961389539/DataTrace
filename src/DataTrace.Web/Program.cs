@@ -350,6 +350,7 @@ builder.Services.ConfigureApplicationCookie(options =>
 });
 builder.Services.AddSingleton(new SecurityHeadersOptions());
 builder.Services.AddSingleton<DataTrace.Web.Services.RoleWorkspaceService>();
+builder.Services.AddScoped<DataTrace.Web.Services.WorkbenchTodoService>();
 builder.Services.AddSingleton<DataTrace.Web.Services.IDashboardLayoutStore, DataTrace.Web.Services.FileDashboardLayoutStore>();
 builder.Services.AddScoped<DataTrace.Web.Services.PageQueryGuard>();
 builder.Services.AddAuthorization(options =>

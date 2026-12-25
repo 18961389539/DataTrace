@@ -39,6 +39,37 @@
 
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
+@if (FocusedStation is { } focused)
+{
+    var focusedIsSim = _plcs.TryGetValue(focused.PlcConnectionId, out var focusedPlc) && focusedPlc.Brand == PlcBrand.Simulator;
+    <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mb-3" role="region" aria-label="联调工站快捷面板">
+        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap mb-1">
+            <span><strong>联调工站：@focused.Code @focused.Name</strong> · 触发地址：@(string.IsNullOrWhiteSpace(focused.TriggerAddress) ? "未配置" : focused.TriggerAddress) · 托盘码：@(string.IsNullOrWhiteSpace(focused.PalletCodeAddress) ? "未配置" : focused.PalletCodeAddress)</span>
+            <MudSpacer />
+            @if (focusedIsSim)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.PlayArrow"
+                           Disabled="@(_triggering is not null || _running)"
+                           OnClick="@(() => Trigger(focused))">
+                    触发 @focused.Code 采集一次
+                </MudButton>
+            }
+            else
+            {
+                <MudText Typo="Typo.caption" Class="dt-muted">所属 PLC 非 Simulator，仅展示地址清单供核对</MudText>
+            }
+            <MudButton Size="Size.Small" Variant="Variant.Text" Href="@($"/config/stations?station={focused.Id}")">返回工站配置</MudButton>
+        </MudStack>
+        @if (focused.Tags.Count > 0)
+        {
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                点位清单：@string.Join("、", focused.Tags.OrderBy(t => t.Name).Select(t => $"{t.Name}({(string.IsNullOrWhiteSpace(t.Address) ? t.Expression : t.Address)}:{t.DataType})"))
+            </MudText>
+        }
+    </MudAlert>
+}
+
 <MudGrid>
     <MudItem xs="12" md="4">
         <MudPaper Class="pa-4">
@@ -225,7 +256,12 @@
 </MudGrid>
 
 @code {
+    [SupplyParameterFromQuery(Name = "station")] public string? StationQuery { get; set; }
+
     private IReadOnlyList<Station> _stations = [];
+    private Station? FocusedStation => string.IsNullOrWhiteSpace(StationQuery)
+        ? null
+        : _stations.FirstOrDefault(s => string.Equals(s.Code, StationQuery.Trim(), StringComparison.OrdinalIgnoreCase));
     private Dictionary<int, PlcConnection> _plcs = new();
     private string _pallet = "P0001";
     private string? _palletError;

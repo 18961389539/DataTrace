@@ -3,6 +3,8 @@ using DataTrace.Domain.Entities;
 
 namespace DataTrace.Web.Services;
 
+public sealed record TagBatchDeleteSelection(IReadOnlyList<TagDefinition> TagsToDelete);
+
 public sealed record StationSequencePlanItem(
     int StationId,
     string Code,

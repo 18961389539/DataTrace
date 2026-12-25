@@ -3,14 +3,42 @@ using DataTrace.Infrastructure.Backup;
 
 namespace DataTrace.Web.Services;
 
+public sealed record DashboardCardOption(string Key, string Label, string Description);
+
+public sealed record DashboardColorPreset(string Value, string Label, string PreviewCss);
+
 /// <summary>可配置仪表盘：卡片布局、工站/时间范围、指标、报警筛选、刷新频率、颜色规则与大屏模式。</summary>
 public sealed class DashboardLayoutConfig
 {
-    public List<string> CardOrder { get; set; } = ["alarms", "stations", "throughput", "quality", "spool"];
-    public int Columns { get; set; } = 12;
+    public static readonly int[] ValidColumnOptions = [1, 2, 3, 4, 6];
+
+    public static readonly IReadOnlyList<DashboardCardOption> CardOptions =
+    [
+        new("throughput", "整线汇总", "整线运行状态、产量与节拍概览"),
+        new("quality", "质量 KPI", "直通率、工单进度与工站 NG 分布"),
+        new("alarms", "运行与报警提醒", "采集就绪、PLC 断线、补传与异常提醒"),
+        new("stations", "工站监控网格", "各工站实时状态、判定与曲线卡片"),
+        new("spool", "最近采集", "最近 12 条采集摘要与 NG 快速筛选")
+    ];
+
+    public static readonly IReadOnlyList<DashboardColorPreset> ColorPresets =
+    [
+        new("var(--mud-palette-success)", "主题绿（默认正常）", "#2e7d32"),
+        new("var(--mud-palette-warning)", "主题橙（默认警告）", "#ed6c02"),
+        new("var(--mud-palette-error)", "主题红（默认严重）", "#d32f2f"),
+        new("var(--mud-palette-info)", "主题蓝（信息）", "#0288d1"),
+        new("#16a34a", "翠绿", "#16a34a"),
+        new("#eab308", "琥珀黄", "#eab308"),
+        new("#f97316", "亮橙", "#f97316"),
+        new("#dc2626", "警示红", "#dc2626"),
+        new("#64748b", "中性灰", "#64748b")
+    ];
+
+    public List<string> CardOrder { get; set; } = ["throughput", "quality", "alarms", "stations", "spool"];
+    public int Columns { get; set; } = 3;
     public List<int> StationIds { get; set; } = [];
-    public string TimeRange { get; set; } = "today";
-    public List<string> Metrics { get; set; } = ["output", "yield", "throughput", "alarms"];
+    public string TimeRange { get; set; } = "shift";
+    public List<string> Metrics { get; set; } = ["output", "yield", "throughput", "workorder", "alarms"];
     public string AlarmFilter { get; set; } = "all";
     public int RefreshSeconds { get; set; } = 15;
     public Dictionary<string, string> ColorRules { get; set; } = new(StringComparer.OrdinalIgnoreCase)
@@ -30,13 +58,14 @@ public sealed class DashboardLayoutConfig
         var cards = (CardOrder ?? []).Where(c => validCards.Contains(c)).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
         if (cards.Count == 0)
         {
-            cards = ["alarms", "stations", "throughput", "quality", "spool"];
+            cards = ["throughput", "quality", "alarms", "stations", "spool"];
         }
 
-        var timeRange = TimeRange is "today" or "shift" or "8h" or "24h" or "7d" ? TimeRange : "today";
+        var timeRange = TimeRange is "today" or "shift" or "8h" or "24h" or "7d" ? TimeRange : "shift";
         var alarmFilter = AlarmFilter is "all" or "active" or "critical" or "unacknowledged" ? AlarmFilter : "all";
         var refresh = Math.Clamp(RefreshSeconds <= 0 ? 15 : RefreshSeconds, 5, 300);
-        var columns = Columns switch { 1 or 2 or 3 or 4 or 6 or 12 => Columns, _ => 12 };
+        // 兼容旧配置中的 12（原默认占位值，实际按 3 列渲染）
+        var columns = Columns switch { 1 or 2 or 3 or 4 or 6 => Columns, _ => 3 };
         var colors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in ColorRules ?? [])
         {

@@ -1,0 +1,195 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Domain.Enums
+@using DataTrace.Web.Services
+@using MudBlazor
+@inject ICustomStationTemplateStore TemplateStore
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">编辑自定义模板 · @Template?.Name</h2>
+    </TitleContent>
+    <DialogContent>
+        @if (Template is null)
+        {
+            <MudAlert Severity="Severity.Warning" Dense="true">未指定待编辑模板。</MudAlert>
+        }
+        else
+        {
+            <MudGrid Class="mb-3">
+                <MudItem xs="12" md="7">
+                    <MudTextField T="string" @bind-Value="_name" Label="模板名称" Immediate="true" Required="true"
+                                  aria-label="编辑模板名称" />
+                </MudItem>
+                <MudItem xs="12" md="5">
+                    <MudTextField T="string" @bind-Value="_category" Label="工艺分类" Immediate="true"
+                                  aria-label="编辑模板分类" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudTextField T="string" @bind-Value="_description" Label="模板说明" Lines="2" Immediate="true"
+                                  aria-label="编辑模板说明" />
+                </MudItem>
+            </MudGrid>
+
+            <MudText Typo="Typo.subtitle2" Class="mb-2">预置点位（@_tags.Count 个）</MudText>
+            <div class="dt-scroll-x">
+                <MudSimpleTable Dense="true" Hover="true">
+                    <thead>
+                        <tr>
+                            <th>点位名称</th>
+                            <th>地址</th>
+                            <th>数据类型</th>
+                            <th>单位</th>
+                            <th>规格下限</th>
+                            <th>规格上限</th>
+                            <th>启用</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var tag in _tags)
+                        {
+                            <tr>
+                                <td>
+                                    <MudTextField T="string" @bind-Value="tag.Name" Margin="Margin.Dense" Immediate="true"
+                                                  aria-label="模板点位名称" />
+                                </td>
+                                <td>
+                                    <MudTextField T="string" @bind-Value="tag.Address" Margin="Margin.Dense" Immediate="true"
+                                                  aria-label="模板点位地址" />
+                                </td>
+                                <td>
+                                    <MudSelect T="PlcDataType" @bind-Value="tag.DataType" Margin="Margin.Dense" Dense="true">
+                                        @foreach (var dt in Enum.GetValues<PlcDataType>())
+                                        {
+                                            <MudSelectItem T="PlcDataType" Value="dt">@dt</MudSelectItem>
+                                        }
+                                    </MudSelect>
+                                </td>
+                                <td>
+                                    <MudTextField T="string" @bind-Value="tag.Unit" Margin="Margin.Dense" Immediate="true" />
+                                </td>
+                                <td>
+                                    <MudNumericField T="double?" @bind-Value="tag.LowerLimit" Margin="Margin.Dense" HideSpinButtons="true" />
+                                </td>
+                                <td>
+                                    <MudNumericField T="double?" @bind-Value="tag.UpperLimit" Margin="Margin.Dense" HideSpinButtons="true" />
+                                </td>
+                                <td>
+                                    <MudSwitch T="bool" @bind-Value="tag.Enabled" Color="Color.Primary" />
+                                </td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            </div>
+
+            @if (_error is not null)
+            {
+                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mt-2" role="alert">@_error</MudAlert>
+            }
+        }
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   StartIcon="@Icons.Material.Filled.Save"
+                   OnClick="SaveAsync"
+                   Disabled="@(_busy || Template is null || string.IsNullOrWhiteSpace(_name))">
+            @(_busy ? "保存中…" : "保存模板修改")
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    private sealed class EditableTemplateTag
+    {
+        public string Name { get; set; } = "";
+        public string Address { get; set; } = "";
+        public PlcDataType DataType { get; set; }
+        public string? Unit { get; set; }
+        public double? LowerLimit { get; set; }
+        public double? UpperLimit { get; set; }
+        public bool Enabled { get; set; }
+        public StationTransferTag Original { get; set; } = default!;
+    }
+
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public CustomStationTemplate? Template { get; set; }
+
+    private bool _busy;
+    private string? _error;
+    private string _name = "";
+    private string _category = "";
+    private string _description = "";
+    private List<EditableTemplateTag> _tags = [];
+
+    protected override void OnInitialized()
+    {
+        if (Template is null)
+        {
+            return;
+        }
+
+        _name = Template.Name;
+        _category = Template.Category;
+        _description = Template.Description;
+        _tags = Template.Station.Tags
+            .Select(t => new EditableTemplateTag
+            {
+                Name = t.Name,
+                Address = t.Address,
+                DataType = t.DataType,
+                Unit = t.Unit,
+                LowerLimit = t.LowerLimit,
+                UpperLimit = t.UpperLimit,
+                Enabled = t.Enabled,
+                Original = t
+            })
+            .ToList();
+    }
+
+    private async Task SaveAsync()
+    {
+        if (Template is null || string.IsNullOrWhiteSpace(_name))
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            var updatedTags = _tags.Select(t => t.Original with
+            {
+                Name = (t.Name ?? "").Trim(),
+                Address = (t.Address ?? "").Trim(),
+                DataType = t.DataType,
+                Unit = string.IsNullOrWhiteSpace(t.Unit) ? null : t.Unit.Trim(),
+                LowerLimit = t.LowerLimit,
+                UpperLimit = t.UpperLimit,
+                Enabled = t.Enabled
+            }).ToList();
+
+            var updated = Template with
+            {
+                Name = _name.Trim(),
+                Category = string.IsNullOrWhiteSpace(_category) ? "自定义" : _category.Trim(),
+                Description = (_description ?? "").Trim(),
+                Station = Template.Station with { Tags = updatedTags }
+            };
+
+            var saved = await TemplateStore.SaveAsync(updated);
+            MudDialog?.Close(DialogResult.Ok(saved));
+        }
+        catch (Exception ex)
+        {
+            _error = $"保存失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

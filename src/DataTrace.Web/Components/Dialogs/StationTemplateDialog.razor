@@ -1,9 +1,14 @@
+@using System.Text
 @using DataTrace.Application.Configuration
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
+@using Microsoft.AspNetCore.Components.Forms
+@using Microsoft.JSInterop
 @inject IConfigRepository Config
 @inject IConfigurationChanges Changes
 @inject ICustomStationTemplateStore TemplateStore
+@inject IDialogService DialogService
+@inject IJSRuntime Js
 @inject AuthenticationStateProvider Auth
 
 <MudDialog>
@@ -68,12 +73,20 @@
                             <div>创建人：@custom.CreatedBy · 更新于 @custom.UpdatedAt.ToString("yyyy-MM-dd HH:mm") · 原品牌：@custom.SourceBrand（基准偏移 @custom.BaseOffset）</div>
                             <div>预置内容：@custom.Station.Tags.Count 个点位、@custom.Station.Curves.Count 条曲线、@custom.Station.Alarms.Count 条报警</div>
                         </div>
-                        <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text"
-                                   StartIcon="@Icons.Material.Filled.DeleteOutline"
-                                   Disabled="_busy"
-                                   OnClick="@(() => DeleteCustomTemplateAsync(custom))">
-                            删除模板
-                        </MudButton>
+                        <div class="d-flex align-center gap-1">
+                            <MudButton Size="Size.Small" Color="Color.Primary" Variant="Variant.Text"
+                                       StartIcon="@Icons.Material.Filled.Edit"
+                                       Disabled="_busy"
+                                       OnClick="@(() => EditCustomTemplateAsync(custom))">
+                                编辑模板
+                            </MudButton>
+                            <MudButton Size="Size.Small" Color="Color.Error" Variant="Variant.Text"
+                                       StartIcon="@Icons.Material.Filled.DeleteOutline"
+                                       Disabled="_busy"
+                                       OnClick="@(() => DeleteCustomTemplateAsync(custom))">
+                                删除模板
+                            </MudButton>
+                        </div>
                     </div>
                 </MudAlert>
             }
@@ -182,6 +195,20 @@
         }
     </DialogContent>
     <DialogActions>
+        <div class="d-flex align-center flex-wrap gap-2 mr-auto">
+            <InputFile id="custom-tpl-import" OnChange="ImportCustomTemplatesAsync" accept=".json" style="display:none" />
+            <MudButton Size="Size.Small" Variant="Variant.Text" HtmlTag="label" for="custom-tpl-import"
+                       StartIcon="@Icons.Material.Filled.Upload" Disabled="_busy">
+                导入自定义模板
+            </MudButton>
+            @if (_customTemplates.Count > 0)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ExportCustomTemplatesAsync"
+                           StartIcon="@Icons.Material.Filled.FileDownload" Disabled="_busy">
+                    导出自定义模板
+                </MudButton>
+            }
+        </div>
         <MudButton OnClick="Cancel" Disabled="_busy">取消</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Create"
                    Disabled="@(_busy || _loading || !CanSubmit)">
@@ -353,6 +380,88 @@
             _snapshot.Stations,
             validationPlcs,
             _snapshot.Recipes);
+    }
+
+    private async Task EditCustomTemplateAsync(CustomStationTemplate custom)
+    {
+        var parameters = new DialogParameters { ["Template"] = custom };
+        var dialog = await DialogService.ShowAsync<CustomTemplateEditDialog>(
+            "编辑自定义模板",
+            parameters,
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is { Canceled: false, Data: CustomStationTemplate updated })
+        {
+            _customTemplates = await TemplateStore.ListAsync();
+            _templateKey = CustomKey(updated.Id);
+            ApplyTemplateDefaults();
+            BuildPreview();
+        }
+    }
+
+    private async Task ExportCustomTemplatesAsync()
+    {
+        if (_customTemplates.Count == 0)
+        {
+            return;
+        }
+
+        try
+        {
+            var json = CustomStationTemplateMapper.ExportJson(_customTemplates);
+            var fileName = $"custom-station-templates-{DateTime.Now:yyyyMMddHHmmss}.json";
+            var base64 = Convert.ToBase64String(Encoding.UTF8.GetBytes(json));
+            await Js.InvokeVoidAsync("dtDownload", fileName, base64, "application/json;charset=utf-8");
+        }
+        catch (Exception ex)
+        {
+            _error = $"导出模板失败：{ex.Message}";
+        }
+    }
+
+    private async Task ImportCustomTemplatesAsync(InputFileChangeEventArgs e)
+    {
+        var file = e.File;
+        if (file is null)
+        {
+            return;
+        }
+
+        _busy = true;
+        _error = null;
+        try
+        {
+            await using var stream = file.OpenReadStream(2 * 1024 * 1024);
+            using var ms = new MemoryStream();
+            await stream.CopyToAsync(ms);
+            var json = Encoding.UTF8.GetString(ms.ToArray());
+            var imported = CustomStationTemplateMapper.ImportJson(json);
+
+            CustomStationTemplate? lastSaved = null;
+            foreach (var tpl in imported)
+            {
+                var existing = _customTemplates.FirstOrDefault(t =>
+                    string.Equals(t.Name, tpl.Name, StringComparison.OrdinalIgnoreCase));
+                var toSave = tpl with { Id = existing?.Id ?? Guid.NewGuid().ToString("N") };
+                lastSaved = await TemplateStore.SaveAsync(toSave);
+            }
+
+            _customTemplates = await TemplateStore.ListAsync();
+            if (lastSaved is not null)
+            {
+                _templateKey = CustomKey(lastSaved.Id);
+                ApplyTemplateDefaults();
+                BuildPreview();
+            }
+        }
+        catch (Exception ex)
+        {
+            _error = $"导入模板失败：{ex.Message}";
+        }
+        finally
+        {
+            _busy = false;
+        }
     }
 
     private async Task DeleteCustomTemplateAsync(CustomStationTemplate custom)

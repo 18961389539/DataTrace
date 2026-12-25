@@ -9,6 +9,7 @@
 @using DataTrace.Domain
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Enums
+@using DataTrace.Web.Components.Dashboard
 @implements IDisposable
 @inject IRuntimeStatusHub Status
 @inject IConfigRepository Config
@@ -22,10 +23,18 @@
 @inject IDialogService DialogService
 @inject ILineAlarmBoard AlarmBoard
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
+@inject DataTrace.Web.Services.IDashboardLayoutStore Layouts
+@inject IServiceProvider Services
 
 <PageHeader Title="@PageTitles.Dashboard" HelpRoute="/" Busy="@_shiftBusy">
     <ChildContent>
-        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_stations.Count 台工站</MudChip>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@_orderedStations.Count 台工站</MudChip>
+        @if (_layout.StationIds.Count > 0)
+        {
+            <MudChip T="string" Size="Size.Small" Color="Color.Info" Variant="Variant.Outlined" Href="/dashboard/config">
+                已按配置筛选 @_layout.StationIds.Count 台
+            </MudChip>
+        }
         @if (_productionSimWarning)
         {
             <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined"
@@ -37,6 +46,16 @@
         }
         <LiveCadenceChip LastBeat="LastBeat" FreshnessText="@FreshnessText"
                          FreshnessColor="@FreshnessColor" FreshnessIcon="@FreshnessIcon" />
+        @if (_layout.BigScreenMode && !ShopFloor)
+        {
+            <MudTooltip Text="当前处于配置开启的大屏精简视图（已隐藏筛选栏与最近采集），点击退出">
+                <MudChip T="string" Size="Size.Small" Color="Color.Secondary" Variant="Variant.Outlined"
+                         Icon="@Icons.Material.Filled.FullscreenExit" OnClick="ExitConfigBigScreenAsync"
+                         Style="cursor:pointer">
+                    退出大屏精简
+                </MudChip>
+            </MudTooltip>
+        }
 
         @if (CanManageRecipes)
         {
@@ -55,6 +74,23 @@
 
     </ChildContent>
     <Actions>
+        @if (!EffectiveShopFloor)
+        {
+            <MudSelect T="string" Value="_layout.TimeRange" ValueChanged="OnQuickTimeRangeChangedAsync"
+                       Dense="true" Margin="Margin.Dense" Variant="Variant.Outlined"
+                       Class="dt-dashboard-timerange" Style="min-width:118px;"
+                       aria-label="统计时间范围">
+                <MudSelectItem T="string" Value="@("shift")">本班次</MudSelectItem>
+                <MudSelectItem T="string" Value="@("today")">今日</MudSelectItem>
+                <MudSelectItem T="string" Value="@("8h")">近 8 小时</MudSelectItem>
+                <MudSelectItem T="string" Value="@("24h")">近 24 小时</MudSelectItem>
+                <MudSelectItem T="string" Value="@("7d")">近 7 天</MudSelectItem>
+            </MudSelect>
+            <MudTooltip Text="配置仪表盘布局、工站范围与刷新频率">
+                <MudIconButton Icon="@Icons.Material.Filled.Tune" Size="Size.Small" Color="Color.Inherit"
+                               Href="/dashboard/config" aria-label="仪表盘配置" />
+            </MudTooltip>
+        }
         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                    StartIcon="@Icons.Material.Filled.AutoAwesome"
                    OnClick="@(() => AiUi.AskQuestion("请速览今日产线运行状况：按小时/班次对比产量、总结当前最紧急的报警与需要优先处理的工站。"))">
@@ -99,347 +135,82 @@
     </div>
 }
 
-@* 整线汇总：先回答整条线现在怎么样，再往下看 KPI 与逐站卡片。
-   报告类指标读取失败时统一显示「数据暂不可用」，绝不沿用上一轮数字。 *@
-<section class="dt-line-summary" aria-label="整线汇总">
-    <div class="dt-line-summary-head">
-        <div class="dt-line-summary-title">
-            <h2>整线汇总</h2>
-            <span class="dt-line-data-state dt-line-data-state--@LineDataStateClass"
-                  aria-label="@($"整线数据状态：{LineDataStateLabel}")">数据状态：@LineDataStateLabel</span>
-        </div>
-        <span class="dt-line-updated" role="status" aria-live="polite">@DataUpdatedText</span>
-    </div>
-    <div class="dt-line-metrics">
-        <div class="dt-line-metric">
-            <span class="dt-line-metric-label">总产量</span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-line-metric-value">@_shiftTotal <span class="dt-line-metric-unit">件</span></span>
-            }
-            else
-            {
-                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
-            }
-            <span class="dt-line-metric-hint">本班完成件数（含未判定）</span>
-        </div>
-        <div class="dt-line-metric">
-            <span class="dt-line-metric-label">合格数</span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-line-metric-value">@_shiftOk <span class="dt-line-metric-unit">件</span></span>
-            }
-            else
-            {
-                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
-            }
-            <span class="dt-line-metric-hint">本班判定 OK 的件数</span>
-        </div>
-        <div class="dt-line-metric">
-            <span class="dt-line-metric-label">不良数</span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-line-metric-value dt-line-metric-value-alert">@_shiftNg <span class="dt-line-metric-unit">件</span></span>
-            }
-            else
-            {
-                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
-            }
-            <span class="dt-line-metric-hint">本班判定 NG 的件数</span>
-        </div>
-        <div class="dt-line-metric">
-            <span class="dt-line-metric-label">直通率</span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-line-metric-value">@_shiftYieldText</span>
-            }
-            else
-            {
-                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
-            }
-            <span class="dt-line-metric-hint">OK ÷ (OK + NG)</span>
-        </div>
-        <div class="dt-line-metric">
-            <span class="dt-line-metric-label">当前运行工站数</span>
-            <span class="dt-line-metric-value">@RunningStationCount <span class="dt-line-metric-unit">/ @_stations.Count 台</span></span>
-            <span class="dt-line-metric-hint">空闲或采集中（已启用未故障）</span>
-        </div>
-        <div class="dt-line-metric @(AlarmStationCount > 0 ? "dt-line-metric-alert" : null)">
-            <span class="dt-line-metric-label">报警工站数</span>
-            <span class="dt-line-metric-value">@AlarmStationCount <span class="dt-line-metric-unit">台</span></span>
-            <span class="dt-line-metric-hint">存在未解除报警的工站</span>
-        </div>
-        <div class="dt-line-metric @(StoppedStationCount > 0 ? "dt-line-metric-alert" : null)">
-            <span class="dt-line-metric-label">停线工站数</span>
-            <span class="dt-line-metric-value">@StoppedStationCount <span class="dt-line-metric-unit">台</span></span>
-            <span class="dt-line-metric-hint">故障或停用的工站</span>
-        </div>
-    </div>
-</section>
-
-@* KPI 独立成条：跟页头的状态芯片平铺在一起时它们权重相同，扫一眼分不出主次。
-   每个 KPI 都同时给出统计口径与样本数量；读取失败时显示「数据暂不可用」，不保留旧数字。 *@
-<div class="dt-kpi-bar">
-    <div class="dt-kpi-card">
-        <div class="dt-kpi-main">
-            <span class="dt-kpi-label">本班OK<InfoHint Topic="HelpTexts.TodayScope" /></span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-kpi-value">@_shiftOk <span class="dt-kpi-unit">件</span></span>
-            }
-            else
-            {
-                <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
-            }
-        </div>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-            @(_shiftAvailable ? $"样本数量：本班完成总数 {_shiftTotal} 件（已判定 {_shiftOk + _shiftNg} 件）" : "样本数量：数据暂不可用")
-        </span>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：本班完成并判定为 OK 的件数</span>
-        @if (_shiftAvailable)
-        {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftWindowText · 未判定 @_shiftNone</span>
-            <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftStopText <InfoHint Topic="HelpTexts.ShiftShortfall" /></span>
-        }
-        <span class="dt-kpi-updated">@ShiftUpdatedText</span>
-    </div>
-    <div class="dt-kpi-card">
-        <div class="dt-kpi-main">
-            <span class="dt-kpi-label">直通率<InfoHint Topic="HelpTexts.YieldRate" /></span>
-            @if (_shiftAvailable)
-            {
-                <span class="dt-kpi-value">@_shiftYieldText</span>
-                @* 百分比旁边给实际件数，说明统计样本基数。 *@
-                <span class="dt-kpi-sub">OK @_shiftOk · NG @_shiftNg</span>
-            }
-            else
-            {
-                <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
-            }
-        </div>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-            @(_shiftAvailable ? $"样本数量：已判定 {_shiftOk + _shiftNg} 件" : "样本数量：数据暂不可用")
-        </span>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：OK ÷ (OK + NG)，未判定不计入分母</span>
-        @if (_shiftAvailable)
-        {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftDragText</span>
-            <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftNgSourceText <InfoHint Topic="HelpTexts.NgSource" /></span>
-            @if (!string.IsNullOrEmpty(_shiftSideText))
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftSideText</span>
-            }
-            @if (!string.IsNullOrEmpty(_shiftFirstNgText))
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftFirstNgText <InfoHint Topic="HelpTexts.FirstNgStation" /></span>
-            }
-            @if (!string.IsNullOrEmpty(_shiftClearanceText))
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@_shiftClearanceText <InfoHint Topic="HelpTexts.SpecClearance" /></span>
-            }
-        }
-        <span class="dt-kpi-updated">@ShiftUpdatedText</span>
-    </div>
-    <div class="dt-kpi-card">
-        <div class="dt-kpi-main">
-            <span class="dt-kpi-label">当前工单<InfoHint Topic="HelpTexts.WorkOrderScope" /></span>
-            @if (_workOrderLoadFailed)
-            {
-                <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
-            }
-            else if (_currentWorkOrder is { } current)
-            {
-                <span class="dt-kpi-value">@current.Code</span>
-            }
-            else
-            {
-                <span class="dt-kpi-value">无</span>
-            }
-        </div>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-            @if (_workOrderLoadFailed)
-            {
-                <span>样本数量：数据暂不可用</span>
-            }
-            else if (_currentWorkOrder is null)
-            {
-                <span>样本数量：未指定当前工单</span>
-            }
-            else if (_currentProduced is int produced)
-            {
-                <span>样本数量：已完成 @produced 件</span>
-            }
-            else
-            {
-                <span>样本数量：暂无进度样本</span>
-            }
-        </span>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：当前工单；进度自设为当前起按工单型号统计</span>
-        @if (_workOrderLoadFailed)
-        {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">工单档案读取失败，稍后自动重试</span>
-        }
-        else if (_currentWorkOrder is { } currentWorkOrder)
-        {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">
-                @WorkOrderModel(currentWorkOrder)
-                · @(currentWorkOrder.Recipe?.Name ?? "未指定型号")
-                · 计划 @(currentWorkOrder.PlannedQuantity?.ToString() ?? "—") 件
-            </span>
-            @if (WorkOrderModelMismatchText is { } mismatchText)
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">注意：@mismatchText</span>
-            }
-            @if (WorkOrderProgressText is { } progressText)
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@progressText <InfoHint Topic="HelpTexts.WorkOrderProgress" /></span>
-            }
-        }
-        else
-        {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">未指定当前工单（在工单管理里点「设为当前」）</span>
-        }
-        <span class="dt-kpi-updated">@WorkOrderUpdatedText</span>
-    </div>
-    <div class="dt-kpi-card dt-kpi-card-chart">
-        <div class="dt-kpi-main">
-            <span class="dt-kpi-label">本班 NG<InfoHint Topic="HelpTexts.StationNg" /></span>
-            @if (_stationNgUnavailable)
-            {
-                <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
-            }
-            else
-            {
-                <span class="dt-kpi-value dt-kpi-value-alert">@_ngTotal</span>
-            }
-        </div>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-            @(_stationNgUnavailable
-                ? "样本数量：数据暂不可用"
-                : $"样本数量：本班工站记录 {_stationRecordTotal} 条（已判定 {_stationJudgedTotal} 条）")
-        </span>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：本班各工站判定为 NG 的记录数；同一件在多个工站 NG 分别计数</span>
-        @if (!_stationNgUnavailable && _ngBars.Count > 0)
-        {
-            <div class="dt-kpi-chart dt-ng-chart" role="img" aria-label="@($"按工站 NG 数量：{_ngSummary}")">
-                @foreach (var bar in _ngBars)
-                {
-                    <div class="dt-ng-bar">
-                        <span class="dt-ng-bar-value">@bar.Ng</span>
-                        <div class="dt-ng-bar-track">
-                            <div class="dt-ng-bar-fill" style="@($"height:{NgBarHeight(bar.Ng)}px")"></div>
-                        </div>
-                        <span class="dt-ng-bar-label">@bar.StationCode</span>
-                    </div>
-                }
-            </div>
-        }
-        <span class="dt-kpi-hint dt-kpi-hint-wide">@(_stationNgUnavailable ? "统计暂不可用" : _ngSummary)</span>
-        <span class="dt-kpi-updated">@ShiftUpdatedText</span>
-    </div>
-</div>
-@if (_shiftError)
+<div class="dt-dashboard-root" style="@DashboardColorStyle">
+@foreach (var cardKey in EffectiveCardOrder)
 {
-    <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="dt-kpi-error mb-3"
-              role="status" aria-live="polite">
-        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
-            <span>统计更新失败，数据暂不可用。</span>
-            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error"
-                       Disabled="@_shiftBusy" OnClick="RetryShiftAsync">
-                @(_shiftBusy ? "正在重试" : "重试统计")
-            </MudButton>
-        </MudStack>
-    </MudAlert>
-}
-else
-{
-    <div class="dt-kpi-refresh">
-        <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="@_shiftBusy" OnClick="RetryShiftAsync">
-            @(_shiftBusy ? "正在更新统计" : "刷新统计")
-        </MudButton>
-    </div>
-}
-
-@if (Status.CollectionReadiness is { Ready: false } readiness && readiness.IsRecovering)
-{
-    <MudAlert Severity="Severity.Info" Dense="true" Class="mb-3" Variant="Variant.Filled">
-        @readiness.StatusText：启动恢复尚未完成，恢复完成前不会继续采集，页面数据暂按恢复前状态显示。
-    </MudAlert>
-}
-else if (Status.CollectionReadiness is { Ready: false } blocked)
-{
-    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Filled">
-        @blocked.StatusText：@(blocked.Reason ?? "请检查运行日志并完成数据核对。")
-    </MudAlert>
-}
-
-@if (_dataStale && Status.CollectionReadiness is not { Ready: false })
-{
-    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Filled">
-        连接中断或数据已停止更新，显示可能过期（采集心跳超过 @SystemDefaults.StaleHeartbeatSeconds 秒未刷新）。
-    </MudAlert>
-}
-
-@if (!_collectEnabled)
-{
-    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" Variant="Variant.Outlined">
-        「启用采集」当前是关闭的：PLC 不再被扫描，看板数值与「最近采集」都不会再变化。需要恢复请到「系统设置」打开。
-    </MudAlert>
-}
-
-@if (_spoolCount > 0)
-{
-    <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-3" Variant="Variant.Outlined">
-        有 @_spoolCount 件采集记录写库失败，正在补传。@( _spoolOldest is DateTime spoolOldest ? $"最早一笔 {spoolOldest:HH:mm:ss}。" : "")
-        超过 @SystemDefaults.SpoolBacklogWarnMinutes 分钟仍未入库时，所有页面会响铃，直到有人接手。
-    </MudAlert>
-}
-
-@foreach (var plc in _plcs.Where(p => !p.Connected || !string.IsNullOrEmpty(p.LastError)))
-{
-    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3" Variant="Variant.Outlined">
-        @plc.Name @(plc.State == PlcConnectionState.CoolingDown ? "断线冷却中" : "断开")@(string.IsNullOrEmpty(plc.LastError) ? "" : $"：{plc.LastError}")
-        @if (plc.State == PlcConnectionState.CoolingDown && plc.CooldownUntil is DateTime retryAt)
-        {
-            <span>，约 @(Math.Max(1, (int)Math.Ceiling((retryAt - DateTime.Now).TotalSeconds))) 秒后重试</span>
-        }
-        @if (plc.AffectedStations.Count > 0)
-        {
-            <div>影响工站：@string.Join("、", plc.AffectedStations)（共 @plc.AffectedStations.Count 个）</div>
-        }
-    </MudAlert>
-}
-
-@if (SecondaryAlertCount > 0)
-{
-    <MudExpansionPanels Class="mb-3 dt-dashboard-alerts" Dense="true" Elevation="0">
-        <MudExpansionPanel Text="@($"其他运行提醒 · {SecondaryAlertCount}")">
-            @if (_inProcessNote is not null)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
-                    @_inProcessNote
-                </MudAlert>
-            }
-            @if (_backupStale && _isAdmin)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
-                    数据库备份异常或超过 48 小时未成功，请到「系统设置」查看并立即备份。
-                </MudAlert>
-            }
-            @if (_openSessions.Count > 0)
-            {
-                <MudAlert Severity="Severity.Warning" Dense="true" Class="mb-2" Variant="Variant.Outlined">
-                    @foreach (var session in _openSessions)
-                    {
-                        <div>托盘 @session.PalletCode（@(string.IsNullOrWhiteSpace(session.SerialNo) ? "无序列号" : session.SerialNo)）已在制 @session.OpenMinutes 分钟，停在 @session.StationCode，还没走到末站。</div>
-                    }
-                </MudAlert>
-            }
-        </MudExpansionPanel>
-    </MudExpansionPanels>
-}
-
-@if (_stations.Count == 0)
+    if (string.Equals(cardKey, "throughput", StringComparison.OrdinalIgnoreCase))
+    {
+        <DashboardLineSummary LineDataStateClass="@LineDataStateClass"
+                              LineDataStateLabel="@LineDataStateLabel"
+                              DataUpdatedText="@DataUpdatedText"
+                              ScopeLabel="@TimeRangeScopeLabel"
+                              ShiftAvailable="@_shiftAvailable"
+                              ShiftTotal="@_shiftTotal"
+                              RunningStationCount="@RunningStationCount"
+                              TotalStationCount="@_orderedStations.Count"
+                              AlarmStationCount="@AlarmStationCount"
+                              StoppedStationCount="@StoppedStationCount"
+                              ShopFloor="@EffectiveShopFloor"
+                              OnFocusAttention="FocusAttentionStations" />
+    }
+    else if (string.Equals(cardKey, "quality", StringComparison.OrdinalIgnoreCase))
+    {
+        <DashboardKpiBar ShopFloor="@EffectiveShopFloor"
+                 ScopeLabel="@TimeRangeScopeLabel"
+                 ShowOutput="@HasMetric("output")"
+                 ShowYield="@HasMetric("yield")"
+                 ShowWorkOrder="@HasMetric("workorder")"
+                 ShowStationNg="@HasMetric("alarms")"
+                 ShiftAvailable="@_shiftAvailable"
+                 ShiftTotal="@_shiftTotal"
+                 ShiftOk="@_shiftOk"
+                 ShiftNg="@_shiftNg"
+                 ShiftNone="@_shiftNone"
+                 ShiftYieldText="@_shiftYieldText"
+                 ShiftWindowText="@_shiftWindowText"
+                 ShiftStopText="@_shiftStopText"
+                 ShiftDragText="@_shiftDragText"
+                 ShiftNgSourceText="@_shiftNgSourceText"
+                 ShiftSideText="@_shiftSideText"
+                 ShiftFirstNgText="@_shiftFirstNgText"
+                 ShiftClearanceText="@_shiftClearanceText"
+                 ShiftUpdatedText="@ShiftUpdatedText"
+                 ShiftBusy="@_shiftBusy"
+                 ShiftError="@_shiftError"
+                 OnRetryShift="RetryShiftAsync"
+                 CurrentWorkOrder="@_currentWorkOrder"
+                 WorkOrderLoadFailed="@_workOrderLoadFailed"
+                 CurrentProduced="@_currentProduced"
+                 WorkOrderModelText="@(_currentWorkOrder is not null ? WorkOrderModel(_currentWorkOrder) : "—")"
+                 WorkOrderModelMismatchText="@WorkOrderModelMismatchText"
+                 WorkOrderProgressText="@WorkOrderProgressText"
+                 WorkOrderUpdatedText="@WorkOrderUpdatedText"
+                 StationNgUnavailable="@_stationNgUnavailable"
+                 NgTotal="@_ngTotal"
+                 NgMax="@_ngMax"
+                 StationRecordTotal="@_stationRecordTotal"
+                 StationJudgedTotal="@_stationJudgedTotal"
+                 NgSummary="@_ngSummary"
+                 NgBars="@_ngBars"
+                 StationSearch="@_stationSearch"
+                 OnToggleNgBar="ToggleNgBarFilter" />
+    }
+    else if (string.Equals(cardKey, "alarms", StringComparison.OrdinalIgnoreCase))
+    {
+        <DashboardAlerts Readiness="@Status.CollectionReadiness"
+                         DataStale="@_dataStale"
+                         CollectEnabled="@_collectEnabled"
+                         SpoolCount="@_spoolCount"
+                         SpoolOldest="@_spoolOldest"
+                         Plcs="@_plcs"
+                         InProcessNote="@_inProcessNote"
+                         BackupStale="@_backupStale"
+                         IsAdmin="@_isAdmin"
+                         OpenSessions="@_openSessions" />
+    }
+    else if (string.Equals(cardKey, "stations", StringComparison.OrdinalIgnoreCase))
+    {
+        if (_stations.Count == 0)
 {
     <MudPaper Class="pa-6">
         <UiSectionTitle Title="还没有可监控的工站" Class="mb-2" />
@@ -464,10 +235,10 @@ else
         <div class="dt-station-toolbar">
             <div class="dt-station-toolbar-heading">
                 <h2>工站</h2>
-                <span class="dt-station-toolbar-count">显示 @visibleStations.Count / @_stations.Count 台</span>
+                <span class="dt-station-toolbar-count">显示 @visibleStations.Count / @_orderedStations.Count 台</span>
             </div>
             <div class="dt-station-toolbar-controls">
-                @if (!ShopFloor)
+                @if (!EffectiveShopFloor)
                 {
                     <MudTextField T="string" Value="_stationSearch" ValueChanged="OnStationSearchChanged"
                                   Label="查找工站" Placeholder="编号或名称" Immediate="true" Clearable="true"
@@ -480,7 +251,7 @@ else
                             {
                                 <button type="button" class="dt-station-filter @(filter == StationFilter.Attention && FilterCount(filter) > 0 ? "dt-station-filter-alert" : null)"
                                         aria-pressed="@(filter == _selectedFilter ? "true" : "false")"
-                                        @onclick="() => _selectedFilter = filter">
+                                        @onclick="() => SetStationFilter(filter)">
                                     @FilterLabel(filter) <span class="dt-station-filter-count">@FilterCount(filter)</span>
                                 </button>
                             }
@@ -496,13 +267,16 @@ else
                 <div class="dt-station-view-mode" role="group" aria-label="工站排序视图">
                     <button type="button" class="dt-station-filter @(!_abnormalFirst ? "active" : null)"
                             aria-pressed="@(!_abnormalFirst ? "true" : "false")"
-                            @onclick="() => _abnormalFirst = false">默认顺序</button>
+                            @onclick="() => SetAbnormalFirstAsync(false)">默认顺序</button>
                     <button type="button" class="dt-station-filter @(_abnormalFirst ? "active" : null)"
                             aria-pressed="@(_abnormalFirst ? "true" : "false")"
-                            @onclick="() => _abnormalFirst = true">异常优先</button>
+                            @onclick="() => SetAbnormalFirstAsync(true)">异常优先</button>
                 </div>
             </div>
-            <p class="dt-station-filter-note">工站卡片默认固定按工艺顺序排列，不随运行状态移动。切到「异常优先」只改变当前视图的排列，不改变默认顺序。「需关注」与顶部报警使用同一套判断：工站故障、最近 NG、点位超限/预警/无数据、最近错误、回写失败或存在未解除报警都会计入。过程报警数量在页面顶部报警栏单独显示。</p>
+            @if (!EffectiveShopFloor)
+            {
+                <p class="dt-station-filter-note">工站卡片默认固定按工艺顺序排列，不随运行状态移动。切到「异常优先」只改变当前视图的排列，不改变默认顺序。「需关注」与顶部报警使用同一套判断：工站故障、最近 NG、点位超限/预警/无数据、最近错误、回写失败或存在未解除报警都会计入。过程报警数量在页面顶部报警栏单独显示。</p>
+            }
         </div>
         @if (visibleStations.Count == 0)
         {
@@ -518,6 +292,7 @@ else
                 {
                     <MudItem xs="12" md="@StationColumnMd" lg="@StationColumnLg">
                         <StationCard @key="station.StationId" Station="station" ShiftCounts="@StationShiftCounts(station.StationId)"
+                                     ScopeLabel="@TimeRangeScopeLabel"
                                      ConfiguredCurves="@_configuredCurves.GetValueOrDefault(station.StationId)"
                                      Compact="@(!_fullDetailMode)"
                                      DataStale="@DataExpired"
@@ -530,85 +305,25 @@ else
         }
     </section>
 }
-
-<MudExpansionPanels Class="mt-5 dt-recent-panels" Elevation="1" Dense="true">
-    <MudExpansionPanel Class="dt-recent-panel"
-                       Expanded="@RecentPanelExpanded"
-                       ExpandedChanged="OnRecentExpandedChangedAsync"
-                       Disabled="ShopFloor"
-                       HideIcon="ShopFloor">
-        <TitleContent>
-            <div class="dt-recent-title">
-                <MudText Typo="Typo.subtitle1" Class="mb-0">最近采集 · @_recentPreview.Count 条</MudText>
-                <MudSpacer />
-                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
-                           EndIcon="@Icons.Material.Filled.ChevronRight" Href="/query"
-                           Class="dt-recent-more"
-                           @onclick:stopPropagation="true">
-                    更多 → 数据查询
-                </MudButton>
-            </div>
-        </TitleContent>
-        <ChildContent>
-            <MudTable Items="_recentPreview" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm"
-                      FixedHeader="true" Height="360px">
-
-                <HeaderContent>
-                    <MudTh Class="dt-nowrap">完成时间</MudTh>
-                    <MudTh>工站</MudTh>
-                    <MudTh>托盘码</MudTh>
-                    <MudTh>流水号</MudTh>
-                    <MudTh>型号</MudTh>
-                    <MudTh>判定</MudTh>
-                    <MudTh Class="dt-num">耗时</MudTh>
-                    <MudTh></MudTh>
-                </HeaderContent>
-                <RowTemplate>
-                    <MudTd DataLabel="完成时间" Class="dt-nowrap">
-                        @* 格子里只放时分秒，完整时间戳（含日期与毫秒）用 tooltip：
-                           平板没有 hover，原生 title 等于把诊断要用的精度藏起来。 *@
-                        <MudTooltip Text="@context.CompleteTime.ToString("yyyy-MM-dd HH:mm:ss.fff")">
-                            <span>@context.CompleteTime.ToString("HH:mm:ss")</span>
-                        </MudTooltip>
-                    </MudTd>
-                    <MudTd DataLabel="工站">@context.StationCode</MudTd>
-                    <MudTd DataLabel="托盘码">@context.PalletCode</MudTd>
-                    <MudTd DataLabel="流水号">@context.SerialNo</MudTd>
-                    <MudTd DataLabel="型号">@RecipeLabel(context.RecipeCode)</MudTd>
-                    <MudTd DataLabel="判定">
-                        <MudChip T="string" Size="Size.Small" Variant="Variant.Text"
-                                 Color="@(context.Judgement == Judgement.Ng ? Color.Error : context.Judgement == Judgement.Ok ? Color.Success : Color.Default)">
-                            @DisplayLabels.JudgementText(context.Judgement)
-                        </MudChip>
-                        @if (!string.IsNullOrEmpty(context.Error))
-                        {
-                            <MudText Typo="Typo.caption" Color="Color.Error">@context.Error</MudText>
-                        }
-                    </MudTd>
-                    <MudTd DataLabel="耗时" Class="dt-num dt-nowrap">@context.DurationMs ms</MudTd>
-                    <MudTd DataLabel="操作">
-                        <MudButton Size="Size.Small" Variant="Variant.Text" EndIcon="@Icons.Material.Filled.ChevronRight"
-                                   Href="@($"/query/{context.MonthKey}/{context.RecordId}")">明细</MudButton>
-                    </MudTd>
-                </RowTemplate>
-                <NoRecordsContent>
-                    <MudText Typo="Typo.body2" Class="dt-muted pt-3">
-                        还没有采集记录。可在「PLC 仿真」页触发一条走线，快速验证采集链路是否通畅。
-                    </MudText>
-                    @* 与上面工站空态一样给按钮：文案已经指了路，但同一页里
-                       一个能给按钮、一个只能读字，看着像两套做法。 *@
-                    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
-                               StartIcon="@Icons.Material.Filled.Science" Href="/simulate" Class="mb-3">
-                        去 PLC 仿真
-                    </MudButton>
-                </NoRecordsContent>
-            </MudTable>
-        </ChildContent>
-    </MudExpansionPanel>
-</MudExpansionPanels>
+    }
+    else if (string.Equals(cardKey, "spool", StringComparison.OrdinalIgnoreCase))
+    {
+<DashboardRecentSection Items="_recentPreview"
+                        HasAnyRecent="@(_recent.Count > 0)"
+                        RecentTotal="@_recent.Count"
+                        Expanded="@RecentPanelExpanded"
+                        ShopFloor="@EffectiveShopFloor"
+                        NgOnly="@_recentNgOnly"
+                        HasStationFilter="@HasActiveStationFilter"
+                        FilterByVisibleStations="@_recentStationFilter"
+                        OnExpandedChanged="OnRecentExpandedChangedAsync"
+                        OnToggleNgOnly="ToggleRecentNgOnly"
+                        OnToggleFilterByStations="ToggleRecentStationFilter" />
+    }
+}
+</div>
 
 @code {
-    private const int ShiftCacheSeconds = 15;
     /// <summary>页面级刷新节拍（毫秒）。</summary>
     private const int UiTickMs = 5000;
 
@@ -697,8 +412,78 @@ else
     /// <summary>异常优先视图：只在用户主动选择时改变排列，默认始终按工艺顺序。</summary>
     private bool _abnormalFirst;
 
-    private int StationColumnMd => _fullDetailMode ? 12 : 6;
-    private int StationColumnLg => _fullDetailMode ? 12 : 4;
+    private int StationColumnMd => _fullDetailMode ? 12 : (_layout.Columns is 1 ? 12 : 6);
+    private int StationColumnLg => _fullDetailMode ? 12 : _layout.Columns switch
+    {
+        1 => 12,
+        2 => 6,
+        3 => 4,
+        4 => 3,
+        6 => 2,
+        _ => 4
+    };
+    private DataTrace.Web.Services.DashboardLayoutConfig _layout = new();
+    private bool _recentNgOnly;
+    private bool _recentStationFilter;
+    private bool _spoolBusy;
+    private DateTime _lastSpoolFetchedUtc = DateTime.MinValue;
+    private bool _workOrderBusy;
+    private DateTime _lastStatusRenderUtc = DateTime.MinValue;
+    private Timer? _trailingRenderTimer;
+    private bool _trailingRenderPending;
+    private bool EffectiveShopFloor => ShopFloor || _layout.BigScreenMode;
+
+    private IEnumerable<string> EffectiveCardOrder =>
+        _layout.CardOrder.Count > 0
+            ? _layout.CardOrder
+            : ["throughput", "quality", "alarms", "stations", "spool"];
+
+    private string DashboardColorStyle
+    {
+        get
+        {
+            var parts = new List<string>();
+            if (_layout.ColorRules.TryGetValue("normal", out var normal) && !string.IsNullOrWhiteSpace(normal))
+            {
+                parts.Add($"--dt-status-normal:{normal}");
+                if (!string.Equals(normal, "var(--mud-palette-success)", StringComparison.OrdinalIgnoreCase))
+                {
+                    parts.Add($"--mud-palette-success:{normal}");
+                }
+            }
+            if (_layout.ColorRules.TryGetValue("warning", out var warning) && !string.IsNullOrWhiteSpace(warning))
+            {
+                parts.Add($"--dt-status-warning:{warning}");
+                if (!string.Equals(warning, "var(--mud-palette-warning)", StringComparison.OrdinalIgnoreCase))
+                {
+                    parts.Add($"--mud-palette-warning:{warning}");
+                }
+            }
+            if (_layout.ColorRules.TryGetValue("critical", out var critical) && !string.IsNullOrWhiteSpace(critical))
+            {
+                parts.Add($"--dt-status-critical:{critical}");
+                if (!string.Equals(critical, "var(--mud-palette-error)", StringComparison.OrdinalIgnoreCase))
+                {
+                    parts.Add($"--mud-palette-error:{critical}");
+                }
+            }
+            return string.Join(";", parts);
+        }
+    }
+
+    private int EffectiveShiftCacheSeconds => Math.Max(5, _layout.RefreshSeconds);
+
+    private bool HasMetric(string key)
+        => _layout.Metrics.Count == 0 || _layout.Metrics.Contains(key, StringComparer.OrdinalIgnoreCase);
+
+    private string TimeRangeScopeLabel => _layout.TimeRange switch
+    {
+        "today" => "今日",
+        "8h" => "近 8 小时",
+        "24h" => "近 24 小时",
+        "7d" => "近 7 天",
+        _ => "本班"
+    };
 
     /// <summary>本班按工站统计的判定数，供看板 NG 柱状图与工站卡片使用。</summary>
     private IReadOnlyList<StationJudgementCount> _stationJudgements = [];
@@ -724,7 +509,12 @@ else
     /// <summary>系统配置读取失败时的一句话提示；null 表示读取正常，不显示提示条。</summary>
     private string? _configNote;
     private int _configVersion = -1;
+    private int _shiftStartHour = SystemDefaults.ShiftStartHour;
+    private int _shiftLengthHours = SystemDefaults.ShiftLengthHours;
+    private IReadOnlyList<Station>? _cachedStations;
     private Timer? _uiTimer;
+    private readonly CancellationTokenSource _disposeCts = new();
+    private bool _disposed;
 
     private void ToggleSimulationDetails() => _showSimulationDetails = !_showSimulationDetails;
 
@@ -811,8 +601,11 @@ else
     {
         try
         {
-            var snap = await Config.GetSnapshotAsync();
+            var snap = await Config.GetSnapshotAsync(_disposeCts.Token);
             _configVersion = snap.Version;
+            _shiftStartHour = snap.Settings.ShiftStartHour;
+            _shiftLengthHours = snap.Settings.ShiftLengthHours;
+            _cachedStations = snap.Stations;
             RefreshCurveConfiguration(snap);
             _collectEnabled = snap.Settings.CollectEnabled;
             _productionSimWarning = Branding.EnvironmentName.Equals("Production", StringComparison.OrdinalIgnoreCase)
@@ -823,6 +616,8 @@ else
                 var auth = await AuthState.GetAuthenticationStateAsync();
                 _isAdmin = auth.User?.IsInRole("Administrator") == true;
                 _canManageRecipes = _isAdmin || auth.User?.IsInRole("Engineer") == true;
+                _currentUserName = auth.User?.Identity?.Name ?? "anonymous";
+                _layout = Layouts.Load(_currentUserName).Normalize();
                 var bak = BackupService.GetStatus();
                 _backupStale = bak.IsStaleOrFailed(TimeSpan.FromHours(SystemDefaults.BackupStaleHours));
             }
@@ -839,10 +634,11 @@ else
         }
 
         Refresh();
-        await RefreshSpoolAsync();
+        await RefreshSpoolAsync(force: true);
         EvaluateStale();
         Status.Changed += OnChanged;
         AlarmBoard.Changed += OnAlarmBoardChanged;
+        await RefreshAckedAlarmsAsync();
         RefreshStationAlarmHints();
         // 5 秒一跳：这一跳只做"轻活"（比版本号 + 推进卡片上的相对时间），
         // 时钟与节拍芯片各自有 1 秒计时器，不受这里影响。
@@ -876,43 +672,82 @@ else
         {
             // JS not ready: keep overview mode.
         }
+
+        // 异常优先排序偏好：持久化到浏览器。
+        try
+        {
+            _abnormalFirst = await Js.InvokeAsync<bool>("dtAbnormalFirst.get");
+            StateHasChanged();
+        }
+        catch
+        {
+            // JS not ready: keep default sequence order.
+        }
     }
     private void OnChanged() => _ = InvokeAsync(async () =>
     {
+        if (_disposed) return;
         // 这里只碰内存里的运行时快照。配置快照（GetSnapshotAsync 要拉整条
         // 工站→点位/曲线/序列/判据 与 型号→限值 的关联链）挪到下面的定时跳里按版本号比对，
         // 否则采集侧每秒推好几次事件，这条重查询就跟着跑好几次。
         Refresh();
-        await RefreshSpoolAsync();
+        await RefreshSpoolAsync(force: false);
         await RefreshShiftAsync(force: false);
+        if (_disposed) return;
         EvaluateStale();
-        StateHasChanged();
+        var now = DateTime.UtcNow;
+        if ((now - _lastStatusRenderUtc).TotalMilliseconds >= 250)
+        {
+            _lastStatusRenderUtc = now;
+            _trailingRenderPending = false;
+            StateHasChanged();
+        }
+        else if (!_trailingRenderPending)
+        {
+            _trailingRenderPending = true;
+            _trailingRenderTimer ??= new Timer(_ => _ = InvokeAsync(() =>
+            {
+                if (_disposed || !_trailingRenderPending) return;
+                _trailingRenderPending = false;
+                _lastStatusRenderUtc = DateTime.UtcNow;
+                StateHasChanged();
+            }), null, 250, Timeout.Infinite);
+            _trailingRenderTimer.Change(250, Timeout.Infinite);
+        }
     });
 
     private async Task OnUiTickAsync()
     {
+        if (_disposed) return;
         EvaluateStale();
-        await RefreshSpoolAsync();
+        await RefreshSpoolAsync(force: false);
+        if (_disposed) return;
         try
         {
-            var ver = await Config.GetVersionAsync();
+            var ver = await Config.GetVersionAsync(_disposeCts.Token);
             if (ver != _configVersion)
             {
                 _configVersion = ver;
                 await RefreshConfigAlertsAsync();
                 await RefreshShiftAsync(force: true);
             }
-            else if ((DateTime.Now - _shiftFetchedAt).TotalSeconds >= ShiftCacheSeconds)
+            else if ((DateTime.Now - _shiftFetchedAt).TotalSeconds >= EffectiveShiftCacheSeconds)
             {
                 await RefreshShiftAsync(force: false);
             }
+        }
+        catch (OperationCanceledException)
+        {
+            return;
         }
         catch
         {
             // ignore tick errors
         }
 
+        if (_disposed) return;
         await RefreshWorkOrdersAsync(force: false);
+        if (_disposed) return;
 
         // 这一跳还得重画：卡片上的「30 秒前」只能靠它推进 —— hub 只在状态真的变了时才推事件，
         // 停机（或采集关闭）之后就没有事件了，不重画的话那些相对时间会一直冻在最后一次采集上。
@@ -925,14 +760,20 @@ else
     /// </summary>
     private async Task RefreshWorkOrdersAsync(bool force)
     {
+        if (_workOrderBusy)
+        {
+            return;
+        }
+
         if (!force && (DateTime.Now - _workOrderFetchedAt).TotalSeconds < WorkOrderCacheSeconds)
         {
             return;
         }
 
+        _workOrderBusy = true;
         try
         {
-            var orders = await Config.GetWorkOrdersAsync();
+            var orders = await Config.GetWorkOrdersAsync(_disposeCts.Token);
             _currentWorkOrder = orders.FirstOrDefault(order => order.IsCurrent);
             _currentProduced = null;
             _currentOk = null;
@@ -944,7 +785,7 @@ else
                 {
                     // 轻量估算：从设为当前起、按工单型号统计走出末站的件数，不绑定会话。
                     var progress = await Reports.GetPieceYieldAsync(
-                        since, DateTime.Now, null, _currentWorkOrder.Recipe?.Code);
+                        since, DateTime.Now, null, _currentWorkOrder.Recipe?.Code, _disposeCts.Token);
                     _currentProduced = progress.ByShift.Sum(row => row.Total);
                     _currentOk = progress.ByShift.Sum(row => row.Ok);
                     _currentNg = progress.ByShift.Sum(row => row.Ng);
@@ -970,6 +811,10 @@ else
             _currentOk = null;
             _currentNg = null;
             _workOrderProgressFailed = false;
+        }
+        finally
+        {
+            _workOrderBusy = false;
         }
     }
 
@@ -1059,28 +904,45 @@ else
         _ngBars = points;
         _ngMax = points.Count == 0 ? 0 : points.Max(item => item.Ng);
         _ngSummary = points.Count == 0
-            ? "本班没有 NG"
+            ? $"{TimeRangeScopeLabel}没有 NG"
             : string.Join(" · ", points.Select(item => $"{item.StationCode} {item.Ng} 件"));
     }
 
     private StationJudgementCount? StationShiftCounts(int stationId)
         => _stationCountsById.GetValueOrDefault(stationId);
 
-    /// <summary>柱高按本班最高的一站归一，最矮也留 4px，免得 1 件看起来像没有。</summary>
-    private int NgBarHeight(int count)
-        => _ngMax <= 0 ? 4 : Math.Max(4, (int)Math.Round(count * 56.0 / _ngMax));
-
-    private async Task RefreshSpoolAsync()
+    private async Task RefreshSpoolAsync(bool force = false)
     {
+        if (_spoolBusy)
+        {
+            return;
+        }
+
+        var now = DateTime.UtcNow;
+        if (!force && (now - _lastSpoolFetchedUtc).TotalSeconds < 5)
+        {
+            return;
+        }
+
+        _spoolBusy = true;
         try
         {
-            var spool = await Spool.DescribeAsync();
+            var spool = await Spool.DescribeAsync(_disposeCts.Token);
             _spoolCount = spool.Count;
             _spoolOldest = spool.OldestAt;
+            _lastSpoolFetchedUtc = DateTime.UtcNow;
+        }
+        catch (OperationCanceledException)
+        {
+            // 页面销毁时取消
         }
         catch
         {
             // 目录暂时读不到时保留上次数字，下一跳再试。
+        }
+        finally
+        {
+            _spoolBusy = false;
         }
     }
 
@@ -1119,8 +981,11 @@ else
     {
         try
         {
-            var snap = await Config.GetSnapshotAsync();
+            var snap = await Config.GetSnapshotAsync(_disposeCts.Token);
             _configVersion = snap.Version;
+            _shiftStartHour = snap.Settings.ShiftStartHour;
+            _shiftLengthHours = snap.Settings.ShiftLengthHours;
+            _cachedStations = snap.Stations;
             RefreshCurveConfiguration(snap);
             _collectEnabled = snap.Settings.CollectEnabled;
             _productionSimWarning = Branding.EnvironmentName.Equals("Production", StringComparison.OrdinalIgnoreCase)
@@ -1134,28 +999,17 @@ else
 
     private async Task RefreshShiftAsync(bool force)
     {
-        if (_shiftBusy) return;
+        if (_shiftBusy || _disposed) return;
 
-        AppConfigurationSnapshot? snap = null;
-        try
-        {
-            snap = await Config.GetSnapshotAsync();
-        }
-        catch
-        {
-            // 班次读不出来就用上次的窗口
-        }
-
-        var startHour = snap?.Settings.ShiftStartHour ?? SystemDefaults.ShiftStartHour;
-        var lengthHours = snap?.Settings.ShiftLengthHours ?? SystemDefaults.ShiftLengthHours;
-        var window = ShiftWindow.Containing(DateTime.Now, startHour, lengthHours);
-        if (!force && window.Start == _shiftWindowStart && (DateTime.Now - _shiftFetchedAt).TotalSeconds < ShiftCacheSeconds) return;
+        var (rangeStart, rangeEnd, rangeLabel) = ResolveStatsWindow(_shiftStartHour, _shiftLengthHours);
+        if (!force && rangeStart == _shiftWindowStart && (DateTime.Now - _shiftFetchedAt).TotalSeconds < EffectiveShiftCacheSeconds) return;
 
         _shiftBusy = true;
         try
         {
-            var yieldTask = Reports.GetPieceYieldAsync(window.Start, window.End.AddTicks(-1), null);
-            var stopTask = Reports.GetShiftStopsAsync(window.Start, window.End.AddTicks(-1));
+            var ct = _disposeCts.Token;
+            var yieldTask = Reports.GetPieceYieldAsync(rangeStart, rangeEnd, null, null, ct);
+            var stopTask = Reports.GetShiftStopsAsync(rangeStart, rangeEnd, ct);
             await Task.WhenAll(yieldTask, stopTask);
             var report = await yieldTask;
             var stops = await stopTask;
@@ -1168,21 +1022,21 @@ else
             _shiftYieldText = _shiftOk + _shiftNg == 0 ? "—" : ((double)_shiftOk / (_shiftOk + _shiftNg)).ToString("P1");
             _shiftNgSourceText = PieceYieldRules.NgSourceText(_shiftQualityNg, _shiftCollectNg);
             _shiftDragText = _shiftTotal == 0
-                ? "本班还没有走完的件"
+                ? $"{TimeRangeScopeLabel}还没有走完的件"
                 : _shiftOk + _shiftNg == 0
                     ? "走完的件都还没有判定"
                     : report.Drag?.Text
-                      ?? (_shiftCollectNg > 0 ? "没有点位超差，不合格来自没采成" : "本班没有不合格件");
+                      ?? (_shiftCollectNg > 0 ? "没有点位超差，不合格来自没采成" : $"{TimeRangeScopeLabel}没有不合格件");
             _shiftSideText = report.Drag?.SideText ?? "";
             _shiftFirstNgText = report.FirstNg?.Text ?? "";
             _shiftClearanceText = report.Clearance?.Text ?? "";
-            _shiftStopText = stops.ByShift.FirstOrDefault(row => row.ShiftStart == window.Start)?.Detail
-                ?? "本班各站没有明显停顿";
+            _shiftStopText = stops.ByShift.FirstOrDefault(row => row.ShiftStart == rangeStart)?.Detail
+                ?? $"{TimeRangeScopeLabel}各站没有明显停顿";
 
             // 工站 NG 图单独取数：它挂了不该把整班 KPI 一起判成失败。
             try
             {
-                _stationJudgements = await Reports.GetStationJudgementsAsync(window.Start, window.End.AddTicks(-1));
+                _stationJudgements = await Reports.GetStationJudgementsAsync(rangeStart, rangeEnd, ct);
                 _stationCountsById.Clear();
                 foreach (var counts in _stationJudgements)
                 {
@@ -1193,17 +1047,25 @@ else
                 _stationJudgedTotal = _stationJudgements.Sum(item => item.Ok + item.Ng);
                 _stationNgUnavailable = false;
             }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
             catch
             {
                 ClearStationJudgements();
             }
 
-            BuildStationNgChart(snap?.Stations);
-            _shiftWindowText = window.Label;
-            _shiftWindowStart = window.Start;
+            BuildStationNgChart(_cachedStations);
+            _shiftWindowText = rangeLabel;
+            _shiftWindowStart = rangeStart;
             _shiftFetchedAt = DateTime.Now;
             _shiftAvailable = true;
             _shiftError = false;
+        }
+        catch (OperationCanceledException)
+        {
+            // 页面销毁时取消
         }
         catch
         {
@@ -1253,12 +1115,103 @@ else
     {
         _plcs = Status.Plcs;
         _stations = Status.Stations;
-        _orderedStations = _stations.OrderBy(s => s.Sequence).ThenBy(s => s.StationId).ToList();
+        var configuredIds = _layout.StationIds;
+        var baseStations = configuredIds.Count > 0
+            ? _stations.Where(s => configuredIds.Contains(s.StationId))
+            : _stations;
+        _orderedStations = baseStations.OrderBy(s => s.Sequence).ThenBy(s => s.StationId).ToList();
         _recent = Status.Recent;
         _openSessions = Status.OpenSessions;
         _inProcessNote = InProcessRecipes.Note(Status.ActiveRecipeCode, Status.InProcessRecipes ?? []);
+        UpdateRecentPreview();
+    }
+
+    private bool HasActiveStationFilter
+        => !EffectiveShopFloor && (_selectedFilter != StationFilter.All || !string.IsNullOrWhiteSpace(_stationSearch));
+
+    private void UpdateRecentPreview()
+    {
         // 看板只展示最近十余条，完整历史去「数据查询」，避免表格占满整屏。
-        _recentPreview = _recent.Take(12).ToList();
+        IEnumerable<CollectFeedItem> items = _recent;
+        if (_recentStationFilter && HasActiveStationFilter)
+        {
+            var visibleCodes = VisibleStations.Select(s => s.StationCode).ToHashSet(StringComparer.OrdinalIgnoreCase);
+            items = items.Where(item => visibleCodes.Contains(item.StationCode));
+        }
+        if (_recentNgOnly)
+        {
+            items = items.Where(item => item.Judgement == Judgement.Ng);
+        }
+
+        _recentPreview = items.Take(12).ToList();
+    }
+
+    private void ToggleRecentNgOnly()
+    {
+        _recentNgOnly = !_recentNgOnly;
+        UpdateRecentPreview();
+    }
+
+    private void ToggleRecentStationFilter()
+    {
+        _recentStationFilter = !_recentStationFilter;
+        UpdateRecentPreview();
+    }
+
+    private void SetStationFilter(StationFilter filter)
+    {
+        _selectedFilter = filter;
+        if (_recentStationFilter)
+        {
+            UpdateRecentPreview();
+        }
+    }
+
+    private async Task SetAbnormalFirstAsync(bool abnormalFirst)
+    {
+        _abnormalFirst = abnormalFirst;
+        try
+        {
+            await Js.InvokeVoidAsync("dtAbnormalFirst.set", abnormalFirst);
+        }
+        catch (JSException)
+        {
+            // 浏览器禁用存储时只影响下次进入的默认排序。
+        }
+    }
+
+    private async Task OnQuickTimeRangeChangedAsync(string range)
+    {
+        if (string.Equals(_layout.TimeRange, range, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        _layout.TimeRange = range;
+        _layout = Layouts.Save(_currentUserName, _layout);
+        await RefreshShiftAsync(force: true);
+    }
+
+    private void FocusAttentionStations()
+    {
+        _stationSearch = "";
+        _selectedFilter = StationFilter.Attention;
+        if (_recentStationFilter)
+        {
+            UpdateRecentPreview();
+        }
+    }
+
+    private void ToggleNgBarFilter(string stationCode)
+    {
+        _selectedFilter = StationFilter.All;
+        _stationSearch = string.Equals(_stationSearch.Trim(), stationCode, StringComparison.OrdinalIgnoreCase)
+            ? ""
+            : stationCode;
+        if (_recentStationFilter)
+        {
+            UpdateRecentPreview();
+        }
     }
 
     private DateTime? LastBeat => _stations.Select(s => s.LastCompleteTime).Max();
@@ -1287,6 +1240,8 @@ else
 
     private IReadOnlyDictionary<int, StationOpenAlarmSummary> _stationAlarmHints =
         new Dictionary<int, StationOpenAlarmSummary>();
+    private HashSet<string> _ackedAlarmKeys = new(StringComparer.Ordinal);
+    private string _currentUserName = "anonymous";
 
     private enum StationFilter { All, Attention, Busy, Idle, Disabled }
 
@@ -1294,7 +1249,7 @@ else
     {
         get
         {
-            IReadOnlyList<StationRuntimeStatus> stations = ShopFloor || _selectedFilter == StationFilter.All
+            IReadOnlyList<StationRuntimeStatus> stations = EffectiveShopFloor || _selectedFilter == StationFilter.All
                 ? _orderedStations
                 : _orderedStations.Where(station => MatchesFilter(station, _selectedFilter)).ToList();
             var query = _stationSearch.Trim();
@@ -1307,7 +1262,7 @@ else
 
             // 默认固定按工艺顺序，不随运行状态移动。只有主动切到「异常优先」视图时，
             // 才在「全部」范围内把需关注工站排到前面，组内仍按工艺顺序。
-            if (_abnormalFirst && (ShopFloor || _selectedFilter == StationFilter.All))
+            if (_abnormalFirst && (EffectiveShopFloor || _selectedFilter == StationFilter.All))
             {
                 stations = stations
                     .OrderBy(station => IsAttention(station) ? 0 : 1)
@@ -1324,17 +1279,28 @@ else
         ? $"当前没有{FilterLabel(_selectedFilter)}的工站"
         : $"没有找到“{_stationSearch.Trim()}”对应的工站{(_selectedFilter == StationFilter.All ? "" : $"（当前筛选：{FilterLabel(_selectedFilter)}）")}";
 
-    private void OnStationSearchChanged(string value) => _stationSearch = value;
+    private void OnStationSearchChanged(string value)
+    {
+        _stationSearch = value;
+        if (_recentStationFilter)
+        {
+            UpdateRecentPreview();
+        }
+    }
 
     private void ClearStationFilters()
     {
         _stationSearch = "";
         _selectedFilter = StationFilter.All;
+        if (_recentStationFilter)
+        {
+            UpdateRecentPreview();
+        }
     }
 
     private int FilterCount(StationFilter filter) => filter switch
     {
-        StationFilter.All => _stations.Count,
+        StationFilter.All => _orderedStations.Count,
         StationFilter.Attention => _orderedStations.Count(IsAttention),
         _ => _orderedStations.Count(station => MatchesFilter(station, filter))
     };
@@ -1387,11 +1353,66 @@ else
         => _stationAlarmHints.TryGetValue(stationId, out var summary) ? summary.Hint : string.Empty;
 
     private void RefreshStationAlarmHints()
-        => _stationAlarmHints = LineAlarmStation.Summarize(AlarmBoard.Current.Alarms);
+    {
+        IEnumerable<LineAlarm> alarms = AlarmBoard.Current.Alarms;
+        alarms = _layout.AlarmFilter switch
+        {
+            "critical" => alarms.Where(a => (a.Severity ?? AlarmSeverityRules.ForKind(a.Kind)) == AlarmSeverity.Critical),
+            "active" => alarms.Where(a => !a.Key.StartsWith(LineAlarmKeys.SessionSupersededPrefix, StringComparison.Ordinal)
+                                          && !a.Key.StartsWith(LineAlarmKeys.DuplicateEventConflictPrefix, StringComparison.Ordinal)),
+            "unacknowledged" => alarms.Where(a => !_ackedAlarmKeys.Contains(a.Key)),
+            _ => alarms
+        };
+        _stationAlarmHints = LineAlarmStation.Summarize(alarms);
+    }
+
+    private async Task RefreshAckedAlarmsAsync()
+    {
+        if (!string.Equals(_layout.AlarmFilter, "unacknowledged", StringComparison.Ordinal))
+        {
+            _ackedAlarmKeys.Clear();
+            return;
+        }
+
+        var incidents = Services.GetService<IAlarmIncidents>();
+        if (incidents is null)
+        {
+            _ackedAlarmKeys.Clear();
+            return;
+        }
+
+        try
+        {
+            var list = await incidents.ListAttentionAsync(_disposeCts.Token);
+            _ackedAlarmKeys = list
+                .Where(item => item.AcknowledgedAt is not null)
+                .Select(item => item.Key)
+                .ToHashSet(StringComparer.Ordinal);
+        }
+        catch (OperationCanceledException)
+        {
+            // 页面销毁时取消
+        }
+        catch
+        {
+            // 查询接手状态失败时保留上一轮结果，避免误隐藏未接手报警
+        }
+    }
+
+    private async Task ExitConfigBigScreenAsync()
+    {
+        _layout.BigScreenMode = false;
+        _layout = Layouts.Save(_currentUserName, _layout);
+        StateHasChanged();
+        await Task.CompletedTask;
+    }
 
     private void OnAlarmBoardChanged()
-        => _ = InvokeAsync(() =>
+        => _ = InvokeAsync(async () =>
         {
+            if (_disposed) return;
+            await RefreshAckedAlarmsAsync();
+            if (_disposed) return;
             RefreshStationAlarmHints();
             StateHasChanged();
         });
@@ -1428,17 +1449,33 @@ else
         }
     }
 
-    private static string RecipeLabel(string? code)
-        => string.IsNullOrEmpty(code) ? "未选型号" : code;
+    private (DateTime Start, DateTime End, string Label) ResolveStatsWindow(int startHour, int lengthHours)
+    {
+        var now = DateTime.Now;
+        return _layout.TimeRange switch
+        {
+            "today" => (now.Date, now.Date.AddDays(1).AddTicks(-1), $"今日 {now:MM-dd}"),
+            "8h" => (now.AddHours(-8), now, "最近 8 小时"),
+            "24h" => (now.AddHours(-24), now, "最近 24 小时"),
+            "7d" => (now.AddDays(-7), now, "最近 7 天"),
+            _ => BuildShiftTuple(now, startHour, lengthHours)
+        };
+    }
+
+    private static (DateTime Start, DateTime End, string Label) BuildShiftTuple(DateTime now, int startHour, int lengthHours)
+    {
+        var w = ShiftWindow.Containing(now, startHour, lengthHours);
+        return (w.Start, w.End.AddTicks(-1), w.Label);
+    }
 
     private void GoRecipes() => Nav.NavigateTo("/config/recipes");
 
     /// <summary>Effective expand state: always collapsed in shop-floor; otherwise user preference.</summary>
-    private bool RecentPanelExpanded => !ShopFloor && _recentOpenPref;
+    private bool RecentPanelExpanded => !EffectiveShopFloor && _recentOpenPref;
 
     private async Task OnRecentExpandedChangedAsync(bool open)
     {
-        if (ShopFloor)
+        if (EffectiveShopFloor)
         {
             return;
         }
@@ -1456,8 +1493,13 @@ else
 
     public void Dispose()
     {
+        if (_disposed) return;
+        _disposed = true;
+        _disposeCts.Cancel();
+        _disposeCts.Dispose();
         Status.Changed -= OnChanged;
         AlarmBoard.Changed -= OnAlarmBoardChanged;
         _uiTimer?.Dispose();
+        _trailingRenderTimer?.Dispose();
     }
 }

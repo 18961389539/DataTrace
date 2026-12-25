@@ -259,6 +259,62 @@ public static class CustomStationTemplateMapper
             resetLineRoles: true);
     }
 
+    public static string ExportJson(IReadOnlyList<CustomStationTemplate> templates)
+    {
+        ArgumentNullException.ThrowIfNull(templates);
+        return JsonSerializer.Serialize(templates, TransferJsonOptions);
+    }
+
+    public static IReadOnlyList<CustomStationTemplate> ImportJson(string json)
+    {
+        if (string.IsNullOrWhiteSpace(json))
+        {
+            throw new InvalidOperationException("模板文件内容为空");
+        }
+
+        var trimmed = json.TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
+        List<CustomStationTemplate>? parsed;
+        try
+        {
+            if (trimmed.StartsWith('['))
+            {
+                parsed = JsonSerializer.Deserialize<List<CustomStationTemplate>>(trimmed, TransferJsonOptions);
+            }
+            else
+            {
+                var single = JsonSerializer.Deserialize<CustomStationTemplate>(trimmed, TransferJsonOptions);
+                parsed = single is null ? null : [single];
+            }
+        }
+        catch (Exception ex)
+        {
+            throw new InvalidOperationException($"模板 JSON 解析失败：{ex.Message}", ex);
+        }
+
+        if (parsed is null || parsed.Count == 0)
+        {
+            throw new InvalidOperationException("未在文件中找到有效的自定义模板");
+        }
+
+        foreach (var tpl in parsed)
+        {
+            if (string.IsNullOrWhiteSpace(tpl.Name) || tpl.Station is null)
+            {
+                throw new InvalidOperationException("模板缺少必要字段（名称或工站结构）");
+            }
+        }
+
+        return parsed;
+    }
+
+    private static readonly JsonSerializerOptions TransferJsonOptions = new()
+    {
+        PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
+        PropertyNameCaseInsensitive = true,
+        WriteIndented = true,
+        Converters = { new JsonStringEnumConverter() }
+    };
+
     private static int EstimateBaseOffset(Station station, PlcBrand brand)
     {
         if (!string.IsNullOrWhiteSpace(station.TriggerAddress)

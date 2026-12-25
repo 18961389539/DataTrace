@@ -1,81 +1,239 @@
 @page "/dashboard/config"
 @attribute [Authorize]
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain
 @using DataTrace.Globalization
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
 @inject IDashboardLayoutStore Layouts
+@inject IConfigRepository Config
 @inject AuthenticationStateProvider AuthState
+@inject ISnackbar Snackbar
+@inject NavigationManager Nav
 
-<PageTitle>@PageTitles.DocumentTitle("仪表盘配置")</PageTitle>
+<PageHeader Title="仪表盘配置"
+            Description="按当前用户保存卡片布局、工站/时间范围、指标、报警筛选、刷新频率、颜色规则与大屏模式。"
+            HelpRoute="dashboard/config"
+            Busy="@_loadingStations">
+    <ChildContent>
+        <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">当前账号：@_userName</MudChip>
+    </ChildContent>
+    <Actions>
+        <MudButton Variant="Variant.Text" Color="Color.Primary" Href="/" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.ArrowBack" Class="dt-touch-target">
+            返回实时看板
+        </MudButton>
+    </Actions>
+</PageHeader>
 
-<div class="dt-page-header">
-    <h1 class="dt-page-title">仪表盘配置</h1>
-    <div class="dt-muted">按用户保存卡片布局、工站/时间范围、指标、报警筛选、刷新频率、颜色规则与大屏模式。</div>
-</div>
+@if (!string.IsNullOrEmpty(_stationsLoadError))
+{
+    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mb-3">
+        <div class="d-flex align-center justify-space-between flex-wrap gap-2">
+            <span>加载工站列表失败：@_stationsLoadError（可重试，或手动填写工站 ID）</span>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" OnClick="LoadStationsAsync">
+                重试
+            </MudButton>
+        </div>
+    </MudAlert>
+}
 
 <MudPaper Outlined="true" Class="pa-4">
     <MudGrid Spacing="3">
         <MudItem xs="12" md="6">
-            <MudText Typo="Typo.subtitle2">卡片布局（按顺序，逗号分隔）</MudText>
-            <MudTextField T="string" @bind-Value="_cardOrder" Variant="Variant.Outlined" Margin="Margin.Dense"
-                          HelperText="可选：alarms, stations, throughput, quality, spool, reports, diagnostics" />
+            <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-1">
+                <MudText Typo="Typo.subtitle2">工站范围（不选则显示全部工站）</MudText>
+                @if (_allStations.Count > 0)
+                {
+                    <MudStack Row="true" Spacing="1">
+                        <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAllStations">全选</MudButton>
+                        @if (_selectedStationIds.Count > 0)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelectedStations">
+                                清空（显示全部）
+                            </MudButton>
+                        }
+                    </MudStack>
+                }
+            </div>
+            @if (_allStations.Count > 0)
+            {
+                @if (_allStations.Count > 6)
+                {
+                    <MudTextField T="string" @bind-Value="_stationSearch" Immediate="true" Clearable="true"
+                                  Placeholder="按工站编号或名称筛选" Variant="Variant.Outlined" Margin="Margin.Dense"
+                                  Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" Class="mb-2" />
+                }
+                <MudStack Row="true" Spacing="1" Class="flex-wrap mt-1">
+                    @foreach (var st in FilteredStations)
+                    {
+                        var selected = _selectedStationIds.Contains(st.Id);
+                        <MudChip T="string" Size="Size.Small"
+                                 Color="@(selected ? Color.Primary : Color.Default)"
+                                 Variant="@(selected ? Variant.Filled : Variant.Outlined)"
+                                 OnClick="() => ToggleStation(st.Id)">
+                            @st.Code · @st.Name
+                        </MudChip>
+                    }
+                </MudStack>
+            }
+            else
+            {
+                <MudTextField T="string" @bind-Value="_stationIds" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              HelperText="工站 ID，逗号分隔；留空表示全部" />
+            }
         </MudItem>
+
         <MudItem xs="12" md="3">
-            <MudText Typo="Typo.subtitle2">列数</MudText>
-            <MudSelect T="int" @bind-Value="_columns" Variant="Variant.Outlined" Margin="Margin.Dense">
-                @foreach (var c in new[] { 1, 2, 3, 4, 6, 12 })
+            <MudText Typo="Typo.subtitle2">工站网格列数</MudText>
+            <MudSelect T="int" @bind-Value="_columns" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-1">
+                @foreach (var c in DashboardLayoutConfig.ValidColumnOptions)
                 {
                     <MudSelectItem T="int" Value="@c">@c 列</MudSelectItem>
                 }
             </MudSelect>
         </MudItem>
+
         <MudItem xs="12" md="3">
             <MudText Typo="Typo.subtitle2">大屏模式</MudText>
-            <MudSwitch T="bool" @bind-Value="_bigScreen" Color="Color.Primary" Label="@(_bigScreen ? "已开启" : "已关闭")" />
+            <MudSwitch T="bool" @bind-Value="_bigScreen" Color="Color.Primary" Class="mt-1"
+                       Label="@(_bigScreen ? "已开启（精简巡线视图）" : "已关闭")" />
         </MudItem>
+
         <MudItem xs="12" md="6">
-            <MudText Typo="Typo.subtitle2">工站范围（ID，逗号分隔；留空表示全部）</MudText>
-            <MudTextField T="string" @bind-Value="_stationIds" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudText Typo="Typo.subtitle2">显示指标</MudText>
+            <MudStack Row="true" Spacing="1" Class="flex-wrap mt-1">
+                @foreach (var opt in MetricOptions)
+                {
+                    var active = _selectedMetrics.Contains(opt.Key);
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(active ? Color.Primary : Color.Default)"
+                             Variant="@(active ? Variant.Filled : Variant.Outlined)"
+                             OnClick="() => ToggleMetric(opt.Key)">
+                        @opt.Label
+                    </MudChip>
+                }
+            </MudStack>
+            <MudText Typo="Typo.caption" Class="dt-muted mt-1">
+                @(_selectedMetrics.Count == 0 ? "未选择任何指标时，看板默认显示全部指标。" : $"已选择 {_selectedMetrics.Count} 项指标。")
+            </MudText>
         </MudItem>
+
         <MudItem xs="12" md="3">
-            <MudText Typo="Typo.subtitle2">时间范围</MudText>
-            <MudSelect T="string" @bind-Value="_timeRange" Variant="Variant.Outlined" Margin="Margin.Dense">
-                <MudSelectItem T="string" Value="@("today")">今日</MudSelectItem>
+            <MudText Typo="Typo.subtitle2">统计时间范围</MudText>
+            <MudSelect T="string" @bind-Value="_timeRange" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-1">
                 <MudSelectItem T="string" Value="@("shift")">本班次</MudSelectItem>
+                <MudSelectItem T="string" Value="@("today")">今日</MudSelectItem>
                 <MudSelectItem T="string" Value="@("8h")">最近 8 小时</MudSelectItem>
                 <MudSelectItem T="string" Value="@("24h")">最近 24 小时</MudSelectItem>
                 <MudSelectItem T="string" Value="@("7d")">最近 7 天</MudSelectItem>
             </MudSelect>
         </MudItem>
+
         <MudItem xs="12" md="3">
             <MudText Typo="Typo.subtitle2">报警筛选</MudText>
-            <MudSelect T="string" @bind-Value="_alarmFilter" Variant="Variant.Outlined" Margin="Margin.Dense">
+            <MudSelect T="string" @bind-Value="_alarmFilter" Variant="Variant.Outlined" Margin="Margin.Dense" Class="mt-1">
                 <MudSelectItem T="string" Value="@("all")">全部</MudSelectItem>
                 <MudSelectItem T="string" Value="@("active")">当前活动</MudSelectItem>
                 <MudSelectItem T="string" Value="@("critical")">仅严重</MudSelectItem>
                 <MudSelectItem T="string" Value="@("unacknowledged")">未接手</MudSelectItem>
             </MudSelect>
         </MudItem>
+
         <MudItem xs="12" md="6">
-            <MudText Typo="Typo.subtitle2">指标类型（逗号分隔）</MudText>
-            <MudTextField T="string" @bind-Value="_metrics" Variant="Variant.Outlined" Margin="Margin.Dense" />
+            <MudText Typo="Typo.subtitle2" Class="mb-1">卡片布局与显示顺序</MudText>
+            <MudPaper Outlined="true" Class="pa-2">
+                @for (var i = 0; i < _cardItems.Count; i++)
+                {
+                    var index = i;
+                    var item = _cardItems[index];
+                    <div class="d-flex align-center justify-space-between py-1 px-2">
+                        <div class="d-flex align-center gap-2">
+                            <MudCheckBox T="bool" @bind-Value="item.Enabled" Dense="true" Color="Color.Primary"
+                                         aria-label="@($"显示{item.Label}")" />
+                            <div>
+                                <MudText Typo="Typo.body2">@item.Label</MudText>
+                                <MudText Typo="Typo.caption" Class="dt-muted">@item.Description</MudText>
+                            </div>
+                        </div>
+                        <MudStack Row="true" Spacing="0">
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowUpward" Size="Size.Small"
+                                           Disabled="@(index == 0)"
+                                           OnClick="() => MoveCard(index, -1)"
+                                           aria-label="@($"上移{item.Label}")" />
+                            <MudIconButton Icon="@Icons.Material.Filled.ArrowDownward" Size="Size.Small"
+                                           Disabled="@(index == _cardItems.Count - 1)"
+                                           OnClick="() => MoveCard(index, 1)"
+                                           aria-label="@($"下移{item.Label}")" />
+                        </MudStack>
+                    </div>
+                }
+            </MudPaper>
         </MudItem>
-        <MudItem xs="12" md="3">
-            <MudText Typo="Typo.subtitle2">刷新频率（秒）</MudText>
-            <MudNumericField T="int" @bind-Value="_refreshSeconds" Variant="Variant.Outlined" Margin="Margin.Dense" Min="5" Max="300" />
+
+        <MudItem xs="12" md="6">
+            <MudGrid Spacing="2">
+                <MudItem xs="12" sm="6">
+                    <MudText Typo="Typo.subtitle2">统计刷新频率（秒）</MudText>
+                    <MudNumericField T="int" @bind-Value="_refreshSeconds" Variant="Variant.Outlined"
+                                     Margin="Margin.Dense" Min="5" Max="300" Class="mt-1"
+                                     HelperText="允许范围：5～300 秒" />
+                </MudItem>
+                <MudItem xs="12">
+                    <MudText Typo="Typo.subtitle2" Class="mb-1">状态颜色规则</MudText>
+                    <MudGrid Spacing="2">
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string" Label="正常状态" @bind-Value="_normalColor" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                @foreach (var preset in ColorOptionsFor(_normalColor))
+                                {
+                                    <MudSelectItem T="string" Value="@preset.Value">
+                                        <span class="d-inline-flex align-center gap-2">
+                                            <span style="@SwatchStyle(preset.PreviewCss)"></span>
+                                            <span>@preset.Label</span>
+                                        </span>
+                                    </MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string" Label="警告状态" @bind-Value="_warningColor" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                @foreach (var preset in ColorOptionsFor(_warningColor))
+                                {
+                                    <MudSelectItem T="string" Value="@preset.Value">
+                                        <span class="d-inline-flex align-center gap-2">
+                                            <span style="@SwatchStyle(preset.PreviewCss)"></span>
+                                            <span>@preset.Label</span>
+                                        </span>
+                                    </MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                        <MudItem xs="12" sm="4">
+                            <MudSelect T="string" Label="严重状态" @bind-Value="_criticalColor" Variant="Variant.Outlined" Margin="Margin.Dense">
+                                @foreach (var preset in ColorOptionsFor(_criticalColor))
+                                {
+                                    <MudSelectItem T="string" Value="@preset.Value">
+                                        <span class="d-inline-flex align-center gap-2">
+                                            <span style="@SwatchStyle(preset.PreviewCss)"></span>
+                                            <span>@preset.Label</span>
+                                        </span>
+                                    </MudSelectItem>
+                                }
+                            </MudSelect>
+                        </MudItem>
+                    </MudGrid>
+                </MudItem>
+            </MudGrid>
         </MudItem>
-        <MudItem xs="12" md="9">
-            <MudText Typo="Typo.subtitle2">颜色规则（格式：状态=颜色;状态=颜色）</MudText>
-            <MudTextField T="string" @bind-Value="_colorRules" Variant="Variant.Outlined" Margin="Margin.Dense"
-                          HelperText="例如：normal=green;warning=orange;critical=red" />
-        </MudItem>
+
         <MudItem xs="12">
-            <MudStack Row="true" Spacing="2">
+            <MudStack Row="true" Spacing="2" Class="flex-wrap align-center">
                 <MudButton Variant="Variant.Filled" Color="Color.Primary" OnClick="SaveAsync" Class="dt-touch-target">保存配置</MudButton>
+                <MudButton Variant="Variant.Outlined" Color="Color.Primary" OnClick="SaveAndGoAsync" Class="dt-touch-target">保存并返回看板</MudButton>
                 <MudButton Variant="Variant.Outlined" OnClick="ResetAsync" Class="dt-touch-target">恢复默认</MudButton>
                 @if (!string.IsNullOrEmpty(_status))
                 {
-                    <MudText Typo="Typo.body2" Class="align-self-center">@_status</MudText>
+                    <MudText Typo="Typo.body2" Class="dt-muted align-self-center">@_status</MudText>
                 }
             </MudStack>
         </MudItem>
@@ -83,66 +241,230 @@
 </MudPaper>
 
 @code {
+    private sealed class CardOrderItem
+    {
+        public string Key { get; init; } = "";
+        public string Label { get; init; } = "";
+        public string Description { get; init; } = "";
+        public bool Enabled { get; set; }
+    }
+
+    private static readonly (string Key, string Label)[] MetricOptions =
+    [
+        ("output", "产量 OK"),
+        ("yield", "直通率"),
+        ("throughput", "节拍"),
+        ("workorder", "当前工单"),
+        ("alarms", "工站 NG")
+    ];
+
     private string _userName = "anonymous";
-    private string _cardOrder = "";
-    private int _columns = 12;
+    private List<CardOrderItem> _cardItems = [];
+    private int _columns = 3;
     private bool _bigScreen;
     private string _stationIds = "";
+    private string _stationSearch = "";
+    private HashSet<int> _selectedStationIds = [];
+    private IReadOnlyList<Station> _allStations = [];
+    private bool _loadingStations;
+    private string? _stationsLoadError;
     private string _timeRange = "today";
     private string _alarmFilter = "all";
-    private string _metrics = "";
+    private HashSet<string> _selectedMetrics = new(StringComparer.OrdinalIgnoreCase);
     private int _refreshSeconds = 15;
-    private string _colorRules = "";
+    private string _normalColor = "var(--mud-palette-success)";
+    private string _warningColor = "var(--mud-palette-warning)";
+    private string _criticalColor = "var(--mud-palette-error)";
     private string _status = "";
+
+    private IEnumerable<Station> FilteredStations =>
+        string.IsNullOrWhiteSpace(_stationSearch)
+            ? _allStations
+            : _allStations.Where(s =>
+                s.Code.Contains(_stationSearch, StringComparison.OrdinalIgnoreCase)
+                || s.Name.Contains(_stationSearch, StringComparison.OrdinalIgnoreCase));
 
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthState.GetAuthenticationStateAsync();
         _userName = state.User.Identity?.Name ?? "anonymous";
+        await LoadStationsAsync();
         Load(Layouts.Load(_userName));
+    }
+
+    private async Task LoadStationsAsync()
+    {
+        _loadingStations = true;
+        _stationsLoadError = null;
+        try
+        {
+            var snap = await Config.GetSnapshotAsync();
+            _allStations = snap.Stations.OrderBy(s => s.Sequence).ThenBy(s => s.Id).ToList();
+        }
+        catch (Exception ex)
+        {
+            _allStations = [];
+            _stationsLoadError = ex.Message;
+        }
+        finally
+        {
+            _loadingStations = false;
+        }
     }
 
     private void Load(DashboardLayoutConfig config)
     {
         var normalized = config.Normalize();
-        _cardOrder = string.Join(",", normalized.CardOrder);
+        BuildCardItems(normalized.CardOrder);
         _columns = normalized.Columns;
         _bigScreen = normalized.BigScreenMode;
+        _selectedStationIds = [.. normalized.StationIds];
         _stationIds = string.Join(",", normalized.StationIds);
         _timeRange = normalized.TimeRange;
         _alarmFilter = normalized.AlarmFilter;
-        _metrics = string.Join(",", normalized.Metrics);
+        _selectedMetrics = new HashSet<string>(normalized.Metrics, StringComparer.OrdinalIgnoreCase);
         _refreshSeconds = normalized.RefreshSeconds;
-        _colorRules = string.Join(";", normalized.ColorRules.Select(p => $"{p.Key}={p.Value}"));
+        _normalColor = normalized.ColorRules.GetValueOrDefault("normal", "var(--mud-palette-success)");
+        _warningColor = normalized.ColorRules.GetValueOrDefault("warning", "var(--mud-palette-warning)");
+        _criticalColor = normalized.ColorRules.GetValueOrDefault("critical", "var(--mud-palette-error)");
+    }
+
+    private void BuildCardItems(IReadOnlyList<string> orderedKeys)
+    {
+        var catalog = DashboardLayoutConfig.CardOptions.ToDictionary(c => c.Key, StringComparer.OrdinalIgnoreCase);
+        var items = new List<CardOrderItem>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+
+        foreach (var key in orderedKeys)
+        {
+            if (catalog.TryGetValue(key, out var opt) && seen.Add(opt.Key))
+            {
+                items.Add(new CardOrderItem
+                {
+                    Key = opt.Key,
+                    Label = opt.Label,
+                    Description = opt.Description,
+                    Enabled = true
+                });
+            }
+        }
+
+        foreach (var opt in DashboardLayoutConfig.CardOptions)
+        {
+            if (seen.Add(opt.Key))
+            {
+                items.Add(new CardOrderItem
+                {
+                    Key = opt.Key,
+                    Label = opt.Label,
+                    Description = opt.Description,
+                    Enabled = false
+                });
+            }
+        }
+
+        _cardItems = items;
+    }
+
+    private void MoveCard(int index, int delta)
+    {
+        var target = index + delta;
+        if (target < 0 || target >= _cardItems.Count)
+        {
+            return;
+        }
+
+        (_cardItems[index], _cardItems[target]) = (_cardItems[target], _cardItems[index]);
+    }
+
+    private void ToggleStation(int stationId)
+    {
+        if (!_selectedStationIds.Add(stationId))
+        {
+            _selectedStationIds.Remove(stationId);
+        }
+        _stationIds = string.Join(",", _selectedStationIds.OrderBy(x => x));
+    }
+
+    private void SelectAllStations()
+    {
+        _selectedStationIds = _allStations.Select(s => s.Id).ToHashSet();
+        _stationIds = string.Join(",", _selectedStationIds.OrderBy(x => x));
+    }
+
+    private void ClearSelectedStations()
+    {
+        _selectedStationIds.Clear();
+        _stationIds = "";
+    }
+
+    private void ToggleMetric(string key)
+    {
+        if (!_selectedMetrics.Add(key))
+        {
+            _selectedMetrics.Remove(key);
+        }
+    }
+
+    private static IEnumerable<DashboardColorPreset> ColorOptionsFor(string currentValue)
+    {
+        if (string.IsNullOrWhiteSpace(currentValue)
+            || DashboardLayoutConfig.ColorPresets.Any(p => string.Equals(p.Value, currentValue, StringComparison.OrdinalIgnoreCase)))
+        {
+            return DashboardLayoutConfig.ColorPresets;
+        }
+
+        return DashboardLayoutConfig.ColorPresets.Append(
+            new DashboardColorPreset(currentValue, $"自定义 ({currentValue})", currentValue));
+    }
+
+    private static string SwatchStyle(string color) =>
+        $"display:inline-block;width:12px;height:12px;border-radius:3px;background:{color};border:1px solid rgba(0,0,0,0.18);";
+
+    private DashboardLayoutConfig SaveCurrentConfig()
+    {
+        var stationIds = _allStations.Count > 0
+            ? _selectedStationIds.OrderBy(x => x).ToList()
+            : _stationIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(x => int.TryParse(x, out var id) ? id : 0).Where(id => id > 0).ToList();
+
+        var selectedCards = _cardItems.Where(c => c.Enabled).Select(c => c.Key).ToList();
+        var config = new DashboardLayoutConfig
+        {
+            CardOrder = selectedCards,
+            Columns = _columns,
+            BigScreenMode = _bigScreen,
+            StationIds = stationIds,
+            TimeRange = _timeRange,
+            AlarmFilter = _alarmFilter,
+            Metrics = _selectedMetrics.ToList(),
+            RefreshSeconds = _refreshSeconds,
+            ColorRules = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["normal"] = _normalColor,
+                ["warning"] = _warningColor,
+                ["critical"] = _criticalColor
+            }
+        };
+
+        var saved = Layouts.Save(_userName, config);
+        Load(saved);
+        return saved;
     }
 
     private Task SaveAsync()
     {
-        var colors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        foreach (var part in _colorRules.Split([';', '；'], StringSplitOptions.RemoveEmptyEntries))
-        {
-            var kv = part.Split(['=', '：'], 2);
-            if (kv.Length == 2 && !string.IsNullOrWhiteSpace(kv[0]) && !string.IsNullOrWhiteSpace(kv[1]))
-            {
-                colors[kv[0].Trim()] = kv[1].Trim();
-            }
-        }
-
-        var config = new DashboardLayoutConfig
-        {
-            CardOrder = _cardOrder.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
-            Columns = _columns,
-            BigScreenMode = _bigScreen,
-            StationIds = _stationIds.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                .Select(x => int.TryParse(x, out var id) ? id : 0).Where(id => id > 0).ToList(),
-            TimeRange = _timeRange,
-            AlarmFilter = _alarmFilter,
-            Metrics = _metrics.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).ToList(),
-            RefreshSeconds = _refreshSeconds,
-            ColorRules = colors
-        };
-        Layouts.Save(_userName, config);
+        SaveCurrentConfig();
         _status = "已保存";
+        Snackbar.Add("仪表盘配置已保存", Severity.Success);
+        return Task.CompletedTask;
+    }
+
+    private Task SaveAndGoAsync()
+    {
+        SaveCurrentConfig();
+        Snackbar.Add("仪表盘配置已保存", Severity.Success);
+        Nav.NavigateTo("/");
         return Task.CompletedTask;
     }
 
@@ -151,6 +473,7 @@
         Layouts.Reset(_userName);
         Load(new DashboardLayoutConfig());
         _status = "已恢复默认";
+        Snackbar.Add("已恢复默认配置", Severity.Info);
         return Task.CompletedTask;
     }
 }

@@ -10,6 +10,7 @@
     <MudText Typo="Typo.overline" Class="dt-nav-group" role="presentation">@NavigationTexts.GroupOperation</MudText>
     <MudNavLink Href="/" Match="NavLinkMatch.All" Icon="@Icons.Material.Filled.Dashboard"
                 OnClick="OnNavClick">@PageTitles.Dashboard</MudNavLink>
+    <MudNavLink Href="/dashboard/config" Icon="@Icons.Material.Filled.Tune" OnClick="OnNavClick">仪表盘配置</MudNavLink>
     <MudNavLink Href="/workbench" Icon="@Icons.Material.Filled.Apps" OnClick="OnNavClick">工作台</MudNavLink>
     @if (_canViewAlarms)
     {

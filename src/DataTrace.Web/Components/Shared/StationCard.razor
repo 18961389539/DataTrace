@@ -65,7 +65,7 @@
                 @if (ShiftCounts is { } counts)
                 {
                     <div class="dt-station-meta">
-                        <span class="dt-station-meta-label">本班</span>
+                        <span class="dt-station-meta-label">@ScopeLabel</span>
                         <span class="dt-station-meta-value">
                             <span class="dt-station-ok">OK @counts.Ok</span>
                             <span class="dt-station-ng">NG @counts.Ng</span>
@@ -361,6 +361,9 @@
 
     /// <summary>当前配置中的启用曲线，用于显示尚未采到数据的曲线。null 表示配置未知。</summary>
     [Parameter] public IReadOnlyList<StationLiveCurve>? ConfiguredCurves { get; set; }
+
+    /// <summary>当前统计时间范围标签，例如「本班」「今日」「近 24 小时」。</summary>
+    [Parameter] public string ScopeLabel { get; set; } = "本班";
 
     /// <summary>本班该工站的 OK/NG 记录数；null 表示统计不可用，卡片不显示这一项。</summary>
     [Parameter] public StationJudgementCount? ShiftCounts { get; set; }
@@ -816,6 +819,7 @@
           .Append(Station.DeviceStateCode).Append('|')
           .Append(Station.DeviceState).Append('|')
           .Append(ConfiguredCurves is not null).Append('|')
+          .Append(ScopeLabel).Append('|')
           .Append(ShiftCounts?.Ok).Append('/').Append(ShiftCounts?.Ng).Append('|')
           .Append(OpenAlarmCount).Append(':').Append(OpenAlarmHint).Append('|')
           .Append((int)Station.State).Append('|')

@@ -1,0 +1,80 @@
+@* 整线汇总：先回答整条线现在怎么样，再往下看 KPI 与逐站卡片。
+   报告类指标读取失败时统一显示「数据暂不可用」，绝不沿用上一轮数字。 *@
+<section class="dt-line-summary" aria-label="整线汇总">
+    <div class="dt-line-summary-head">
+        <div class="dt-line-summary-title">
+            <h2>整线汇总</h2>
+            <span class="dt-line-data-state dt-line-data-state--@LineDataStateClass"
+                  aria-label="@($"整线数据状态：{LineDataStateLabel}")">数据状态：@LineDataStateLabel</span>
+        </div>
+        <span class="dt-line-updated" role="status" aria-live="polite">@DataUpdatedText</span>
+    </div>
+    <div class="dt-line-metrics">
+        <div class="dt-line-metric">
+            <span class="dt-line-metric-label">总产量</span>
+            @if (ShiftAvailable)
+            {
+                <span class="dt-line-metric-value">@ShiftTotal <span class="dt-line-metric-unit">件</span></span>
+            }
+            else
+            {
+                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
+            }
+            <span class="dt-line-metric-hint">@(ScopeLabel)完成件数（含未判定）</span>
+        </div>
+        <div class="dt-line-metric">
+            <span class="dt-line-metric-label">当前运行工站数</span>
+            <span class="dt-line-metric-value">@RunningStationCount <span class="dt-line-metric-unit">/ @TotalStationCount 台</span></span>
+            <span class="dt-line-metric-hint">空闲或采集中（已启用未故障）</span>
+        </div>
+        @if (AlarmStationCount > 0 && !ShopFloor)
+        {
+            <button type="button" class="dt-line-metric dt-line-metric-alert dt-line-metric-btn"
+                    @onclick="OnFocusAttention" aria-label="点击筛选存在未解除报警的工站">
+                <span class="dt-line-metric-label">报警工站数</span>
+                <span class="dt-line-metric-value">@AlarmStationCount <span class="dt-line-metric-unit">台</span></span>
+                <span class="dt-line-metric-hint">点击筛选需关注工站</span>
+            </button>
+        }
+        else
+        {
+            <div class="dt-line-metric @(AlarmStationCount > 0 ? "dt-line-metric-alert" : null)">
+                <span class="dt-line-metric-label">报警工站数</span>
+                <span class="dt-line-metric-value">@AlarmStationCount <span class="dt-line-metric-unit">台</span></span>
+                <span class="dt-line-metric-hint">存在未解除报警的工站</span>
+            </div>
+        }
+        @if (StoppedStationCount > 0 && !ShopFloor)
+        {
+            <button type="button" class="dt-line-metric dt-line-metric-alert dt-line-metric-btn"
+                    @onclick="OnFocusAttention" aria-label="点击筛选故障或停用的工站">
+                <span class="dt-line-metric-label">停线工站数</span>
+                <span class="dt-line-metric-value">@StoppedStationCount <span class="dt-line-metric-unit">台</span></span>
+                <span class="dt-line-metric-hint">点击筛选需关注工站</span>
+            </button>
+        }
+        else
+        {
+            <div class="dt-line-metric @(StoppedStationCount > 0 ? "dt-line-metric-alert" : null)">
+                <span class="dt-line-metric-label">停线工站数</span>
+                <span class="dt-line-metric-value">@StoppedStationCount <span class="dt-line-metric-unit">台</span></span>
+                <span class="dt-line-metric-hint">故障或停用的工站</span>
+            </div>
+        }
+    </div>
+</section>
+
+@code {
+    [Parameter] public string LineDataStateClass { get; set; } = "normal";
+    [Parameter] public string LineDataStateLabel { get; set; } = "正常";
+    [Parameter] public string DataUpdatedText { get; set; } = "";
+    [Parameter] public string ScopeLabel { get; set; } = "本班";
+    [Parameter] public bool ShiftAvailable { get; set; }
+    [Parameter] public int ShiftTotal { get; set; }
+    [Parameter] public int RunningStationCount { get; set; }
+    [Parameter] public int TotalStationCount { get; set; }
+    [Parameter] public int AlarmStationCount { get; set; }
+    [Parameter] public int StoppedStationCount { get; set; }
+    [Parameter] public bool ShopFloor { get; set; }
+    [Parameter] public EventCallback OnFocusAttention { get; set; }
+}

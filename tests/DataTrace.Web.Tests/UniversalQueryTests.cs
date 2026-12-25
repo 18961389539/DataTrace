@@ -182,4 +182,46 @@ public sealed class UniversalQueryTests : WebTestBase
         Assert.Equal(2, cut.FindAll("[data-testid^=lookup-candidate-]").Count);
         Assert.Equal("QualityIncident", cut.Find("[data-testid=lookup-candidate-0]").GetAttribute("data-candidate-kind"));
     }
+
+    [Fact]
+    public void Multiple_detected_kinds_allow_filtering_and_sync_url_and_history_and_clear()
+    {
+        _lookup.Setup(service => service.LookupAsync("WO-99", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new UniversalLookupResult(
+                "WO-99",
+                [UniversalLookupKind.WorkOrder, UniversalLookupKind.ProductSerial],
+                [
+                    new UniversalLookupCandidate(UniversalLookupKind.WorkOrder, "WO-99", "WO-99",
+                        "工单 · 生产中", "/query?wo=99"),
+                    new UniversalLookupCandidate(UniversalLookupKind.ProductSerial, "WO-99", "SN-99",
+                        "产品 SN · 合格", "/trace?sn=SN-99", SerialNo: "SN-99")
+                ],
+                [],
+                DateTime.Now));
+        var cut = Context.Render<UniversalQuery>();
+
+        cut.Find("[data-testid=lookup-input]").Input("WO-99");
+        cut.Find("[data-testid=lookup-submit]").Click();
+        cut.WaitForAssertion(() => Assert.Equal(2, cut.FindAll("[data-testid^=lookup-candidate-]").Count));
+
+        // 历史记录芯片、URL 同步均已生效
+        Assert.Contains("WO-99", cut.Find("[data-testid=lookup-history]").TextContent);
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        Assert.EndsWith("/lookup?q=WO-99", nav.Uri);
+
+        // 按类型筛选：仅看产品 SN
+        cut.FindAll("[data-testid=lookup-candidates] .mud-chip")
+            .First(c => c.TextContent.Contains("产品 SN"))
+            .Click();
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("[data-testid^=lookup-candidate-]")));
+        Assert.Equal("ProductSerial", cut.Find("[data-testid=lookup-candidate-0]").GetAttribute("data-candidate-kind"));
+
+        // 一键清空输入、结果与 URL 参数
+        cut.Find("[data-testid=lookup-clear]").Click();
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Empty(cut.FindAll("[data-testid=lookup-candidates]"));
+            Assert.EndsWith("/lookup", nav.Uri);
+        });
+    }
 }

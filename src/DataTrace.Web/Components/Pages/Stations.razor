@@ -308,6 +308,12 @@
                                aria-label="@($"查看工站 {_current.Code} 的采集数据记录")">
                         数据记录
                     </MudButton>
+                    <MudButton Variant="Variant.Outlined"
+                               Href="@($"/simulate?station={Uri.EscapeDataString(_current.Code ?? "")}")"
+                               StartIcon="@Icons.Material.Filled.Science"
+                               aria-label="@($"跳转到仿真调试工站 {_current.Code}")">
+                        仿真调试
+                    </MudButton>
                     @* 试读读的是页面当前这份（含未保存改动），用于验证刚改的地址配对没有 —— 
                        它只读，所以不需要先保存。停机（采集关闭）时没有连接可用，按钮禁用并在下方说明原因。 *@
                     <MudButton Variant="Variant.Outlined" Color="Color.Secondary" OnClick="TrialStation"
@@ -760,11 +766,13 @@
                         }
                     </MudTabPanel>
                     <MudTabPanel Text="@($"曲线（{_current.Curves.Count} 条）")">
-                        <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
                             <MudText Typo="Typo.caption" Class="dt-muted">
                                 列表只显示摘要；序列与地址在编辑对话框里改，波形判据单独配。
                             </MudText>
                             <MudSpacer />
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="BatchEditCurves"
+                                       Disabled="@(_busy || _current.Curves.Count == 0)">批量编辑</MudButton>
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                                        OnClick="AddCurve" Disabled="_busy">新增曲线</MudButton>
                         </MudStack>
@@ -1128,6 +1136,59 @@
         copy.Code = candidateCode;
         copy.Name = string.IsNullOrWhiteSpace(source.Name) ? candidateCode : $"{source.Name}_复制";
         return ShowCurveDialog(copy, isNew: true);
+    }
+
+    private async Task BatchEditCurves()
+    {
+        if (_current is null || _busy || _current.Curves.Count == 0)
+        {
+            return;
+        }
+
+        var station = _current;
+        var dialog = await DialogService.ShowAsync<CurveBatchEditDialog>(
+            "批量编辑曲线",
+            new DialogParameters { ["Curves"] = station.Curves.OrderBy(c => c.Code).ToList() },
+            new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not IReadOnlyList<CurveDefinition> edited || edited.Count == 0)
+        {
+            return;
+        }
+
+        await Run("批量编辑曲线", async () =>
+        {
+            if (!await ConfirmChildAsync($"批量编辑曲线（{edited.Count} 条）",
+                    baselineStation =>
+                    {
+                        foreach (var curve in edited)
+                        {
+                            curve.StationId = station.Id;
+                            var existing = baselineStation.Curves.FirstOrDefault(c => c.Id == curve.Id);
+                            if (existing is not null)
+                            {
+                                existing.Enabled = curve.Enabled;
+                                existing.PointCount = curve.PointCount;
+                                existing.PositionIndex = curve.PositionIndex;
+                            }
+                        }
+                    }))
+            {
+                return;
+            }
+
+            foreach (var curve in edited)
+            {
+                curve.StationId = station.Id;
+                var audit = await AuditOf("Update", "CurveDefinition", $"{station.Code}.{curve.Code}", null,
+                    $"Enabled={curve.Enabled}; PointCount={curve.PointCount}; Pos={curve.PositionIndex}");
+                await Changes.SaveCurveAsync(curve, audit);
+            }
+
+            var tab = _tab;
+            await RefreshAfterChildChange(station, tab);
+            Toast.Add($"已批量更新 {edited.Count} 条曲线", Severity.Success);
+        });
     }
     private IEnumerable<Station> FilteredStations => _stations.Where(station =>
     {
@@ -2336,7 +2397,49 @@
             new DialogParameters { ["Tags"] = station.Tags.OrderBy(t => t.Name).ToList() },
             new DialogOptions { MaxWidth = MaxWidth.ExtraLarge, FullWidth = true, CloseOnEscapeKey = true });
         var result = await dialog.Result;
-        if (result is null || result.Canceled || result.Data is not IReadOnlyList<TagDefinition> edited || edited.Count == 0)
+        if (result is null || result.Canceled)
+        {
+            return;
+        }
+
+        if (result.Data is TagBatchDeleteSelection deleteSel && deleteSel.TagsToDelete.Count > 0)
+        {
+            await Run("批量删除点位", async () =>
+            {
+                var deleteIds = deleteSel.TagsToDelete.Select(t => t.Id).ToHashSet();
+                if (!await ConfirmChildAsync($"批量删除点位（{deleteSel.TagsToDelete.Count} 个）",
+                        baselineStation =>
+                        {
+                            foreach (var doomed in baselineStation.Tags.Where(t => deleteIds.Contains(t.Id)).ToList())
+                            {
+                                baselineStation.Tags.Remove(doomed);
+                            }
+                        }))
+                {
+                    return;
+                }
+
+                var batchChanges = new List<TagBatchChange>(deleteSel.TagsToDelete.Count);
+                foreach (var tag in deleteSel.TagsToDelete)
+                {
+                    var audit = await AuditOf("Delete", "TagDefinition", $"{station.Code}.{tag.Name}", tag.Address, null);
+                    batchChanges.Add(TagBatchChange.Delete(tag.Id, audit));
+                }
+
+                var batchAudit = await AuditOf(
+                    "BatchDeleteTags", "TagDefinition", station.Code,
+                    $"before={station.Tags.Count}",
+                    $"deletes={deleteSel.TagsToDelete.Count}");
+                await Changes.SaveTagsBatchAsync(batchChanges, batchAudit);
+
+                var tab = _tab;
+                await RefreshAfterChildChange(station, tab);
+                Toast.Add($"已批量删除 {deleteSel.TagsToDelete.Count} 个点位", Severity.Success);
+            });
+            return;
+        }
+
+        if (result.Data is not IReadOnlyList<TagDefinition> edited || edited.Count == 0)
         {
             return;
         }

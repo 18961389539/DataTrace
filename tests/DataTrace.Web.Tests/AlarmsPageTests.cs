@@ -1,6 +1,7 @@
 using DataTrace.Application.Alarms;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
+using DataTrace.Domain.Enums;
 using DataTrace.Web.Components.Pages;
 using DataTrace.Web.Services;
 using DataTrace.Contracts;
@@ -756,6 +757,81 @@ public class AlarmsPageTests : WebTestBase
         cut.WaitForAssertion(() => Assert.NotEmpty(cut.FindComponents<MudPagination>()));
         await cut.InvokeAsync(() => cut.FindComponents<MudPagination>()[0].Instance.SelectedChanged.InvokeAsync(2));
         cut.WaitForAssertion(() => Assert.Contains("dpage=2", Context.Services.GetRequiredService<NavigationManager>().Uri));
+    }
+
+    [Fact]
+    public void Keyword_and_severity_filters_narrow_results_and_sync_to_url()
+    {
+        var now = DateTime.Now;
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 1, Key = "fault:10", Kind = LineAlarmKind.StationFault,
+                    Severity = AlarmSeverity.Critical, Message = "伺服报警 P-99", RaisedAt = now
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 2, Key = "warn:10:1", Kind = LineAlarmKind.ConsecutiveWarning,
+                    Severity = AlarmSeverity.High, Message = "扭矩偏高", RaisedAt = now.AddMinutes(-1)
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        nav.NavigateTo("http://localhost/alarms?severity=Critical&q=P-99");
+
+        var cut = RenderAlarms();
+        cut.WaitForAssertion(() =>
+        {
+            var rows = cut.FindAll(".dt-needs-owner-alarms--system table tbody tr");
+            Assert.Single(rows);
+            Assert.Contains("伺服报警 P-99", rows[0].TextContent);
+            Assert.Contains($"级别：{AlarmLabels.SeverityCritical}", cut.Markup);
+            Assert.Contains("关键字：P-99", cut.Markup);
+        });
+    }
+
+    [Fact]
+    public void Header_shows_last_loaded_time_and_manual_refresh_reloads_incidents()
+    {
+        var incidents = new FakeAlarmIncidents
+        {
+            Attention =
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 1, Key = "fault:10", Kind = LineAlarmKind.StationFault,
+                    Message = "初始报警", RaisedAt = DateTime.Now
+                }
+            ]
+        };
+        Context.Services.AddSingleton<IAlarmIncidents>(incidents);
+        Context.Services.AddSingleton<ILineAlarmBoard>(new LineAlarmBoard());
+
+        var cut = RenderAlarms();
+        cut.WaitForAssertion(() => Assert.Contains("更新于", cut.Markup));
+
+        incidents.Attention =
+        [
+            new AlarmIncidentDraft
+            {
+                Id = 1, Key = "fault:10", Kind = LineAlarmKind.StationFault,
+                Message = "初始报警", RaisedAt = DateTime.Now
+            },
+            new AlarmIncidentDraft
+            {
+                Id = 2, Key = "fault:11", Kind = LineAlarmKind.StationFault,
+                Message = "新增手动刷新报警", RaisedAt = DateTime.Now
+            }
+        ];
+
+        cut.FindAll("button").First(b => b.TextContent.Trim() == "刷新").Click();
+        cut.WaitForAssertion(() => Assert.Contains("新增手动刷新报警", cut.Markup));
     }
 
     private sealed class FakeAlarmIncidents : IAlarmIncidents

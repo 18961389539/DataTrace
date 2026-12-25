@@ -18,7 +18,8 @@ public class DashboardFilterTests : WebTestBase
         Action<Mock<IReportService>>? configureReports = null,
         DateTime? collectorAt = null,
         string activeRecipeCode = "",
-        CollectionReadinessStatus? readiness = null)
+        CollectionReadinessStatus? readiness = null,
+        Action<IServiceCollection>? configureServices = null)
     {
         var hub = new Mock<IRuntimeStatusHub>();
         hub.SetupGet(status => status.Stations).Returns(stations ??
@@ -53,6 +54,7 @@ public class DashboardFilterTests : WebTestBase
         Context.Services.AddSingleton(hub.Object);
         Context.Services.AddSingleton(reports.Object);
         Context.Services.AddSingleton(spool.Object);
+        configureServices?.Invoke(Context.Services);
         RenderPopoverHost();
         return Context.Render<Dashboard>(parameters => parameters.AddCascadingValue("ShopFloor", shopFloor));
     }
@@ -496,5 +498,118 @@ public class DashboardFilterTests : WebTestBase
         Assert.Contains("启动核对未完成", cut.Markup);
         Assert.Contains("SessionIndex 日志存在未对账项", cut.Markup);
         Assert.DoesNotContain("心跳正常", cut.Markup);
+    }
+
+    [Fact]
+    public void Station_all_filter_count_matches_configured_station_scope()
+    {
+        var layoutStore = new Mock<DataTrace.Web.Services.IDashboardLayoutStore>();
+        layoutStore.Setup(s => s.Load(It.IsAny<string>())).Returns(new DataTrace.Web.Services.DashboardLayoutConfig
+        {
+            StationIds = [1, 2]
+        });
+
+        var cut = Render(configureServices: services => services.AddSingleton(layoutStore.Object));
+        var allButton = cut.FindAll(".dt-station-filters .dt-station-filter")
+            .Single(button => button.TextContent.Contains("全部"));
+        Assert.Contains("2", allButton.TextContent);
+        Assert.Contains("显示 2 / 2 台", cut.Markup);
+    }
+
+    [Fact]
+    public void Station_card_renders_custom_scope_label()
+    {
+        RenderPopoverHost();
+        var cut = Context.Render<DataTrace.Web.Components.Shared.StationCard>(parameters => parameters
+            .Add(card => card.Station, Station(1, StationRuntimeState.Idle, Judgement.Ok))
+            .Add(card => card.ScopeLabel, "近 7 天")
+            .Add(card => card.ShiftCounts, new StationJudgementCount
+            {
+                StationId = 1,
+                StationCode = "ST001",
+                Ok = 10,
+                Ng = 1
+            }));
+
+        Assert.Contains("近 7 天", cut.Markup);
+        Assert.DoesNotContain(">本班<", cut.Markup);
+    }
+
+    [Fact]
+    public void Multiple_disconnected_plcs_aggregate_into_single_expandable_alert()
+    {
+        var cut = Context.Render<DataTrace.Web.Components.Dashboard.DashboardAlerts>(parameters => parameters
+            .Add(a => a.CollectEnabled, true)
+            .Add(a => a.Plcs, new[]
+            {
+                new PlcRuntimeStatus { Name = "PLC-1", Connected = false, LastError = "超时", AffectedStations = ["ST001"] },
+                new PlcRuntimeStatus { Name = "PLC-2", Connected = false, LastError = "拒绝连接", AffectedStations = ["ST002"] }
+            }));
+
+        Assert.Contains("共有 2 台 PLC 连接异常（PLC-1、PLC-2），影响 2 个工站", cut.Markup);
+        Assert.DoesNotContain("拒绝连接", cut.Markup);
+
+        cut.FindAll("button").Single(b => b.TextContent.Contains("展开明细")).Click();
+        Assert.Contains("拒绝连接", cut.Markup);
+    }
+
+    [Fact]
+    public void Unacknowledged_alarm_filter_excludes_acknowledged_incidents()
+    {
+        var layoutStore = new Mock<DataTrace.Web.Services.IDashboardLayoutStore>();
+        layoutStore.Setup(s => s.Load(It.IsAny<string>())).Returns(new DataTrace.Web.Services.DashboardLayoutConfig
+        {
+            AlarmFilter = "unacknowledged"
+        });
+
+        AlarmBoard.Replace(new LineAlarmSnapshot(
+        [
+            new LineAlarm("fault:8", LineAlarmKind.StationFault, "ST008 故障", StationId: 8),
+            new LineAlarm("fault:9", LineAlarmKind.StationFault, "ST009 故障", StationId: 9)
+        ]));
+
+        var incidents = new Mock<IAlarmIncidents>();
+        incidents.Setup(x => x.ListAttentionAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new AlarmIncidentDraft
+                {
+                    Id = 1,
+                    Key = "fault:8",
+                    Kind = LineAlarmKind.StationFault,
+                    Message = "ST008 故障",
+                    StationId = 8,
+                    AcknowledgedAt = DateTime.Now,
+                    AcknowledgedBy = "op1"
+                },
+                new AlarmIncidentDraft
+                {
+                    Id = 2,
+                    Key = "fault:9",
+                    Kind = LineAlarmKind.StationFault,
+                    Message = "ST009 故障",
+                    StationId = 9
+                }
+            ]);
+
+        var stations = new[]
+        {
+            Station(8, StationRuntimeState.Idle, Judgement.Ok),
+            Station(9, StationRuntimeState.Idle, Judgement.Ok)
+        };
+        var cut = Render(
+            stations: stations,
+            configureServices: services =>
+            {
+                services.AddSingleton(layoutStore.Object);
+                services.AddSingleton(incidents.Object);
+            });
+
+        var attentionButton = cut.FindAll(".dt-station-filters .dt-station-filter")
+            .Single(button => button.TextContent.Contains("需关注"));
+        Assert.Contains("1", attentionButton.TextContent);
+        attentionButton.Click();
+        Assert.Contains("ST009", cut.Markup);
+        Assert.DoesNotContain("ST008", cut.Markup);
     }
 }

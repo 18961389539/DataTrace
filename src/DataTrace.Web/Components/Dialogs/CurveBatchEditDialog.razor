@@ -1,0 +1,135 @@
+@namespace DataTrace.Web.Components.Dialogs
+@using DataTrace.Application.Configuration
+@using DataTrace.Domain.Entities
+@using MudBlazor
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">批量编辑曲线</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            选择多条曲线并统一修改启用状态、采样点数或产品位序号；仅修改勾选的字段。
+        </MudText>
+
+        <div class="d-flex align-center flex-wrap gap-2 mb-2">
+            <MudText Typo="Typo.subtitle2">选择曲线（@_selectedIds.Count / @Curves.Count）</MudText>
+            <MudSpacer />
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="SelectAll">全选</MudButton>
+            <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearSelection">清空</MudButton>
+        </div>
+
+        <div class="d-flex flex-wrap gap-2 mb-3">
+            @foreach (var curve in Curves)
+            {
+                var captured = curve;
+                var selected = _selectedIds.Contains(captured.Id);
+                <MudChip T="string" Size="Size.Small"
+                         Color="@(selected ? Color.Primary : Color.Default)"
+                         Variant="@(selected ? Variant.Filled : Variant.Outlined)"
+                         OnClick="@(() => ToggleCurve(captured.Id))"
+                         aria-label="@($"选择曲线 {captured.Code}")">
+                    @captured.Code · @captured.Name
+                </MudChip>
+            }
+        </div>
+
+        <MudGrid Spacing="2">
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyEnabled" Label="修改启用状态" aria-label="修改曲线启用状态" />
+                <MudSwitch T="bool" @bind-Value="_enabled" Color="Color.Primary"
+                           Disabled="@(!_applyEnabled)"
+                           Label="@(_enabled ? "启用" : "停用")" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyPointCount" Label="修改采样点数" aria-label="修改采样点数" />
+                <MudNumericField T="int" @bind-Value="_pointCount" Label="采样点数" Min="1" Max="10000"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined"
+                                 Disabled="@(!_applyPointCount)" aria-label="批量采样点数" />
+            </MudItem>
+            <MudItem xs="12" md="4">
+                <MudCheckBox T="bool" @bind-Value="_applyPositionIndex" Label="修改产品位" aria-label="修改产品位" />
+                <MudNumericField T="int" @bind-Value="_positionIndex" Label="产品位序号" Min="1" Max="16"
+                                 Margin="Margin.Dense" Variant="Variant.Outlined"
+                                 Disabled="@(!_applyPositionIndex)" aria-label="批量产品位序号" />
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled"
+                   OnClick="Confirm"
+                   Disabled="@(_selectedIds.Count == 0 || (!_applyEnabled && !_applyPointCount && !_applyPositionIndex))">
+            应用修改（@_selectedIds.Count 条）
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public IReadOnlyList<CurveDefinition> Curves { get; set; } = [];
+
+    private readonly HashSet<int> _selectedIds = [];
+    private bool _applyEnabled;
+    private bool _enabled = true;
+    private bool _applyPointCount;
+    private int _pointCount = 50;
+    private bool _applyPositionIndex;
+    private int _positionIndex = 1;
+
+    protected override void OnInitialized()
+    {
+        foreach (var c in Curves.Where(x => x.Id > 0))
+        {
+            _selectedIds.Add(c.Id);
+        }
+    }
+
+    private void ToggleCurve(int id)
+    {
+        if (!_selectedIds.Add(id))
+        {
+            _selectedIds.Remove(id);
+        }
+    }
+
+    private void SelectAll()
+    {
+        foreach (var c in Curves.Where(x => x.Id > 0))
+        {
+            _selectedIds.Add(c.Id);
+        }
+    }
+
+    private void ClearSelection() => _selectedIds.Clear();
+
+    private void Confirm()
+    {
+        var updated = new List<CurveDefinition>();
+        foreach (var source in Curves.Where(c => _selectedIds.Contains(c.Id)))
+        {
+            var clone = ConfigChangeSummary.CloneEntity(source);
+            if (_applyEnabled)
+            {
+                clone.Enabled = _enabled;
+            }
+
+            if (_applyPointCount)
+            {
+                clone.PointCount = _pointCount;
+            }
+
+            if (_applyPositionIndex)
+            {
+                clone.PositionIndex = _positionIndex;
+            }
+
+            updated.Add(clone);
+        }
+
+        MudDialog?.Close(DialogResult.Ok<IReadOnlyList<CurveDefinition>>(updated));
+    }
+
+    private void Cancel() => MudDialog?.Cancel();
+}

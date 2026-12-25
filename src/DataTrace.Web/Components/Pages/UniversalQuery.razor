@@ -1,10 +1,13 @@
 @page "/lookup"
 @page "/unified-query"
 @attribute [Authorize]
+@implements IDisposable
+@using System.Text.Json
 @using DataTrace.Application.Traceability
 @using DataTrace.Globalization
 @inject IUniversalLookupService Lookup
 @inject NavigationManager Nav
+@inject IJSRuntime Js
 
 <PageTitle>@PageTitles.DocumentTitle(PageTitles.UniversalLookup)</PageTitle>
 
@@ -20,14 +23,25 @@
         <label class="dt-lookup-label" for="universal-query-input">扫描或输入编号</label>
         <div class="dt-lookup-input-row">
             <input id="universal-query-input"
+                   @ref="_inputRef"
                    class="dt-lookup-input"
                    data-testid="lookup-input"
                    @bind="_query"
                    @bind:event="oninput"
+                   autofocus
                    disabled="@_loading"
                    autocomplete="off"
                    spellcheck="false"
                    placeholder="例如：产品 SN、PLT-0007、WO-2026-001、CMP-001、BATCH-A、MES 回执号、QI-2026-001" />
+            @if (!string.IsNullOrEmpty(_query))
+            {
+                <MudIconButton Icon="@Icons.Material.Filled.Clear"
+                               Size="Size.Small"
+                               data-testid="lookup-clear"
+                               Disabled="@_loading"
+                               OnClick="ClearQueryAsync"
+                               aria-label="清空输入" />
+            }
             <button type="submit"
                     class="dt-lookup-submit"
                     data-testid="lookup-submit"
@@ -42,9 +56,26 @@
     <div class="dt-lookup-kinds" aria-label="支持自动识别的对象类型">
         @foreach (var kind in SupportedKinds)
         {
-            <span class="dt-lookup-kind-chip" data-kind="@kind">@kind.DisplayName()</span>
+            <button type="button" class="dt-lookup-kind-chip" data-kind="@kind"
+                    title="@($"点击填入{kind.DisplayName()}示例")"
+                    @onclick="() => ApplyKindSampleAsync(kind)">
+                @kind.DisplayName()
+            </button>
         }
     </div>
+    @if (_history.Count > 0)
+    {
+        <div class="d-flex align-center flex-wrap gap-1 mt-2" data-testid="lookup-history">
+            <MudText Typo="Typo.caption" Class="dt-muted mr-1">最近查询：</MudText>
+            @foreach (var item in _history)
+            {
+                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined"
+                         OnClick="() => RunHistoryAsync(item)">
+                    @item
+                </MudChip>
+            }
+        </div>
+    }
     <div class="dt-lookup-hint">
         支持扫码枪直接扫描或键盘输入。系统自动识别可能的对象类型；存在多个匹配结果时由你选择，唯一命中会直接打开对应页面。
         <span>底层记录查询与产品追溯能力完整保留，可从页头或下方高级入口进入。</span>
@@ -77,13 +108,14 @@
                 请核对编号是否正确，或确认对应月库/配置仍在保留期内。
             </p>
             <p class="dt-muted">
-                仍可前往 <a href="/query">数据查询</a> 按流水号、托盘码、工单等条件检索，或到
+                仍可前往 <a href="@($"/query?q={Uri.EscapeDataString(result.Query)}")">按「@result.Query」到数据查询检索</a>，或到
                 <a href="/trace">产品数字档案</a> 使用零部件正向追溯、成品反向追溯与完整档案。
             </p>
         </section>
     }
     else if (result.NeedsDisambiguation)
     {
+        var visibleCandidates = FilteredCandidates(result);
         <section class="dt-lookup-results" data-testid="lookup-candidates">
             <div class="dt-lookup-results-head">
                 <div>
@@ -92,13 +124,46 @@
                         输入「@result.Query」 · 可能类型：@string.Join("、", result.DetectedKinds.Select(kind => kind.DisplayName()))
                     </div>
                 </div>
-                <span class="dt-lookup-result-count">@result.Candidates.Count 项</span>
+                <span class="dt-lookup-result-count">@visibleCandidates.Count / @result.Candidates.Count 项</span>
             </div>
 
+            @if (result.DetectedKinds.Count > 1 || result.Candidates.Count > 5)
+            {
+                <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-2">
+                    @if (result.DetectedKinds.Count > 1)
+                    {
+                        <MudStack Row="true" Spacing="1" Class="flex-wrap">
+                            <MudChip T="string" Size="Size.Small"
+                                     Color="@(_candidateKindFilter is null ? Color.Primary : Color.Default)"
+                                     Variant="@(_candidateKindFilter is null ? Variant.Filled : Variant.Outlined)"
+                                     OnClick="() => _candidateKindFilter = null">
+                                全部 (@result.Candidates.Count)
+                            </MudChip>
+                            @foreach (var kind in result.DetectedKinds)
+                            {
+                                var count = result.Candidates.Count(c => c.Kind == kind);
+                                <MudChip T="string" Size="Size.Small"
+                                         Color="@(_candidateKindFilter == kind ? Color.Primary : Color.Default)"
+                                         Variant="@(_candidateKindFilter == kind ? Variant.Filled : Variant.Outlined)"
+                                         OnClick="() => _candidateKindFilter = kind">
+                                    @kind.DisplayName() (@count)
+                                </MudChip>
+                            }
+                        </MudStack>
+                    }
+                    @if (result.Candidates.Count > 5)
+                    {
+                        <MudTextField T="string" @bind-Value="_candidateFilter" Immediate="true" Clearable="true"
+                                      Placeholder="在结果中过滤" Margin="Margin.Dense" Variant="Variant.Outlined"
+                                      Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+                    }
+                </div>
+            }
+
             <div class="dt-lookup-candidate-list">
-                @for (var index = 0; index < result.Candidates.Count; index++)
+                @for (var index = 0; index < visibleCandidates.Count; index++)
                 {
-                    var candidate = result.Candidates[index];
+                    var candidate = visibleCandidates[index];
                     <a class="dt-lookup-candidate"
                        href="@candidate.TargetUrl"
                        data-testid="lookup-candidate-@index"
@@ -152,6 +217,9 @@ else if (!_loading && _error is null)
 }
 
 @code {
+    private const string HistoryStorageKey = "dtLookupHistory";
+    private const int MaxHistoryItems = 6;
+
     private static readonly UniversalLookupKind[] SupportedKinds =
     [
         UniversalLookupKind.ProductSerial,
@@ -166,11 +234,35 @@ else if (!_loading && _error is null)
     [SupplyParameterFromQuery(Name = "q")]
     public string? Q { get; set; }
 
+    private ElementReference _inputRef;
     private string _query = "";
     private string? _error;
     private UniversalLookupResult? _result;
     private bool _loading;
     private string? _lastParameterQuery;
+    private UniversalLookupKind? _candidateKindFilter;
+    private string _candidateFilter = "";
+    private List<string> _history = [];
+    private CancellationTokenSource? _searchCts;
+    private bool _disposed;
+
+    protected override async Task OnAfterRenderAsync(bool firstRender)
+    {
+        if (!firstRender)
+        {
+            return;
+        }
+
+        await LoadHistoryAsync();
+        try
+        {
+            await _inputRef.FocusAsync();
+        }
+        catch
+        {
+            // 测试宿主或未挂载场景忽略聚焦失败
+        }
+    }
 
     protected override async Task OnParametersSetAsync()
     {
@@ -181,7 +273,7 @@ else if (!_loading && _error is null)
             {
                 _lastParameterQuery = incoming;
                 _query = incoming;
-                await SearchAsync();
+                await SearchAsync(syncUrl: false);
             }
         }
     }
@@ -189,10 +281,10 @@ else if (!_loading && _error is null)
     private async Task SubmitAsync()
     {
         _lastParameterQuery = _query?.Trim();
-        await SearchAsync();
+        await SearchAsync(syncUrl: true);
     }
 
-    private async Task SearchAsync()
+    private async Task SearchAsync(bool syncUrl)
     {
         if (_loading)
         {
@@ -202,21 +294,42 @@ else if (!_loading && _error is null)
         var query = _query?.Trim() ?? "";
         _error = null;
         _result = null;
+        _candidateKindFilter = null;
+        _candidateFilter = "";
         if (query.Length == 0)
         {
             _error = "请输入或扫描产品 SN、托盘码、工单号、零部件序列号、零部件批次号、MES 回执号或质量异常单号。";
             return;
         }
 
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
+        _searchCts = new CancellationTokenSource();
+
         _loading = true;
         try
         {
-            var result = await Lookup.LookupAsync(query);
+            var result = await Lookup.LookupAsync(query, _searchCts.Token);
+            if (_disposed)
+            {
+                return;
+            }
+
             _result = result;
+            await RecordHistoryAsync(query);
+
             if (result.Unique is { } unique)
             {
                 OpenCandidate(unique);
             }
+            else if (syncUrl)
+            {
+                SyncUrl(query);
+            }
+        }
+        catch (OperationCanceledException)
+        {
+            // 被新查询或页面销毁取消
         }
         catch (Exception ex)
         {
@@ -229,6 +342,128 @@ else if (!_loading && _error is null)
         }
     }
 
+    private async Task ClearQueryAsync()
+    {
+        _query = "";
+        _error = null;
+        _result = null;
+        _candidateKindFilter = null;
+        _candidateFilter = "";
+        _lastParameterQuery = null;
+        SyncUrl(null);
+        try
+        {
+            await _inputRef.FocusAsync();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private async Task ApplyKindSampleAsync(UniversalLookupKind kind)
+    {
+        _query = kind switch
+        {
+            UniversalLookupKind.ProductSerial => "SN-001",
+            UniversalLookupKind.Pallet => "PLT-0007",
+            UniversalLookupKind.WorkOrder => "WO-2026-001",
+            UniversalLookupKind.ComponentSerial => "CMP-001",
+            UniversalLookupKind.ComponentBatch => "BATCH-A",
+            UniversalLookupKind.MesReceipt => "MES-001",
+            UniversalLookupKind.QualityIncident => "QI-2026-001",
+            _ => _query
+        };
+        try
+        {
+            await _inputRef.FocusAsync();
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
+    private async Task RunHistoryAsync(string item)
+    {
+        _query = item;
+        _lastParameterQuery = item;
+        await SearchAsync(syncUrl: true);
+    }
+
+    private IReadOnlyList<UniversalLookupCandidate> FilteredCandidates(UniversalLookupResult result)
+    {
+        IEnumerable<UniversalLookupCandidate> list = result.Candidates;
+        if (_candidateKindFilter is { } kind)
+        {
+            list = list.Where(c => c.Kind == kind);
+        }
+
+        if (!string.IsNullOrWhiteSpace(_candidateFilter))
+        {
+            var term = _candidateFilter.Trim();
+            list = list.Where(c =>
+                c.Title.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || c.Subtitle.Contains(term, StringComparison.OrdinalIgnoreCase)
+                || (!string.IsNullOrEmpty(c.SerialNo) && c.SerialNo.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
+        return list.ToList();
+    }
+
+    private void SyncUrl(string? query)
+    {
+        var target = string.IsNullOrWhiteSpace(query)
+            ? "lookup"
+            : $"lookup?q={Uri.EscapeDataString(query)}";
+        if (string.Equals(Nav.ToBaseRelativePath(Nav.Uri), target, StringComparison.Ordinal))
+        {
+            return;
+        }
+
+        Nav.NavigateTo(target, replace: true);
+    }
+
+    private async Task LoadHistoryAsync()
+    {
+        try
+        {
+            var raw = await Js.InvokeAsync<string?>("localStorage.getItem", HistoryStorageKey);
+            if (!string.IsNullOrWhiteSpace(raw))
+            {
+                var items = JsonSerializer.Deserialize<List<string>>(raw);
+                if (items is not null)
+                {
+                    _history = items.Where(x => !string.IsNullOrWhiteSpace(x)).Take(MaxHistoryItems).ToList();
+                    StateHasChanged();
+                }
+            }
+        }
+        catch
+        {
+            // localStorage 不可用时忽略
+        }
+    }
+
+    private async Task RecordHistoryAsync(string query)
+    {
+        _history.RemoveAll(x => string.Equals(x, query, StringComparison.OrdinalIgnoreCase));
+        _history.Insert(0, query);
+        if (_history.Count > MaxHistoryItems)
+        {
+            _history.RemoveRange(MaxHistoryItems, _history.Count - MaxHistoryItems);
+        }
+
+        try
+        {
+            await Js.InvokeVoidAsync("localStorage.setItem", HistoryStorageKey, JsonSerializer.Serialize(_history));
+        }
+        catch
+        {
+            // ignore
+        }
+    }
+
     private void OpenCandidate(UniversalLookupCandidate candidate)
     {
         if (string.IsNullOrWhiteSpace(candidate.TargetUrl))
@@ -237,5 +472,12 @@ else if (!_loading && _error is null)
         }
 
         Nav.NavigateTo(candidate.TargetUrl);
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _searchCts?.Cancel();
+        _searchCts?.Dispose();
     }
 }

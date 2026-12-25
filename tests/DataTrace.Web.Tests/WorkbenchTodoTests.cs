@@ -281,4 +281,24 @@ public class WorkbenchTodoTests : WebTestBase
         var cardKeys = cut.FindAll(".dt-workbench-card").Select(card => card.GetAttribute("data-card-key")).ToList();
         Assert.Equal(["dashboard", "query", "reports"], cardKeys);
     }
+
+    [Fact]
+    public void Operator_workbench_filters_only_actionable_items_and_shows_actionable_chip()
+    {
+        UseRole(AppRoles.Operator);
+        var alarms = new Mock<IAlarmIncidents>();
+        alarms.Setup(a => a.ListAttentionAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new AlarmIncidentDraft { Key = "a1", Message = "主轴过载", ExplicitStatus = AlarmIncidentState.Raised }
+            ]);
+        Context.Services.AddSingleton(alarms.Object);
+
+        var cut = Context.Render<Workbench>();
+        cut.WaitForAssertion(() => Assert.Equal(4, cut.FindAll("tr[data-todo-key]").Count));
+        Assert.Contains("1 类待处理", cut.Markup);
+
+        cut.Find("input[type='checkbox']").Change(true);
+        cut.WaitForAssertion(() => Assert.Single(cut.FindAll("tr[data-todo-key]")));
+        Assert.Equal("alarms-to-take", cut.Find("tr[data-todo-key]").GetAttribute("data-todo-key"));
+    }
 }
