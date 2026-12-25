@@ -1,8 +1,19 @@
+@using System.Text.Json
 @using DataTrace.Application.AiAssistant
+@using DataTrace.Application.Alarms
+@using DataTrace.Application.Quality
+@using DataTrace.Domain.Enums
 @using DataTrace.Web.Services
+@using Microsoft.AspNetCore.Components.Authorization
 @implements IAsyncDisposable
 @inject AiAssistantUiState UiState
 @inject IJSRuntime Js
+@inject IDialogService DialogService
+@inject IAlarmIncidents AlarmIncidents
+@inject IQualityIncidentService QualityIncidents
+@inject AuthenticationStateProvider Auth
+@inject NavigationManager Nav
+@inject DtToast Toast
 
 @if (UiState.ContextPage.SuggestedQuestions.Count > 0 && UiState.Messages.Count == 0)
 {
@@ -19,6 +30,40 @@
     </div>
 }
 
+@if (UiState.LatestCharts.Count > 0)
+{
+    <div class="dt-ai-charts">
+        @for (var i = 0; i < UiState.LatestCharts.Count; i++)
+        {
+            var chart = UiState.LatestCharts[i];
+            <div class="dt-ai-chart-card">
+                <MudText Typo="Typo.caption" Class="dt-muted mb-1">@chart.Title</MudText>
+                <div id="@($"dt-ai-chart-{i}")" class="dt-ai-chart-canvas"></div>
+            </div>
+        }
+    </div>
+}
+
+@if (UiState.LatestProposals.Count > 0)
+{
+    <div class="dt-ai-proposals" aria-label="待确认动作">
+        <MudText Typo="Typo.overline" Class="dt-muted">人工确认后执行</MudText>
+        <div class="d-flex flex-wrap gap-2">
+            @foreach (var proposal in UiState.LatestProposals)
+            {
+                <MudTooltip Text="@proposal.Description">
+                    <MudButton Size="Size.Small"
+                               Variant="Variant.Outlined"
+                               Color="@(proposal.Kind == "navigate" ? Color.Primary : Color.Warning)"
+                               OnClick="@(() => HandleProposalAsync(proposal))">
+                        @proposal.Label
+                    </MudButton>
+                </MudTooltip>
+            }
+        </div>
+    </div>
+}
+
 <div class="dt-deep-chat-host">
     <deep-chat @ref="_deepChatEl" class="dt-deep-chat" style="width: 100%; height: 100%;"></deep-chat>
 </div>
@@ -30,11 +75,13 @@
     private DotNetObjectReference<AiChatBody>? _selfRef;
     private string? _lastRoute;
     private int _lastMessageCount;
+    private bool _chartsDirty;
 
     protected override void OnInitialized()
     {
         _lastRoute = UiState.ContextPage.Route;
         _lastMessageCount = UiState.Messages.Count;
+        _chartsDirty = UiState.LatestCharts.Count > 0;
         UiState.Changed += OnUiStateChanged;
     }
 
@@ -59,6 +106,11 @@
             }
             catch (JSException)
             {
+            }
+
+            if (UiState.LatestCharts.Count > 0)
+            {
+                await RenderChartsAsync();
             }
 
             return;
@@ -87,6 +139,31 @@
             {
             }
         }
+
+        if (_chartsDirty && UiState.LatestCharts.Count > 0)
+        {
+            _chartsDirty = false;
+            await RenderChartsAsync();
+        }
+    }
+
+    private async Task RenderChartsAsync()
+    {
+        try
+        {
+            var payload = UiState.LatestCharts.Select(c => new
+            {
+                title = c.Title,
+                chartType = c.ChartType,
+                labels = c.Labels,
+                unit = c.Unit,
+                series = c.Series.Select(s => new { name = s.Name, values = s.Values })
+            }).ToArray();
+            await Js.InvokeVoidAsync("dtAiChart.renderAll", (object)payload);
+        }
+        catch (JSException)
+        {
+        }
     }
 
     [JSInvokable]
@@ -99,6 +176,96 @@
         _lastMessageCount = UiState.Messages.Count;
         UiState.Notify();
         return InvokeAsync(StateHasChanged);
+    }
+
+    [JSInvokable]
+    public Task OnAiExtras(string chartsJson, string proposalsJson)
+    {
+        try
+        {
+            var opts = new JsonSerializerOptions(JsonSerializerDefaults.Web);
+            var charts = JsonSerializer.Deserialize<List<AiChartSpec>>(chartsJson, opts);
+            var proposals = JsonSerializer.Deserialize<List<AiActionProposal>>(proposalsJson, opts);
+            UiState.SetExtras(charts, proposals);
+            _chartsDirty = charts is { Count: > 0 };
+        }
+        catch (JsonException)
+        {
+        }
+
+        return InvokeAsync(StateHasChanged);
+    }
+
+    private async Task HandleProposalAsync(AiActionProposal proposal)
+    {
+        if (proposal.Kind == "navigate" && !string.IsNullOrWhiteSpace(proposal.Link))
+        {
+            if (OnNavigated.HasDelegate)
+            {
+                await OnNavigated.InvokeAsync();
+            }
+
+            Nav.NavigateTo(proposal.Link);
+            return;
+        }
+
+        var confirmed = await DialogService.ShowMessageBox(
+            title: proposal.Label,
+            message: $"{proposal.Description}\n\n确认执行该操作吗？（将写入业务记录与审计日志）",
+            yesText: "确认执行",
+            cancelText: "取消");
+
+        if (confirmed != true)
+        {
+            return;
+        }
+
+        var authState = await Auth.GetAuthenticationStateAsync();
+        var userName = authState.User.Identity?.Name ?? "operator";
+        var roles = authState.User.Claims
+            .Where(c => c.Type == System.Security.Claims.ClaimTypes.Role)
+            .Select(c => c.Value)
+            .ToArray();
+
+        try
+        {
+            if (proposal.Kind == "acknowledge_alarm" && proposal.AlarmId is { } alarmId)
+            {
+                var res = await AlarmIncidents.AcknowledgeAsync(alarmId, userName);
+                if (!res.Found)
+                {
+                    Toast.Add($"未找到报警 #{alarmId}", Severity.Warning);
+                }
+                else if (res.AlreadyTaken)
+                {
+                    Toast.Add($"报警 #{alarmId} 已被 {res.TakenBy} 接手", Severity.Info);
+                }
+                else
+                {
+                    Toast.Add($"已接手报警 #{alarmId}", Severity.Success);
+                }
+            }
+            else if (proposal.Kind == "create_quality_incident")
+            {
+                var incidentId = await QualityIncidents.CreateAsync(
+                    new CreateQualityIncidentRequest
+                    {
+                        RequestId = Guid.NewGuid(),
+                        MonthKey = DateTime.Now.ToString("yyyy-MM"),
+                        Title = proposal.DraftTitle ?? proposal.Label,
+                        Description = proposal.DraftDescription ?? proposal.Description,
+                        StationId = proposal.StationId,
+                        SourceAlarmId = proposal.AlarmId,
+                        Severity = QualityIncidentSeverity.Medium
+                    },
+                    new QualityIncidentActor(userName, roles));
+                Toast.Add($"已创建质量异常单 #{incidentId}", Severity.Success);
+            }
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"执行失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
     }
 
     private async Task AskSuggestionAsync(string suggestion)

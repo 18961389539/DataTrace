@@ -569,8 +569,18 @@ window.dtDeepChat = {
         el.connect = {
             url: '/api/ai/chat',
             method: 'POST',
+            stream: true,
             credentials: 'same-origin',
             additionalBodyProps: { pageUri: options.pageUri || '/' }
+        };
+        el.responseInterceptor = function (response) {
+            if (response && (Array.isArray(response.charts) || Array.isArray(response.proposals)) && dotNetRef) {
+                dotNetRef.invokeMethodAsync(
+                    'OnAiExtras',
+                    JSON.stringify(response.charts || []),
+                    JSON.stringify(response.proposals || []));
+            }
+            return response;
         };
         el.textInput = {
             placeholder: { text: '问产线数据…（Enter 发送，Shift+Enter 换行）' }
@@ -643,5 +653,53 @@ window.dtDeepChat = {
         if (typeof el.clearMessages === 'function') {
             el.clearMessages(false);
         }
+    }
+};
+
+// 8.8 AI 内嵌 ECharts 图表渲染：复用全局 echarts.min.js。
+window.dtAiChart = {
+    renderAll: function (specs) {
+        if (!window.echarts || !Array.isArray(specs)) return;
+        var isDark = document.documentElement.classList.contains('dt-dark')
+            || (window.dtTheme && window.dtTheme.get && window.dtTheme.get());
+        var textColor = isDark ? '#cbd5e1' : '#334155';
+        var splitColor = isDark ? 'rgba(148,163,184,0.18)' : 'rgba(15,23,42,0.08)';
+
+        specs.forEach(function (spec, idx) {
+            var dom = document.getElementById('dt-ai-chart-' + idx);
+            if (!dom) return;
+            var instance = window.echarts.getInstanceByDom(dom) || window.echarts.init(dom);
+            var isBar = spec.chartType === 'bar';
+            instance.setOption({
+                backgroundColor: 'transparent',
+                tooltip: { trigger: 'axis' },
+                legend: {
+                    top: 2,
+                    textStyle: { color: textColor, fontSize: 11 }
+                },
+                grid: { left: 42, right: 16, top: 30, bottom: 28 },
+                xAxis: {
+                    type: 'category',
+                    data: spec.labels || [],
+                    axisLabel: { color: textColor, fontSize: 10 }
+                },
+                yAxis: {
+                    type: 'value',
+                    name: spec.unit || '',
+                    nameTextStyle: { color: textColor, fontSize: 10 },
+                    axisLabel: { color: textColor, fontSize: 10 },
+                    splitLine: { lineStyle: { color: splitColor } }
+                },
+                series: (spec.series || []).map(function (s) {
+                    return {
+                        name: s.name,
+                        type: isBar ? 'bar' : 'line',
+                        smooth: !isBar,
+                        data: s.values || []
+                    };
+                })
+            }, true);
+            instance.resize();
+        });
     }
 };

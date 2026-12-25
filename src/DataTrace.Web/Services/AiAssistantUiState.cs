@@ -18,6 +18,10 @@ public sealed class AiAssistantUiState
 
     public List<AiChatMessage> Messages { get; } = [];
 
+    public List<AiChartSpec> LatestCharts { get; } = [];
+
+    public List<AiActionProposal> LatestProposals { get; } = [];
+
     public event Action? Changed;
 
     public void Toggle()
@@ -61,6 +65,25 @@ public sealed class AiAssistantUiState
     public void ClearMessages()
     {
         Messages.Clear();
+        LatestCharts.Clear();
+        LatestProposals.Clear();
+        Notify();
+    }
+
+    public void SetExtras(IReadOnlyList<AiChartSpec>? charts, IReadOnlyList<AiActionProposal>? proposals)
+    {
+        LatestCharts.Clear();
+        if (charts is { Count: > 0 })
+        {
+            LatestCharts.AddRange(charts);
+        }
+
+        LatestProposals.Clear();
+        if (proposals is { Count: > 0 })
+        {
+            LatestProposals.AddRange(proposals);
+        }
+
         Notify();
     }
 

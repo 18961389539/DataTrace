@@ -72,6 +72,7 @@ builder.Services.AddHttpClient<DataTrace.Application.AiAssistant.OpenAiCompatibl
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiChatClient>(sp =>
     sp.GetRequiredService<DataTrace.Application.AiAssistant.OpenAiCompatibleChatClient>());
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiDataHub, DataTrace.Application.AiAssistant.AiDataHub>();
+builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiToolExecutor, DataTrace.Application.AiAssistant.AiToolExecutor>();
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiAssistantService, DataTrace.Application.AiAssistant.AiAssistantService>();
 builder.Services.AddScoped<DataTrace.Web.Services.AiAssistantUiState>();
 
@@ -943,7 +944,7 @@ app.MapPost("/api/files/json-upload", async (HttpContext http, JsonUploadService
     });
 }).RequireAuthorization("Config").DisableAntiforgery();
 
-// 内置 AI 助手对话接口（供 deep-chat 控件调用，只读查询与分析）。
+// 内置 AI 助手对话接口（供 deep-chat 控件调用，支持 SSE 流式进度与结果返回）。
 app.MapPost("/api/ai/chat", async (
     HttpContext http,
     DataTrace.Application.AiAssistant.IAiAssistantService assistant,
@@ -986,41 +987,87 @@ app.MapPost("/api/ai/chat", async (
         .Select(c => c.Value)
         .ToList();
 
-    var answer = await assistant.AskAsync(
-        new DataTrace.Application.AiAssistant.AiChatRequest(
-            Question: question,
-            Page: page,
-            History: history,
-            UserName: http.User.Identity?.Name,
-            Roles: roles),
-        cancellationToken);
+    var chatRequest = new DataTrace.Application.AiAssistant.AiChatRequest(
+        Question: question,
+        Page: page,
+        History: history,
+        UserName: http.User.Identity?.Name,
+        Roles: roles);
 
-    var sb = new System.Text.StringBuilder(answer.Text.Trim());
-    if (!string.IsNullOrWhiteSpace(answer.Caution))
+    var wantsStream = http.Request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
+                      || string.Equals(http.Request.Query["stream"], "true", StringComparison.OrdinalIgnoreCase);
+
+    if (!wantsStream)
     {
-        sb.AppendLine().AppendLine().Append("> ⚠ ").Append(answer.Caution.Trim());
+        var answer = await assistant.AskAsync(chatRequest, cancellationToken);
+        return Results.Ok(new
+        {
+            text = FormatAiAnswerMarkdown(answer),
+            charts = answer.Charts,
+            proposals = answer.Proposals
+        });
     }
 
-    if (answer.Evidence.Count > 0)
+    http.Response.StatusCode = StatusCodes.Status200OK;
+    http.Response.ContentType = "text/event-stream; charset=utf-8";
+    http.Response.Headers.CacheControl = "no-cache";
+    await http.Response.StartAsync(cancellationToken);
+
+    var writeLock = new SemaphoreSlim(1, 1);
+    async Task WriteSseAsync(object payload)
     {
-        sb.AppendLine().AppendLine().AppendLine("**证据（可追溯）**");
-        foreach (var e in answer.Evidence)
+        await writeLock.WaitAsync(cancellationToken);
+        try
         {
-            var linkPart = !string.IsNullOrEmpty(e.Link) ? $" — [查看原始记录]({e.Link})" : string.Empty;
-            sb.AppendLine($"- `{e.Source}` {e.Title}：{e.Summary}{linkPart}");
+            var json = System.Text.Json.JsonSerializer.Serialize(payload, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+            await http.Response.WriteAsync($"data: {json}\n\n", cancellationToken);
+            await http.Response.Body.FlushAsync(cancellationToken);
+        }
+        finally
+        {
+            writeLock.Release();
         }
     }
 
-    var navActions = answer.Actions.Where(a => a.Kind == "navigate" && !string.IsNullOrEmpty(a.Link)).ToList();
-    if (navActions.Count > 0)
+    var emittedToolLine = false;
+    var streamAnswer = await assistant.AskStreamAsync(
+        chatRequest,
+        async toolName =>
+        {
+            emittedToolLine = true;
+            await WriteSseAsync(new { text = $"> ⏳ 正在调用只读工具：`{toolName}`…\n" });
+        },
+        cancellationToken);
+
+    var markdown = FormatAiAnswerMarkdown(streamAnswer);
+    if (emittedToolLine)
     {
-        sb.AppendLine().Append("快捷入口：")
-          .Append(string.Join(" · ", navActions.Select(a => $"[{a.Label}]({a.Link})")));
+        markdown = "\n" + markdown;
     }
 
-    sb.AppendLine().AppendLine().Append($"*{answer.SafetyNote}*");
+    const int chunkSize = 80;
+    for (var i = 0; i < markdown.Length; i += chunkSize)
+    {
+        var len = Math.Min(chunkSize, markdown.Length - i);
+        var isLast = i + len >= markdown.Length;
+        var chunk = markdown.Substring(i, len);
+        if (isLast)
+        {
+            await WriteSseAsync(new
+            {
+                text = chunk,
+                charts = streamAnswer.Charts,
+                proposals = streamAnswer.Proposals
+            });
+        }
+        else
+        {
+            await WriteSseAsync(new { text = chunk });
+            await Task.Delay(12, cancellationToken);
+        }
+    }
 
-    return Results.Ok(new { text = sb.ToString() });
+    return Results.Empty;
 }).RequireAuthorization().DisableAntiforgery();
 
 // 导出即拿即用，留一天足够应付下载失败重试；再久的基本都是崩溃残留。
@@ -1120,6 +1167,35 @@ using var tray = TrayIconHost.TryStartIfEnabled(
     WindowsHosting.IsWindowsService());
 
 app.Run();
+
+static string FormatAiAnswerMarkdown(DataTrace.Application.AiAssistant.AiAnswer answer)
+{
+    var sb = new System.Text.StringBuilder(answer.Text.Trim());
+    if (!string.IsNullOrWhiteSpace(answer.Caution))
+    {
+        sb.AppendLine().AppendLine().Append("> ⚠ ").Append(answer.Caution.Trim());
+    }
+
+    if (answer.Evidence.Count > 0)
+    {
+        sb.AppendLine().AppendLine().AppendLine("**证据（可追溯）**");
+        foreach (var e in answer.Evidence)
+        {
+            var linkPart = !string.IsNullOrEmpty(e.Link) ? $" — [查看原始记录]({e.Link})" : string.Empty;
+            sb.AppendLine($"- `{e.Source}` {e.Title}：{e.Summary}{linkPart}");
+        }
+    }
+
+    var navActions = answer.Actions.Where(a => a.Kind == "navigate" && !string.IsNullOrEmpty(a.Link)).ToList();
+    if (navActions.Count > 0)
+    {
+        sb.AppendLine().Append("快捷入口：")
+          .Append(string.Join(" · ", navActions.Select(a => $"[{a.Label}]({a.Link})")));
+    }
+
+    sb.AppendLine().AppendLine().Append($"*{answer.SafetyNote}*");
+    return sb.ToString();
+}
 
 internal sealed record AiChatApiMessage(string Role, string? Text);
 

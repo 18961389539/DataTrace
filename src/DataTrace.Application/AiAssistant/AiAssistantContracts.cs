@@ -136,6 +136,30 @@ public sealed record AiSuggestedAction(
     string? Draft = null,
     string? ConfirmHint = null);
 
+/// <summary>图表序列（用于 ECharts 内嵌渲染）。</summary>
+public sealed record AiChartSeries(
+    string Name,
+    IReadOnlyList<double> Values);
+
+/// <summary>结构化图表描述（由只读工具真实数据生成，不让大模型编造数字）。</summary>
+public sealed record AiChartSpec(
+    string Title,
+    string ChartType,
+    IReadOnlyList<string> Labels,
+    IReadOnlyList<AiChartSeries> Series,
+    string? Unit = null);
+
+/// <summary>人机确认动作卡片：仅生成待确认提案，由操作员/工程师在弹窗确认后执行。</summary>
+public sealed record AiActionProposal(
+    string Kind,
+    string Label,
+    string Description,
+    long? AlarmId = null,
+    int? StationId = null,
+    string? DraftTitle = null,
+    string? DraftDescription = null,
+    string? Link = null);
+
 /// <summary>一条助手回答。</summary>
 public sealed record AiAnswer(
     string Text,
@@ -143,7 +167,9 @@ public sealed record AiAnswer(
     IReadOnlyList<AiSuggestedAction> Actions,
     string Mode,
     bool UsedModel,
-    string? Caution = null)
+    string? Caution = null,
+    IReadOnlyList<AiChartSpec>? Charts = null,
+    IReadOnlyList<AiActionProposal>? Proposals = null)
 {
     /// <summary>权限与安全提示，界面固定展示。</summary>
     public string SafetyNote
@@ -210,9 +236,16 @@ public static class AiPermissionPolicy
         "get_record_detail",
         "query_sessions",
         "get_report",
+        "get_hourly_output",
+        "get_shift_report",
+        "get_defect_top",
         "get_trend",
         "get_process_capability",
-        "get_line_status"
+        "get_line_status",
+        "trace_product",
+        "search_fault_kb",
+        "propose_config_draft",
+        "propose_action"
     ];
 
     /// <summary>写入类工具名永远不在助手可调用列表里。</summary>

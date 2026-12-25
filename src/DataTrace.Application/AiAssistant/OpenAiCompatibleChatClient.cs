@@ -14,6 +14,14 @@ public interface IAiChatClient
     Task<string> CompleteAsync(
         IReadOnlyList<(string Role, string Content)> messages,
         CancellationToken cancellationToken = default);
+
+    Task<(string Text, IReadOnlyList<AiToolTrace> Traces)> CompleteWithToolsAsync(
+        IReadOnlyList<(string Role, string Content)> messages,
+        IAiToolExecutor? toolExecutor,
+        CancellationToken cancellationToken = default,
+        Func<string, Task>? onToolStatus = null)
+        => CompleteAsync(messages, cancellationToken)
+            .ContinueWith(t => (t.GetAwaiter().GetResult(), (IReadOnlyList<AiToolTrace>)[]), cancellationToken);
 }
 
 /// <summary>
@@ -38,9 +46,17 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
     public bool IsAvailable => _options.IsConfigured && _options.Mode != AiAssistantMode.RulesOnly;
 
-    public async Task<string> CompleteAsync(
+    public Task<string> CompleteAsync(
         IReadOnlyList<(string Role, string Content)> messages,
         CancellationToken cancellationToken = default)
+        => CompleteWithToolsAsync(messages, null, cancellationToken, null)
+            .ContinueWith(t => t.GetAwaiter().GetResult().Text, cancellationToken);
+
+    public async Task<(string Text, IReadOnlyList<AiToolTrace> Traces)> CompleteWithToolsAsync(
+        IReadOnlyList<(string Role, string Content)> messages,
+        IAiToolExecutor? toolExecutor,
+        CancellationToken cancellationToken = default,
+        Func<string, Task>? onToolStatus = null)
     {
         if (!IsAvailable)
         {
@@ -50,15 +66,159 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         var baseUrl = _options.BaseUrl!.TrimEnd('/');
         var protocol = ResolveProtocol(baseUrl);
         var url = BuildEndpointUrl(baseUrl, protocol);
-        var payloadJson = protocol == AiApiProtocol.Responses
-            ? BuildResponsesPayload(messages)
-            : BuildChatCompletionsPayload(messages);
+        var tools = toolExecutor?.Tools ?? [];
+        var traces = new List<AiToolTrace>();
 
+        const int maxToolRounds = 5;
+
+        if (protocol == AiApiProtocol.Responses)
+        {
+            var (instructions, inputItems) = PrepareResponsesInput(messages);
+            var toolDtos = tools.Count > 0
+                ? tools.Select(t => new ResponsesToolDto
+                {
+                    Name = t.Name,
+                    Description = t.Description,
+                    Parameters = t.ParametersSchema
+                }).ToList()
+                : null;
+
+            for (var round = 0; round <= maxToolRounds; round++)
+            {
+                var payload = new ResponsesRequest
+                {
+                    Model = _options.Model!,
+                    Instructions = instructions,
+                    Input = inputItems,
+                    Tools = round < maxToolRounds ? toolDtos : null,
+                    MaxOutputTokens = _options.MaxTokens,
+                    Temperature = _options.Temperature
+                };
+                var body = await SendPostAsync(url, JsonSerializer.Serialize(payload, JsonDefaults.Options), cancellationToken)
+                    .ConfigureAwait(false);
+
+                var parsed = JsonSerializer.Deserialize<ResponsesResponse>(body, JsonDefaults.Options);
+                var calls = ExtractResponsesToolCalls(parsed);
+                if (calls.Count == 0 || toolExecutor is null || round == maxToolRounds)
+                {
+                    var text = ExtractResponsesText(parsed);
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        throw new InvalidOperationException("AI 模型返回空内容");
+                    }
+
+                    return (text.Trim(), traces);
+                }
+
+                foreach (var call in calls)
+                {
+                    if (onToolStatus is not null)
+                    {
+                        await onToolStatus(call.Name).ConfigureAwait(false);
+                    }
+
+                    var (resultJson, trace) = await toolExecutor
+                        .ExecuteAsync(call.Name, call.ArgumentsJson, cancellationToken)
+                        .ConfigureAwait(false);
+                    traces.Add(trace);
+
+                    inputItems.Add(new
+                    {
+                        type = "function_call",
+                        call_id = call.CallId,
+                        name = call.Name,
+                        arguments = call.ArgumentsJson
+                    });
+                    inputItems.Add(new
+                    {
+                        type = "function_call_output",
+                        call_id = call.CallId,
+                        output = resultJson
+                    });
+                }
+            }
+        }
+        else
+        {
+            var chatMessages = messages
+                .Select(m => (object)new ChatMessageDto { Role = m.Role, Content = m.Content })
+                .ToList();
+            var toolDtos = tools.Count > 0
+                ? tools.Select(t => new ChatToolDto
+                {
+                    Function = new ChatFunctionDefDto
+                    {
+                        Name = t.Name,
+                        Description = t.Description,
+                        Parameters = t.ParametersSchema
+                    }
+                }).ToList()
+                : null;
+
+            for (var round = 0; round <= maxToolRounds; round++)
+            {
+                var payload = new ChatCompletionRequest
+                {
+                    Model = _options.Model!,
+                    Messages = chatMessages,
+                    Tools = round < maxToolRounds ? toolDtos : null,
+                    MaxTokens = _options.MaxTokens,
+                    Temperature = _options.Temperature
+                };
+                var body = await SendPostAsync(url, JsonSerializer.Serialize(payload, JsonDefaults.Options), cancellationToken)
+                    .ConfigureAwait(false);
+
+                var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, JsonDefaults.Options);
+                var msg = parsed?.Choices?.FirstOrDefault()?.Message;
+                if (msg?.ToolCalls is not { Count: > 0 } calls || toolExecutor is null || round == maxToolRounds)
+                {
+                    var text = msg?.Content;
+                    if (string.IsNullOrWhiteSpace(text))
+                    {
+                        throw new InvalidOperationException("AI 模型返回空内容");
+                    }
+
+                    return (text.Trim(), traces);
+                }
+
+                chatMessages.Add(new
+                {
+                    role = "assistant",
+                    content = msg.Content,
+                    tool_calls = calls
+                });
+
+                foreach (var call in calls)
+                {
+                    var name = call.Function?.Name ?? "";
+                    var args = call.Function?.Arguments ?? "{}";
+                    if (onToolStatus is not null)
+                    {
+                        await onToolStatus(name).ConfigureAwait(false);
+                    }
+
+                    var (resultJson, trace) = await toolExecutor
+                        .ExecuteAsync(name, args, cancellationToken)
+                        .ConfigureAwait(false);
+                    traces.Add(trace);
+
+                    chatMessages.Add(new
+                    {
+                        role = "tool",
+                        tool_call_id = call.Id,
+                        content = resultJson
+                    });
+                }
+            }
+        }
+
+        throw new InvalidOperationException("AI 模型工具调用轮次超限");
+    }
+
+    private async Task<string> SendPostAsync(string url, string payloadJson, CancellationToken cancellationToken)
+    {
         using var request = new HttpRequestMessage(HttpMethod.Post, url);
-        request.Content = new StringContent(
-            payloadJson,
-            Encoding.UTF8,
-            "application/json");
+        request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
         if (!string.IsNullOrWhiteSpace(_options.ApiKey))
         {
             request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
@@ -77,15 +237,7 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
                 throw new HttpRequestException($"AI 模型返回 {(int)response.StatusCode}");
             }
 
-            var text = protocol == AiApiProtocol.Responses
-                ? ExtractResponsesText(body)
-                : ExtractChatCompletionsText(body);
-            if (string.IsNullOrWhiteSpace(text))
-            {
-                throw new InvalidOperationException("AI 模型返回空内容");
-            }
-
-            return text.Trim();
+            return body;
         }
         catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
@@ -129,21 +281,8 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
             : $"{baseUrl}/v1/chat/completions";
     }
 
-    private string BuildChatCompletionsPayload(IReadOnlyList<(string Role, string Content)> messages)
-    {
-        var payload = new ChatCompletionRequest
-        {
-            Model = _options.Model!,
-            Messages = messages
-                .Select(m => new ChatMessageDto { Role = m.Role, Content = m.Content })
-                .ToList(),
-            MaxTokens = _options.MaxTokens,
-            Temperature = _options.Temperature
-        };
-        return JsonSerializer.Serialize(payload, JsonDefaults.Options);
-    }
-
-    private string BuildResponsesPayload(IReadOnlyList<(string Role, string Content)> messages)
+    private static (string? Instructions, List<object> InputItems) PrepareResponsesInput(
+        IReadOnlyList<(string Role, string Content)> messages)
     {
         var systemParts = messages
             .Where(m => string.Equals(m.Role, AiChatMessage.RoleSystem, StringComparison.OrdinalIgnoreCase))
@@ -151,37 +290,47 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .ToList();
 
-        var inputMessages = messages
+        var inputItems = messages
             .Where(m => !string.Equals(m.Role, AiChatMessage.RoleSystem, StringComparison.OrdinalIgnoreCase))
-            .Select(m => new ChatMessageDto { Role = m.Role, Content = m.Content })
+            .Select(m => (object)new ChatMessageDto { Role = m.Role, Content = m.Content })
             .ToList();
 
-        if (inputMessages.Count == 0 && systemParts.Count > 0)
+        if (inputItems.Count == 0 && systemParts.Count > 0)
         {
-            inputMessages.Add(new ChatMessageDto { Role = AiChatMessage.RoleUser, Content = string.Join("\n\n", systemParts) });
+            inputItems.Add(new ChatMessageDto { Role = AiChatMessage.RoleUser, Content = string.Join("\n\n", systemParts) });
             systemParts.Clear();
         }
 
-        var payload = new ResponsesRequest
+        return (systemParts.Count > 0 ? string.Join("\n\n", systemParts) : null, inputItems);
+    }
+
+    private static List<AiToolCall> ExtractResponsesToolCalls(ResponsesResponse? parsed)
+    {
+        if (parsed?.Output is null || parsed.Output.Count == 0)
         {
-            Model = _options.Model!,
-            Instructions = systemParts.Count > 0 ? string.Join("\n\n", systemParts) : null,
-            Input = inputMessages,
-            MaxOutputTokens = _options.MaxTokens,
-            Temperature = _options.Temperature
-        };
-        return JsonSerializer.Serialize(payload, JsonDefaults.Options);
+            return [];
+        }
+
+        var calls = new List<AiToolCall>();
+        foreach (var item in parsed.Output)
+        {
+            if (!string.Equals(item.Type, "function_call", StringComparison.OrdinalIgnoreCase)
+                || string.IsNullOrWhiteSpace(item.Name))
+            {
+                continue;
+            }
+
+            calls.Add(new AiToolCall(
+                item.CallId ?? item.Id ?? Guid.NewGuid().ToString("N"),
+                item.Name,
+                string.IsNullOrWhiteSpace(item.Arguments) ? "{}" : item.Arguments));
+        }
+
+        return calls;
     }
 
-    private static string? ExtractChatCompletionsText(string body)
+    private static string? ExtractResponsesText(ResponsesResponse? parsed)
     {
-        var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, JsonDefaults.Options);
-        return parsed?.Choices?.FirstOrDefault()?.Message?.Content;
-    }
-
-    private static string? ExtractResponsesText(string body)
-    {
-        var parsed = JsonSerializer.Deserialize<ResponsesResponse>(body, JsonDefaults.Options);
         if (parsed is null)
         {
             return null;
@@ -200,7 +349,9 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         var parts = new List<string>();
         foreach (var item in parsed.Output)
         {
-            if (string.Equals(item.Type, "reasoning", StringComparison.OrdinalIgnoreCase) || item.Content is null)
+            if (string.Equals(item.Type, "reasoning", StringComparison.OrdinalIgnoreCase)
+                || string.Equals(item.Type, "function_call", StringComparison.OrdinalIgnoreCase)
+                || item.Content is null)
             {
                 continue;
             }
@@ -226,13 +377,37 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         public string Model { get; set; } = "";
 
         [JsonPropertyName("messages")]
-        public List<ChatMessageDto> Messages { get; set; } = [];
+        public List<object> Messages { get; set; } = [];
+
+        [JsonPropertyName("tools")]
+        public List<ChatToolDto>? Tools { get; set; }
 
         [JsonPropertyName("max_tokens")]
         public int MaxTokens { get; set; }
 
         [JsonPropertyName("temperature")]
         public double Temperature { get; set; }
+    }
+
+    private sealed class ChatToolDto
+    {
+        [JsonPropertyName("type")]
+        public string Type { get; set; } = "function";
+
+        [JsonPropertyName("function")]
+        public ChatFunctionDefDto Function { get; set; } = new();
+    }
+
+    private sealed class ChatFunctionDefDto
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("description")]
+        public string Description { get; set; } = "";
+
+        [JsonPropertyName("parameters")]
+        public JsonElement Parameters { get; set; }
     }
 
     private sealed class ResponsesRequest
@@ -244,13 +419,31 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         public string? Instructions { get; set; }
 
         [JsonPropertyName("input")]
-        public List<ChatMessageDto> Input { get; set; } = [];
+        public List<object> Input { get; set; } = [];
+
+        [JsonPropertyName("tools")]
+        public List<ResponsesToolDto>? Tools { get; set; }
 
         [JsonPropertyName("max_output_tokens")]
         public int MaxOutputTokens { get; set; }
 
         [JsonPropertyName("temperature")]
         public double Temperature { get; set; }
+    }
+
+    private sealed class ResponsesToolDto
+    {
+        [JsonPropertyName("type")]
+        public string Type { get; set; } = "function";
+
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("description")]
+        public string Description { get; set; } = "";
+
+        [JsonPropertyName("parameters")]
+        public JsonElement Parameters { get; set; }
     }
 
     private sealed class ChatMessageDto
@@ -260,6 +453,30 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
         [JsonPropertyName("content")]
         public string Content { get; set; } = "";
+
+        [JsonPropertyName("tool_calls")]
+        public List<ChatToolCallDto>? ToolCalls { get; set; }
+    }
+
+    private sealed class ChatToolCallDto
+    {
+        [JsonPropertyName("id")]
+        public string Id { get; set; } = "";
+
+        [JsonPropertyName("type")]
+        public string Type { get; set; } = "function";
+
+        [JsonPropertyName("function")]
+        public ChatFunctionCallDto? Function { get; set; }
+    }
+
+    private sealed class ChatFunctionCallDto
+    {
+        [JsonPropertyName("name")]
+        public string Name { get; set; } = "";
+
+        [JsonPropertyName("arguments")]
+        public string Arguments { get; set; } = "{}";
     }
 
     private sealed class ChatCompletionResponse
@@ -285,8 +502,20 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
     private sealed class ResponsesOutputItem
     {
+        [JsonPropertyName("id")]
+        public string? Id { get; set; }
+
         [JsonPropertyName("type")]
         public string? Type { get; set; }
+
+        [JsonPropertyName("call_id")]
+        public string? CallId { get; set; }
+
+        [JsonPropertyName("name")]
+        public string? Name { get; set; }
+
+        [JsonPropertyName("arguments")]
+        public string? Arguments { get; set; }
 
         [JsonPropertyName("content")]
         public List<ResponsesContentItem>? Content { get; set; }
