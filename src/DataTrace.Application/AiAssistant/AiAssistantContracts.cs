@@ -189,13 +189,19 @@ public sealed record AiChatMessage(
     public const string RoleSystem = "system";
 }
 
+/// <summary>图片附件（用于多模态看图诊断）。</summary>
+public sealed record AiImageAttachment(
+    string MimeType,
+    string Base64Data);
+
 /// <summary>聊天请求。</summary>
 public sealed record AiChatRequest(
     string Question,
     AiPageContext Page,
     IReadOnlyList<AiChatMessage> History,
     string? UserName = null,
-    IReadOnlyList<string>? Roles = null);
+    IReadOnlyList<string>? Roles = null,
+    IReadOnlyList<AiImageAttachment>? Images = null);
 
 /// <summary>
 /// AI 权限边界（产品硬约束，单测卡死）：
@@ -241,6 +247,7 @@ public static class AiPermissionPolicy
         "get_defect_top",
         "get_trend",
         "get_process_capability",
+        "get_curve_summary",
         "get_line_status",
         "trace_product",
         "search_fault_kb",

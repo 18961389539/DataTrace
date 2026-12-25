@@ -6,11 +6,17 @@
 @inject IMesOutboxQueue OutboxQueue
 @inject AuthenticationStateProvider Auth
 @inject DtToast Toast
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="MES 对账"
             Description="按工单与班次核对本地产出、应上传、已入账、待确认、拒收与死信；差异直接关联产品明细，重发保留操作者和理由。"
             Busy="@_loading">
     <ChildContent>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请查询当前 MES 出站积压与死信情况，分析上传失败或积压的可能原因并给出处理顺序。"))">
+            AI 解读失败原因
+        </MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Size="Size.Small" OnClick="LoadAsync" Disabled="_loading">刷新</MudButton>
     </ChildContent>
 </PageHeader>

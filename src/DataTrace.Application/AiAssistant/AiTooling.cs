@@ -55,6 +55,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
     private readonly ICollectorDiagnostics? _collector;
     private readonly ITagQualityDiagnosisCache? _tagQuality;
     private readonly IFaultKnowledgeService? _faultKb;
+    private readonly ICurveTemplateService? _curveTemplates;
 
     public AiToolExecutor(
         IConfigRepository config,
@@ -67,7 +68,8 @@ public sealed class AiToolExecutor : IAiToolExecutor
         IProductTraceabilityService? traceability = null,
         ICollectorDiagnostics? collector = null,
         ITagQualityDiagnosisCache? tagQuality = null,
-        IFaultKnowledgeService? faultKb = null)
+        IFaultKnowledgeService? faultKb = null,
+        ICurveTemplateService? curveTemplates = null)
     {
         _config = config;
         _store = store;
@@ -80,6 +82,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
         _collector = collector;
         _tagQuality = tagQuality;
         _faultKb = faultKb;
+        _curveTemplates = curveTemplates;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools { get; } =
@@ -250,6 +253,20 @@ public sealed class AiToolExecutor : IAiToolExecutor
             }
             """),
         CreateTool(
+            "get_curve_summary",
+            "查询压装/拧紧等曲线定义的基线覆盖情况、最近峰值/面积特征与异常偏离。",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "curveDefinitionId": { "type": "integer", "description": "可选曲线定义 ID；不填时自动列出已配置曲线并分析第一条" },
+                "stationCode": { "type": "string", "description": "可选工站编码，如 OP10" },
+                "fromDate": { "type": "string", "description": "开始日期 YYYY-MM-DD，默认近 7 天" },
+                "toDate": { "type": "string", "description": "结束日期 YYYY-MM-DD，默认今天" }
+              }
+            }
+            """),
+        CreateTool(
             "get_collection_diagnostics",
             "查询采集器运行指标（循环耗时、采集失败率、待写库积压）及点位数据质量诊断可疑项。",
             """
@@ -336,6 +353,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
                 "list_tags" => await ListTagsAsync(root, cancellationToken).ConfigureAwait(false),
                 "get_process_capability" => await GetProcessCapabilityAsync(root, cancellationToken).ConfigureAwait(false),
                 "get_trend" => await GetTrendAsync(root, cancellationToken).ConfigureAwait(false),
+                "get_curve_summary" => await GetCurveSummaryAsync(root, cancellationToken).ConfigureAwait(false),
                 "get_collection_diagnostics" => await GetCollectionDiagnosticsAsync(cancellationToken).ConfigureAwait(false),
                 "search_fault_kb" => await SearchFaultKbAsync(root, cancellationToken).ConfigureAwait(false),
                 "propose_config_draft" => ProposeConfigDraft(root),
@@ -916,6 +934,64 @@ public sealed class AiToolExecutor : IAiToolExecutor
                 Series: [new AiChartSeries($"点位 #{tagId}", points.Select(p => p.Value).ToList())])
             : null;
         return (json, new AiToolTrace("get_trend", $"趋势采样 {points.Count} 点", "/reports", Chart: chart));
+    }
+
+    private async Task<(string, AiToolTrace)> GetCurveSummaryAsync(JsonElement args, CancellationToken ct)
+    {
+        var curveId = GetInt(args, "curveDefinitionId");
+        var stationCode = GetString(args, "stationCode");
+        var from = GetDate(args, "fromDate", DateTime.Today.AddDays(-7)).Date;
+        var to = GetDate(args, "toDate", DateTime.Today).Date.AddDays(1);
+
+        var stations = await _config.GetStationsAsync(ct).ConfigureAwait(false);
+        var curves = stations
+            .Where(s => string.IsNullOrWhiteSpace(stationCode) || string.Equals(s.Code, stationCode, StringComparison.OrdinalIgnoreCase))
+            .SelectMany(s => s.Curves.Select(c => new { Station = s, Curve = c }))
+            .ToList();
+
+        if (curves.Count == 0)
+        {
+            return (JsonSerializer.Serialize(new { error = "未找到已配置的曲线定义" }),
+                new AiToolTrace("get_curve_summary", "暂无曲线定义", "/curve-analysis"));
+        }
+
+        var target = curveId is { } id
+            ? curves.FirstOrDefault(x => x.Curve.Id == id) ?? curves[0]
+            : curves[0];
+
+        var features = await _store.QueryCurveFeaturesAsync(target.Curve.Id, null, from, to, 30, null, ct).ConfigureAwait(false);
+        var baseline = _curveTemplates is not null
+            ? await _curveTemplates.GetBaselineAsync(target.Curve.Id, null, from, to, 30, 500, ct).ConfigureAwait(false)
+            : null;
+
+        var json = JsonSerializer.Serialize(new
+        {
+            availableCurves = curves.Select(x => new { id = x.Curve.Id, station = x.Station.Code, name = x.Curve.Name }),
+            analyzedCurve = new { id = target.Curve.Id, station = target.Station.Code, name = target.Curve.Name },
+            sampleCount = features.Count,
+            baselineReady = baseline is not null,
+            recentPeaks = features.TakeLast(15).Select(f => new
+            {
+                time = f.Time.ToString("MM-dd HH:mm:ss"),
+                peak = f.Feature.Peak,
+                area = f.Feature.Area,
+                judgement = f.ActualJudgement.ToString()
+            })
+        });
+
+        var chart = features.Count > 1
+            ? new AiChartSpec(
+                Title: $"{target.Station.Code}/{target.Curve.Name} 峰值特征趋势",
+                ChartType: "line",
+                Labels: features.Select(f => f.Time.ToString("HH:mm:ss")).ToList(),
+                Series: [new AiChartSeries("峰值", features.Select(f => f.Feature.Peak).ToList())])
+            : null;
+
+        return (json, new AiToolTrace(
+            "get_curve_summary",
+            $"曲线 {target.Station.Code}/{target.Curve.Name} 样本 {features.Count} 条",
+            "/curve-analysis",
+            Chart: chart));
     }
 
     private Task<(string, AiToolTrace)> GetCollectionDiagnosticsAsync(CancellationToken ct)

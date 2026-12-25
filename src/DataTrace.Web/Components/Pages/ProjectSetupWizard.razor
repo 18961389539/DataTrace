@@ -21,6 +21,7 @@
 @inject DtToast Toast
 @inject NavigationManager Nav
 @inject IJSRuntime Js
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.ProjectWizard"
             Description="@PageDescriptions.ProjectWizard"
@@ -31,6 +32,11 @@
         </MudChip>
     </ChildContent>
     <Actions>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("我准备新建采集项目，稍后会上传或粘贴 PLC 点表截图/文本，请帮我识别点位名称、地址、数据类型和倍率，生成配置草稿。"))">
+            AI 识别点表
+        </MudButton>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" StartIcon="@Icons.Material.Filled.Save"
                    OnClick="SaveDraftAndExit" Disabled="_busy">
             保存草稿并退出

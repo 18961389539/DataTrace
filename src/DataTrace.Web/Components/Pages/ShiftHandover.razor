@@ -4,6 +4,7 @@
 @using DataTrace.Application.Quality
 @using DataTrace.Domain.Enums
 @using DataTrace.Globalization
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @* 智能交接班报告：每个班次结束后自动生成草稿，可人工补充、维护交接事项、下一班确认接收；
    未完成事项自动延续到下一班草稿；支持导出 PDF 与点击追溯原始数据/页面。 *@
@@ -27,6 +28,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请汇总当班产量、直通率、未闭环报警与未关闭质量异常单，生成一份可直接用于交接班的简明纪要与重点交办事项。"))">
+            AI 交接班纪要
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.QueryStats"
                    Href="/quality/trend-prediction">趋势预测</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"

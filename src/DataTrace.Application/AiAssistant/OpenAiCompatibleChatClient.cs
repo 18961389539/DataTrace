@@ -19,7 +19,9 @@ public interface IAiChatClient
         IReadOnlyList<(string Role, string Content)> messages,
         IAiToolExecutor? toolExecutor,
         CancellationToken cancellationToken = default,
-        Func<string, Task>? onToolStatus = null)
+        Func<string, Task>? onToolStatus = null,
+        Func<string, Task>? onTextDelta = null,
+        IReadOnlyList<AiImageAttachment>? images = null)
         => CompleteAsync(messages, cancellationToken)
             .ContinueWith(t => (t.GetAwaiter().GetResult(), (IReadOnlyList<AiToolTrace>)[]), cancellationToken);
 }
@@ -49,14 +51,16 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
     public Task<string> CompleteAsync(
         IReadOnlyList<(string Role, string Content)> messages,
         CancellationToken cancellationToken = default)
-        => CompleteWithToolsAsync(messages, null, cancellationToken, null)
+        => CompleteWithToolsAsync(messages, null, cancellationToken, null, null, null)
             .ContinueWith(t => t.GetAwaiter().GetResult().Text, cancellationToken);
 
     public async Task<(string Text, IReadOnlyList<AiToolTrace> Traces)> CompleteWithToolsAsync(
         IReadOnlyList<(string Role, string Content)> messages,
         IAiToolExecutor? toolExecutor,
         CancellationToken cancellationToken = default,
-        Func<string, Task>? onToolStatus = null)
+        Func<string, Task>? onToolStatus = null,
+        Func<string, Task>? onTextDelta = null,
+        IReadOnlyList<AiImageAttachment>? images = null)
     {
         if (!IsAvailable)
         {
@@ -73,7 +77,7 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
         if (protocol == AiApiProtocol.Responses)
         {
-            var (instructions, inputItems) = PrepareResponsesInput(messages);
+            var (instructions, inputItems) = PrepareResponsesInput(messages, images);
             var toolDtos = tools.Count > 0
                 ? tools.Select(t => new ResponsesToolDto
                 {
@@ -85,23 +89,36 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
             for (var round = 0; round <= maxToolRounds; round++)
             {
+                var useStream = onTextDelta is not null;
                 var payload = new ResponsesRequest
                 {
                     Model = _options.Model!,
                     Instructions = instructions,
                     Input = inputItems,
                     Tools = round < maxToolRounds ? toolDtos : null,
+                    Stream = useStream ? true : null,
                     MaxOutputTokens = _options.MaxTokens,
                     Temperature = _options.Temperature
                 };
-                var body = await SendPostAsync(url, JsonSerializer.Serialize(payload, JsonDefaults.Options), cancellationToken)
-                    .ConfigureAwait(false);
+                var payloadJson = JsonSerializer.Serialize(payload, JsonDefaults.Options);
 
-                var parsed = JsonSerializer.Deserialize<ResponsesResponse>(body, JsonDefaults.Options);
+                ResponsesResponse? parsed;
+                string streamedText = "";
+                if (useStream)
+                {
+                    (parsed, streamedText) = await SendResponsesStreamAsync(url, payloadJson, onTextDelta!, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                else
+                {
+                    var body = await SendPostAsync(url, payloadJson, cancellationToken).ConfigureAwait(false);
+                    parsed = JsonSerializer.Deserialize<ResponsesResponse>(body, JsonDefaults.Options);
+                }
+
                 var calls = ExtractResponsesToolCalls(parsed);
                 if (calls.Count == 0 || toolExecutor is null || round == maxToolRounds)
                 {
-                    var text = ExtractResponsesText(parsed);
+                    var text = !string.IsNullOrWhiteSpace(streamedText) ? streamedText : ExtractResponsesText(parsed);
                     if (string.IsNullOrWhiteSpace(text))
                     {
                         throw new InvalidOperationException("AI 模型返回空内容");
@@ -140,9 +157,7 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         }
         else
         {
-            var chatMessages = messages
-                .Select(m => (object)new ChatMessageDto { Role = m.Role, Content = m.Content })
-                .ToList();
+            var chatMessages = PrepareChatCompletionsMessages(messages, images);
             var toolDtos = tools.Count > 0
                 ? tools.Select(t => new ChatToolDto
                 {
@@ -157,19 +172,30 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
             for (var round = 0; round <= maxToolRounds; round++)
             {
+                var useStream = onTextDelta is not null;
                 var payload = new ChatCompletionRequest
                 {
                     Model = _options.Model!,
                     Messages = chatMessages,
                     Tools = round < maxToolRounds ? toolDtos : null,
+                    Stream = useStream ? true : null,
                     MaxTokens = _options.MaxTokens,
                     Temperature = _options.Temperature
                 };
-                var body = await SendPostAsync(url, JsonSerializer.Serialize(payload, JsonDefaults.Options), cancellationToken)
-                    .ConfigureAwait(false);
+                var payloadJson = JsonSerializer.Serialize(payload, JsonDefaults.Options);
 
-                var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, JsonDefaults.Options);
-                var msg = parsed?.Choices?.FirstOrDefault()?.Message;
+                ChatMessageDto? msg;
+                if (useStream)
+                {
+                    msg = await SendChatStreamAsync(url, payloadJson, onTextDelta!, cancellationToken).ConfigureAwait(false);
+                }
+                else
+                {
+                    var body = await SendPostAsync(url, payloadJson, cancellationToken).ConfigureAwait(false);
+                    var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, JsonDefaults.Options);
+                    msg = parsed?.Choices?.FirstOrDefault()?.Message;
+                }
+
                 if (msg?.ToolCalls is not { Count: > 0 } calls || toolExecutor is null || round == maxToolRounds)
                 {
                     var text = msg?.Content;
@@ -213,6 +239,202 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         }
 
         throw new InvalidOperationException("AI 模型工具调用轮次超限");
+    }
+
+    private async Task<(ResponsesResponse? Completed, string StreamedText)> SendResponsesStreamAsync(
+        string url,
+        string payloadJson,
+        Func<string, Task> onTextDelta,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+        if (!string.IsNullOrWhiteSpace(_options.ApiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, _options.TimeoutSeconds)));
+
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errBody = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            _logger.LogWarning("AI 模型返回 {Status}：{Body}", (int)response.StatusCode, Truncate(errBody));
+            throw new HttpRequestException($"AI 模型返回 {(int)response.StatusCode}");
+        }
+
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+        if (!contentType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            var nonStream = JsonSerializer.Deserialize<ResponsesResponse>(body, JsonDefaults.Options);
+            var text = ExtractResponsesText(nonStream);
+            if (!string.IsNullOrEmpty(text))
+            {
+                await onTextDelta(text).ConfigureAwait(false);
+            }
+            return (nonStream, text ?? "");
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var sb = new StringBuilder();
+        ResponsesResponse? completed = null;
+
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            if (line is null) break;
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            var data = line[5..].Trim();
+            if (data == "[DONE]" || data.Length == 0) continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(data);
+                var root = doc.RootElement;
+                var type = root.TryGetProperty("type", out var tp) ? tp.GetString() : null;
+                if (type == "response.output_text.delta" && root.TryGetProperty("delta", out var dp))
+                {
+                    var delta = dp.GetString();
+                    if (!string.IsNullOrEmpty(delta))
+                    {
+                        sb.Append(delta);
+                        await onTextDelta(delta).ConfigureAwait(false);
+                    }
+                }
+                else if (type is "response.completed" or "response.done" && root.TryGetProperty("response", out var rp))
+                {
+                    completed = rp.Deserialize<ResponsesResponse>(JsonDefaults.Options);
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return (completed, sb.ToString());
+    }
+
+    private async Task<ChatMessageDto?> SendChatStreamAsync(
+        string url,
+        string payloadJson,
+        Func<string, Task> onTextDelta,
+        CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Post, url);
+        request.Content = new StringContent(payloadJson, Encoding.UTF8, "application/json");
+        if (!string.IsNullOrWhiteSpace(_options.ApiKey))
+        {
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", _options.ApiKey);
+        }
+
+        using var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+        cts.CancelAfter(TimeSpan.FromSeconds(Math.Max(5, _options.TimeoutSeconds)));
+
+        using var response = await _http.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, cts.Token).ConfigureAwait(false);
+        if (!response.IsSuccessStatusCode)
+        {
+            var errBody = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            _logger.LogWarning("AI 模型返回 {Status}：{Body}", (int)response.StatusCode, Truncate(errBody));
+            throw new HttpRequestException($"AI 模型返回 {(int)response.StatusCode}");
+        }
+
+        var contentType = response.Content.Headers.ContentType?.MediaType ?? "";
+        if (!contentType.Contains("event-stream", StringComparison.OrdinalIgnoreCase))
+        {
+            var body = await response.Content.ReadAsStringAsync(cts.Token).ConfigureAwait(false);
+            var parsed = JsonSerializer.Deserialize<ChatCompletionResponse>(body, JsonDefaults.Options);
+            var nonStreamMsg = parsed?.Choices?.FirstOrDefault()?.Message;
+            if (!string.IsNullOrEmpty(nonStreamMsg?.Content))
+            {
+                await onTextDelta(nonStreamMsg.Content).ConfigureAwait(false);
+            }
+            return nonStreamMsg;
+        }
+
+        await using var stream = await response.Content.ReadAsStreamAsync(cts.Token).ConfigureAwait(false);
+        using var reader = new StreamReader(stream, Encoding.UTF8);
+        var contentSb = new StringBuilder();
+        var toolCalls = new Dictionary<int, (string Id, string Name, StringBuilder Args)>();
+
+        while (true)
+        {
+            var line = await reader.ReadLineAsync(cts.Token).ConfigureAwait(false);
+            if (line is null) break;
+            if (!line.StartsWith("data:", StringComparison.Ordinal)) continue;
+            var data = line[5..].Trim();
+            if (data == "[DONE]" || data.Length == 0) continue;
+
+            try
+            {
+                using var doc = JsonDocument.Parse(data);
+                if (!doc.RootElement.TryGetProperty("choices", out var choices) || choices.GetArrayLength() == 0) continue;
+                var delta = choices[0].TryGetProperty("delta", out var dp) ? dp : default;
+                if (delta.ValueKind != JsonValueKind.Object) continue;
+
+                if (delta.TryGetProperty("content", out var cp) && cp.ValueKind == JsonValueKind.String)
+                {
+                    var text = cp.GetString();
+                    if (!string.IsNullOrEmpty(text))
+                    {
+                        contentSb.Append(text);
+                        await onTextDelta(text).ConfigureAwait(false);
+                    }
+                }
+
+                if (delta.TryGetProperty("tool_calls", out var tcs) && tcs.ValueKind == JsonValueKind.Array)
+                {
+                    foreach (var tc in tcs.EnumerateArray())
+                    {
+                        var idx = tc.TryGetProperty("index", out var ip) ? ip.GetInt32() : 0;
+                        if (!toolCalls.TryGetValue(idx, out var entry))
+                        {
+                            entry = ("", "", new StringBuilder());
+                        }
+
+                        if (tc.TryGetProperty("id", out var idp) && idp.GetString() is { } id)
+                        {
+                            entry.Id = id;
+                        }
+
+                        if (tc.TryGetProperty("function", out var fp))
+                        {
+                            if (fp.TryGetProperty("name", out var np) && np.GetString() is { } name)
+                            {
+                                entry.Name += name;
+                            }
+
+                            if (fp.TryGetProperty("arguments", out var ap) && ap.GetString() is { } args)
+                            {
+                                entry.Args.Append(args);
+                            }
+                        }
+
+                        toolCalls[idx] = entry;
+                    }
+                }
+            }
+            catch (JsonException)
+            {
+            }
+        }
+
+        return new ChatMessageDto
+        {
+            Role = "assistant",
+            Content = contentSb.ToString(),
+            ToolCalls = toolCalls.Count > 0
+                ? toolCalls.OrderBy(k => k.Key).Select(k => new ChatToolCallDto
+                {
+                    Id = string.IsNullOrEmpty(k.Value.Id) ? Guid.NewGuid().ToString("N") : k.Value.Id,
+                    Type = "function",
+                    Function = new ChatFunctionCallDto { Name = k.Value.Name, Arguments = k.Value.Args.ToString() }
+                }).ToList()
+                : null
+        };
     }
 
     private async Task<string> SendPostAsync(string url, string payloadJson, CancellationToken cancellationToken)
@@ -282,7 +504,8 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
     }
 
     private static (string? Instructions, List<object> InputItems) PrepareResponsesInput(
-        IReadOnlyList<(string Role, string Content)> messages)
+        IReadOnlyList<(string Role, string Content)> messages,
+        IReadOnlyList<AiImageAttachment>? images)
     {
         var systemParts = messages
             .Where(m => string.Equals(m.Role, AiChatMessage.RoleSystem, StringComparison.OrdinalIgnoreCase))
@@ -290,10 +513,39 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
             .Where(c => !string.IsNullOrWhiteSpace(c))
             .ToList();
 
-        var inputItems = messages
+        var nonSystem = messages
             .Where(m => !string.Equals(m.Role, AiChatMessage.RoleSystem, StringComparison.OrdinalIgnoreCase))
-            .Select(m => (object)new ChatMessageDto { Role = m.Role, Content = m.Content })
             .ToList();
+
+        var inputItems = new List<object>(nonSystem.Count);
+        for (var i = 0; i < nonSystem.Count; i++)
+        {
+            var m = nonSystem[i];
+            var isLastUser = i == nonSystem.Count - 1
+                             && string.Equals(m.Role, AiChatMessage.RoleUser, StringComparison.OrdinalIgnoreCase)
+                             && images is { Count: > 0 };
+            if (isLastUser)
+            {
+                var contentParts = new List<object>
+                {
+                    new { type = "input_text", text = m.Content }
+                };
+                foreach (var img in images!)
+                {
+                    contentParts.Add(new
+                    {
+                        type = "input_image",
+                        image_url = $"data:{img.MimeType};base64,{img.Base64Data}"
+                    });
+                }
+
+                inputItems.Add(new { role = m.Role, content = contentParts });
+            }
+            else
+            {
+                inputItems.Add(new ChatMessageDto { Role = m.Role, Content = m.Content });
+            }
+        }
 
         if (inputItems.Count == 0 && systemParts.Count > 0)
         {
@@ -302,6 +554,40 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         }
 
         return (systemParts.Count > 0 ? string.Join("\n\n", systemParts) : null, inputItems);
+    }
+
+    private static List<object> PrepareChatCompletionsMessages(
+        IReadOnlyList<(string Role, string Content)> messages,
+        IReadOnlyList<AiImageAttachment>? images)
+    {
+        var result = new List<object>(messages.Count);
+        for (var i = 0; i < messages.Count; i++)
+        {
+            var m = messages[i];
+            var isLastUser = i == messages.Count - 1
+                             && string.Equals(m.Role, AiChatMessage.RoleUser, StringComparison.OrdinalIgnoreCase)
+                             && images is { Count: > 0 };
+            if (isLastUser)
+            {
+                var parts = new List<object> { new { type = "text", text = m.Content } };
+                foreach (var img in images!)
+                {
+                    parts.Add(new
+                    {
+                        type = "image_url",
+                        image_url = new { url = $"data:{img.MimeType};base64,{img.Base64Data}" }
+                    });
+                }
+
+                result.Add(new { role = m.Role, content = parts });
+            }
+            else
+            {
+                result.Add(new ChatMessageDto { Role = m.Role, Content = m.Content });
+            }
+        }
+
+        return result;
     }
 
     private static List<AiToolCall> ExtractResponsesToolCalls(ResponsesResponse? parsed)
@@ -382,6 +668,9 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         [JsonPropertyName("tools")]
         public List<ChatToolDto>? Tools { get; set; }
 
+        [JsonPropertyName("stream")]
+        public bool? Stream { get; set; }
+
         [JsonPropertyName("max_tokens")]
         public int MaxTokens { get; set; }
 
@@ -423,6 +712,9 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
         [JsonPropertyName("tools")]
         public List<ResponsesToolDto>? Tools { get; set; }
+
+        [JsonPropertyName("stream")]
+        public bool? Stream { get; set; }
 
         [JsonPropertyName("max_output_tokens")]
         public int MaxOutputTokens { get; set; }

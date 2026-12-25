@@ -6,6 +6,7 @@
 @using DataTrace.Globalization
 @inject IDefectCauseAnalysisService Analysis
 @inject IConfigRepository Config
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @* 智能不良原因分析：按多个维度比较当前组与同期其余样本的不良率。
    全程只读；页面把统计关联与已关闭质量异常单里的已验证根因严格分开展示。 *@
@@ -29,6 +30,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"当前区间不良 {_report?.DefectCount ?? 0} 条（不良率 {(_report is null ? "未知" : Pct(_report.DefectRate))}），请结合不良 Top 与质量异常单给出 Top 根因排序和现场工艺核查清单。"))">
+            AI 深度归因
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Rule"
                    Href="/quality/incidents">异常处置台</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"

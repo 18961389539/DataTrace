@@ -15,6 +15,7 @@
 @inject IConfigRepository Config
 @inject NavigationManager Nav
 @inject IDialogService Dialogs
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Alarms" HelpRoute="alarms" Busy="@_refreshing"
             Description="@PageDescriptions.Alarms">
@@ -28,6 +29,13 @@
             </MudChip>
         }
     </ChildContent>
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请分析当前未关闭的报警是否有共同原因，并按优先级给出排查顺序。"))">
+            AI 归因
+        </MudButton>
+    </Actions>
 </PageHeader>
 
 @if (_loadError is not null)

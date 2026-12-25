@@ -5,9 +5,15 @@
 @using DataTrace.Domain.Evaluation
 @using DataTrace.Globalization
 @using DataTrace.Web.Components.Shared
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.CurveAnalysis" Description="@PageDescriptions.CurveAnalysis" HelpRoute="curve-analysis" Busy="@_loading">
     <Actions>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"请分析曲线 #{_curveId} 最近的峰值与面积特征趋势及基线偏离情况。"))">
+            AI 分析曲线
+        </MudButton>
         <MudButton Variant="Variant.Outlined" Size="Size.Small" OnClick="LoadAsync" Disabled="_loading">重新加载</MudButton>
     </Actions>
 </PageHeader>

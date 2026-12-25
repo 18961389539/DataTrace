@@ -75,12 +75,15 @@ builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiDataHub, DataTra
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiToolExecutor, DataTrace.Application.AiAssistant.AiToolExecutor>();
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiAssistantService, DataTrace.Application.AiAssistant.AiAssistantService>();
 builder.Services.AddScoped<DataTrace.Web.Services.AiAssistantUiState>();
+builder.Services.AddSingleton<DataTrace.Web.Services.AiShiftBriefingHostedService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DataTrace.Web.Services.AiShiftBriefingHostedService>());
 
 var mcpPath = McpAuthentication.Path;
 if (string.IsNullOrWhiteSpace(dataRoot))
 {
     dataRoot = Path.Combine(AppContext.BaseDirectory, "data");
 }
+builder.Services.AddSingleton(new DataTrace.Web.Services.AiConversationStore(dataRoot));
 
 if (!Path.IsPathRooted(dataRoot))
 {
@@ -944,32 +947,82 @@ app.MapPost("/api/files/json-upload", async (HttpContext http, JsonUploadService
     });
 }).RequireAuthorization("Config").DisableAntiforgery();
 
-// 内置 AI 助手对话接口（供 deep-chat 控件调用，支持 SSE 流式进度与结果返回）。
+// 内置 AI 助手对话接口（供 deep-chat 控件调用，支持图片上传与真实上游 Token 级 SSE 流式输出）。
 app.MapPost("/api/ai/chat", async (
     HttpContext http,
     DataTrace.Application.AiAssistant.IAiAssistantService assistant,
     CancellationToken cancellationToken) =>
 {
-    AiChatApiRequest? body;
-    try
+    List<AiChatApiMessage> incoming = [];
+    string? pageUri = null;
+    var images = new List<DataTrace.Application.AiAssistant.AiImageAttachment>();
+
+    if (http.Request.HasFormContentType)
     {
-        body = await http.Request.ReadFromJsonAsync<AiChatApiRequest>(cancellationToken);
+        var form = await http.Request.ReadFormAsync(cancellationToken);
+        pageUri = form["pageUri"].FirstOrDefault();
+        foreach (var msgField in form["message1"].Concat(form["messages"]))
+        {
+            if (string.IsNullOrWhiteSpace(msgField)) continue;
+            try
+            {
+                if (msgField.TrimStart().StartsWith('['))
+                {
+                    var list = System.Text.Json.JsonSerializer.Deserialize<List<AiChatApiMessage>>(msgField, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+                    if (list is not null) incoming.AddRange(list);
+                }
+                else
+                {
+                    var single = System.Text.Json.JsonSerializer.Deserialize<AiChatApiMessage>(msgField, new System.Text.Json.JsonSerializerOptions(System.Text.Json.JsonSerializerDefaults.Web));
+                    if (single is not null) incoming.Add(single);
+                }
+            }
+            catch
+            {
+            }
+        }
+
+        foreach (var file in form.Files.Take(3))
+        {
+            if (file.Length == 0 || file.Length > 5 * 1024 * 1024) continue;
+            if (!file.ContentType.StartsWith("image/", StringComparison.OrdinalIgnoreCase)) continue;
+            await using var ms = new MemoryStream();
+            await file.CopyToAsync(ms, cancellationToken);
+            images.Add(new DataTrace.Application.AiAssistant.AiImageAttachment(
+                file.ContentType,
+                Convert.ToBase64String(ms.ToArray())));
+        }
     }
-    catch (Exception)
+    else
     {
-        return Results.BadRequest(new { error = "请求格式无效" });
+        AiChatApiRequest? body;
+        try
+        {
+            body = await http.Request.ReadFromJsonAsync<AiChatApiRequest>(cancellationToken);
+        }
+        catch (Exception)
+        {
+            return Results.BadRequest(new { error = "请求格式无效" });
+        }
+
+        incoming = body?.Messages ?? [];
+        pageUri = body?.PageUri;
     }
 
-    var incoming = body?.Messages ?? [];
     var lastUser = incoming.LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase));
     var question = lastUser?.Text?.Trim();
+    if (string.IsNullOrWhiteSpace(question) && images.Count > 0)
+    {
+        question = "请分析这张现场图片中的问题或异常，并给出排查建议。";
+    }
+
     if (string.IsNullOrWhiteSpace(question))
     {
         return Results.BadRequest(new { error = "问题不能为空" });
     }
 
     var page = DataTrace.Application.AiAssistant.AiPageContextResolver.Refine(
-        DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve(body?.PageUri));
+        DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve(pageUri));
 
     var history = incoming
         .Take(Math.Max(0, incoming.Count - 1))
@@ -992,7 +1045,8 @@ app.MapPost("/api/ai/chat", async (
         Page: page,
         History: history,
         UserName: http.User.Identity?.Name,
-        Roles: roles);
+        Roles: roles,
+        Images: images.Count > 0 ? images : null);
 
     var wantsStream = http.Request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
                       || string.Equals(http.Request.Query["stream"], "true", StringComparison.OrdinalIgnoreCase);
@@ -1030,6 +1084,7 @@ app.MapPost("/api/ai/chat", async (
     }
 
     var emittedToolLine = false;
+    var streamedAnyDelta = false;
     var streamAnswer = await assistant.AskStreamAsync(
         chatRequest,
         async toolName =>
@@ -1037,35 +1092,28 @@ app.MapPost("/api/ai/chat", async (
             emittedToolLine = true;
             await WriteSseAsync(new { text = $"> ⏳ 正在调用只读工具：`{toolName}`…\n" });
         },
-        cancellationToken);
-
-    var markdown = FormatAiAnswerMarkdown(streamAnswer);
-    if (emittedToolLine)
-    {
-        markdown = "\n" + markdown;
-    }
-
-    const int chunkSize = 80;
-    for (var i = 0; i < markdown.Length; i += chunkSize)
-    {
-        var len = Math.Min(chunkSize, markdown.Length - i);
-        var isLast = i + len >= markdown.Length;
-        var chunk = markdown.Substring(i, len);
-        if (isLast)
+        cancellationToken,
+        async delta =>
         {
-            await WriteSseAsync(new
+            if (!streamedAnyDelta && emittedToolLine)
             {
-                text = chunk,
-                charts = streamAnswer.Charts,
-                proposals = streamAnswer.Proposals
-            });
-        }
-        else
-        {
-            await WriteSseAsync(new { text = chunk });
-            await Task.Delay(12, cancellationToken);
-        }
-    }
+                await WriteSseAsync(new { text = "\n" });
+            }
+
+            streamedAnyDelta = true;
+            await WriteSseAsync(new { text = delta });
+        });
+
+    var tailText = streamedAnyDelta
+        ? FormatAiAnswerTail(streamAnswer)
+        : (emittedToolLine ? "\n" : "") + FormatAiAnswerMarkdown(streamAnswer);
+
+    await WriteSseAsync(new
+    {
+        text = tailText,
+        charts = streamAnswer.Charts,
+        proposals = streamAnswer.Proposals
+    });
 
     return Results.Empty;
 }).RequireAuthorization().DisableAntiforgery();
@@ -1170,7 +1218,12 @@ app.Run();
 
 static string FormatAiAnswerMarkdown(DataTrace.Application.AiAssistant.AiAnswer answer)
 {
-    var sb = new System.Text.StringBuilder(answer.Text.Trim());
+    return answer.Text.Trim() + FormatAiAnswerTail(answer);
+}
+
+static string FormatAiAnswerTail(DataTrace.Application.AiAssistant.AiAnswer answer)
+{
+    var sb = new System.Text.StringBuilder();
     if (!string.IsNullOrWhiteSpace(answer.Caution))
     {
         sb.AppendLine().AppendLine().Append("> ⚠ ").Append(answer.Caution.Trim());

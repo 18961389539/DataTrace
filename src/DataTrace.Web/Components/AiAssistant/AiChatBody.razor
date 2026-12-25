@@ -14,6 +14,7 @@
 @inject AuthenticationStateProvider Auth
 @inject NavigationManager Nav
 @inject DtToast Toast
+@inject AiConversationStore ConversationStore
 
 @if (UiState.ContextPage.SuggestedQuestions.Count > 0 && UiState.Messages.Count == 0)
 {
@@ -76,13 +77,23 @@
     private string? _lastRoute;
     private int _lastMessageCount;
     private bool _chartsDirty;
+    private string _userName = "default";
 
-    protected override void OnInitialized()
+    protected override async Task OnInitializedAsync()
     {
         _lastRoute = UiState.ContextPage.Route;
-        _lastMessageCount = UiState.Messages.Count;
         _chartsDirty = UiState.LatestCharts.Count > 0;
         UiState.Changed += OnUiStateChanged;
+
+        var auth = await Auth.GetAuthenticationStateAsync();
+        _userName = auth.User.Identity?.Name ?? "default";
+        if (!UiState.HistoryLoaded)
+        {
+            var saved = await ConversationStore.LoadAsync(_userName);
+            UiState.SetLoadedHistory(saved);
+        }
+
+        _lastMessageCount = UiState.Messages.Count;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -113,7 +124,17 @@
                 await RenderChartsAsync();
             }
 
+            if (UiState.ConsumePendingQuestion() is { } pending)
+            {
+                await AskSuggestionAsync(pending);
+            }
+
             return;
+        }
+
+        if (UiState.ConsumePendingQuestion() is { } nextPending)
+        {
+            await AskSuggestionAsync(nextPending);
         }
 
         if (!string.Equals(_lastRoute, UiState.ContextPage.Route, StringComparison.OrdinalIgnoreCase))
@@ -131,6 +152,7 @@
         if (_lastMessageCount > 0 && UiState.Messages.Count == 0)
         {
             _lastMessageCount = 0;
+            ConversationStore.Clear(_userName);
             try
             {
                 await Js.InvokeVoidAsync("dtDeepChat.clear", _deepChatEl);
@@ -167,7 +189,7 @@
     }
 
     [JSInvokable]
-    public Task OnDeepChatMessage(string role, string text)
+    public async Task OnDeepChatMessage(string role, string text)
     {
         var mappedRole = string.Equals(role, "user", StringComparison.OrdinalIgnoreCase)
             ? AiChatMessage.RoleUser
@@ -175,7 +197,8 @@
         UiState.Messages.Add(new AiChatMessage(mappedRole, text, DateTime.Now));
         _lastMessageCount = UiState.Messages.Count;
         UiState.Notify();
-        return InvokeAsync(StateHasChanged);
+        await ConversationStore.SaveAsync(_userName, UiState.Messages);
+        await InvokeAsync(StateHasChanged);
     }
 
     [JSInvokable]

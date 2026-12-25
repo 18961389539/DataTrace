@@ -12,6 +12,7 @@
 @inject IDialogService Dialogs
 @inject DtToast Toast
 @inject IJSRuntime Js
+@inject AiAssistantUiState AiUi
 
 @* 智能点位诊断：PLC 通信正常也可能采到错数据。这里只做只读建议，
    倍率/类型/字序的参数修改一律由工程师在点位配置里确认，本页不落库。 *@
@@ -33,6 +34,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("哪些点位数据质量最可疑？请给出具体倍率、类型或地址排查建议。"))">
+            AI 排查
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.History"
                    Href="/diagnostics">运行诊断</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"

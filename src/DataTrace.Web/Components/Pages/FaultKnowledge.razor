@@ -3,10 +3,16 @@
 @using DataTrace.Application.Diagnostics
 @using DataTrace.Globalization
 @using MudBlazor
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.FaultKnowledge" Description="@PageDescriptions.FaultKnowledge"
             HelpRoute="diagnostics/fault-knowledge" Busy="@_busy">
     <ChildContent>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请检索当前活跃报警与故障知识库，匹配相似历史案例，并提炼一条标准化的故障排查案例草稿。"))">
+            AI 案例提炼
+        </MudButton>
         <MudButton Variant="Variant.Outlined" Color="Color.Default" Size="Size.Small"
                    StartIcon="@Icons.Material.Filled.MedicalServices" Href="/diagnostics/fault-analysis" data-testid="fault-analysis-link">
             故障诊断助手

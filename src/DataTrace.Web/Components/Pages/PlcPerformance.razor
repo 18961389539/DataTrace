@@ -14,6 +14,7 @@
 @inject DtToast Toast
 @inject IServiceProvider Services
 @inject Microsoft.AspNetCore.Components.Authorization.AuthenticationStateProvider AuthState
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.PlcPerformance" HelpRoute="plc-performance" Busy="@_busy"
             Description="@PageDescriptions.PlcPerformance">
@@ -30,6 +31,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请结合采集诊断与各工站 P95/P99 耗时，分析当前 PLC 通信瓶颈并给出地址合并块读或扫描周期优化建议。"))">
+            AI 通信优化
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
                    OnClick="LoadAsync" Disabled="_busy">刷新</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" Href="/diagnostics">查看运行诊断</MudButton>

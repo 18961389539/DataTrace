@@ -21,6 +21,7 @@
 @inject NavigationManager Nav
 @inject IJSRuntime Js
 @inject IServiceProvider Services
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
@@ -73,6 +74,11 @@ else
             </MudChip>
         </ChildContent>
         <Actions>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.AutoAwesome"
+                       OnClick="@(() => AiUi.AskQuestion($"请针对质量异常单 {_details.Incident.IncidentNumber}（标题：{_details.Incident.Title}，工站：{_details.Incident.StationCode}），结合相关报警与不良记录，草拟 8D 根因分析、临时围堵措施与长期纠正预防措施。"))">
+                AI 草拟 8D 措施
+            </MudButton>
             <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="/quality/incidents">返回列表</MudButton>
             @if (_canManage && _details.Incident.Status == QualityIncidentStatus.Closed)
             {

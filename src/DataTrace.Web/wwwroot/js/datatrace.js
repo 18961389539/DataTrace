@@ -583,8 +583,10 @@ window.dtDeepChat = {
             return response;
         };
         el.textInput = {
-            placeholder: { text: '问产线数据…（Enter 发送，Shift+Enter 换行）' }
+            placeholder: { text: '问产线数据…（支持传图、语音，Enter 发送）' }
         };
+        el.images = true;
+        el.microphone = { button: { position: 'inside-right' } };
         el.introMessage = {
             text: options.introText || '你好！我是 DataTrace AI 助手，只读查询与分析产线数据。'
         };

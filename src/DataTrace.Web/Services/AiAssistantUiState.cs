@@ -22,6 +22,10 @@ public sealed class AiAssistantUiState
 
     public List<AiActionProposal> LatestProposals { get; } = [];
 
+    public string? PendingQuestion { get; private set; }
+
+    public bool HistoryLoaded { get; private set; }
+
     public event Action? Changed;
 
     public void Toggle()
@@ -62,11 +66,46 @@ public sealed class AiAssistantUiState
         }
     }
 
+    public void AskQuestion(string question, string? overrideUri = null)
+    {
+        if (!string.IsNullOrWhiteSpace(overrideUri))
+        {
+            UpdatePageContext(overrideUri);
+        }
+
+        PendingQuestion = question.Trim();
+        IsOpen = true;
+        Notify();
+    }
+
+    public string? ConsumePendingQuestion()
+    {
+        var q = PendingQuestion;
+        PendingQuestion = null;
+        return q;
+    }
+
+    public void SetLoadedHistory(IReadOnlyList<AiChatMessage> messages)
+    {
+        if (HistoryLoaded)
+        {
+            return;
+        }
+
+        HistoryLoaded = true;
+        if (Messages.Count == 0 && messages.Count > 0)
+        {
+            Messages.AddRange(messages);
+            Notify();
+        }
+    }
+
     public void ClearMessages()
     {
         Messages.Clear();
         LatestCharts.Clear();
         LatestProposals.Clear();
+        PendingQuestion = null;
         Notify();
     }
 

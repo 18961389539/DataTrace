@@ -30,6 +30,7 @@
 @inject NavigationManager Navigation
 @inject IRuntimeStatusHub RuntimeStatus
 @inject IServiceProvider Services
+@inject AiAssistantUiState AiUi
 @using System.Text.Json
 @using System.Text.Json.Serialization
 
@@ -37,7 +38,15 @@
    与系统设置页同一套拦法。 *@
 <NavigationLock ConfirmExternalNavigation="@Dirty" OnBeforeInternalNavigation="OnBeforeInternalNavigation" />
 
-<PageHeader Title="@PageTitles.Stations" Description="@PageDescriptions.Stations" HelpRoute="config/stations" Busy="@_busy" />
+<PageHeader Title="@PageTitles.Stations" Description="@PageDescriptions.Stations" HelpRoute="config/stations" Busy="@_busy">
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请帮我核查当前工站与点位配置（地址冲突、倍率、上下限），或者我即将上传点表截图/文本，请帮我识别生成点位配置草稿。"))">
+            AI 识别点表 / 核查配置
+        </MudButton>
+    </Actions>
+</PageHeader>
 
 <ConfigLifecycleBar Version="_configVersion" LatestRevision="_latestRevision"
                     HasDraft="@(Dirty || _localDraft is not null)" DraftNote="@DraftStatusText" />

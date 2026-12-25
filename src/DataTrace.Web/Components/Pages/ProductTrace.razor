@@ -7,6 +7,7 @@
 @using DataTrace.Globalization
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.ProductTrace" Description="@PageDescriptions.ProductTrace" Busy="@(_loading || _working)">
     <Actions>
@@ -17,6 +18,11 @@
                 <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@JudgementColor(headerDossier.BasicInfo.Judgement.Final)">
                     最终 @DisplayLabels.JudgementText(headerDossier.BasicInfo.Judgement.Final)
                 </MudChip>
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.AutoAwesome"
+                           OnClick="@(() => AiUi.AskQuestion($"请追溯产品 {headerDossier.SerialNo}，分析为什么判定为 {DisplayLabels.JudgementText(headerDossier.BasicInfo.Judgement.Final)}，并列出超限点位。"))">
+                    AI 解读产品
+                </MudButton>
                 <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
                            StartIcon="@(_exportingPdf ? Icons.Material.Filled.Sync : Icons.Material.Filled.PictureAsPdf)"
                            Disabled="@(_exportingPdf || _working)" OnClick="ExportPdfAsync">

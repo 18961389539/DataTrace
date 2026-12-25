@@ -6,6 +6,7 @@
 @using DataTrace.Globalization
 @inject ITrendPredictionService Predictions
 @inject IConfigRepository Config
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @* 质量趋势预测与提前预警：只读分析历史时间桶，运行 EWMA、CUSUM、线性回归、滑动标准差与变点检测，
    在同一批历史上滚动回测误报率与提前预警时间；不修改配置、不写 PLC、不改判定。 *@
@@ -29,6 +30,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"当前趋势预测有 {_report?.WarningCount ?? 0} 个预警、{_report?.CriticalCount ?? 0} 个紧急项，请结合点位 SPC 过程能力与历史趋势给出提前调参或保养建议。"))">
+            AI 调参建议
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Troubleshoot"
                    Href="/quality/defect-analysis">不良原因分析</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"

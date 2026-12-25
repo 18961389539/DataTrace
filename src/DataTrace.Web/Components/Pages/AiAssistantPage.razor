@@ -7,10 +7,25 @@
 @inject IAiAssistantService Assistant
 @inject AiAssistantUiState UiState
 @inject NavigationManager Nav
+@inject AiShiftBriefingHostedService BriefingService
 
 <PageTitle>AI 助手工作台 - DataTrace</PageTitle>
 
 <div class="dt-ai-workbench">
+    @if (!string.IsNullOrWhiteSpace(BriefingService.LatestBriefing))
+    {
+        <MudExpansionPanels Class="mb-2" Elevation="1">
+            <MudExpansionPanel Text="@($"当班 AI 巡检简报（{BriefingService.GeneratedAt:HH:mm} 生成）")">
+                <MudText Typo="Typo.body2" Class="dt-ai-text">@BriefingService.LatestBriefing</MudText>
+                <div class="mt-2">
+                    <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                               Disabled="_refreshingBriefing" OnClick="RefreshBriefingAsync">
+                        @(_refreshingBriefing ? "生成中…" : "立即刷新简报")
+                    </MudButton>
+                </div>
+            </MudExpansionPanel>
+        </MudExpansionPanels>
+    }
     <MudPaper Elevation="1" Class="dt-ai-workbench-card">
         <div class="dt-ai-panel-head">
             <div class="d-flex align-center gap-2 flex-wrap">
@@ -52,10 +67,25 @@
 </div>
 
 @code {
+    private bool _refreshingBriefing;
+
     protected override void OnInitialized()
     {
         UiState.Close();
         UiState.Changed += OnStateChanged;
+    }
+
+    private async Task RefreshBriefingAsync()
+    {
+        _refreshingBriefing = true;
+        try
+        {
+            await BriefingService.RefreshNowAsync();
+        }
+        finally
+        {
+            _refreshingBriefing = false;
+        }
     }
 
     private void OnStateChanged() => _ = InvokeAsync(StateHasChanged);

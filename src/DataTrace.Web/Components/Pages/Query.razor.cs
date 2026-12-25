@@ -75,6 +75,8 @@ public partial class Query
 
     private static readonly Regex BarcodeSerialPattern = new(@"^\d{8}-\d+$", RegexOptions.Compiled);
 
+    private string? _nlQuery;
+    private bool _nlBusy;
     private DateTime? _from = DateTime.Today;
     private DateTime? _to = DateTime.Today;
     private string? _pallet;
@@ -108,6 +110,75 @@ public partial class Query
     private Dictionary<string, QualityIncidentLinkRef> _serialQualityLinks = new(StringComparer.OrdinalIgnoreCase);
     private int _total;
     private int _page = 1;
+
+    private async Task ApplyNaturalLanguageQueryAsync()
+    {
+        if (_nlBusy || string.IsNullOrWhiteSpace(_nlQuery) || !AiChat.IsAvailable)
+        {
+            return;
+        }
+
+        _nlBusy = true;
+        try
+        {
+            var stationList = string.Join(", ", _stations.Select(s => s.Code));
+            var sys = $$"""
+                你是查询条件解析器。今天日期是 {{DateTime.Today:yyyy-MM-dd}}。可用工站编码：[{{stationList}}]。
+                请把用户的自然语言查数请求转成纯 JSON（不要 markdown 代码块，不要解释），字段全部可选：
+                {"fromDate":"YYYY-MM-DD","toDate":"YYYY-MM-DD","stationCode":"OP10","judgement":"Ok|Ng","onlyOutOfLimit":true,"serialNo":"...","palletCode":"..."}
+                """;
+            var raw = await AiChat.CompleteAsync(
+            [
+                ("system", sys),
+                ("user", _nlQuery.Trim())
+            ]);
+
+            var jsonStart = raw.IndexOf('{');
+            var jsonEnd = raw.LastIndexOf('}');
+            if (jsonStart < 0 || jsonEnd <= jsonStart)
+            {
+                Toast.Add("AI 未能解析出有效筛选条件", Severity.Warning);
+                return;
+            }
+
+            using var doc = System.Text.Json.JsonDocument.Parse(raw[jsonStart..(jsonEnd + 1)]);
+            var root = doc.RootElement;
+
+            if (root.TryGetProperty("fromDate", out var fd) && DateTime.TryParse(fd.GetString(), out var fromParsed))
+                _from = fromParsed.Date;
+            if (root.TryGetProperty("toDate", out var td) && DateTime.TryParse(td.GetString(), out var toParsed))
+                _to = toParsed.Date;
+
+            if (root.TryGetProperty("stationCode", out var sc) && !string.IsNullOrWhiteSpace(sc.GetString()))
+            {
+                var matched = _stations.FirstOrDefault(s => string.Equals(s.Code, sc.GetString()!.Trim(), StringComparison.OrdinalIgnoreCase));
+                _stationIds = matched is not null ? [matched.Id] : new HashSet<int>();
+            }
+            else
+            {
+                _stationIds = new HashSet<int>();
+            }
+
+            _judgement = root.TryGetProperty("judgement", out var jp) && Enum.TryParse<Judgement>(jp.GetString(), true, out var jVal)
+                ? jVal
+                : null;
+            _onlyOutOfLimit = root.TryGetProperty("onlyOutOfLimit", out var ool) && ool.ValueKind == System.Text.Json.JsonValueKind.True;
+            _serialNo = root.TryGetProperty("serialNo", out var sn) ? sn.GetString() : null;
+            _pallet = root.TryGetProperty("palletCode", out var pc) ? pc.GetString() : null;
+
+            _viewMode = QueryViewMode.Records;
+            await Search();
+            Toast.Add("已按 AI 解析条件完成查询", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add($"AI 解析失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
+        }
+        finally
+        {
+            _nlBusy = false;
+        }
+    }
     private int _pages = 1;
     private int _pageSize = 20;
     private readonly Dictionary<int, string?> _pageCursors = new() { [1] = null };

@@ -19,6 +19,7 @@
 @inject NavigationManager Nav
 @inject IDialogService DialogService
 @inject IServiceProvider Services
+@inject DataTrace.Application.AiAssistant.IAiChatClient AiChat
 @implements IDisposable
 
 <PageHeader Title="@PageTitles.Query" HelpRoute="query" Busy="_loading">
@@ -43,6 +44,19 @@
         }
     </Actions>
 </PageHeader>
+
+<MudPaper Class="pa-2 mb-3 d-flex align-center flex-wrap gap-2" Elevation="0" Outlined="true">
+    <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Color="Color.Primary" Size="Size.Small" Class="ml-1" />
+    <MudTextField T="string" @bind-Value="_nlQuery"
+                  Placeholder="AI 自然语言查数：例如「昨天 OP10 超限的 NG 记录」或「今天 序列号 ABC123」"
+                  Variant="Variant.Outlined" Margin="Margin.Dense" Class="flex-grow-1"
+                  Disabled="_nlBusy" Immediate="true" />
+    <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+               Disabled="@(_nlBusy || string.IsNullOrWhiteSpace(_nlQuery) || !AiChat.IsAvailable)"
+               OnClick="ApplyNaturalLanguageQueryAsync">
+        @(_nlBusy ? "解析中…" : "AI 解析筛选")
+    </MudButton>
+</MudPaper>
 
 <MudStack Row="true" Spacing="1" Class="mb-3 dt-view-toggle" role="group" aria-label="查询模式">
     <MudButton Size="Size.Small" Variant="@(_viewMode == QueryViewMode.Records ? Variant.Filled : Variant.Outlined)"

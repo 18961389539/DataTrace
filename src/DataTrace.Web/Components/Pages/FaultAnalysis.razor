@@ -6,6 +6,7 @@
 @inject IFaultAnalysisService Analysis
 @inject IConfigRepository Config
 @inject NavigationManager Nav
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @* 故障诊断助手：把报警证据、通信性能、采集耗时、失败留证与 MES 对账收成一份证据，
    按通信→握手→读取→数据保存→业务判定与回写的次序判定根因。
@@ -26,6 +27,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"当前异常工站 {_report?.AbnormalStationCount ?? 0} 个，请结合采集诊断与设备故障知识库，按通信→握手→读取→落库顺序给出分步排障指导。"))">
+            AI 排障指导
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.History"
                    Href="/diagnostics">运行诊断</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
