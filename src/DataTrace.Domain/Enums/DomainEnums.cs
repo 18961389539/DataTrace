@@ -8,7 +8,8 @@ public enum PlcBrand
     ModbusTcp = 3,
     OmronFins = 4,
     KeyenceKv = 5,
-    InovanceH5U = 6
+    InovanceH5U = 6,
+    XinjeModbusTcp = 7
 }
 
 public enum PlcDataType

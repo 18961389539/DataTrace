@@ -761,6 +761,9 @@ public sealed class ConfigurationSafetyAnalyzer
             PlcBrand.InovanceH5U => MatchWithError(
                 @"^(?:[DR]\d+(?:\.\d+)?|M\d+|[XY][0-7]+)$",
                 text, "汇川 H5U 地址示例：D100、R100、D100.3、M10、X0、Y0"),
+            PlcBrand.XinjeModbusTcp => MatchWithError(
+                @"^(?:(?:HD|D)\d+(?:\.\d+)?|(?:HM|M)\d+|[XY][0-7]+)$",
+                text, "信捷地址示例：D100、HD100、D100.3、M10、HM0、X0、Y0"),
             _ => $"不支持的 PLC 品牌 {(int)brand}"
         };
     }

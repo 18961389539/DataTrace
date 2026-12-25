@@ -281,7 +281,7 @@ public sealed record PlcAddressOccupancy(
         PlcBrand.OmronFins => FormatOmron(address.Area, offset),
         // 基恩士 KV 上位链路把 D 归一成 DM 才交给驱动；现场习惯仍写 D100，内存地图同样按 D 展示。
         PlcBrand.KeyenceKv => FormatKeyence(address.Area, offset),
-        PlcBrand.InovanceH5U => FormatInovance(address.Area, offset),
+        PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp => FormatInovance(address.Area, offset),
         _ => FormatMitsubishiLike(address.Area, offset)
     };
 

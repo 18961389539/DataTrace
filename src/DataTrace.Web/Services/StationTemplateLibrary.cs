@@ -339,6 +339,7 @@ public static class StationTemplateLibrary
         PlcBrand.OmronFins => new(brand, "欧姆龙 FINS", "192.168.1.40", 9600, 2000, FloatWordOrder.CDAB, 16, ""),
         PlcBrand.KeyenceKv => new(brand, "基恩士 KV 上位链路", "192.168.1.50", 8501, 2000, FloatWordOrder.CDAB, 16, ""),
         PlcBrand.InovanceH5U => new(brand, "汇川 H5U (Modbus TCP)", "192.168.1.60", 502, 2000, FloatWordOrder.CDAB, 16, "1"),
+        PlcBrand.XinjeModbusTcp => new(brand, "信捷网口 (Modbus TCP)", "192.168.1.70", 502, 2000, FloatWordOrder.CDAB, 16, "1"),
         _ => new(brand, brand.ToString(), "192.168.1.10", 5000, 2000, FloatWordOrder.CDAB, 16, "")
     };
 

@@ -355,6 +355,7 @@ public partial class TagEditDialog
         PlcBrand.SiemensS7 => "西门子 S7",
         PlcBrand.ModbusTcp => "Modbus TCP",
         PlcBrand.InovanceH5U => "汇川 H5U (Modbus TCP)",
+        PlcBrand.XinjeModbusTcp => "信捷网口 (Modbus TCP)",
         PlcBrand.OmronFins => "欧姆龙 FINS",
         PlcBrand.KeyenceKv => "基恩士 KV 上位链路",
         _ => brand.ToString()

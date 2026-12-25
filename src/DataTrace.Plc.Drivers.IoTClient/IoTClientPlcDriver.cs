@@ -14,7 +14,8 @@ namespace DataTrace.Plc.Drivers.IoTClient;
 public sealed class IoTClientDriverFactory : IPhysicalPlcDriverFactory
 {
     public bool CanCreate(PlcBrand brand) => brand is PlcBrand.MitsubishiMc3E or PlcBrand.SiemensS7
-        or PlcBrand.ModbusTcp or PlcBrand.OmronFins or PlcBrand.KeyenceKv or PlcBrand.InovanceH5U;
+        or PlcBrand.ModbusTcp or PlcBrand.OmronFins or PlcBrand.KeyenceKv or PlcBrand.InovanceH5U
+        or PlcBrand.XinjeModbusTcp;
 
     public IPlcDriver Create(PlcConnection connection)
         => connection.Brand == PlcBrand.KeyenceKv
@@ -107,7 +108,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                         PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit),
                         PlcBrand.SiemensS7 => ((SiemensClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit),
                         PlcBrand.OmronFins => ((OmronFinsClient)_client!).Read(address, (ushort)(wordCount * 2), start.IsBit, false),
-                        PlcBrand.ModbusTcp => ReadModbus(start, wordCount),
+                        PlcBrand.ModbusTcp or PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp => ReadModbus(start, wordCount),
                         _ => throw new PlcDriverException("不支持的品牌")
                     },
                     r => r.IsSucceed,
@@ -153,7 +154,8 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                 _ => ToWords(result.Value, wordCount)
             };
 
-            if (_connection.Brand is PlcBrand.SiemensS7 or PlcBrand.ModbusTcp or PlcBrand.InovanceH5U && words.Length > 1)
+            if (_connection.Brand is PlcBrand.SiemensS7 or PlcBrand.ModbusTcp or PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp
+                && words.Length > 1)
             {
                 Array.Reverse(words);
             }
@@ -193,7 +195,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                         PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit),
                         PlcBrand.SiemensS7 => ((SiemensClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit),
                         PlcBrand.OmronFins => ((OmronFinsClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit, false),
-                        PlcBrand.ModbusTcp or PlcBrand.InovanceH5U => ReadModbus(target, 1),
+                        PlcBrand.ModbusTcp or PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp => ReadModbus(target, 1),
                         _ => throw new PlcDriverException("不支持的品牌")
                     },
                     r => r.IsSucceed,
@@ -273,7 +275,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                             PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Write(address, bytes, start.IsBit),
                             PlcBrand.SiemensS7 => ((SiemensClient)_client!).Write(address, bytes, start.IsBit),
                             PlcBrand.OmronFins => ((OmronFinsClient)_client!).Write(address, bytes, start.IsBit),
-                            PlcBrand.ModbusTcp or PlcBrand.InovanceH5U => WriteModbus(start, words),
+                            PlcBrand.ModbusTcp or PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp => WriteModbus(start, words),
                             _ => throw new PlcDriverException("不支持的品牌")
                         };
                     },
@@ -397,7 +399,7 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
         PlcBrand.MitsubishiMc3E => new MitsubishiClient(MitsubishiVersion.Qna_3E, _connection.Host, _connection.Port, _connection.TimeoutMs),
         PlcBrand.SiemensS7 => CreateSiemensClient(),
         PlcBrand.OmronFins => new OmronFinsClient(_connection.Host, _connection.Port, _connection.TimeoutMs),
-        PlcBrand.ModbusTcp or PlcBrand.InovanceH5U => new ModbusTcpClient(_connection.Host, _connection.Port, _connection.TimeoutMs),
+        PlcBrand.ModbusTcp or PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp => new ModbusTcpClient(_connection.Host, _connection.Port, _connection.TimeoutMs),
         _ => throw new PlcDriverException($"不支持的品牌 {_connection.Brand}")
     };
 
@@ -472,6 +474,20 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
                 "X" => ((byte)2, 63488 + start.Offset),
                 "Y" => ((byte)1, 64512 + start.Offset),
                 _ => throw new PlcDriverException($"汇川 H5U 不支持的地址区：{start.Area}")
+            };
+        }
+
+        if (_connection.Brand == PlcBrand.XinjeModbusTcp)
+        {
+            return start.Area.ToUpperInvariant() switch
+            {
+                "D" => ((byte)3, start.Offset),
+                "HD" => ((byte)3, 41088 + start.Offset),
+                "M" => ((byte)1, start.Offset),
+                "HM" => ((byte)1, 49152 + start.Offset),
+                "X" => ((byte)2, 20480 + start.Offset),
+                "Y" => ((byte)1, 24576 + start.Offset),
+                _ => throw new PlcDriverException($"信捷网口 Modbus TCP 不支持的地址区：{start.Area}")
             };
         }
 

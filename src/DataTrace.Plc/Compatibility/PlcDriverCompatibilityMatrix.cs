@@ -137,6 +137,17 @@ public static class PlcDriverCompatibilityMatrix
             ["H5U-1.0"],
             ["D/R 映射到保持寄存器（D0→0，R0→12288）", "M/X/Y 为位地址（X/Y 八进制编号，X 只读）", "单次读写上限 125/123 字"],
             "D100 / R100 / M100 / X0 / Y0",
+            VerifiedOnHardware: false),
+        new(
+            PlcBrand.XinjeModbusTcp,
+            "XD / XDM / XL 网口系列 (Modbus TCP)",
+            "Modbus TCP (信捷标准映射)",
+            "IoTClient 1.x",
+            NumericAndString,
+            PlcCapabilities.Standard,
+            ["XD5E-1.0"],
+            ["D/HD 映射到保持寄存器（D0→0，HD0→41088）", "M/HM/X/Y 为位地址（X/Y 八进制编号，X 只读）", "单次读写上限 125/123 字"],
+            "D100 / HD100 / M100 / HM0 / X0 / Y0",
             VerifiedOnHardware: false)
     ];
 

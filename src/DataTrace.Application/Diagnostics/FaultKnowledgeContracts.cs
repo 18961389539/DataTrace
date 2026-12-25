@@ -207,7 +207,7 @@ public static class FaultKnowledgeLabels
 {
     public static readonly IReadOnlyList<string> PlcBrandOptions =
     [
-        "三菱 MC 3E", "西门子 S7", "Modbus TCP", "汇川 H5U", "欧姆龙 FINS", "基恩士 KV", "模拟器"
+        "三菱 MC 3E", "西门子 S7", "Modbus TCP", "汇川 H5U", "信捷网口", "欧姆龙 FINS", "基恩士 KV", "模拟器"
     ];
 
     public static string PlcBrandName(PlcBrand brand) => brand switch
@@ -217,6 +217,7 @@ public static class FaultKnowledgeLabels
         PlcBrand.SiemensS7 => "西门子 S7",
         PlcBrand.ModbusTcp => "Modbus TCP",
         PlcBrand.InovanceH5U => "汇川 H5U",
+        PlcBrand.XinjeModbusTcp => "信捷网口",
         PlcBrand.OmronFins => "欧姆龙 FINS",
         PlcBrand.KeyenceKv => "基恩士 KV",
         _ => brand.ToString()

@@ -19,6 +19,7 @@ public static class AddressParsers
         PlcBrand.OmronFins => new OmronAddressParser(),
         PlcBrand.KeyenceKv => new KeyenceKvAddressParser(),
         PlcBrand.InovanceH5U => new InovanceH5UAddressParser(),
+        PlcBrand.XinjeModbusTcp => new XinjeAddressParser(),
         PlcBrand.Simulator => new SimulatorAddressParser(),
         _ => new MitsubishiAddressParser()
     };

@@ -201,6 +201,7 @@
         PlcBrand.SiemensS7 => "字地址，如 DB1.DBW0、MW10",
         PlcBrand.ModbusTcp => "保持寄存器，如 40001",
         PlcBrand.InovanceH5U => "字地址，如 D100、R100",
+        PlcBrand.XinjeModbusTcp => "字地址，如 D100、HD100",
         PlcBrand.OmronFins => "字地址，如 D100",
         PlcBrand.KeyenceKv => "字地址，如 DM100、EM100、W100（D100 兼容为 DM100）",
         _ => "字地址，如 D100。位地址不能读"
@@ -213,6 +214,7 @@
         PlcBrand.SiemensS7 => "西门子 S7",
         PlcBrand.ModbusTcp => "Modbus TCP",
         PlcBrand.InovanceH5U => "汇川 H5U (Modbus TCP)",
+        PlcBrand.XinjeModbusTcp => "信捷网口 (Modbus TCP)",
         PlcBrand.OmronFins => "欧姆龙 FINS",
         PlcBrand.KeyenceKv => "基恩士 KV 上位链路",
         _ => brand.ToString()

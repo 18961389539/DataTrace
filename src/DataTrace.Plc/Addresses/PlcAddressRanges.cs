@@ -35,6 +35,12 @@ public static class PlcAddressRanges
     private static readonly PlcAddressRange InovanceMBit = new(0, 7999, OffsetUnit.Word, 0, true);
     private static readonly PlcAddressRange InovanceXYBit = new(0, 255, OffsetUnit.Word, 0, true);
     private static readonly PlcAddressRange InovanceWordBit = new(0, 32767, OffsetUnit.Word, 15, true);
+    private static readonly PlcAddressRange XinjeDWord = new(0, 7999, OffsetUnit.Word, -1, false);
+    private static readonly PlcAddressRange XinjeHDWord = new(0, 6143, OffsetUnit.Word, -1, false);
+    private static readonly PlcAddressRange XinjeMBit = new(0, 7999, OffsetUnit.Word, 0, true);
+    private static readonly PlcAddressRange XinjeHMBit = new(0, 6143, OffsetUnit.Word, 0, true);
+    private static readonly PlcAddressRange XinjeXYBit = new(0, 575, OffsetUnit.Word, 0, true);
+    private static readonly PlcAddressRange XinjeWordBit = new(0, 7999, OffsetUnit.Word, 15, true);
 
     private static readonly HashSet<string> MitsubishiBitAreas = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -61,6 +67,7 @@ public static class PlcAddressRanges
         PlcBrand.OmronFins => ["DM", "WR", "HR", "AR", "CIO"],
         PlcBrand.KeyenceKv => ["DM", "EM", "FM", "SM", "SD", "W", "Z"],
         PlcBrand.InovanceH5U => ["D", "R"],
+        PlcBrand.XinjeModbusTcp => ["D", "HD"],
         _ => []
     };
 
@@ -285,6 +292,17 @@ public static class PlcAddressRanges
                     _ => null
                 };
 
+            case PlcBrand.XinjeModbusTcp:
+                return area.ToUpperInvariant() switch
+                {
+                    "D" => XinjeDWord,
+                    "HD" => XinjeHDWord,
+                    "M" => XinjeMBit,
+                    "HM" => XinjeHMBit,
+                    "X" or "Y" => XinjeXYBit,
+                    _ => null
+                };
+
             default:
                 return null;
         }
@@ -297,6 +315,7 @@ public static class PlcAddressRanges
         PlcBrand.OmronFins => OmronBit,
         PlcBrand.KeyenceKv => KeyenceBit,
         PlcBrand.InovanceH5U => InovanceWordBit,
+        PlcBrand.XinjeModbusTcp => XinjeWordBit,
         _ => null
     };
 

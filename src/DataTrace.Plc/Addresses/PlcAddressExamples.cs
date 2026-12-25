@@ -81,6 +81,11 @@ public static class PlcAddressExamples
                 ("D", $"D{SampleOffset}", null),
                 ("R", $"R{SampleOffset}", null)
             ],
+            PlcBrand.XinjeModbusTcp =>
+            [
+                ("D", $"D{SampleOffset}", null),
+                ("HD", $"HD{SampleOffset}", null)
+            ],
             _ => []
         };
 
@@ -149,6 +154,14 @@ public static class PlcAddressExamples
                 ("X", "X0", null),
                 ("Y", "Y0", null)
             ],
+            PlcBrand.XinjeModbusTcp =>
+            [
+                ("M", "M10", null),
+                ("D", "D100.3", "字内位"),
+                ("HD", "HD100.0", "字内位"),
+                ("X", "X0", null),
+                ("Y", "Y0", null)
+            ],
             _ => []
         };
 
@@ -180,6 +193,7 @@ public static class PlcAddressExamples
         PlcBrand.OmronFins => "欧姆龙",
         PlcBrand.KeyenceKv => "基恩士 KV",
         PlcBrand.InovanceH5U => "汇川 H5U",
+        PlcBrand.XinjeModbusTcp => "信捷",
         _ => brand.ToString()
     };
 

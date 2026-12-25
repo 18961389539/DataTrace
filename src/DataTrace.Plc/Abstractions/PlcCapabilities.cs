@@ -93,6 +93,14 @@ public sealed class PlcCapabilities
         MaxBatchLength = 64
     };
 
+    public static PlcCapabilities XinjeModbusTcp { get; } = new()
+    {
+        MaxWordsPerRead = 125,
+        MaxWordsPerWrite = 123,
+        Supported = Standard,
+        MaxBatchLength = 64
+    };
+
     public static PlcCapabilities Simulator { get; } = new()
     {
         MaxWordsPerRead = 4096,
@@ -110,6 +118,7 @@ public sealed class PlcCapabilities
         PlcBrand.OmronFins => OmronFins,
         PlcBrand.KeyenceKv => KeyenceKv,
         PlcBrand.InovanceH5U => InovanceH5U,
+        PlcBrand.XinjeModbusTcp => XinjeModbusTcp,
         PlcBrand.Simulator => Simulator,
         _ => MitsubishiMc3E
     };

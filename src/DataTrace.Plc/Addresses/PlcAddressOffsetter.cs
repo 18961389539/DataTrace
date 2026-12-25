@@ -96,6 +96,7 @@ public static class PlcAddressOffsetter
         PlcBrand.OmronFins => "欧姆龙 FINS",
         PlcBrand.KeyenceKv => "基恩士 KV",
         PlcBrand.InovanceH5U => "汇川 H5U",
+        PlcBrand.XinjeModbusTcp => "信捷网口 Modbus TCP",
         PlcBrand.Simulator => "模拟器",
         _ => brand.ToString()
     };

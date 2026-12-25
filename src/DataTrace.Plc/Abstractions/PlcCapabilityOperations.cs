@@ -208,7 +208,7 @@ public sealed class PlcCapabilityOperations : IPlcCapabilityOperations
         }
 
         if ((Brand == PlcBrand.ModbusTcp && address.Area is "INPUT" or "DISCRETE")
-            || (Brand == PlcBrand.InovanceH5U && address.Area.Equals("X", StringComparison.OrdinalIgnoreCase)))
+            || (Brand is PlcBrand.InovanceH5U or PlcBrand.XinjeModbusTcp && address.Area.Equals("X", StringComparison.OrdinalIgnoreCase)))
         {
             throw new PlcCapabilityNotSupportedException(Brand, PlcCapability.WriteBit,
                 $"{address.Area} 区只读，不可写入");

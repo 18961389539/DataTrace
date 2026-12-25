@@ -18,6 +18,7 @@ public static class CanonicalAddressFormatter
         PlcBrand.OmronFins => Omron(address),
         PlcBrand.KeyenceKv => Keyence(address),
         PlcBrand.InovanceH5U => Inovance(address),
+        PlcBrand.XinjeModbusTcp => Xinje(address),
         PlcBrand.Simulator => Simulator(address),
         _ => Mitsubishi(address)
     };
@@ -79,6 +80,18 @@ public static class CanonicalAddressFormatter
             : a.Offset.ToString(CultureInfo.InvariantCulture);
         var text = $"{area}{number}";
         return a.IsBit && a.BitIndex >= 0 && area is "D" or "R"
+            ? $"{text}.{a.BitIndex}"
+            : text;
+    }
+
+    private static string Xinje(CanonicalPlcAddress a)
+    {
+        var area = a.Area.ToUpperInvariant();
+        var number = area is "X" or "Y"
+            ? Convert.ToString(a.Offset, 8).ToUpperInvariant()
+            : a.Offset.ToString(CultureInfo.InvariantCulture);
+        var text = $"{area}{number}";
+        return a.IsBit && a.BitIndex >= 0 && area is "D" or "HD"
             ? $"{text}.{a.BitIndex}"
             : text;
     }
