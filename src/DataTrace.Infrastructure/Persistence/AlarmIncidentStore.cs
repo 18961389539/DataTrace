@@ -1,6 +1,8 @@
 using System.Globalization;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Configuration;
+using DataTrace.Application.Webhooks;
+using DataTrace.Contracts.Api;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -19,17 +21,20 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
     private readonly IAuditLogger _audit;
     private readonly IAlarmActorDirectory _directory;
     private readonly IDomainEventPublisher? _domainEvents;
+    private readonly IWebhookEventPublisher? _webhooks;
 
     public AlarmIncidentStore(
         IDbContextFactory<ConfigDbContext> factory,
         IAuditLogger audit,
         IAlarmActorDirectory directory,
-        IDomainEventPublisher? domainEvents = null)
+        IDomainEventPublisher? domainEvents = null,
+        IWebhookEventPublisher? webhooks = null)
     {
         _factory = factory;
         _audit = audit;
         _directory = directory;
         _domainEvents = domainEvents;
+        _webhooks = webhooks;
     }
 
     private static DateTimeOffset UtcOf(DateTime time)
@@ -111,6 +116,8 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                     OccurrenceWindowStart = signature.WindowStart,
                     OccurrenceWindowEnd = signature.WindowEnd,
                     OccurrenceCount = 1,
+                    ClusterKey = AlarmCorrelationRules.ResolveClusterKey(alarm, now),
+                    IsRootCause = true,
                     ExplicitStatus = AlarmIncidentState.Raised
                 };
                 var entity = ToEntity(draft);
@@ -119,6 +126,10 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                 AddTransition(db, entity, AlarmIncidentState.Raised, AlarmIncidentState.Raised,
                     "Raise", "alarm-monitor", now, "记录报警发生", alarm, source: "AlarmIncidentStore");
                 await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                if (await CorrelateClusterEntitiesAsync(db, cancellationToken).ConfigureAwait(false))
+                {
+                    await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                }
                 _domainEvents.TryPublish(new AlarmRaisedEvent
                 {
                     OccurredAtUtc = UtcOf(now).ToUniversalTime(),
@@ -220,6 +231,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                         OccurrenceWindowStart = draft.OccurrenceWindowStart ?? signature.WindowStart,
                         OccurrenceWindowEnd = draft.OccurrenceWindowEnd ?? signature.WindowEnd,
                         LastOccurredAt = draft.LastOccurredAt ?? draft.RaisedAt,
+                        ClusterKey = draft.ClusterKey ?? AlarmCorrelationRules.ResolveClusterKey(alarm, draft.RaisedAt),
                         ExplicitStatus = draft.Status
                     };
                     var entity = ToEntity(newDraft);
@@ -255,22 +267,32 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                     var trigger = toState switch
                     {
                         AlarmIncidentState.Recovered => AlarmIncidentTransitions.TriggerRecoverCondition,
+                        AlarmIncidentState.Raised when fromState == AlarmIncidentState.Suppressed => AlarmIncidentTransitions.TriggerResume,
+                        AlarmIncidentState.Acknowledged when fromState == AlarmIncidentState.Suppressed => AlarmIncidentTransitions.TriggerReactivateOwned,
                         AlarmIncidentState.Raised when fromState == AlarmIncidentState.Recovered => AlarmIncidentTransitions.TriggerReactivate,
                         AlarmIncidentState.Acknowledged when fromState == AlarmIncidentState.Recovered => AlarmIncidentTransitions.TriggerReactivateOwned,
                         _ => throw new StateTransitionException(
                             AlarmIncidentTransitions.EntityType, fromState.ToString(), "Apply",
                             $"报警事件不允许从 {fromState} 流转到 {toState}。")
                     };
+                    var reason = fromState == AlarmIncidentState.Suppressed
+                        ? "暂挂到期自动恢复"
+                        : toState == AlarmIncidentState.Recovered
+                            ? "报警条件已恢复"
+                            : "报警条件再次出现";
                     var transition = AlarmIncidentTransitions.Transition(
                         fromState,
                         trigger,
-                        Context("alarm-monitor", now,
-                            toState == AlarmIncidentState.Recovered ? "报警条件已恢复" : "报警条件再次出现"),
+                        Context("alarm-monitor", now, reason),
                         row.Id.ToString(CultureInfo.InvariantCulture));
                     row.Status = transition.To;
                     toState = transition.To;
+                    if (fromState == AlarmIncidentState.Suppressed)
+                    {
+                        row.AutoResumedAt = draft.AutoResumedAt ?? now;
+                    }
                     AddTransition(db, row, fromState, toState, trigger, "alarm-monitor", now,
-                        toState == AlarmIncidentState.Recovered ? "报警条件已恢复" : "报警条件再次出现",
+                        reason,
                         new LineAlarm(draft.Key, draft.Kind, draft.Message, draft.StationId, draft.TagDefinitionId,
                             draft.RecipeCode, draft.DeviceId, draft.DeviceState, draft.Severity, draft.RawValue,
                             draft.CollectRecordMonthKey, draft.CollectRecordId),
@@ -319,9 +341,35 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             }
 
             await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            if (await CorrelateClusterEntitiesAsync(db, cancellationToken).ConfigureAwait(false))
+            {
+                await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            }
             foreach (var domainEvent in domainEvents)
             {
                 _domainEvents.TryPublish(domainEvent);
+                if (domainEvent is AlarmRaisedEvent raised)
+                {
+                    await TryPublishWebhookAsync(WebhookEventTypes.AlarmTriggered, new
+                    {
+                        raised.IncidentId,
+                        raised.AlarmKey,
+                        raised.Kind,
+                        Severity = raised.Severity.ToString(),
+                        raised.StationId,
+                        raised.Message
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                else if (domainEvent is AlarmRecoveredEvent recovered)
+                {
+                    await TryPublishWebhookAsync(WebhookEventTypes.AlarmResolved, new
+                    {
+                        recovered.IncidentId,
+                        recovered.AlarmKey,
+                        recovered.Kind,
+                        recovered.StationId
+                    }, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             return await AttentionAsync(db, cancellationToken).ConfigureAwait(false);
@@ -334,7 +382,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
 
     public async Task<AlarmAckResult> AcknowledgeAsync(long id, string userName, CancellationToken cancellationToken = default)
     {
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         await EnsurePermissionAsync(AlarmOperation.Acknowledge, who,
             new AlarmPermissionFacts { Actor = who }, cancellationToken).ConfigureAwait(false);
 
@@ -382,6 +430,14 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                 fromState.ToString(),
                 $"接手：{row.Message}（{fromState} → {transition.To}）",
                 cancellationToken).ConfigureAwait(false);
+            await TryPublishWebhookAsync(WebhookEventTypes.AlarmAcknowledged, new
+            {
+                IncidentId = row.Id,
+                AlarmKey = row.Key,
+                AcknowledgedBy = who,
+                AcknowledgedAt = now,
+                Status = transition.To.ToString()
+            }, cancellationToken).ConfigureAwait(false);
             return new AlarmAckResult { Found = true, AuditError = auditError, Status = transition.To };
         }
         finally
@@ -400,7 +456,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             return new AlarmBatchAckResult();
         }
 
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         await EnsurePermissionAsync(AlarmOperation.Acknowledge, who,
             new AlarmPermissionFacts { Actor = who }, cancellationToken).ConfigureAwait(false);
 
@@ -461,6 +517,17 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
                     null,
                     $"批量接手{more}：{sample}；范围 ID：{idText}{idMore}",
                     cancellationToken).ConfigureAwait(false);
+                foreach (var item in taken)
+                {
+                    await TryPublishWebhookAsync(WebhookEventTypes.AlarmAcknowledged, new
+                    {
+                        IncidentId = item.Id,
+                        AlarmKey = item.Key,
+                        AcknowledgedBy = who,
+                        AcknowledgedAt = now,
+                        Status = item.LifecycleState.ToString()
+                    }, cancellationToken).ConfigureAwait(false);
+                }
             }
 
             return new AlarmBatchAckResult
@@ -483,7 +550,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         string? reason = null,
         CancellationToken cancellationToken = default)
     {
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         await EnsurePermissionAsync(AlarmOperation.Acknowledge, who,
             new AlarmPermissionFacts { Actor = who, HasReason = !string.IsNullOrWhiteSpace(reason) }, cancellationToken)
             .ConfigureAwait(false);
@@ -563,7 +630,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         long? qualityIncidentId = null,
         CancellationToken cancellationToken = default)
     {
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         var trimmedReason = reason?.Trim() ?? "";
         await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
         try
@@ -630,6 +697,14 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             var auditError = await TryAuditAsync(who, "CloseAlarm", "Alarm", row.Key,
                 fromState.ToString(), $"关闭报警：{row.Message}（{fromState} → {transition.To}）；原因：{trimmedReason}",
                 cancellationToken).ConfigureAwait(false);
+            await TryPublishWebhookAsync(WebhookEventTypes.AlarmResolved, new
+            {
+                IncidentId = row.Id,
+                AlarmKey = row.Key,
+                ClosedBy = who,
+                ClosedAt = now,
+                Reason = trimmedReason
+            }, cancellationToken).ConfigureAwait(false);
             return new AlarmTransitionResult
             {
                 Found = true,
@@ -656,9 +731,9 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         long? qualityIncidentId = null,
         CancellationToken cancellationToken = default)
     {
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         var trimmedReason = reason?.Trim() ?? "";
-        var duration = suppressFor is { } requested && requested > TimeSpan.Zero
+        var duration = suppressFor is { } requested
             ? requested
             : TimeSpan.FromHours(1);
         await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
@@ -693,6 +768,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             row.SuppressedBy = who;
             row.SuppressReason = trimmedReason;
             row.SuppressedUntil = now.Add(duration);
+            row.AutoResumedAt = null;
             if (!string.IsNullOrWhiteSpace(deviceState)) row.DeviceState = deviceState.Trim();
             if (!string.IsNullOrWhiteSpace(collectRecordMonthKey)) row.CollectRecordMonthKey = collectRecordMonthKey.Trim();
             if (collectRecordId is > 0) row.CollectRecordId = collectRecordId;
@@ -733,7 +809,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         long? qualityIncidentId = null,
         CancellationToken cancellationToken = default)
     {
-        var who = NormalizeActor(userName);
+        var who = RequireActor(userName);
         var trimmedReason = reason?.Trim() ?? "";
         await EnsurePermissionAsync(AlarmOperation.Acknowledge, who,
             new AlarmPermissionFacts { Actor = who, HasReason = trimmedReason.Length > 0 }, cancellationToken)
@@ -791,6 +867,74 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         }
     }
 
+    public async Task<AlarmTransitionResult> ResumeAsync(
+        long id,
+        string userName,
+        string? reason = null,
+        CancellationToken cancellationToken = default)
+    {
+        var who = RequireActor(userName);
+        await EnsurePermissionAsync(AlarmOperation.Acknowledge, who,
+            new AlarmPermissionFacts { Actor = who, HasReason = !string.IsNullOrWhiteSpace(reason) }, cancellationToken)
+            .ConfigureAwait(false);
+
+        await Gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+        try
+        {
+            await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+            var row = await db.AlarmIncidents.FirstOrDefaultAsync(item => item.Id == id, cancellationToken)
+                .ConfigureAwait(false);
+            if (row is null)
+            {
+                return new AlarmTransitionResult { Found = false };
+            }
+
+            var fromState = row.LifecycleState;
+            if (fromState != AlarmIncidentState.Suppressed)
+            {
+                return new AlarmTransitionResult
+                {
+                    Found = true,
+                    Changed = false,
+                    FromStatus = fromState,
+                    ToStatus = fromState,
+                    Message = "该报警当前未处于暂挂状态。"
+                };
+            }
+
+            var now = DateTime.Now;
+            var trimmedReason = string.IsNullOrWhiteSpace(reason) ? "手动提前恢复暂挂报警" : reason.Trim();
+            var trigger = row.AcknowledgedAt is not null
+                ? AlarmIncidentTransitions.TriggerReactivateOwned
+                : AlarmIncidentTransitions.TriggerResume;
+            var transition = AlarmIncidentTransitions.Transition(
+                fromState,
+                trigger,
+                Context(who, now, trimmedReason),
+                row.Id.ToString(CultureInfo.InvariantCulture));
+            row.Status = transition.To;
+            row.AutoResumedAt = now;
+            AddTransition(db, row, fromState, transition.To, trigger, who, now, trimmedReason, source: "AlarmIncidentStore");
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+            var auditError = await TryAuditAsync(who, "ResumeAlarm", "Alarm", row.Key,
+                fromState.ToString(), $"恢复暂挂报警：{row.Message}（{fromState} → {transition.To}）；{trimmedReason}",
+                cancellationToken).ConfigureAwait(false);
+            return new AlarmTransitionResult
+            {
+                Found = true,
+                Changed = true,
+                FromStatus = fromState,
+                ToStatus = transition.To,
+                AuditError = auditError
+            };
+        }
+        finally
+        {
+            Gate.Release();
+        }
+    }
+
     public async Task<IReadOnlyList<AlarmIncidentTransition>> ListTransitionsAsync(long incidentId, CancellationToken cancellationToken = default)
     {
         await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
@@ -814,6 +958,131 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             .ConfigureAwait(false);
     }
 
+    public async Task<AlarmAnalyticsReport> GetAnalyticsAsync(int recentClosedTake = 200, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var openRows = await OpenQuery(db.AlarmIncidents.AsNoTracking())
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var closedRows = await db.AlarmIncidents.AsNoTracking()
+            .Where(item => item.ClosedAt != null || item.Status == AlarmIncidentState.Closed)
+            .OrderByDescending(item => item.ClosedAt ?? item.ClearedAt)
+            .ThenByDescending(item => item.Id)
+            .Take(Math.Max(0, recentClosedTake))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var stationMeta = await db.Stations.AsNoTracking()
+            .Select(s => new
+            {
+                s.Id,
+                s.Code,
+                LineName = s.PlcConnection != null ? s.PlcConnection.Name : null
+            })
+            .ToDictionaryAsync(s => s.Id, cancellationToken)
+            .ConfigureAwait(false);
+
+        var allRows = openRows.Concat(closedRows).DistinctBy(x => x.Id).ToList();
+        var records = allRows.Select(row =>
+        {
+            var meta = row.StationId is > 0 && stationMeta.TryGetValue(row.StationId.Value, out var s) ? s : null;
+            return new AlarmAnalyticsRecord(
+                row.Id,
+                ((LineAlarmKind)row.Kind).ToString(),
+                row.StationId,
+                meta?.Code,
+                row.Message,
+                row.RaisedAt,
+                row.AcknowledgedAt,
+                row.ClearedAt,
+                row.ClosedAt,
+                row.LifecycleState,
+                Math.Max(1, row.OccurrenceCount),
+                CausedLineStop: false,
+                CloseReason: row.CloseReason,
+                LineName: meta?.LineName,
+                IsRootCause: row.IsRootCause,
+                RootIncidentId: row.RootIncidentId);
+        });
+        return AlarmAnalyticsCalculator.Analyze(records, top: 10);
+    }
+
+    public async Task<IReadOnlyList<AlarmStormTimelineEntry>> ListStormTimelineAsync(int take = 20, CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var rows = await db.AlarmIncidents.AsNoTracking()
+            .Where(item => item.StormId != null || item.RootIncidentId != null || item.IsRootCause || item.ClusterKey != null)
+            .OrderByDescending(item => item.RaisedAt)
+            .ThenByDescending(item => item.Id)
+            .Take(Math.Max(20, take * 25))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (rows.Count == 0)
+        {
+            return [];
+        }
+
+        var stationCodes = await db.Stations.AsNoTracking()
+            .ToDictionaryAsync(s => s.Id, s => s.Code, cancellationToken)
+            .ConfigureAwait(false);
+
+        var grouped = rows
+            .GroupBy(row => row.StormId?.ToString(CultureInfo.InvariantCulture)
+                            ?? row.ClusterKey
+                            ?? (row.RootIncidentId ?? row.Id).ToString(CultureInfo.InvariantCulture),
+                StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var members = g.OrderBy(x => x.RaisedAt).ThenBy(x => x.Id).ToList();
+                var root = members.FirstOrDefault(x => x.IsRootCause)
+                           ?? members.OrderBy(x => AlarmStormPolicy.RootCausePriority((LineAlarmKind)x.Kind))
+                               .ThenByDescending(x => x.Severity)
+                               .ThenBy(x => x.RaisedAt)
+                               .First();
+                var stormId = root.StormId ?? root.Id;
+                var clusterKey = root.ClusterKey ?? $"cluster:{root.Id}";
+                var stationId = root.StationId;
+                var stationCode = stationId is > 0 && stationCodes.TryGetValue(stationId.Value, out var code) ? code : null;
+                var nodes = members.Select(m => new AlarmStormTimelineNode(
+                    m.Id,
+                    m.Key,
+                    (LineAlarmKind)m.Kind,
+                    m.Message,
+                    m.LastOccurredAt ?? m.RaisedAt,
+                    m.LifecycleState,
+                    m.Id == root.Id,
+                    m.Id == root.Id ? null : root.Id,
+                    Math.Max(1, m.OccurrenceCount))).ToList();
+                var endedAt = members.Max(m => m.LastOccurredAt ?? m.ClearedAt ?? m.RaisedAt);
+                var stillActive = members.Any(m => m.LifecycleState is AlarmIncidentState.Raised
+                    or AlarmIncidentState.Acknowledged
+                    or AlarmIncidentState.Investigating
+                    or AlarmIncidentState.Escalated);
+                return new AlarmStormTimelineEntry(
+                    stormId,
+                    clusterKey,
+                    stationId,
+                    stationCode,
+                    root.Key,
+                    (LineAlarmKind)root.Kind,
+                    root.Message,
+                    members.Min(m => m.RaisedAt),
+                    endedAt,
+                    members.Count,
+                    members.Sum(m => Math.Max(1, m.OccurrenceCount)),
+                    Math.Max(0, members.Count - 1),
+                    stillActive,
+                    nodes);
+            })
+            .Where(entry => entry.TotalIncidents > 1 || entry.TotalOccurrences >= AlarmStormPolicy.Default.ThresholdCount)
+            .OrderByDescending(entry => entry.StartedAt)
+            .Take(Math.Max(1, take))
+            .ToList();
+
+        return grouped;
+    }
+
     private async Task EnsurePermissionAsync(
         AlarmOperation operation,
         string actor,
@@ -830,8 +1099,107 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
         }
     }
 
-    private static string NormalizeActor(string? userName)
-        => string.IsNullOrWhiteSpace(userName) ? "（未知）" : userName.Trim();
+    private static string RequireActor(string? userName)
+    {
+        if (string.IsNullOrWhiteSpace(userName))
+        {
+            throw new ArgumentException("操作人不能为空。", nameof(userName));
+        }
+
+        return userName.Trim();
+    }
+
+    private static async Task<bool> CorrelateClusterEntitiesAsync(
+        ConfigDbContext db,
+        CancellationToken cancellationToken)
+    {
+        var activeRows = await db.AlarmIncidents
+            .Where(item => item.Status != AlarmIncidentState.Closed
+                           && item.Status != AlarmIncidentState.Recovered
+                           && item.Status != AlarmIncidentState.Suppressed
+                           && item.ClearedAt == null
+                           && item.ClosedAt == null)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        if (activeRows.Count == 0)
+        {
+            return false;
+        }
+
+        var stationSequences = await db.Stations.AsNoTracking()
+            .ToDictionaryAsync(s => s.Id, s => s.Sequence, cancellationToken)
+            .ConfigureAwait(false);
+
+        var changed = false;
+        var drafts = activeRows.Select(r => ToDraft(r)).ToList();
+        var correlated = AlarmCorrelationRules.Correlate(drafts, stationSequences: stationSequences);
+        var byId = activeRows.ToDictionary(r => r.Id);
+
+        foreach (var group in correlated.Where(d => !string.IsNullOrWhiteSpace(d.ClusterKey))
+                     .GroupBy(d => d.ClusterKey!, StringComparer.Ordinal))
+        {
+            var members = group.ToList();
+            var root = members.FirstOrDefault(m => m.IsRootCause) ?? members[0];
+            var stormId = members.Count >= AlarmStormPolicy.Default.ThresholdCount ? root.Id : (long?)null;
+
+            foreach (var member in members)
+            {
+                if (!byId.TryGetValue(member.Id, out var row))
+                {
+                    continue;
+                }
+
+                if (row.ClusterKey != member.ClusterKey)
+                {
+                    row.ClusterKey = member.ClusterKey;
+                    changed = true;
+                }
+
+                if (row.IsRootCause != member.IsRootCause)
+                {
+                    row.IsRootCause = member.IsRootCause;
+                    changed = true;
+                }
+
+                if (row.ParentIncidentId != member.ParentIncidentId)
+                {
+                    row.ParentIncidentId = member.ParentIncidentId;
+                    changed = true;
+                }
+
+                if (row.RootIncidentId != member.RootIncidentId)
+                {
+                    row.RootIncidentId = member.RootIncidentId;
+                    changed = true;
+                }
+
+                if (stormId is not null && row.StormId != stormId)
+                {
+                    row.StormId = stormId;
+                    changed = true;
+                }
+            }
+        }
+
+        return changed;
+    }
+
+    private async Task TryPublishWebhookAsync<T>(string eventType, T payload, CancellationToken cancellationToken)
+    {
+        if (_webhooks is null)
+        {
+            return;
+        }
+        try
+        {
+            await _webhooks.PublishAsync(eventType, payload, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Webhook 入队失败不阻断报警主流程
+        }
+    }
 
     private async Task<string?> TryAuditAsync(
         string actor,
@@ -1032,6 +1400,12 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             CollectRecordMonthKey = row.CollectRecordMonthKey,
             CollectRecordId = row.CollectRecordId,
             QualityIncidentId = row.QualityIncidentId,
+            ParentIncidentId = row.ParentIncidentId,
+            RootIncidentId = row.RootIncidentId,
+            IsRootCause = row.IsRootCause,
+            ClusterKey = row.ClusterKey,
+            StormId = row.StormId,
+            AutoResumedAt = row.AutoResumedAt,
             EvidenceCount = evidenceCount,
             ExplicitStatus = row.LifecycleState
         };
@@ -1064,6 +1438,7 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             SuppressedBy = draft.SuppressedBy,
             SuppressReason = draft.SuppressReason,
             SuppressedUntil = draft.SuppressedUntil,
+            AutoResumedAt = draft.AutoResumedAt,
             EscalatedAt = draft.EscalatedAt,
             EscalatedBy = draft.EscalatedBy,
             EscalationReason = draft.EscalationReason,
@@ -1073,7 +1448,12 @@ public sealed class AlarmIncidentStore : IAlarmIncidents
             CloseReason = draft.CloseReason,
             CollectRecordMonthKey = draft.CollectRecordMonthKey,
             CollectRecordId = draft.CollectRecordId,
-            QualityIncidentId = draft.QualityIncidentId
+            QualityIncidentId = draft.QualityIncidentId,
+            ParentIncidentId = draft.ParentIncidentId,
+            RootIncidentId = draft.RootIncidentId,
+            IsRootCause = draft.IsRootCause,
+            ClusterKey = draft.ClusterKey,
+            StormId = draft.StormId
         };
 
     private static async Task<int> NextOccurrenceIndexAsync(ConfigDbContext db, long incidentId, CancellationToken cancellationToken)

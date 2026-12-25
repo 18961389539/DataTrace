@@ -1,16 +1,23 @@
 using System.Globalization;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Identity;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
+using DataTrace.Application.Webhooks;
+using DataTrace.Contracts.Api;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Events;
 using DataTrace.Domain.StateMachines;
 using DataTrace.Domain.ValueObjects;
+using DataTrace.Infrastructure.Backup;
 using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Infrastructure.Persistence;
@@ -23,6 +30,8 @@ public sealed class QualityIncidentStore : IQualityIncidentService
     private readonly IIdentitySessionValidator? _validator;
     private readonly IDomainEventPublisher? _domainEvents;
     private readonly IConfigRepository? _configs;
+    private readonly DataRootPaths? _paths;
+    private readonly IWebhookEventPublisher? _webhooks;
 
     public QualityIncidentStore(
         IDbContextFactory<ConfigDbContext> factory,
@@ -30,7 +39,9 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         IUserAdministration users,
         IIdentitySessionValidator? validator = null,
         IDomainEventPublisher? domainEvents = null,
-        IConfigRepository? configs = null)
+        IConfigRepository? configs = null,
+        DataRootPaths? paths = null,
+        IWebhookEventPublisher? webhooks = null)
     {
         _factory = factory;
         _collectQuery = collectQuery;
@@ -38,6 +49,8 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         _validator = validator;
         _domainEvents = domainEvents;
         _configs = configs;
+        _paths = paths;
+        _webhooks = webhooks;
     }
 
     /// <summary>
@@ -82,6 +95,17 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             incidents = incidents.Where(item => item.StationId == stationId);
         }
 
+        if (query.WorkOrderId is { } workOrderId)
+        {
+            incidents = incidents.Where(item => item.WorkOrderId == workOrderId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.WorkOrderCode))
+        {
+            var workOrderCode = query.WorkOrderCode.Trim();
+            incidents = incidents.Where(item => item.WorkOrderCodeSnapshot != null && item.WorkOrderCodeSnapshot.Contains(workOrderCode));
+        }
+
         if (query.Severity is { } severity)
         {
             incidents = incidents.Where(item => item.Severity == severity);
@@ -100,6 +124,7 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                                                  || item.Title.Contains(keyword)
                                                  || item.StationCode.Contains(keyword)
                                                  || item.RecipeCode.Contains(keyword)
+                                                 || (item.WorkOrderCodeSnapshot != null && item.WorkOrderCodeSnapshot.Contains(keyword))
                                                  || (item.Owner != null && item.Owner.Contains(keyword)));
         }
 
@@ -124,7 +149,17 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                 UpdatedAt = item.UpdatedAt,
                 Version = item.Version,
                 EvidenceCount = item.Evidence.Count,
-                WorkflowStep = item.WorkflowStep
+                WorkflowStep = item.WorkflowStep,
+                DueAt = item.DueAt,
+                EscalationLevel = item.EscalationLevel,
+                EscalatedAt = item.EscalatedAt,
+                EscalatedTo = item.EscalatedTo,
+                PrimaryTagName = item.PrimaryTagName,
+                ShiftCode = item.ShiftCode,
+                ShiftName = item.ShiftName,
+                WorkOrderId = item.WorkOrderId,
+                WorkOrderCodeSnapshot = item.WorkOrderCodeSnapshot,
+                WorkOrderModelSnapshot = item.WorkOrderModelSnapshot
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -138,6 +173,7 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         var incident = await db.QualityIncidents.AsNoTracking()
             .Include(item => item.Evidence)
             .Include(item => item.Activities)
+            .Include(item => item.Attachments)
             .FirstOrDefaultAsync(item => item.Id == id, cancellationToken)
             .ConfigureAwait(false);
         if (incident is null)
@@ -149,7 +185,8 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         {
             Incident = incident,
             Evidence = incident.Evidence.OrderBy(item => item.TriggerTime).ThenBy(item => item.Id).ToList(),
-            Activities = incident.Activities.OrderBy(item => item.CreatedAt).ThenBy(item => item.Id).ToList()
+            Activities = incident.Activities.OrderBy(item => item.CreatedAt).ThenBy(item => item.Id).ToList(),
+            Attachments = incident.Attachments.OrderBy(item => item.UploadedAt).ThenBy(item => item.Id).ToList()
         };
     }
 
@@ -338,42 +375,82 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                 item.CreatedBy,
                 item.CreatedAt,
                 item.UpdatedAt,
+                item.DueAt,
+                item.EscalationLevel,
+                item.PrimaryTagName,
+                item.ShiftCode,
+                item.ShiftName,
+                item.TemporaryMeasures,
+                item.TemporaryMeasuresBy,
+                item.TemporaryMeasuresAt,
+                item.RootCauseCategory,
+                item.RootCauseAnalysis,
+                item.RootCauseAnalyzedBy,
+                item.RootCauseAnalyzedAt,
+                item.CorrectiveActions,
+                item.CorrectiveActionDueAt,
+                item.CorrectiveActionsBy,
+                item.CorrectiveActionsAt,
+                item.PreventiveActions,
+                item.HorizontalDeployment,
+                item.VerificationResult,
+                item.VerifiedBy,
+                item.VerifiedAt,
+                item.ReviewedBy,
+                item.ReviewedAt,
+                item.ClosedAt,
+                item.ClosedBy,
+                item.CloseReason,
                 EvidenceCount = item.Evidence.Count,
+                AttachmentCount = item.Attachments.Count,
                 Source = item.Evidence
                     .Where(evidence => evidence.Purpose == QualityEvidencePurpose.Source)
                     .OrderBy(evidence => evidence.Id)
                     .Select(evidence => new { evidence.SerialNo, evidence.PalletCode })
                     .FirstOrDefault(),
-                Close = item.Activities
-                    .Where(activity => activity.Kind == QualityIncidentActivityKind.Closed)
-                    .OrderByDescending(activity => activity.CreatedAt)
-                    .ThenByDescending(activity => activity.Id)
-                    .Select(activity => new { activity.CreatedAt, activity.Actor, activity.Comment })
+                VerificationEvidence = item.Evidence
+                    .Where(evidence => evidence.Purpose == QualityEvidencePurpose.Verification)
+                    .OrderByDescending(evidence => evidence.Id)
+                    .Select(evidence => new { evidence.SerialNo })
                     .FirstOrDefault(),
-                Submission = item.Activities
-                    .Where(activity => activity.Kind == QualityIncidentActivityKind.SubmittedForReview)
-                    .OrderByDescending(activity => activity.CreatedAt)
-                    .ThenByDescending(activity => activity.Id)
+                Activities = item.Activities
+                    .OrderBy(activity => activity.CreatedAt)
+                    .ThenBy(activity => activity.Id)
                     .Select(activity => new
                     {
+                        activity.Kind,
+                        activity.Actor,
+                        activity.CreatedAt,
                         activity.CauseCategory,
                         activity.ActionTaken,
                         activity.VerificationResult,
-                        activity.CreatedAt
+                        activity.Comment
                     })
-                    .FirstOrDefault()
+                    .ToList()
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
 
         var filtered = candidates
-            .Where(item => item.Close is not null)
+            .Where(item => item.ClosedAt is not null || item.Activities.Any(a => a.Kind == QualityIncidentActivityKind.Closed))
             .Select(item =>
             {
-                var closedAt = item.Close!.CreatedAt;
-                var submission = item.Submission is not null && item.Submission.CreatedAt <= closedAt
-                    ? item.Submission
-                    : null;
+                var closeActivity = item.Activities
+                    .Where(a => a.Kind == QualityIncidentActivityKind.Closed)
+                    .OrderByDescending(a => a.CreatedAt)
+                    .FirstOrDefault();
+                var closedAt = item.ClosedAt ?? closeActivity?.CreatedAt ?? item.UpdatedAt;
+                var submission = item.Activities
+                    .Where(a => a.Kind == QualityIncidentActivityKind.SubmittedForReview && a.CreatedAt <= closedAt)
+                    .OrderByDescending(a => a.CreatedAt)
+                    .FirstOrDefault();
+                var traceSteps = item.Activities
+                    .Select(a => new QualityClosedReportTraceStep(
+                        a.CreatedAt,
+                        ActivityKindLabel(a.Kind),
+                        a.Actor,
+                        BuildTraceSummary(a.CauseCategory, a.ActionTaken, a.VerificationResult, a.Comment)))
+                    .ToList();
                 return new QualityIncidentClosedReportItem
                 {
                     Id = item.Id,
@@ -386,15 +463,39 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                     CreatedBy = item.CreatedBy,
                     CreatedAt = item.CreatedAt,
                     ClosedAt = closedAt,
-                    ClosedBy = item.Close.Actor,
-                    CauseCategory = submission?.CauseCategory,
-                    ActionTaken = submission?.ActionTaken,
-                    VerificationResult = submission?.VerificationResult,
-                    ReviewComment = item.Close.Comment,
+                    ClosedBy = item.ClosedBy ?? closeActivity?.Actor ?? "",
+                    CauseCategory = item.RootCauseCategory ?? submission?.CauseCategory,
+                    ActionTaken = item.CorrectiveActions ?? submission?.ActionTaken,
+                    VerificationResult = item.VerificationResult ?? submission?.VerificationResult,
+                    ReviewComment = item.CloseReason ?? closeActivity?.Comment,
                     SourceSerialNo = item.Source?.SerialNo,
                     SourcePalletCode = item.Source?.PalletCode,
                     EvidenceCount = item.EvidenceCount,
-                    DurationHours = Math.Round(Math.Max(0, (closedAt - item.CreatedAt).TotalHours), 2)
+                    AttachmentCount = item.AttachmentCount,
+                    DurationHours = Math.Round(Math.Max(0, (closedAt - item.CreatedAt).TotalHours), 2),
+                    DueAt = item.DueAt,
+                    EscalationLevel = item.EscalationLevel,
+                    PrimaryTagName = item.PrimaryTagName,
+                    ShiftCode = item.ShiftCode,
+                    ShiftName = item.ShiftName,
+                    TemporaryMeasures = item.TemporaryMeasures,
+                    TemporaryMeasuresBy = item.TemporaryMeasuresBy,
+                    TemporaryMeasuresAt = item.TemporaryMeasuresAt,
+                    RootCauseAnalysis = item.RootCauseAnalysis,
+                    RootCauseAnalyzedBy = item.RootCauseAnalyzedBy,
+                    RootCauseAnalyzedAt = item.RootCauseAnalyzedAt,
+                    CorrectiveActions = item.CorrectiveActions,
+                    CorrectiveActionDueAt = item.CorrectiveActionDueAt,
+                    CorrectiveActionsBy = item.CorrectiveActionsBy,
+                    CorrectiveActionsAt = item.CorrectiveActionsAt,
+                    PreventiveActions = item.PreventiveActions,
+                    HorizontalDeployment = item.HorizontalDeployment,
+                    VerifiedBy = item.VerifiedBy,
+                    VerifiedAt = item.VerifiedAt,
+                    VerificationSerialNo = item.VerificationEvidence?.SerialNo,
+                    ReviewedBy = item.ReviewedBy,
+                    ReviewedAt = item.ReviewedAt,
+                    TraceSteps = traceSteps
                 };
             })
             .Where(item =>
@@ -465,6 +566,11 @@ public sealed class QualityIncidentStore : IQualityIncidentService
 
         var source = await RequireRecordAsync(request.MonthKey, request.RecordId, cancellationToken).ConfigureAwait(false);
         var now = DateTime.Now;
+        var initialOwner = OptionalText(request.Owner, 100);
+        var dueAt = request.DueAt ?? QualityIncidentWorkbenchRules.DueAt(now, request.Severity);
+        var primaryTagName = OptionalText(request.PrimaryTagName, 128) ?? ExtractPrimaryTagName(source);
+        var (shiftCode, shiftName) = await ResolveShiftAsync(request.ShiftCode, request.ShiftName, source.TriggerTime, cancellationToken).ConfigureAwait(false);
+
         await using var transaction = await db.Database.BeginTransactionAsync(cancellationToken).ConfigureAwait(false);
         existing = await db.QualityIncidents.AsNoTracking()
             .FirstOrDefaultAsync(item => item.RequestId == request.RequestId, cancellationToken)
@@ -482,7 +588,7 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             Title = title,
             Description = description,
             Severity = request.Severity,
-            Status = QualityIncidentStatus.Open,
+            Status = initialOwner is null ? QualityIncidentStatus.Open : QualityIncidentStatus.InProgress,
             StationId = source.StationId,
             StationCode = source.StationCode,
             RecipeCode = source.RecipeCode,
@@ -494,10 +600,15 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             ScopeTo = request.ScopeTo,
             SourceAlarmId = request.SourceAlarmId,
             CreatedBy = RequiredActor(actor),
+            Owner = initialOwner,
             CreatedAt = now,
             UpdatedAt = now,
-            // 发现异常 + 选择源证据在建单时一次完成，接下来待接手。
-            WorkflowStep = QualityWorkflowStep.Taken,
+            DueAt = dueAt,
+            PrimaryTagName = primaryTagName,
+            ShiftCode = shiftCode,
+            ShiftName = shiftName,
+            // 发现异常 + 选择源证据在建单时一次完成；若已指定负责人则直接进入临时措施，否则待接手。
+            WorkflowStep = initialOwner is null ? QualityWorkflowStep.Taken : QualityWorkflowStep.TemporaryMeasures,
             StepUpdatedAt = now
         };
         db.QualityIncidents.Add(incident);
@@ -511,7 +622,12 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         {
             sourceAlarm.QualityIncidentId = incident.Id;
         }
-        db.QualityIncidentEvidence.Add(ToEvidence(incident.Id, request.MonthKey, source, QualityEvidencePurpose.Source));
+        db.QualityIncidentEvidence.Add(ToEvidence(
+            incident.Id,
+            request.MonthKey,
+            source,
+            QualityEvidencePurpose.Source,
+            sourceAlarm is not null ? "SourceAlarm" : "CollectRecord"));
         db.QualityIncidentActivities.Add(new QualityIncidentActivity
         {
             IncidentId = incident.Id,
@@ -538,6 +654,18 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             StationId = incident.StationId,
             StationCode = incident.StationCode
         });
+        await TryPublishWebhookAsync(WebhookEventTypes.QualityIncidentCreated, new
+        {
+            IncidentId = incident.Id,
+            incident.IncidentNumber,
+            incident.Title,
+            Severity = incident.Severity.ToString(),
+            Status = incident.Status.ToString(),
+            incident.StationId,
+            incident.StationCode,
+            incident.RecipeCode,
+            incident.CreatedBy
+        }, cancellationToken).ConfigureAwait(false);
         return incident.Id;
     }
 
@@ -767,8 +895,18 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             }
         }
 
-        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        await MutateAsync(id, expectedVersion, actor, (db, incident, now) =>
         {
+            if (command.Approved)
+            {
+                var hasVerificationEvidence = db.QualityIncidentEvidence.Local.Any(item => item.IncidentId == id && item.Purpose == QualityEvidencePurpose.Verification)
+                                              || db.QualityIncidentEvidence.Any(item => item.IncidentId == id && item.Purpose == QualityEvidencePurpose.Verification);
+                if (!hasVerificationEvidence)
+                {
+                    throw new QualityIncidentOperationException("关闭质量异常前必须先完成效果验证并关联独立验证记录。");
+                }
+            }
+
             var transition = ApplyTransition(incident,
                 command.Approved ? QualityIncidentTransitions.TriggerApprove : QualityIncidentTransitions.TriggerReject,
                 actor, now, reason: comment);
@@ -963,6 +1101,10 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                     var analysis = QualityIncidentWorkflow.RequireText(command.RootCauseAnalysis, "根因分析", 4000);
                     incident.RootCauseCategory = category;
                     incident.RootCauseAnalysis = analysis;
+                    if (!string.IsNullOrWhiteSpace(command.PrimaryTagName))
+                    {
+                        incident.PrimaryTagName = QualityIncidentWorkflow.RequireText(command.PrimaryTagName, "关联点位", 128);
+                    }
                     incident.RootCauseAnalyzedAt = now;
                     incident.RootCauseAnalyzedBy = actorName;
                     AdvanceStepAtLeast(incident, QualityWorkflowStep.CorrectiveActions, now);
@@ -976,6 +1118,11 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                     var due = command.CorrectiveActionDueAt ?? incident.CorrectiveActionDueAt!.Value;
                     incident.CorrectiveActions = actions;
                     incident.CorrectiveActionDueAt = due;
+                    incident.PreventiveActions = QualityIncidentWorkflow.OptionalText(command.PreventiveActions, "预防措施", 4000)
+                                                 ?? incident.PreventiveActions;
+                    incident.HorizontalDeployment = QualityIncidentWorkflow.OptionalText(command.HorizontalDeployment, "横向展开", 2000)
+                                                    ?? incident.HorizontalDeployment;
+                    incident.HorizontalDeploymentDueAt = command.HorizontalDeploymentDueAt ?? incident.HorizontalDeploymentDueAt;
                     incident.CorrectiveActionsAt = now;
                     incident.CorrectiveActionsBy = actorName;
                     AdvanceStepAtLeast(incident, QualityWorkflowStep.EffectivenessVerification, now);
@@ -1171,10 +1318,21 @@ public sealed class QualityIncidentStore : IQualityIncidentService
                 UpdatedAt = item.UpdatedAt,
                 Version = item.Version,
                 EvidenceCount = item.Evidence.Count,
-                WorkflowStep = item.WorkflowStep
+                WorkflowStep = item.WorkflowStep,
+                DueAt = item.DueAt,
+                EscalationLevel = item.EscalationLevel,
+                EscalatedAt = item.EscalatedAt,
+                EscalatedTo = item.EscalatedTo,
+                PrimaryTagName = item.PrimaryTagName,
+                ShiftCode = item.ShiftCode,
+                ShiftName = item.ShiftName,
+                WorkOrderId = item.WorkOrderId,
+                WorkOrderCodeSnapshot = item.WorkOrderCodeSnapshot,
+                WorkOrderModelSnapshot = item.WorkOrderModelSnapshot
             })
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false);
+
         var all = DecorateItems(raw, now);
 
         var cutoff = now - QualityIncidentWorkbenchRules.FrequencyWindow;
@@ -1233,7 +1391,8 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             Overdue = all.Count(item => item.IsOverdue),
             Duplicate = all.Count(item => duplicateKeys.Contains((item.StationCode, item.RecipeCode))),
             HighFrequencyStation = all.Count(item => highStations.Contains(item.StationCode)),
-            HighFrequencyRecipe = all.Count(item => highRecipes.Contains(item.RecipeCode))
+            HighFrequencyRecipe = all.Count(item => highRecipes.Contains(item.RecipeCode)),
+            Escalated = all.Count(item => item.EscalationLevel > 0)
         };
 
         IEnumerable<QualityIncidentListItem> selected = query.View switch
@@ -1247,6 +1406,7 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             QualityIncidentWorkbenchView.Duplicate => all.Where(item => duplicateKeys.Contains((item.StationCode, item.RecipeCode))),
             QualityIncidentWorkbenchView.HighFrequencyStation => all.Where(item => highStations.Contains(item.StationCode)),
             QualityIncidentWorkbenchView.HighFrequencyRecipe => all.Where(item => highRecipes.Contains(item.RecipeCode)),
+            QualityIncidentWorkbenchView.Escalated => all.Where(item => item.EscalationLevel > 0),
             _ => all
         };
 
@@ -1278,7 +1438,7 @@ public sealed class QualityIncidentStore : IQualityIncidentService
     {
         var step = QualityIncidentWorkflow.ResolveStep(item.Status, item.WorkflowStep);
         var closed = item.Status == QualityIncidentStatus.Closed;
-        var due = closed ? (DateTime?)null : QualityIncidentWorkbenchRules.DueAt(item.CreatedAt, item.Severity);
+        var due = closed ? (DateTime?)null : (item.DueAt ?? QualityIncidentWorkbenchRules.DueAt(item.CreatedAt, item.Severity));
         return new QualityIncidentListItem
         {
             Id = item.Id,
@@ -1297,7 +1457,16 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             DueAt = due,
             IsOverdue = !closed && due is { } overdueAt && now > overdueAt,
             IsNearTimeout = !closed && due is { } nearAt
-                            && now >= nearAt - QualityIncidentWorkbenchRules.NearTimeoutWindow
+                            && now >= nearAt - QualityIncidentWorkbenchRules.NearTimeoutWindow,
+            EscalationLevel = item.EscalationLevel,
+            EscalatedAt = item.EscalatedAt,
+            EscalatedTo = item.EscalatedTo,
+            PrimaryTagName = item.PrimaryTagName,
+            ShiftCode = item.ShiftCode,
+            ShiftName = item.ShiftName,
+            WorkOrderId = item.WorkOrderId,
+            WorkOrderCodeSnapshot = item.WorkOrderCodeSnapshot,
+            WorkOrderModelSnapshot = item.WorkOrderModelSnapshot
         };
     }
 
@@ -1346,6 +1515,38 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         catch (DbUpdateConcurrencyException)
         {
             throw new QualityIncidentConflictException("异常单已被其他人修改，请刷新后重试。");
+        }
+
+        var eventType = incident.Status == QualityIncidentStatus.Closed
+            ? WebhookEventTypes.QualityIncidentClosed
+            : WebhookEventTypes.QualityIncidentUpdated;
+        await TryPublishWebhookAsync(eventType, new
+        {
+            IncidentId = incident.Id,
+            incident.IncidentNumber,
+            incident.Title,
+            Severity = incident.Severity.ToString(),
+            Status = incident.Status.ToString(),
+            incident.StationCode,
+            incident.Owner,
+            incident.Version,
+            Actor = actor.UserName
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    private async Task TryPublishWebhookAsync<T>(string eventType, T payload, CancellationToken cancellationToken)
+    {
+        if (_webhooks is null)
+        {
+            return;
+        }
+        try
+        {
+            await _webhooks.PublishAsync(eventType, payload, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            // Webhook 入队失败不阻断质量异常主流程
         }
     }
 
@@ -1415,8 +1616,19 @@ public sealed class QualityIncidentStore : IQualityIncidentService
     }
 
     private static QualityIncidentEvidence ToEvidence(long incidentId, string monthKey, CollectRecord record,
-        QualityEvidencePurpose purpose)
-        => new()
+        QualityEvidencePurpose purpose, string sourceType = "CollectRecord")
+    {
+        var snapshotJson = JsonSerializer.Serialize(record.TagValues.Select(value => new
+        {
+            value.TagName,
+            value.NumericValue,
+            value.TextValue,
+            value.LowerLimit,
+            value.UpperLimit,
+            value.IsOutOfLimit,
+            value.IsWarning
+        }));
+        return new()
         {
             IncidentId = incidentId,
             MonthKey = monthKey,
@@ -1429,17 +1641,12 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             TriggerTime = record.TriggerTime,
             Judgement = record.Judgement,
             ResultCode = record.ResultCode,
-            TagSnapshotJson = JsonSerializer.Serialize(record.TagValues.Select(value => new
-            {
-                value.TagName,
-                value.NumericValue,
-                value.TextValue,
-                value.LowerLimit,
-                value.UpperLimit,
-                value.IsOutOfLimit,
-                value.IsWarning
-            }))
+            TagSnapshotJson = snapshotJson,
+            SourceType = sourceType,
+            SourceReference = $"{monthKey}:{record.Id}",
+            ContentHash = ComputeSha256Hex(Encoding.UTF8.GetBytes(snapshotJson))
         };
+    }
 
     private static QualityIncidentActivity Activity(QualityIncident incident, QualityIncidentActivityKind kind,
         QualityIncidentActor actor, DateTime now, QualityIncidentStatus? from = null, QualityIncidentStatus? to = null,
@@ -1541,6 +1748,422 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         }
 
         incident.Owner ??= actorName;
+    }
+
+    public async Task UpdateDueAtAsync(long id, DateTime dueAt, string reason, int expectedVersion, QualityIncidentActor actor, CancellationToken cancellationToken = default)
+    {
+        QualityIncidentRules.RequireCanManage(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentClose, cancellationToken).ConfigureAwait(false);
+        var explanation = QualityIncidentRules.RequiredText(reason, "调整原因", 500);
+        await MutateAsync(id, expectedVersion, actor, (_, incident, now) =>
+        {
+            if (incident.Status == QualityIncidentStatus.Closed)
+            {
+                throw new QualityIncidentOperationException("已关闭的异常单不能调整截止时间。");
+            }
+
+            var oldDue = incident.DueAt;
+            incident.DueAt = dueAt;
+            if (dueAt > now)
+            {
+                incident.EscalationLevel = 0;
+                incident.EscalatedAt = null;
+                incident.EscalatedTo = null;
+            }
+
+            var comment = oldDue is { } prev
+                ? $"截止时间由 {prev:yyyy-MM-dd HH:mm} 调整为 {dueAt:yyyy-MM-dd HH:mm}：{explanation}"
+                : $"设置截止时间为 {dueAt:yyyy-MM-dd HH:mm}：{explanation}";
+            return Activity(incident, QualityIncidentActivityKind.DueAtUpdated, actor, now,
+                incident.Status, incident.Status, comment: comment);
+        }, cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<QualityIncidentAttachment> AddAttachmentAsync(
+        long id,
+        QualityIncidentAttachmentUpload upload,
+        int expectedVersion,
+        QualityIncidentActor actor,
+        CancellationToken cancellationToken = default)
+    {
+        QualityIncidentRules.RequireCanWork(actor);
+        await AuthorizeAsync(actor, AppPermission.QualityIncidentCreate, cancellationToken).ConfigureAwait(false);
+        ArgumentNullException.ThrowIfNull(upload);
+        if (upload.Content is null || upload.Content.Length == 0)
+        {
+            throw new QualityIncidentOperationException("证据文件内容不能为空。");
+        }
+
+        const int maxBytes = 10 * 1024 * 1024;
+        if (upload.Content.Length > maxBytes)
+        {
+            throw new QualityIncidentOperationException("单个证据文件不能超过 10 MB。");
+        }
+
+        var rawFileName = Path.GetFileName(upload.FileName?.Trim() ?? "");
+        if (string.IsNullOrWhiteSpace(rawFileName))
+        {
+            throw new QualityIncidentOperationException("证据文件名无效。");
+        }
+
+        var sourceType = QualityIncidentRules.RequiredText(upload.SourceType, "证据来源类型", 64);
+        var sourceReference = OptionalText(upload.SourceReference, 260) ?? rawFileName;
+        var contentType = OptionalText(upload.ContentType, 128) ?? "application/octet-stream";
+        var sha256 = ComputeSha256Hex(upload.Content);
+        var safeName = SanitizeFileName(rawFileName);
+        var relativePath = Path.Combine("quality-attachments", id.ToString(CultureInfo.InvariantCulture), $"{Guid.NewGuid():N}_{safeName}");
+        var fullPath = ResolveAttachmentFullPath(relativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(fullPath)!);
+        await File.WriteAllBytesAsync(fullPath, upload.Content, cancellationToken).ConfigureAwait(false);
+
+        QualityIncidentAttachment? saved = null;
+        try
+        {
+            await MutateAsync(id, expectedVersion, actor, (db, incident, now) =>
+            {
+                EnsureWorkOwner(incident, actor);
+                var attachment = new QualityIncidentAttachment
+                {
+                    IncidentId = id,
+                    WorkflowStep = upload.WorkflowStep,
+                    FileName = rawFileName,
+                    ContentType = contentType,
+                    SizeBytes = upload.Content.LongLength,
+                    Sha256Hash = sha256,
+                    SourceType = sourceType,
+                    SourceReference = sourceReference,
+                    StoragePath = relativePath,
+                    UploadedBy = RequiredActor(actor),
+                    UploadedAt = now
+                };
+                db.QualityIncidentAttachments.Add(attachment);
+                saved = attachment;
+                return Activity(incident, QualityIncidentActivityKind.AttachmentAdded, actor, now,
+                    incident.Status, incident.Status,
+                    comment: $"上传证据文件 {rawFileName}（来源：{sourceType}，SHA-256：{sha256[..12]}…）");
+            }, cancellationToken).ConfigureAwait(false);
+        }
+        catch
+        {
+            try
+            {
+                if (File.Exists(fullPath)) File.Delete(fullPath);
+            }
+            catch
+            {
+                // 清理孤立临时文件失败不覆盖主异常
+            }
+            throw;
+        }
+
+        return saved!;
+    }
+
+    public async Task<(QualityIncidentAttachment Attachment, byte[] Content)> GetAttachmentContentAsync(
+        long incidentId,
+        long attachmentId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var attachment = await db.QualityIncidentAttachments.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.IncidentId == incidentId && item.Id == attachmentId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new QualityIncidentOperationException("证据文件不存在。");
+        var fullPath = ResolveAttachmentFullPath(attachment.StoragePath);
+        if (!File.Exists(fullPath))
+        {
+            throw new QualityIncidentOperationException("证据文件在存储目录中不存在。");
+        }
+
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
+        return (attachment, bytes);
+    }
+
+    public async Task<QualityIncidentAttachmentVerification> VerifyAttachmentAsync(
+        long incidentId,
+        long attachmentId,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var attachment = await db.QualityIncidentAttachments.AsNoTracking()
+            .FirstOrDefaultAsync(item => item.IncidentId == incidentId && item.Id == attachmentId, cancellationToken)
+            .ConfigureAwait(false)
+            ?? throw new QualityIncidentOperationException("证据文件不存在。");
+        var fullPath = ResolveAttachmentFullPath(attachment.StoragePath);
+        if (!File.Exists(fullPath))
+        {
+            return new QualityIncidentAttachmentVerification(
+                attachment.Id, attachment.FileName, attachment.Sha256Hash, null, false, false);
+        }
+
+        var bytes = await File.ReadAllBytesAsync(fullPath, cancellationToken).ConfigureAwait(false);
+        var actual = ComputeSha256Hex(bytes);
+        var intact = string.Equals(attachment.Sha256Hash, actual, StringComparison.OrdinalIgnoreCase);
+        return new QualityIncidentAttachmentVerification(
+            attachment.Id, attachment.FileName, attachment.Sha256Hash, actual, true, intact);
+    }
+
+    public async Task<int> EscalateOverdueAsync(DateTime? now = null, CancellationToken cancellationToken = default)
+    {
+        var currentNow = now ?? DateTime.Now;
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var candidates = await db.QualityIncidents
+            .Where(item => item.Status != QualityIncidentStatus.Closed)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        var escalatedCount = 0;
+        var systemActor = new QualityIncidentActor("system-sla", [AppRoles.Administrator]);
+        foreach (var incident in candidates)
+        {
+            var dueAt = incident.DueAt ?? QualityIncidentWorkbenchRules.DueAt(incident.CreatedAt, incident.Severity);
+            if (incident.DueAt is null)
+            {
+                incident.DueAt = dueAt;
+            }
+
+            if (currentNow <= dueAt)
+            {
+                continue;
+            }
+
+            var targetLevel = currentNow >= dueAt + TimeSpan.FromHours(4) ? 2 : 1;
+            if (incident.EscalationLevel >= targetLevel)
+            {
+                continue;
+            }
+
+            var targetRole = targetLevel >= 2 ? AppRoles.Administrator : AppRoles.Engineer;
+            incident.EscalationLevel = targetLevel;
+            incident.EscalatedAt = currentNow;
+            incident.EscalatedTo = targetRole;
+            incident.Version++;
+            incident.UpdatedAt = currentNow;
+
+            var overdueHours = Math.Round((currentNow - dueAt).TotalHours, 1);
+            var comment = $"异常单已超期 {overdueHours:0.#} 小时（截止 {dueAt:yyyy-MM-dd HH:mm}），自动升级至 L{targetLevel}（{targetRole}）";
+            var activity = Activity(incident, QualityIncidentActivityKind.Escalated, systemActor, currentNow,
+                incident.Status, incident.Status, comment: comment);
+            db.QualityIncidentActivities.Add(activity);
+            db.AuditLogs.Add(ToAuditLog(incident, activity, incident.Status));
+            escalatedCount++;
+        }
+
+        if (escalatedCount > 0)
+        {
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        return escalatedCount;
+    }
+
+    public async Task<QualityRootCauseStatsResult> GetRootCauseStatsAsync(
+        QualityRootCauseStatsQuery query,
+        CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var incidents = db.QualityIncidents.AsNoTracking().AsQueryable();
+        if (query.ClosedOnly)
+        {
+            incidents = incidents.Where(item => item.Status == QualityIncidentStatus.Closed);
+        }
+
+        if (query.From is { } from)
+        {
+            incidents = incidents.Where(item => item.CreatedAt >= from);
+        }
+
+        if (query.To is { } to)
+        {
+            incidents = incidents.Where(item => item.CreatedAt <= to);
+        }
+
+        if (query.StationId is { } stationId)
+        {
+            incidents = incidents.Where(item => item.StationId == stationId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.RecipeCode))
+        {
+            var recipe = query.RecipeCode.Trim();
+            incidents = incidents.Where(item => item.RecipeCode == recipe);
+        }
+
+        var rows = await incidents
+            .Select(item => new RootCauseStatRow(
+                item.StationCode,
+                item.RecipeCode,
+                item.PrimaryTagName,
+                item.ShiftCode,
+                item.ShiftName,
+                item.RootCauseCategory,
+                item.Status,
+                item.CreatedAt,
+                item.ClosedAt))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+
+        return new QualityRootCauseStatsResult(
+            rows.Count,
+            BuildDimensionStats(rows, r => string.IsNullOrWhiteSpace(r.StationCode) ? "未指定工站" : r.StationCode),
+            BuildDimensionStats(rows, r => string.IsNullOrWhiteSpace(r.RecipeCode) ? "未指定型号" : r.RecipeCode),
+            BuildDimensionStats(rows, r => string.IsNullOrWhiteSpace(r.PrimaryTagName) ? "未指定点位" : r.PrimaryTagName!),
+            BuildDimensionStats(rows, r => !string.IsNullOrWhiteSpace(r.ShiftName) ? r.ShiftName! : string.IsNullOrWhiteSpace(r.ShiftCode) ? "未指定班次" : r.ShiftCode!));
+    }
+
+    private sealed record RootCauseStatRow(
+        string StationCode,
+        string RecipeCode,
+        string? PrimaryTagName,
+        string? ShiftCode,
+        string? ShiftName,
+        string? RootCauseCategory,
+        QualityIncidentStatus Status,
+        DateTime CreatedAt,
+        DateTime? ClosedAt);
+
+    private static IReadOnlyList<QualityRootCauseDimensionStat> BuildDimensionStats(
+        IReadOnlyList<RootCauseStatRow> rows,
+        Func<RootCauseStatRow, string> keySelector)
+    {
+        return rows
+            .GroupBy(keySelector, StringComparer.OrdinalIgnoreCase)
+            .Select(group =>
+            {
+                var causeCounts = group
+                    .GroupBy(item => string.IsNullOrWhiteSpace(item.RootCauseCategory) ? "(未分析)" : item.RootCauseCategory!.Trim(), StringComparer.Ordinal)
+                    .OrderByDescending(c => c.Count())
+                    .ThenBy(c => c.Key, StringComparer.Ordinal)
+                    .ToDictionary(c => c.Key, c => c.Count(), StringComparer.Ordinal);
+                var topCause = causeCounts.Keys.FirstOrDefault() ?? "(未分析)";
+                var closed = group.Where(item => item.Status == QualityIncidentStatus.Closed && item.ClosedAt is not null).ToList();
+                var avgHours = closed.Count == 0
+                    ? 0
+                    : Math.Round(closed.Average(item => Math.Max(0, (item.ClosedAt!.Value - item.CreatedAt).TotalHours)), 2);
+                return new QualityRootCauseDimensionStat(
+                    group.Key,
+                    group.Key,
+                    topCause,
+                    group.Count(),
+                    closed.Count,
+                    avgHours,
+                    causeCounts);
+            })
+            .OrderByDescending(item => item.TotalIncidents)
+            .ThenBy(item => item.Key, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static string ComputeSha256Hex(byte[] data)
+        => Convert.ToHexString(SHA256.HashData(data)).ToLowerInvariant();
+
+    private string AttachmentRootDir()
+        => _paths?.Root ?? Path.Combine(Path.GetTempPath(), "datatrace-quality-evidence");
+
+    private string ResolveAttachmentFullPath(string relativePath)
+    {
+        var root = Path.GetFullPath(AttachmentRootDir());
+        var full = Path.GetFullPath(Path.Combine(root, relativePath));
+        if (!full.StartsWith(root, StringComparison.OrdinalIgnoreCase))
+        {
+            throw new QualityIncidentOperationException("证据文件路径无效。");
+        }
+
+        return full;
+    }
+
+    private static string SanitizeFileName(string fileName)
+    {
+        var invalid = Path.GetInvalidFileNameChars();
+        var cleaned = new string(fileName.Select(c => invalid.Contains(c) ? '_' : c).ToArray());
+        return string.IsNullOrWhiteSpace(cleaned) ? "evidence.bin" : cleaned;
+    }
+
+    private static string? ExtractPrimaryTagName(CollectRecord record)
+    {
+        var ng = record.TagValues.FirstOrDefault(t => t.IsOutOfLimit)
+                 ?? record.TagValues.FirstOrDefault(t => t.IsWarning)
+                 ?? record.TagValues.FirstOrDefault();
+        return string.IsNullOrWhiteSpace(ng?.TagName) ? null : ng.TagName.Trim();
+    }
+
+    private async Task<(string ShiftCode, string ShiftName)> ResolveShiftAsync(
+        string? explicitCode,
+        string? explicitName,
+        DateTime triggerTime,
+        CancellationToken cancellationToken)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitCode))
+        {
+            var code = explicitCode.Trim();
+            var name = string.IsNullOrWhiteSpace(explicitName) ? code : explicitName.Trim();
+            return (code, name);
+        }
+
+        var startHour = SystemDefaults.ShiftStartHour;
+        var lengthHours = SystemDefaults.ShiftLengthHours;
+        if (_configs is not null)
+        {
+            try
+            {
+                var snapshot = await _configs.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+                ShiftWindow.Normalize(snapshot.Settings.ShiftStartHour, snapshot.Settings.ShiftLengthHours, out startHour, out lengthHours);
+            }
+            catch
+            {
+                // 配置不可用时退回默认班次口径
+            }
+        }
+
+        var window = ShiftWindow.Containing(triggerTime, startHour, lengthHours);
+        if (lengthHours == 24)
+        {
+            return ("ALL", "全天班");
+        }
+
+        if (lengthHours == 12)
+        {
+            return window.Start.Hour == startHour ? ("DAY", "白班") : ("NIGHT", "夜班");
+        }
+
+        var offset = ((window.Start.Hour - startHour) + 24) % 24;
+        var index = offset / lengthHours;
+        return index switch
+        {
+            0 => ("SHIFT-A", "早班"),
+            1 => ("SHIFT-B", "中班"),
+            _ => ("SHIFT-C", "夜班")
+        };
+    }
+
+    private static string ActivityKindLabel(QualityIncidentActivityKind kind) => kind switch
+    {
+        QualityIncidentActivityKind.Created => "异常发现与建单",
+        QualityIncidentActivityKind.Assigned => "接手与分派",
+        QualityIncidentActivityKind.ActionRecorded => "记录处置",
+        QualityIncidentActivityKind.EvidenceLinked => "关联证据",
+        QualityIncidentActivityKind.TemporaryMeasuresRecorded => "临时遏制措施",
+        QualityIncidentActivityKind.RootCauseAnalyzed => "根因分析",
+        QualityIncidentActivityKind.CorrectiveActionsDefined => "长期纠正措施",
+        QualityIncidentActivityKind.EffectivenessVerified => "效果验证",
+        QualityIncidentActivityKind.SubmittedForReview => "提交复核",
+        QualityIncidentActivityKind.ReviewRejected => "复核退回",
+        QualityIncidentActivityKind.Closed => "复核关闭",
+        QualityIncidentActivityKind.Reopened => "重新打开",
+        QualityIncidentActivityKind.Escalated => "超期自动升级",
+        QualityIncidentActivityKind.DueAtUpdated => "截止时间调整",
+        QualityIncidentActivityKind.AttachmentAdded => "上传证据文件",
+        _ => kind.ToString()
+    };
+
+    private static string BuildTraceSummary(string? cause, string? action, string? verification, string? comment)
+    {
+        var parts = new List<string>();
+        if (!string.IsNullOrWhiteSpace(cause)) parts.Add($"原因：{cause}");
+        if (!string.IsNullOrWhiteSpace(action)) parts.Add($"措施：{action}");
+        if (!string.IsNullOrWhiteSpace(verification)) parts.Add($"验证：{verification}");
+        if (!string.IsNullOrWhiteSpace(comment)) parts.Add(comment);
+        return parts.Count == 0 ? "—" : string.Join("；", parts);
     }
 
     private static StateTransitionRecord<QualityIncidentStatus> ApplyTransition(

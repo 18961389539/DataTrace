@@ -13,6 +13,7 @@ using DataTrace.Mcp;
 using DataTrace.Mcp.Tools;
 using DataTrace.Plc;
 using DataTrace.Plc.Drivers.IoTClient;
+using DataTrace.Web.Api;
 using DataTrace.Web.Components;
 using DataTrace.Web.Components.Shared;
 using DataTrace.Web.Options;
@@ -49,6 +50,14 @@ var builder = WebApplication.CreateBuilder(new WebApplicationOptions
 // Static Web Assets 映射不会生效；显式启用才能从 runtime 清单提供 wwwroot 与
 // MudBlazor 的 _content 资源（dotnet run / 非 publish 的 bin 下没有物理 wwwroot）。
 builder.WebHost.UseStaticWebAssets();
+
+// 所有环境（Development/Staging/Production）统一开启严格 DI 校验，
+// 防止 Singleton/HostedService 捕获 Scoped 服务或遗漏注册在生产环境才暴露。
+builder.Host.UseDefaultServiceProvider((_, options) =>
+{
+    options.ValidateScopes = true;
+    options.ValidateOnBuild = true;
+});
 
 // 安装目录 customer.json：扁平字段（CustomerId/SiteName/Port/DataRoot/SimulatorAutoRun）覆盖品牌与演示开关。
 builder.Configuration.AddJsonFile("customer.json", optional: true, reloadOnChange: true);
@@ -91,7 +100,17 @@ if (!Path.IsPathRooted(dataRoot))
     dataRoot = Path.Combine(AppContext.BaseDirectory, dataRoot);
 }
 
-var aiOptionsStore = new DataTrace.Web.Services.AiOptionsStore(dataRoot);
+var secretStore = new DataTrace.Web.Services.ProductionSecretStore(dataRoot);
+builder.Services.AddSingleton(secretStore);
+var dpBuilder = builder.Services.AddDataProtection()
+    .SetApplicationName("DataTrace")
+    .PersistKeysToFileSystem(new DirectoryInfo(DataTrace.Web.Services.ProductionSecretStore.ResolveKeyRingDirectory(dataRoot)));
+if (OperatingSystem.IsWindows())
+{
+    dpBuilder.ProtectKeysWithDpapi(protectToLocalMachine: true);
+}
+
+var aiOptionsStore = new DataTrace.Web.Services.AiOptionsStore(dataRoot, secretStore);
 aiOptionsStore.ApplyPersistedOverrides(aiOptions);
 builder.Services.AddSingleton(aiOptionsStore);
 builder.Services.AddSingleton(new DataTrace.Web.Services.AiConversationStore(dataRoot));
@@ -122,15 +141,17 @@ builder.Host.UseSerilog((ctx, log) =>
     // 模板里不带它，作用域写进去了也一个字都看不见。
     // 级别（含 Microsoft.EntityFrameworkCore 的压制）来自 appsettings 的 Serilog 段，
     // ReadFrom.Configuration 只读那一段；原来的 Logging:LogLevel 从来没被读过。
+    var redactingFormatter = new DataTrace.Web.Services.RedactingLogFormatter(LogOutputTemplate);
     log.ReadFrom.Configuration(ctx.Configuration)
-        .WriteTo.Console(outputTemplate: LogOutputTemplate)
+        .Enrich.FromLogContext()
+        .WriteTo.Console(redactingFormatter)
         .WriteTo.File(
+            redactingFormatter,
             Path.Combine(logDir, "datatrace-.log"),
             rollingInterval: RollingInterval.Day,
             fileSizeLimitBytes: ReadLogFileLimitBytes(ctx.Configuration),
             rollOnFileSizeLimit: true,
-            retainedFileCountLimit: ReadLogRetainedFiles(ctx.Configuration),
-            outputTemplate: LogOutputTemplate);
+            retainedFileCountLimit: ReadLogRetainedFiles(ctx.Configuration));
 });
 
 // 配置读坏（写错单位、填 0 或负数）时不能退化成"没有上限"—— 那正好是这次要堵的洞。
@@ -202,6 +223,8 @@ if (mcpOptions.Enabled)
             McpAuthentication.Scheme, _ => { });
 }
 
+builder.Services.AddDataTraceWebApi();
+
 builder.Services.AddRateLimiter(options =>
 {
     options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
@@ -264,6 +287,8 @@ builder.Services.AddHttpClient("alarm", client => client.Timeout = TimeSpan.From
 builder.Services.AddSingleton<DataTrace.Web.Services.LineAlarmBoard>();
 builder.Services.AddSingleton<DataTrace.Application.Alarms.ILineAlarmBoard>(sp => sp.GetRequiredService<DataTrace.Web.Services.LineAlarmBoard>());
 builder.Services.AddHostedService<DataTrace.Web.Services.LineAlarmHostedService>();
+builder.Services.AddHostedService<DataTrace.Web.Services.QualityIncidentEscalationHostedService>();
+builder.Services.AddHostedService<DataTrace.Web.Services.AssetMaintenanceReminderHostedService>();
 builder.Services.AddMudServices(config =>
 {
     // 提示统一出现在底部居中，操作反馈更醒目；时长与去重由 DtToast 按严重度分档控制。
@@ -347,6 +372,28 @@ builder.Services.ConfigureApplicationCookie(options =>
     // 明确 Cookie 安全属性：脚本不可读、跨站不携带（登录 POST 另有 Origin/Referer 校验）。
     options.Cookie.HttpOnly = true;
     options.Cookie.SameSite = SameSiteMode.Lax;
+    options.Events.OnValidatePrincipal = async context =>
+    {
+        if (context.Principal?.Identity?.IsAuthenticated != true)
+        {
+            return;
+        }
+
+        var validator = context.HttpContext.RequestServices.GetService<DataTrace.Application.Identity.IIdentitySessionValidator>();
+        if (validator is null)
+        {
+            return;
+        }
+
+        var result = await validator.ValidateAsync(context.Principal, cancellationToken: context.HttpContext.RequestAborted)
+            .ConfigureAwait(false);
+        if (!result.IsValid)
+        {
+            context.RejectPrincipal();
+            await context.HttpContext.SignOutAsync(Microsoft.AspNetCore.Identity.IdentityConstants.ApplicationScheme)
+                .ConfigureAwait(false);
+        }
+    };
 });
 builder.Services.AddSingleton(new SecurityHeadersOptions());
 builder.Services.AddSingleton<DataTrace.Web.Services.RoleWorkspaceService>();
@@ -446,6 +493,22 @@ using (var scope = app.Services.CreateScope())
 
     await seeder.SeedAsync(seedUsers, simulatorAutoRunSeed, isProduction: env.IsProduction());
 }
+
+// 端到端 CorrelationId 中间件：透传或生成 X-Correlation-Id 并注入 Serilog LogContext。
+app.Use(async (context, next) =>
+{
+    var correlationId = context.Request.Headers["X-Correlation-Id"].FirstOrDefault()?.Trim();
+    if (string.IsNullOrWhiteSpace(correlationId) || correlationId.Length > 128)
+    {
+        correlationId = Guid.NewGuid().ToString("N");
+    }
+
+    context.Response.Headers["X-Correlation-Id"] = correlationId;
+    using (Serilog.Context.LogContext.PushProperty("CorrelationId", correlationId))
+    {
+        await next().ConfigureAwait(false);
+    }
+});
 
 // 全站安全响应头：放在最外层，确保错误页、静态资源与 API 响应都带上。
 app.UseSecurityHeaders();
@@ -878,6 +941,22 @@ app.MapGet("/api/support/bundle", async (SupportBundleService bundle, Cancellati
     return Results.File(result.Content, "application/zip", result.FileName);
 }).RequireAuthorization("Admin");
 
+app.MapGet("/api/diagnostics/communication-report", (
+    string? format,
+    DataTrace.Application.Diagnostics.INetworkAndClockDiagnosticsStore store) =>
+{
+    var snapshot = store.GetSnapshot();
+    var ts = (snapshot.GeneratedAt == DateTime.MinValue ? DateTime.Now : snapshot.GeneratedAt).ToString("yyyyMMdd-HHmmss");
+    if (string.Equals(format, "json", StringComparison.OrdinalIgnoreCase))
+    {
+        var json = DataTrace.Application.Diagnostics.CommunicationReportExporter.ExportJson(snapshot);
+        return Results.File(json, "application/json; charset=utf-8", $"datatrace-comm-report-24h-{ts}.json");
+    }
+
+    var csv = DataTrace.Application.Diagnostics.CommunicationReportExporter.ExportCsv(snapshot);
+    return Results.File(csv, "text/csv; charset=utf-8", $"datatrace-comm-report-24h-{ts}.csv");
+}).RequireAuthorization(policy => policy.RequireRole("Administrator", "Engineer"));
+
 // 审计导出：临时文件由日志页面在导出时写好（见 Logs.razor），这里只负责把它发出去。
 // 用 DeleteOnClose 让文件在响应写完、句柄关闭时自己消失 —— 直接删会打断还在传输的响应，
 // 不管又会在临时目录里越积越多（进程崩溃留下的那批正属于后者，这里顺手清掉）。
@@ -1196,6 +1275,8 @@ if (mcpOptions.Enabled)
         .RequireAuthorization(McpPolicies.Read)
         .RequireRateLimiting("mcp");
 }
+
+app.MapDataTraceWebApi();
 else
 {
     // 未启用时明确 404；否则 POST 会落到 Blazor 的 soft-404 组件并返回 500。
@@ -1281,14 +1362,45 @@ static string FormatAiAnswerTail(DataTrace.Application.AiAssistant.AiAnswer answ
         sb.AppendLine().AppendLine().Append("> ⚠ ").Append(answer.Caution.Trim());
     }
 
+    sb.AppendLine().AppendLine().AppendLine("**可信度与溯源信息**");
+    var modeLabel = answer.IsRulesMode
+        ? (answer.FallbackFromModel ? "规则模式（模型不可用自动回退）" : "纯规则模式")
+        : "大模型模式";
+    var modelLabel = string.IsNullOrWhiteSpace(answer.ModelName) ? modeLabel : $"{answer.ModelName} ({answer.ModelVersion ?? "default"})";
+    sb.AppendLine($"- 模式与模型：{modeLabel} · {modelLabel}");
+    sb.AppendLine($"- Prompt 版本：`{answer.PromptVersion}`");
+    if (!string.IsNullOrWhiteSpace(answer.DataTimeRange))
+    {
+        sb.AppendLine($"- 数据时间范围：{answer.DataTimeRange}");
+    }
+    if (!string.IsNullOrWhiteSpace(answer.QueryCriteria))
+    {
+        sb.AppendLine($"- 查询条件：{answer.QueryCriteria}");
+    }
+    sb.AppendLine($"- 置信度：{answer.ConfidenceLabel}（{answer.Confidence:P0}）");
+    if (answer.Basis is { Count: > 0 })
+    {
+        sb.AppendLine($"- 输出依据：{string.Join("；", answer.Basis.Take(4))}");
+    }
+    if (answer.RequiresHumanConfirmation)
+    {
+        sb.AppendLine("- 人工确认：关键建议须由工程师/操作员人工确认后再执行，AI 不得直接修改 PLC、配置或质量判定。");
+    }
+
     if (answer.Evidence.Count > 0)
     {
-        sb.AppendLine().AppendLine().AppendLine("**证据（可追溯）**");
+        sb.AppendLine().AppendLine("**证据（可追溯）**");
         foreach (var e in answer.Evidence)
         {
-            var linkPart = !string.IsNullOrEmpty(e.Link) ? $" — [查看原始记录]({e.Link})" : string.Empty;
+            var linkPart = !string.IsNullOrEmpty(e.Link) ? $" — [一键查看原始数据]({e.Link})" : string.Empty;
             sb.AppendLine($"- `{e.Source}` {e.Title}：{e.Summary}{linkPart}");
         }
+    }
+
+    if (answer.RawDataLinks is { Count: > 0 })
+    {
+        sb.AppendLine().Append("一键查看原始数据：")
+          .Append(string.Join(" · ", answer.RawDataLinks.Select(r => $"[{r.Label}]({r.Url})")));
     }
 
     var navActions = answer.Actions.Where(a => a.Kind == "navigate" && !string.IsNullOrEmpty(a.Link)).ToList();

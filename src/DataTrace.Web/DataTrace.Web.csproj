@@ -38,6 +38,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DataTrace.Application\DataTrace.Application.csproj" />
+    <ProjectReference Include="..\DataTrace.Api\DataTrace.Api.csproj" />
     <ProjectReference Include="..\DataTrace.Collector\DataTrace.Collector.csproj" />
     <ProjectReference Include="..\DataTrace.Infrastructure\DataTrace.Infrastructure.csproj" />
     <ProjectReference Include="..\DataTrace.Mcp\DataTrace.Mcp.csproj" />

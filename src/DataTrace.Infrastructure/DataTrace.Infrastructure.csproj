@@ -5,6 +5,7 @@
   <ItemGroup>
     <FrameworkReference Include="Microsoft.AspNetCore.App" />
     <ProjectReference Include="..\DataTrace.Application\DataTrace.Application.csproj" />
+    <ProjectReference Include="..\DataTrace.Contracts\DataTrace.Contracts.csproj" />
     <ProjectReference Include="..\DataTrace.Plc\DataTrace.Plc.csproj" />
   </ItemGroup>
   <ItemGroup>

@@ -1,48 +1,44 @@
 <Project>
 
   <!--
-    集中包版本管理（CPM）。所有工程的 <PackageReference> 只写 Include，版本统一在这里定，
-    避免同一个包在不同工程漂到不同补丁号（本仓库此前 Microsoft.Extensions.* 就同时存在
-    8.0.1 与 8.0.2）。
-
-    版本口径：家族内每个包取**其 8.0.x 线的最高补丁**。注意这里做不到"全家族同一个数字" ——
-    各包的 8.0.x 收尾版本并不一致（实测：Abstractions 系到 8.0.2/8.0.3，
-    Hosting.Abstractions、Http、Logging.Debug、Hosting.WindowsServices 都止步于 8.0.1）。
-    强行对齐到同一个数字只会把有安全修复的包降级。
+    集中包版本管理（CPM）—— .NET 10 统一运行时依赖策略：
+    1. 目标框架全工程统一为 net10.0（LTS），SDK 由 global.json 锁定在 10.0.400（CI 与本地同源）。
+    2. Microsoft.Extensions.*、Microsoft.EntityFrameworkCore.*、Microsoft.AspNetCore.Identity.EntityFrameworkCore
+       以及 System.IO.Hashing / System.Drawing.Common 全面统一到 10.0.x 家族最高安全补丁（禁止无文档的 8.0/10.0 跨主版本混用）。
+    3. 第三方扩展包（如 Microsoft.Extensions.Http.Resilience、Serilog.AspNetCore、Quartz、MudBlazor、QuestPDF）
+       按其与 .NET 10 兼容的官方主版本显式锁定，并与 NuGetAudit（all / low）联动门禁。
   -->
   <PropertyGroup>
     <ManagePackageVersionsCentrally>true</ManagePackageVersionsCentrally>
   </PropertyGroup>
 
   <ItemGroup Label="运行时">
-    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="8.0.2" />
-    <!-- 8.0.3 是 8.0.x 线的最高补丁；此前停在 8.0.2。 -->
-    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="8.0.3" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Http" Version="8.0.1" />
-    <!-- 钉住传递漏洞包：10.0.10 -> 10.0.16（CVE-2026-136568 修复版）。 -->
+    <PackageVersion Include="Microsoft.Extensions.DependencyInjection.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.Abstractions" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Http" Version="10.0.16" />
     <PackageVersion Include="Microsoft.Extensions.Validation" Version="10.0.16" />
-    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="8.10.0" />
-    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="8.0.1" />
-    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="8.0.1" />
-    <!-- 维持 net8.0 目标时跟进 .NET 8 支持线的最新 EF/Identity 补丁。 -->
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="8.0.31" />
-    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="8.0.31" />
-    <PackageVersion Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="8.0.31" />
-    <!-- EF SQLite 的默认传递版本仍落在有漏洞的 2.1.11；显式提升到修复版。 -->
-    <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.13" />
+    <PackageVersion Include="Microsoft.Extensions.Http.Resilience" Version="10.4.0" />
+    <PackageVersion Include="Microsoft.Extensions.Logging.Debug" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.Extensions.Hosting.WindowsServices" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Sqlite" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.EntityFrameworkCore.Design" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.Identity.EntityFrameworkCore" Version="10.0.16" />
+    <PackageVersion Include="Microsoft.AspNetCore.OpenApi" Version="10.0.16" />
+    <!-- EF SQLite 10.0.16 传递依赖 2.1.14；显式对齐到 2.1.14 避免降级或回退旧补丁。 -->
+    <PackageVersion Include="SQLitePCLRaw.lib.e_sqlite3" Version="2.1.14" />
     <PackageVersion Include="CsvHelper" Version="33.1.0" />
     <!-- 报表 PDF 导出。QuestPDF 2026 内嵌自有 Skia、不再传递 SkiaSharp，图表绘制按官方
          "SkiaSharp Integration" 方案显式引用；Linux 主机/CI 需 NoDependencies 原生资产。 -->
     <PackageVersion Include="QuestPDF" Version="2026.9.1" />
     <PackageVersion Include="SkiaSharp" Version="4.153.1" />
     <PackageVersion Include="SkiaSharp.NativeAssets.Linux.NoDependencies" Version="4.153.1" />
-    <PackageVersion Include="System.IO.Hashing" Version="8.0.0" />
+    <PackageVersion Include="System.IO.Hashing" Version="10.0.16" />
     <PackageVersion Include="Quartz.Extensions.Hosting" Version="3.22.4" />
     <PackageVersion Include="MathNet.Numerics" Version="5.0.0" />
     <PackageVersion Include="IoTClient" Version="1.0.48" />
     <PackageVersion Include="MudBlazor" Version="7.16.0" />
-    <PackageVersion Include="Serilog.AspNetCore" Version="8.0.3" />
+    <PackageVersion Include="Serilog.AspNetCore" Version="9.0.0" />
     <PackageVersion Include="ModelContextProtocol.AspNetCore" Version="2.3.1" />
     <PackageVersion Include="ModelContextProtocol.Core" Version="2.3.1" />
   </ItemGroup>
@@ -55,7 +51,7 @@
     <PackageVersion Include="bunit" Version="2.11.3" />
     <PackageVersion Include="Moq" Version="4.20.72" />
     <PackageVersion Include="Microsoft.Playwright" Version="1.60.0" />
-    <PackageVersion Include="System.Drawing.Common" Version="8.0.10" />
+    <PackageVersion Include="System.Drawing.Common" Version="10.0.16" />
   </ItemGroup>
 
 </Project>

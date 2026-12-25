@@ -13,6 +13,32 @@ namespace DataTrace.Infrastructure.Persistence;
 
 public sealed partial class MesOutboxQueue : IMesOutboxQueue
 {
+    public async Task<int> RecoverInFlightOnStartupAsync(CancellationToken cancellationToken = default)
+    {
+        await using var db = await _factory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var stuck = await db.MesOutbox
+            .Where(x => x.Status == MesOutboxStatus.Sending)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (stuck.Count > 0)
+        {
+            var nowUtc = DateTime.UtcNow;
+            foreach (var row in stuck)
+            {
+                row.Status = MesOutboxStatus.RetryWaiting;
+                row.NextAttemptAt = nowUtc;
+                row.LastError = string.IsNullOrWhiteSpace(row.LastError)
+                    ? "进程重启后从发送中状态自动恢复待重试"
+                    : row.LastError;
+            }
+
+            await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+
+        await RefreshCapacityAsync(cancellationToken).ConfigureAwait(false);
+        return stuck.Count;
+    }
+
     public async Task MarkSendingAsync(IReadOnlyList<long> ids, CancellationToken cancellationToken = default)
     {
         if (ids.Count == 0)
@@ -193,6 +219,47 @@ public sealed partial class MesOutboxQueue : IMesOutboxQueue
         foreach (var failure in failures)
         {
             _domainEvents.TryPublish(failure);
+        }
+
+        if (_webhooks is not null)
+        {
+            foreach (var attempt in attempts)
+            {
+                if (!byId.TryGetValue(attempt.Id, out var row))
+                {
+                    continue;
+                }
+                var webhookEvent = row.Status switch
+                {
+                    MesOutboxStatus.Sent => Contracts.Api.WebhookEventTypes.MesOutboxSent,
+                    MesOutboxStatus.Booked => Contracts.Api.WebhookEventTypes.MesOutboxBooked,
+                    MesOutboxStatus.Accepted => Contracts.Api.WebhookEventTypes.MesOutboxAccepted,
+                    MesOutboxStatus.BusinessRejected => Contracts.Api.WebhookEventTypes.MesOutboxRejected,
+                    MesOutboxStatus.DeadLetter => Contracts.Api.WebhookEventTypes.MesOutboxDeadLetter,
+                    _ => null
+                };
+                if (webhookEvent is null)
+                {
+                    continue;
+                }
+                try
+                {
+                    await _webhooks.PublishAsync(webhookEvent, new
+                    {
+                        OutboxId = row.Id,
+                        row.EventId,
+                        row.SerialNo,
+                        row.PalletCode,
+                        Status = row.Status.ToString(),
+                        row.AttemptCount,
+                        row.LastError
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    // Webhook 入队失败不阻断 MES 状态记录
+                }
+            }
         }
     }
 

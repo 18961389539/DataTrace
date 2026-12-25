@@ -1,4 +1,6 @@
 using DataTrace.Application.Alarms;
+using DataTrace.Application.Assets;
+using DataTrace.Application.DataQuality;
 using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Acquisition;
 using DataTrace.Application.Configuration;
@@ -9,8 +11,10 @@ using DataTrace.Application.Realtime;
 using DataTrace.Application.Reporting;
 using DataTrace.Application.Quality;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Runtime.CollectionReplay;
 using DataTrace.Application.Storage;
 using DataTrace.Application.Traceability;
+using DataTrace.Application.Webhooks;
 using DataTrace.Infrastructure.Persistence;
 using DataTrace.Infrastructure.Storage;
 using DataTrace.Infrastructure.Evaluation;
@@ -106,6 +110,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton(dataRootPaths);
         services.AddSingleton<IAcquisitionCaptureStore>(sp => new FileAcquisitionCaptureStore(
             Path.Combine(sp.GetRequiredService<DataRootPaths>().Root, "acquisition-captures")));
+        services.AddSingleton<IPlcRecordingStore>(sp => new FilePlcRecordingStore(
+            Path.Combine(sp.GetRequiredService<DataRootPaths>().Root, "replays", "recordings")));
+        services.AddSingleton<IPlcReplayReportStore>(sp => new FilePlcReplayReportStore(
+            Path.Combine(sp.GetRequiredService<DataRootPaths>().Root, "replays", "reports")));
         services.AddSingleton<IDataMaintenanceBarrier, DataMaintenanceBarrier>();
         services.AddSingleton<IDatabaseBackupService, DatabaseBackupService>();
         services.AddSingleton<IRestoreDrillService>(sp => new RestoreDrillService(
@@ -286,6 +294,8 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<ISessionIndexRelay, SessionIndexRelay>();
         // 待确认回写留证：采集幂等的月库存取。
         services.AddSingleton<IPendingWriteBackStore, PendingWriteBackStore>();
+        // 统一事件接收表：五阶段处理状态持久化与跨月事件身份幂等存储。
+        services.AddSingleton<ICollectionEventReceiptStore, CollectionEventReceiptStore>();
         // 双持久化失效时无法证明的设备事件留痕（独立于月库与 spool，并镜像到应急缓存目录）。
         services.AddSingleton<IUnprovenDeviceEventStore>(sp => new FileUnprovenDeviceEventStore(
             sp.GetRequiredService<DataRootPaths>(),
@@ -323,6 +333,10 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IIdentityAccountDirectory, IdentityAccountDirectory>();
         services.AddScoped<IStepUpVerifier, StepUpVerifier>();
         services.AddScoped<IMcpTokenStore, McpTokenStore>();
+        services.AddScoped<WebhookStore>();
+        services.AddScoped<IWebhookSubscriptionStore>(sp => sp.GetRequiredService<WebhookStore>());
+        services.AddScoped<IWebhookEventPublisher>(sp => sp.GetRequiredService<WebhookStore>());
+        services.AddScoped<IWebhookOutboxStore>(sp => sp.GetRequiredService<WebhookStore>());
         services.AddScoped<IConfigurationChanges>(sp => new ConfigurationChangeService(
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetRequiredService<IAuditLogger>(),
@@ -333,18 +347,27 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<ConfigurationDualReviewPolicy>(),
             sp.GetRequiredService<IConfigurationRuntimeReloadState>(),
             sp.GetRequiredService<IConfigurationVersionService>(),
-            sp.GetRequiredService<IConfigurationDualReviewService>()));
+            sp.GetRequiredService<IConfigurationDualReviewService>(),
+            sp.GetService<IAssetManagementService>()));
+        services.AddScoped<IConfigurationPostPublishVerifier>(sp => new ConfigurationPostPublishVerifier(
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetService<ICollectQuery>(),
+            sp.GetService<IConfigurationRuntimeReloadState>()));
         services.AddScoped<IConfigurationVersionService>(sp => new ConfigurationVersionService(
             sp.GetRequiredService<IConfigRepository>(),
             sp.GetService<ICollectQuery>(),
             sp.GetService<IConfigurationAuthorizer>(),
             sp.GetService<IDomainEventPublisher>(),
             sp.GetRequiredService<ConfigurationDualReviewPolicy>(),
-            sp.GetRequiredService<IRecipeRecalculationService>()));
+            sp.GetRequiredService<IRecipeRecalculationService>(),
+            sp.GetService<IConfigurationPostPublishVerifier>(),
+            sp.GetService<IConfigurationRuntimeReloadState>()));
         services.AddScoped<ISettingsSave, SettingsSaveService>();
         services.AddScoped<IUserAdministration, UserAdministration>();
         services.AddScoped<IConfigurationAuthorizer, ConfigurationAuthorizer>();
         services.AddScoped<IAuditLogger, AuditLogger>();
+        services.AddScoped<IAssetRepository, AssetRepository>();
+        services.AddScoped<IAssetManagementService, AssetManagementService>();
         services.AddScoped<IAlarmActorDirectory, AlarmActorDirectory>();
         services.AddScoped<IAlarmIncidents, AlarmIncidentStore>();
         services.AddScoped<IQualityIncidentService, QualityIncidentStore>();
@@ -369,6 +392,19 @@ public static class InfrastructureServiceCollectionExtensions
             sp.GetRequiredService<IAuditLogger>(),
             sp.GetService<TimeProvider>()));
         services.AddHostedService<ShiftHandoverAutoDraftService>();
+        // 数据质量中心：11 类异常检测、按产线/工站评分、每日自动报告与隔离/修复/忽略双侧审计。
+        services.AddSingleton(new DataQualityDetectionOptions());
+        services.AddScoped<IDataQualityService>(sp => new DataQualityService(
+            sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
+            sp.GetRequiredService<RuntimeDbFactory>(),
+            sp.GetRequiredService<IConfigRepository>(),
+            sp.GetRequiredService<DataRootPaths>(),
+            sp.GetService<IDataGapReportService>(),
+            sp.GetService<IMesReconciliationService>(),
+            sp.GetRequiredService<DataQualityDetectionOptions>(),
+            sp.GetService<TimeProvider>(),
+            sp.GetService<ILogger<DataQualityService>>()));
+        services.AddHostedService<DataQualityDailyJob>();
         // 设备故障知识库：案例沉淀、已关闭质量异常单预填、相似故障匹配与配置对比。
         services.AddScoped<IFaultKnowledgeService>(sp => new FaultKnowledgeService(
             sp.GetRequiredService<IDbContextFactory<ConfigDbContext>>(),
@@ -397,6 +433,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<RecoveryConsoleService>();
         services.AddSingleton<DataRepairService>();
         services.AddSingleton<IDatabaseDialectAdapter, SqliteDialectAdapter>();
+        services.AddSingleton<IMesInterfaceMetricsTracker, MesInterfaceMetricsTracker>();
         services.AddSingleton<IMesClient, NullMesClient>();
         services.AddSingleton<IMesPayloadSerializer, JsonMesPayloadSerializer>();
         services.AddSingleton<IMesResponseInterpreter, DefaultMesResponseInterpreter>();
@@ -407,7 +444,7 @@ public static class InfrastructureServiceCollectionExtensions
         // 流水号生成现在无状态（自增交给数据库），注册为单例：
         // 它的实例级锁不再承担互斥职责，作用域生命周期只会有误导性。
         services.AddSingleton<ISerialNumberGenerator, SerialNumberGenerator>();
-        services.AddScoped<IBusinessTimeZoneProvider, ConfigBusinessTimeZoneProvider>();
+        services.AddSingleton<IBusinessTimeZoneProvider, ConfigBusinessTimeZoneProvider>();
         services.AddScoped<IDatabaseInventoryService, DatabaseInventoryService>();
         services.AddScoped<RuntimeStore>();
         services.AddScoped<IRuntimeStore>(sp => sp.GetRequiredService<RuntimeStore>());
@@ -417,6 +454,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddScoped<IRuntimeRetention>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IPalletSessionRecoveryStore>(sp => sp.GetRequiredService<RuntimeStore>());
         services.AddScoped<IReportService, ReportService>();
+        services.AddScoped<DataTrace.Application.Reporting.Oee.IOeeService, OeeService>();
         services.AddScoped<ISpcService, SpcService>();
         services.AddScoped<CurveTemplateService>();
         services.AddScoped<ICurveTemplateService>(sp => sp.GetRequiredService<CurveTemplateService>());

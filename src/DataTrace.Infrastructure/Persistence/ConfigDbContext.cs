@@ -1,3 +1,4 @@
+using DataTrace.Domain.Assets;
 using DataTrace.Domain.Entities;
 using DataTrace.Infrastructure.Identity;
 using Microsoft.AspNetCore.Identity.EntityFrameworkCore;
@@ -35,6 +36,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<QualityIncident> QualityIncidents => Set<QualityIncident>();
     public DbSet<QualityIncidentEvidence> QualityIncidentEvidence => Set<QualityIncidentEvidence>();
     public DbSet<QualityIncidentActivity> QualityIncidentActivities => Set<QualityIncidentActivity>();
+    public DbSet<QualityIncidentAttachment> QualityIncidentAttachments => Set<QualityIncidentAttachment>();
     public DbSet<Recipe> Recipes => Set<Recipe>();
     public DbSet<RecipeLimit> RecipeLimits => Set<RecipeLimit>();
     public DbSet<WorkOrder> WorkOrders => Set<WorkOrder>();
@@ -47,6 +49,29 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<ShiftHandoverAnomaly> ShiftHandoverAnomalies => Set<ShiftHandoverAnomaly>();
     public DbSet<ShiftHandoverItem> ShiftHandoverItems => Set<ShiftHandoverItem>();
     public DbSet<FaultKnowledgeCase> FaultKnowledgeCases => Set<FaultKnowledgeCase>();
+    public DbSet<EquipmentAsset> EquipmentAssets => Set<EquipmentAsset>();
+    public DbSet<MaintenancePlan> MaintenancePlans => Set<MaintenancePlan>();
+    public DbSet<MaintenanceTask> MaintenanceTasks => Set<MaintenanceTask>();
+    public DbSet<RepairRecord> RepairRecords => Set<RepairRecord>();
+    public DbSet<RepairAttachment> RepairAttachments => Set<RepairAttachment>();
+    public DbSet<DowntimeRecord> DowntimeRecords => Set<DowntimeRecord>();
+    public DbSet<SparePart> SpareParts => Set<SparePart>();
+    public DbSet<SparePartUsage> SparePartUsages => Set<SparePartUsage>();
+    public DbSet<CalibrationRecord> CalibrationRecords => Set<CalibrationRecord>();
+    public DbSet<PlcAssetChangeHistory> PlcAssetChangeHistories => Set<PlcAssetChangeHistory>();
+    public DbSet<PlannedDowntimeSchedule> PlannedDowntimeSchedules => Set<PlannedDowntimeSchedule>();
+    public DbSet<DowntimeClassificationOverride> DowntimeClassificationOverrides => Set<DowntimeClassificationOverride>();
+    public DbSet<DataQualityReport> DataQualityReports => Set<DataQualityReport>();
+    public DbSet<DataQualityScoreEntry> DataQualityScoreEntries => Set<DataQualityScoreEntry>();
+    public DbSet<DataQualityIssue> DataQualityIssues => Set<DataQualityIssue>();
+    public DbSet<WebhookSubscription> WebhookSubscriptions => Set<WebhookSubscription>();
+    public DbSet<WebhookDeliveryOutbox> WebhookDeliveryOutbox => Set<WebhookDeliveryOutbox>();
+
+    protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
+    {
+        configurationBuilder.Properties<DateTime>().HaveConversion<UtcDateTimeConverter>();
+        configurationBuilder.Properties<DateTime?>().HaveConversion<NullableUtcDateTimeConverter>();
+    }
 
     protected override void OnModelCreating(ModelBuilder builder)
     {
@@ -64,6 +89,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
         builder.Entity<Station>(e =>
         {
             e.HasIndex(x => x.Code).IsUnique();
+            e.Property(x => x.LineName).HasMaxLength(64);
             e.HasOne(x => x.PlcConnection)
                 .WithMany(x => x.Stations)
                 .HasForeignKey(x => x.PlcConnectionId)
@@ -199,6 +225,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.HasIndex(x => x.IncidentNumber).IsUnique();
             e.HasIndex(x => x.RequestId).IsUnique();
             e.HasIndex(x => new { x.Status, x.UpdatedAt });
+            e.HasIndex(x => new { x.Status, x.DueAt });
             e.HasIndex(x => new { x.Owner, x.Status });
             e.Property(x => x.Version).IsConcurrencyToken();
         });
@@ -218,6 +245,23 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.HasIndex(x => new { x.IncidentId, x.CreatedAt });
             e.HasOne(x => x.Incident)
                 .WithMany(x => x.Activities)
+                .HasForeignKey(x => x.IncidentId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<QualityIncidentAttachment>(e =>
+        {
+            e.HasIndex(x => new { x.IncidentId, x.UploadedAt });
+            e.HasIndex(x => x.Sha256Hash);
+            e.Property(x => x.FileName).HasMaxLength(260).IsRequired();
+            e.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Sha256Hash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.SourceType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.SourceReference).HasMaxLength(260).IsRequired();
+            e.Property(x => x.StoragePath).HasMaxLength(500).IsRequired();
+            e.Property(x => x.UploadedBy).HasMaxLength(128).IsRequired();
+            e.HasOne(x => x.Incident)
+                .WithMany(x => x.Attachments)
                 .HasForeignKey(x => x.IncidentId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
@@ -258,6 +302,8 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             // 旧库升级时由迁移补列默认值把历史修订按 Published 兼容；模型侧不再声明默认值，
             // 否则 EF 会把 Draft(0) 当成“未设置”而省略列，落库变成 DB 默认值 Published。
             e.Property(x => x.Status).HasColumnType("INTEGER");
+            e.Property(x => x.RolloutStage).HasColumnType("INTEGER");
+            e.Property(x => x.VerificationStatus).HasColumnType("INTEGER");
             e.Property(x => x.ContentHash).IsRequired();
         });
         builder.Entity<ConfigurationReviewEntry>(e =>
@@ -283,8 +329,14 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.HasIndex(x => x.DedupKey);
             e.HasIndex(x => new { x.Status, x.RaisedAt });
             e.HasIndex(x => x.Key);
+            e.HasIndex(x => x.RootIncidentId);
+            e.HasIndex(x => x.ParentIncidentId);
+            e.HasIndex(x => x.ClusterKey);
+            e.HasIndex(x => x.StormId);
+            e.HasIndex(x => x.SuppressedUntil);
             e.Property(x => x.Key).HasMaxLength(256).IsRequired();
             e.Property(x => x.Message).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.ClusterKey).HasMaxLength(256);
         });
         builder.Entity<AlarmIncidentTransition>(e =>
         {
@@ -309,7 +361,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.Name).HasMaxLength(100).IsRequired();
             e.Property(x => x.Prefix).HasMaxLength(16).IsRequired();
             e.Property(x => x.TokenHash).HasMaxLength(64).IsRequired();
-            e.Property(x => x.Scopes).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Scopes).HasMaxLength(512).IsRequired();
             e.Property(x => x.CreatedBy).HasMaxLength(256).IsRequired();
             e.Property(x => x.RevokedBy).HasMaxLength(256);
             e.Property(x => x.LastUsedIp).HasMaxLength(64);
@@ -337,6 +389,8 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.Remark).HasMaxLength(300);
             e.Property(x => x.UnboundBy).HasMaxLength(64);
             e.Property(x => x.UnbindReason).HasMaxLength(300);
+            e.Property(x => x.MonthKey).HasMaxLength(16);
+            e.Property(x => x.EventIdentity).HasMaxLength(128);
             e.HasIndex(x => x.ProductSerialNo);
             e.HasIndex(x => x.ComponentSerialNo);
             e.HasIndex(x => x.ComponentBatchNo);
@@ -369,6 +423,242 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.UpdatedBy).HasMaxLength(64).IsRequired();
             e.HasIndex(x => x.Code).IsUnique();
             e.HasIndex(x => x.StationCode);
+        });
+
+        builder.Entity<DataQualityReport>(e =>
+        {
+            e.Property(x => x.ReportDate).HasMaxLength(16).IsRequired();
+            e.Property(x => x.TriggerSource).HasMaxLength(32).IsRequired();
+            e.Property(x => x.Summary).HasMaxLength(500);
+            e.HasIndex(x => x.ReportDate);
+            e.HasIndex(x => x.GeneratedAtUtc);
+        });
+
+        builder.Entity<DataQualityScoreEntry>(e =>
+        {
+            e.Property(x => x.LineName).HasMaxLength(64).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(64);
+            e.Property(x => x.StationName).HasMaxLength(128);
+            e.Property(x => x.BreakdownJson).IsRequired();
+            e.HasIndex(x => new { x.ReportId, x.ScopeType });
+            e.HasOne(x => x.Report)
+                .WithMany(x => x.Scores)
+                .HasForeignKey(x => x.ReportId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<DataQualityIssue>(e =>
+        {
+            e.Property(x => x.Fingerprint).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Description).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.LineName).HasMaxLength(64).IsRequired();
+            e.Property(x => x.StationCode).HasMaxLength(64);
+            e.Property(x => x.TagName).HasMaxLength(128);
+            e.Property(x => x.MonthKey).HasMaxLength(16);
+            e.Property(x => x.SerialNo).HasMaxLength(128);
+            e.Property(x => x.PalletCode).HasMaxLength(128);
+            e.Property(x => x.ArchivePath).HasMaxLength(500);
+            e.Property(x => x.SourceDetailJson).IsRequired();
+            e.Property(x => x.DispositionBy).HasMaxLength(128);
+            e.Property(x => x.DispositionReason).HasMaxLength(500);
+            e.Property(x => x.RepairAction).HasMaxLength(128);
+            e.HasIndex(x => x.Fingerprint).IsUnique();
+            e.HasIndex(x => new { x.Status, x.DetectedAtUtc });
+            e.HasIndex(x => new { x.Kind, x.Status });
+            e.HasIndex(x => new { x.LineName, x.StationId, x.Status });
+        });
+
+        builder.Entity<PlannedDowntimeSchedule>(e =>
+        {
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Category).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(300).IsRequired();
+            e.Property(x => x.CreatedBy).HasMaxLength(128).IsRequired();
+            e.Property(x => x.UpdatedBy).HasMaxLength(128);
+            e.HasIndex(x => new { x.IsActive, x.StartTimeUtc, x.EndTimeUtc });
+            e.HasIndex(x => new { x.LineId, x.StationId });
+        });
+
+        builder.Entity<DowntimeClassificationOverride>(e =>
+        {
+            e.Property(x => x.EventKey).HasMaxLength(200).IsRequired();
+            e.Property(x => x.Classification).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(300).IsRequired();
+            e.Property(x => x.UpdatedBy).HasMaxLength(128).IsRequired();
+            e.HasIndex(x => x.EventKey).IsUnique();
+            e.HasIndex(x => new { x.StartTimeUtc, x.EndTimeUtc });
+        });
+
+        builder.Entity<EquipmentAsset>(e =>
+        {
+            e.Property(x => x.AssetCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Manufacturer).HasMaxLength(128);
+            e.Property(x => x.Model).HasMaxLength(128);
+            e.Property(x => x.SerialNumber).HasMaxLength(128);
+            e.Property(x => x.FirmwareVersion).HasMaxLength(64);
+            e.Property(x => x.Location).HasMaxLength(128);
+            e.Property(x => x.Owner).HasMaxLength(64);
+            e.Property(x => x.Remark).HasMaxLength(500);
+            e.Property(x => x.UpdatedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => x.AssetCode).IsUnique();
+            e.HasIndex(x => x.ParentAssetId);
+            e.HasIndex(x => x.StationId);
+            e.HasIndex(x => x.PlcConnectionId);
+            e.HasIndex(x => x.LegacyTestEquipmentId);
+            e.HasOne(x => x.ParentAsset)
+                .WithMany(x => x.Children)
+                .HasForeignKey(x => x.ParentAssetId)
+                .OnDelete(DeleteBehavior.Restrict);
+        });
+
+        builder.Entity<MaintenancePlan>(e =>
+        {
+            e.Property(x => x.PlanCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(128).IsRequired();
+            e.Property(x => x.DefaultAssignee).HasMaxLength(64);
+            e.Property(x => x.UpdatedBy).HasMaxLength(64);
+            e.HasIndex(x => x.PlanCode).IsUnique();
+            e.HasIndex(x => new { x.AssetId, x.Enabled });
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.MaintenancePlans)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<MaintenanceTask>(e =>
+        {
+            e.Property(x => x.TaskNumber).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(128).IsRequired();
+            e.Property(x => x.AssignedTo).HasMaxLength(64);
+            e.Property(x => x.CompletedBy).HasMaxLength(64);
+            e.HasIndex(x => x.TaskNumber).IsUnique();
+            e.HasIndex(x => new { x.Status, x.DueAt });
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.MaintenanceTasks)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+            e.HasOne(x => x.Plan)
+                .WithMany(x => x.Tasks)
+                .HasForeignKey(x => x.PlanId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<RepairRecord>(e =>
+        {
+            e.Property(x => x.RepairNumber).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Title).HasMaxLength(200).IsRequired();
+            e.Property(x => x.ReportedBy).HasMaxLength(64).IsRequired();
+            e.Property(x => x.AssignedTo).HasMaxLength(64);
+            e.Property(x => x.CompletedBy).HasMaxLength(64);
+            e.Property(x => x.VerifiedBy).HasMaxLength(64);
+            e.HasIndex(x => x.RepairNumber).IsUnique();
+            e.HasIndex(x => new { x.AssetId, x.Status });
+            e.HasIndex(x => x.AlarmIncidentId);
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.RepairRecords)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<RepairAttachment>(e =>
+        {
+            e.Property(x => x.FileName).HasMaxLength(260).IsRequired();
+            e.Property(x => x.ContentType).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Sha256Hash).HasMaxLength(64).IsRequired();
+            e.Property(x => x.SourceType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.StoragePath).HasMaxLength(500).IsRequired();
+            e.Property(x => x.UploadedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.RepairRecordId, x.UploadedAt });
+            e.HasIndex(x => x.Sha256Hash);
+            e.HasOne(x => x.RepairRecord)
+                .WithMany(x => x.Attachments)
+                .HasForeignKey(x => x.RepairRecordId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<DowntimeRecord>(e =>
+        {
+            e.Property(x => x.Reason).HasMaxLength(300);
+            e.Property(x => x.RecordedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.AssetId, x.StartedAt });
+            e.HasIndex(x => x.AlarmIncidentId);
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.DowntimeRecords)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<SparePart>(e =>
+        {
+            e.Property(x => x.PartCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Name).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Unit).HasMaxLength(32).IsRequired();
+            e.Property(x => x.UpdatedBy).HasMaxLength(64);
+            e.HasIndex(x => x.PartCode).IsUnique();
+        });
+
+        builder.Entity<SparePartUsage>(e =>
+        {
+            e.Property(x => x.UsedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.AssetId, x.UsedAt });
+            e.HasOne(x => x.SparePart)
+                .WithMany()
+                .HasForeignKey(x => x.SparePartId)
+                .OnDelete(DeleteBehavior.Restrict);
+            e.HasOne(x => x.RepairRecord)
+                .WithMany(x => x.SparePartUsages)
+                .HasForeignKey(x => x.RepairRecordId)
+                .OnDelete(DeleteBehavior.SetNull);
+        });
+
+        builder.Entity<CalibrationRecord>(e =>
+        {
+            e.Property(x => x.CertificateNo).HasMaxLength(128);
+            e.Property(x => x.Agency).HasMaxLength(128);
+            e.Property(x => x.CalibratedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.AssetId, x.CalibratedAt });
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.CalibrationRecords)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<PlcAssetChangeHistory>(e =>
+        {
+            e.Property(x => x.PreviousPlcName).HasMaxLength(128);
+            e.Property(x => x.NewPlcName).HasMaxLength(128);
+            e.Property(x => x.Reason).HasMaxLength(300);
+            e.Property(x => x.ChangedBy).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.AssetId, x.ChangedAt });
+            e.HasOne(x => x.Asset)
+                .WithMany(x => x.PlcChangeHistory)
+                .HasForeignKey(x => x.AssetId)
+                .OnDelete(DeleteBehavior.Cascade);
+        });
+
+        builder.Entity<WebhookSubscription>(e =>
+        {
+            e.Property(x => x.Name).HasMaxLength(100).IsRequired();
+            e.Property(x => x.TargetUrl).HasMaxLength(500).IsRequired();
+            e.Property(x => x.EventTypes).HasMaxLength(1000).IsRequired();
+            e.Property(x => x.Secret).HasMaxLength(256);
+            e.Property(x => x.CreatedBy).HasMaxLength(128);
+            e.Property(x => x.LastDeliveryStatus).HasMaxLength(64);
+            e.HasIndex(x => x.Enabled);
+        });
+
+        builder.Entity<WebhookDeliveryOutbox>(e =>
+        {
+            e.Property(x => x.EventId).HasMaxLength(64).IsRequired();
+            e.Property(x => x.EventType).HasMaxLength(64).IsRequired();
+            e.Property(x => x.PayloadJson).IsRequired();
+            e.Property(x => x.Status).HasMaxLength(32).IsRequired();
+            e.Property(x => x.LastError).HasMaxLength(512);
+            e.HasIndex(x => new { x.Status, x.NextAttemptAt });
+            e.HasIndex(x => x.SubscriptionId);
+            e.HasIndex(x => x.EventId);
         });
     }
 }

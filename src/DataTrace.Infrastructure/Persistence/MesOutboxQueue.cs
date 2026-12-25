@@ -1,5 +1,6 @@
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Webhooks;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -16,15 +17,21 @@ public sealed partial class MesOutboxQueue : IMesOutboxQueue
     private readonly IDbContextFactory<ConfigDbContext> _factory;
     private readonly IDataMaintenanceBarrier? _maintenance;
     private readonly IDomainEventPublisher? _domainEvents;
+    private readonly IMesInterfaceMetricsTracker? _metrics;
+    private readonly IWebhookEventPublisher? _webhooks;
 
     public MesOutboxQueue(
         IDbContextFactory<ConfigDbContext> factory,
         IDataMaintenanceBarrier? maintenance = null,
-        IDomainEventPublisher? domainEvents = null)
+        IDomainEventPublisher? domainEvents = null,
+        IMesInterfaceMetricsTracker? metrics = null,
+        IWebhookEventPublisher? webhooks = null)
     {
         _factory = factory;
         _maintenance = maintenance;
         _domainEvents = domainEvents;
+        _metrics = metrics;
+        _webhooks = webhooks;
         // 容量守卫（改进项 5）：Outbox 是库表队列，条数不设上限就等于把故障期的出站意图
         // 全部堆进配置库 —— MES 停一天、恢复前那一刻正是最需要保护库的时候。
         Capacity = new QueueCapacityGuard(

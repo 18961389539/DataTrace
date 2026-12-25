@@ -19,6 +19,7 @@ public sealed class McpTokenStore(
 {
     private static readonly TimeSpan LastUsedWriteInterval = TimeSpan.FromMinutes(5);
     private const string TokenPrefix = "dtmcp_";
+    public const int MaxForcedLifetimeDays = 90;
 
     /// <summary>令牌管理属管理员操作：服务端重新按当前 Identity 账号与统一授权矩阵复核发起人。</summary>
     private async Task RequireTokenAdminAsync(string actor, CancellationToken cancellationToken)
@@ -65,13 +66,13 @@ public sealed class McpTokenStore(
         {
             throw new InvalidOperationException("令牌用途不能超过 100 个字符。");
         }
-        if (lifetimeDays is < 1 or > 365)
+        if (lifetimeDays is < 1 or > MaxForcedLifetimeDays)
         {
-            throw new InvalidOperationException("有效期必须在 1–365 天之间。");
+            throw new InvalidOperationException($"有效期必须在 1–{MaxForcedLifetimeDays} 天之间（强制过期策略）。");
         }
         if (scopes.Count == 0 || scopes.Any(s => !McpScopes.IsKnown(s)))
         {
-            throw new InvalidOperationException("scope 只能包含 read 或 write。");
+            throw new InvalidOperationException("存在不支持的 scope。");
         }
         await RequireTokenAdminAsync(actor, cancellationToken).ConfigureAwait(false);
 
@@ -85,8 +86,8 @@ public sealed class McpTokenStore(
         var secret = CreateSecret();
         var now = DateTime.Now;
         var effectiveScopes = scopes.Contains(McpScopes.Write, StringComparer.OrdinalIgnoreCase)
-            ? McpScopes.All
-            : scopes;
+            ? scopes.Concat(McpScopes.All).Distinct(StringComparer.OrdinalIgnoreCase).ToList()
+            : scopes.ToList();
         var entity = new McpAccessToken
         {
             UserName = user.UserName ?? userName,
@@ -234,6 +235,123 @@ public sealed class McpTokenStore(
         return active.Count;
     }
 
+    public async Task<int> RevokeBatchAsync(
+        IReadOnlyCollection<int> ids,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        if (ids is null || ids.Count == 0)
+        {
+            return 0;
+        }
+
+        await RequireTokenAdminAsync(actor, cancellationToken).ConfigureAwait(false);
+        var idSet = ids.Distinct().ToList();
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var active = await db.McpAccessTokens
+            .Where(x => idSet.Contains(x.Id) && x.RevokedAt == null)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (active.Count == 0)
+        {
+            return 0;
+        }
+
+        var now = DateTime.Now;
+        foreach (var entity in active)
+        {
+            entity.RevokedAt = now;
+            entity.RevokedBy = actor;
+        }
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        foreach (var userName in active.Select(x => x.UserName).Distinct(StringComparer.OrdinalIgnoreCase))
+        {
+            await BumpBoundUserPermissionVersionAsync(userName, cancellationToken).ConfigureAwait(false);
+        }
+
+        await WriteAuditAsync(
+            actor,
+            "mcp.token.revoke_batch",
+            string.Join(',', active.Select(x => x.Id)),
+            JsonSerializer.Serialize(new { count = active.Count, ids = active.Select(x => x.Id).ToArray() }),
+            null,
+            cancellationToken).ConfigureAwait(false);
+        return active.Count;
+    }
+
+    public async Task<int> RevokeByUserAsync(
+        string userName,
+        string actor,
+        CancellationToken cancellationToken = default)
+    {
+        userName = (userName ?? "").Trim();
+        if (string.IsNullOrEmpty(userName))
+        {
+            return 0;
+        }
+
+        await RequireTokenAdminAsync(actor, cancellationToken).ConfigureAwait(false);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var active = await db.McpAccessTokens
+            .Where(x => x.RevokedAt == null && x.UserName == userName)
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (active.Count == 0)
+        {
+            return 0;
+        }
+
+        var now = DateTime.Now;
+        foreach (var entity in active)
+        {
+            entity.RevokedAt = now;
+            entity.RevokedBy = actor;
+        }
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        await BumpBoundUserPermissionVersionAsync(userName, cancellationToken).ConfigureAwait(false);
+
+        await WriteAuditAsync(
+            actor,
+            "mcp.token.revoke_user",
+            userName,
+            JsonSerializer.Serialize(new { count = active.Count, ids = active.Select(x => x.Id).ToArray() }),
+            null,
+            cancellationToken).ConfigureAwait(false);
+        return active.Count;
+    }
+
+    public async Task<int> RevokeExpiredAsync(string actor, CancellationToken cancellationToken = default)
+    {
+        await RequireTokenAdminAsync(actor, cancellationToken).ConfigureAwait(false);
+        var now = DateTime.Now;
+        var maxCreatedCutoff = now.AddDays(-MaxForcedLifetimeDays);
+        await using var db = await dbFactory.CreateDbContextAsync(cancellationToken).ConfigureAwait(false);
+        var expired = await db.McpAccessTokens
+            .Where(x => x.RevokedAt == null && (x.ExpiresAt <= now || x.CreatedAt <= maxCreatedCutoff))
+            .ToListAsync(cancellationToken)
+            .ConfigureAwait(false);
+        if (expired.Count == 0)
+        {
+            return 0;
+        }
+
+        foreach (var entity in expired)
+        {
+            entity.RevokedAt = now;
+            entity.RevokedBy = actor;
+        }
+        await db.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+
+        await WriteAuditAsync(
+            actor,
+            "mcp.token.revoke_expired",
+            "expired",
+            JsonSerializer.Serialize(new { count = expired.Count, ids = expired.Select(x => x.Id).ToArray() }),
+            null,
+            cancellationToken).ConfigureAwait(false);
+        return expired.Count;
+    }
+
     public async Task<McpTokenPrincipal?> ValidateAsync(
         string plaintext,
         string? sourceIp = null,
@@ -248,7 +366,17 @@ public sealed class McpTokenStore(
         var entity = await db.McpAccessTokens.AsNoTracking()
             .FirstOrDefaultAsync(x => x.Id == id, cancellationToken)
             .ConfigureAwait(false);
-        if (entity is null || entity.RevokedAt is not null || entity.ExpiresAt <= DateTime.Now)
+        var now = DateTime.Now;
+        if (entity is null
+            || entity.RevokedAt is not null
+            || entity.ExpiresAt <= now
+            || (now - entity.CreatedAt).TotalDays > MaxForcedLifetimeDays)
+        {
+            return null;
+        }
+
+        var boundUser = await users.FindByNameAsync(entity.UserName).ConfigureAwait(false);
+        if (boundUser is null || boundUser.IsDisabled || await users.IsLockedOutAsync(boundUser).ConfigureAwait(false))
         {
             return null;
         }

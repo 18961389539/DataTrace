@@ -1,0 +1,15 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+  <ItemGroup>
+    <FrameworkReference Include="Microsoft.AspNetCore.App" />
+    <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
+  </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="..\DataTrace.Application\DataTrace.Application.csproj" />
+    <ProjectReference Include="..\DataTrace.Contracts\DataTrace.Contracts.csproj" />
+    <ProjectReference Include="..\DataTrace.Domain\DataTrace.Domain.csproj" />
+    <ProjectReference Include="..\DataTrace.Security\DataTrace.Security.csproj" />
+  </ItemGroup>
+</Project>

@@ -4,6 +4,7 @@
   </PropertyGroup>
   <ItemGroup>
     <ProjectReference Include="..\DataTrace.Domain\DataTrace.Domain.csproj" />
+    <ProjectReference Include="..\DataTrace.Plc\DataTrace.Plc.csproj" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Extensions.DependencyInjection.Abstractions" />
