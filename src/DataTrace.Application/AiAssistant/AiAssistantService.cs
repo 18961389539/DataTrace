@@ -1,8 +1,11 @@
 using System.Text;
+using DataTrace.Application.Alarms;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Diagnostics;
+using DataTrace.Application.Quality;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain.Enums;
 using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Application.AiAssistant;
@@ -23,6 +26,9 @@ public sealed class AiDataHub : IAiDataHub
     private readonly IRuntimeStore _store;
     private readonly ICollectorDiagnostics _collector;
     private readonly ITagQualityDiagnosisCache _tagQuality;
+    private readonly IAlarmIncidents? _alarmIncidents;
+    private readonly ILineAlarmBoard? _alarmBoard;
+    private readonly IQualityIncidentService? _qualityIncidents;
     private readonly ILogger<AiDataHub> _logger;
 
     public AiDataHub(
@@ -30,13 +36,19 @@ public sealed class AiDataHub : IAiDataHub
         IRuntimeStore store,
         ICollectorDiagnostics collector,
         ITagQualityDiagnosisCache tagQuality,
-        ILogger<AiDataHub> logger)
+        ILogger<AiDataHub> logger,
+        IAlarmIncidents? alarmIncidents = null,
+        ILineAlarmBoard? alarmBoard = null,
+        IQualityIncidentService? qualityIncidents = null)
     {
         _config = config;
         _store = store;
         _collector = collector;
         _tagQuality = tagQuality;
         _logger = logger;
+        _alarmIncidents = alarmIncidents;
+        _alarmBoard = alarmBoard;
+        _qualityIncidents = qualityIncidents;
     }
 
     public async Task<AiDataSnapshot> BuildSnapshotAsync(AiPageContext page, CancellationToken cancellationToken = default)
@@ -48,11 +60,19 @@ public sealed class AiDataHub : IAiDataHub
 
         int stationCount = 0;
         int enabledTags = 0;
+        var stationCodeById = new Dictionary<int, string>();
         try
         {
             var stations = await _config.GetStationsAsync(cancellationToken).ConfigureAwait(false);
             stationCount = stations.Count;
             enabledTags = stations.Sum(s => s.Tags.Count(t => t.Enabled));
+            foreach (var s in stations)
+            {
+                if (!string.IsNullOrWhiteSpace(s.Code))
+                {
+                    stationCodeById[s.Id] = s.Code;
+                }
+            }
         }
         catch (Exception ex)
         {
@@ -91,9 +111,64 @@ public sealed class AiDataHub : IAiDataHub
         int openIncidents = 0;
         int alarmCount = 0;
         int unack = 0;
+        var topStationsByAlarm = new List<string>();
         try
         {
-            // 质量异常与 MES 走窄查询；失败不影响其余证据。
+            IReadOnlyList<AlarmIncidentDraft> attention = [];
+            if (_alarmIncidents is not null)
+            {
+                attention = await _alarmIncidents.ListAttentionAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            if (attention.Count > 0)
+            {
+                alarmCount = attention.Count;
+                unack = attention.Count(a => a.AcknowledgedAt is null);
+                topStationsByAlarm = attention
+                    .Select(a => a.StationId is { } sid && stationCodeById.TryGetValue(sid, out var code) ? code : "整线/公共")
+                    .GroupBy(code => code)
+                    .OrderByDescending(g => g.Count())
+                    .Take(5)
+                    .Select(g => $"{g.Key}({g.Count()}条)")
+                    .ToList();
+
+                foreach (var a in attention.Take(5))
+                {
+                    var stationLabel = a.StationId is { } sid && stationCodeById.TryGetValue(sid, out var code) ? code : "整线";
+                    var stateLabel = a.AcknowledgedAt is null ? "待接手" : (a.ClearedAt is null ? "处理中" : "已恢复待确认");
+                    notes.Add($"报警[{stateLabel}] {stationLabel}：{a.Message}");
+                }
+            }
+            else if (_alarmBoard is not null)
+            {
+                var boardAlarms = _alarmBoard.Current.Alarms;
+                alarmCount = boardAlarms.Count;
+                unack = boardAlarms.Count;
+                foreach (var a in boardAlarms.Take(5))
+                {
+                    notes.Add($"当前异常：{a.Message}");
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            notes.Add($"报警统计未返回：{ex.Message}");
+        }
+
+        try
+        {
+            var mesStatus = await _config.GetMesOutboxStatusAsync(cancellationToken).ConfigureAwait(false);
+            mesPending = mesStatus.OpenBacklogCount;
+            mesDead = mesStatus.DeadLetterCount;
+        }
+        catch (Exception ex)
+        {
+            notes.Add($"MES 出站统计未返回：{ex.Message}");
+        }
+
+        try
+        {
+            // 质量异常走只读窄查询；失败不影响其余证据。
             openIncidents = await CountOpenIncidentsAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)
@@ -120,17 +195,23 @@ public sealed class AiDataHub : IAiDataHub
             TodayOutput = todayOut,
             YesterdayOutput = yesterdayOut,
             FirstPassYield = fpy,
-            TopStationsByAlarm = [],
+            TopStationsByAlarm = topStationsByAlarm,
             Notes = notes
         };
     }
 
     private async Task<int> CountOpenIncidentsAsync(CancellationToken cancellationToken)
     {
-        // 质量异常单不在 IRuntimeStore；用配置/运行库的窄接口，没有则 0。
-        // 保持只读：这里故意不引入 IQualityIncidentService 的写路径。
-        await Task.CompletedTask;
-        return 0;
+        if (_qualityIncidents is null)
+        {
+            return 0;
+        }
+
+        var all = await _qualityIncidents.ListAsync(new QualityIncidentQuery { Take = 1 }, cancellationToken).ConfigureAwait(false);
+        var closed = await _qualityIncidents.ListAsync(
+            new QualityIncidentQuery { Status = QualityIncidentStatus.Closed, Take = 1 },
+            cancellationToken).ConfigureAwait(false);
+        return Math.Max(0, all.Total - closed.Total);
     }
 }
 
