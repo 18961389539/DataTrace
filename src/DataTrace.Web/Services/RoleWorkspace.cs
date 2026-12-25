@@ -38,17 +38,17 @@ public sealed class RoleWorkspaceService
         new("point-test", "点位测试", "仿真与点位读写测试", "/simulate", "调试"),
         new("curve-baseline", "曲线基线", "维护曲线基线与包络", "/curve-baseline", "评估"),
         new("diagnostics", "诊断页", "系统健康、存储与采集诊断", "/diagnostics", "运维"),
-        new("spool", "补传队列", "查看补传积压、重放与隔离文件", "/diagnostics", "运维")
+        new("spool", "补传队列", "查看补传积压、重放与隔离文件", "/diagnostics#diag-spool", "运维")
     ];
 
     private static readonly WorkspaceCard[] AdminCards =
     [
         new("users", "用户权限", "管理用户、角色与登录安全", "/users", "安全"),
         new("publish", "配置发布", "配置校验、审核与发布", "/config/settings", "配置"),
-        new("backup", "备份恢复", "备份、恢复演练与存储维护", "/diagnostics", "运维"),
+        new("backup", "备份恢复", "备份、恢复演练与存储维护", "/diagnostics#diag-health", "运维"),
         new("audit", "审计", "查看审计记录与操作日志", "/logs", "安全"),
         new("mcp", "MCP 令牌", "管理 MCP 令牌与权限范围", "/config/mcp-tokens", "安全"),
-        new("security", "系统安全", "安全状态、诊断与告警", "/diagnostics", "安全")
+        new("security", "系统安全", "安全状态、诊断与告警", "/alarms", "安全")
     ];
 
     private static readonly WorkspaceCard[] QualityCards =

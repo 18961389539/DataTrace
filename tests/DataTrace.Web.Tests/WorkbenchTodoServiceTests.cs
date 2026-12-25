@@ -82,8 +82,10 @@ public class WorkbenchTodoServiceTests
 
         var alarmRow = Assert.Single(report.Items, item => item.Key == "alarms-to-take");
         Assert.Equal(0, alarmRow.Count);
+        Assert.True(alarmRow.IsDegraded);
         var retestRow = Assert.Single(report.Items, item => item.Key == "retest-pending");
         Assert.Equal(1, retestRow.Count);
+        Assert.False(retestRow.IsDegraded);
         Assert.Contains(report.Notes, note => note.Contains("报警"));
         Assert.DoesNotContain(report.Notes, note => note.Contains("复测"));
     }
@@ -155,7 +157,7 @@ public class WorkbenchTodoServiceTests
 
         Assert.Equal(AppRoles.Engineer, report.Role);
         Assert.Empty(report.Notes);
-        Assert.Equal(6, report.Items.Count);
+        Assert.Equal(7, report.Items.Count);
         Assert.Equal(2, report.Items.Single(i => i.Key == "comm-fault-stations").Count); // ST-01 去重 + 未关联工站的 PLC-3
         Assert.Equal(2, report.Items.Single(i => i.Key == "data-anomaly-tags").Count); // 被抑制的不算
         Assert.Equal(2, report.Items.Single(i => i.Key == "config-drafts").Count);
@@ -186,5 +188,35 @@ public class WorkbenchTodoServiceTests
 
         Assert.Equal(3, report.Items.Single(i => i.Key == "mes-upload-failures").Count);
         Assert.Equal("/mes-reconciliation", report.Items.Single(i => i.Key == "mes-upload-failures").Href);
+    }
+
+    [Fact]
+    public async Task Operator_total_count_excludes_workorder_quantity_metric()
+    {
+        var config = new FakeConfigRepository();
+        config.WorkOrders.Add(new WorkOrder
+        {
+            Id = 1,
+            Code = "WO-100",
+            PlannedQuantity = 500,
+            IsCurrent = true,
+            Status = WorkOrderStatus.InProgress
+        });
+        var alarms = new Mock<IAlarmIncidents>();
+        alarms.Setup(a => a.ListAttentionAsync(It.IsAny<CancellationToken>()))
+            .ReturnsAsync([
+                new AlarmIncidentDraft { Key = "a1", Message = "过载", ExplicitStatus = AlarmIncidentState.Raised, Severity = AlarmSeverity.Critical }
+            ]);
+
+        var provider = new ServiceCollection()
+            .AddSingleton<IConfigRepository>(config)
+            .AddSingleton(alarms.Object)
+            .BuildServiceProvider();
+
+        var report = await new WorkbenchTodoService(provider).BuildAsync(AppRoles.Operator, "op", Now);
+
+        Assert.Equal(1, report.TotalCount);
+        Assert.Equal(500, report.Items.Single(i => i.Key == "workorder-unfinished").Count);
+        Assert.True(report.Items.Single(i => i.Key == "workorder-unfinished").IsQuantityMetric);
     }
 }

@@ -87,7 +87,7 @@ public class WorkbenchTodoTests : WebTestBase
         Assert.Equal("2", cut.Find("[data-testid=todo-count-retest-pending]").TextContent.Trim());
         Assert.Equal("20", cut.Find("[data-testid=todo-count-workorder-unfinished]").TextContent.Trim());
         Assert.Equal("3", cut.Find("[data-testid=todo-count-incidents-confirm]").TextContent.Trim());
-        Assert.Contains("共 26 项待处理", cut.Find("[data-testid=todo-total]").TextContent);
+        Assert.Contains("共 6 项待处理", cut.Find("[data-testid=todo-total]").TextContent);
         Assert.Equal("/alarms?group=NeedsOwner", cut.Find("tr[data-todo-key=\"alarms-to-take\"] a").GetAttribute("href"));
         Assert.Equal("/query?judge=Ng", cut.Find("tr[data-todo-key=\"retest-pending\"] a").GetAttribute("href"));
         Assert.Equal("/config/workorders", cut.Find("tr[data-todo-key=\"workorder-unfinished\"] a").GetAttribute("href"));
@@ -156,9 +156,11 @@ public class WorkbenchTodoTests : WebTestBase
         Context.Services.AddSingleton(trace.Object);
 
         var cut = Context.Render<Workbench>();
-        cut.WaitForAssertion(() => Assert.Equal(6, cut.FindAll("tr[data-todo-key]").Count));
+        cut.WaitForAssertion(() => Assert.Equal(7, cut.FindAll("tr[data-todo-key]").Count));
 
         Assert.Contains("工程师工作台", cut.Find(".dt-page-title").TextContent);
+        Assert.Contains("mud-button-filled", cut.FindAll("button").First(b => b.TextContent.Contains("工程师模式")).ClassName);
+        Assert.DoesNotContain("仪表盘个性化", cut.Markup);
         Assert.Equal("2", cut.Find("[data-testid=todo-count-comm-fault-stations]").TextContent.Trim());
         Assert.Equal("2", cut.Find("[data-testid=todo-count-data-anomaly-tags]").TextContent.Trim());
         Assert.Equal("2", cut.Find("[data-testid=todo-count-config-drafts]").TextContent.Trim());
@@ -216,10 +218,31 @@ public class WorkbenchTodoTests : WebTestBase
         incidents.Setup(i => i.GetWorkbenchAsync(It.IsAny<QualityIncidentWorkbenchQuery>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new QualityIncidentWorkbenchResult
             {
-                Counts = new QualityIncidentWorkbenchCounts { Duplicate = 2, PendingReview = 1 },
+                Counts = new QualityIncidentWorkbenchCounts
+                {
+                    Duplicate = 2,
+                    PendingReview = 1,
+                    TodayNew = 1,
+                    AwaitingVerification = 1
+                },
                 Stations = [],
                 Recipes = [],
-                Items = new QualityIncidentListResult { Items = [], Total = 0 }
+                Items = new QualityIncidentListResult
+                {
+                    Total = 2,
+                    Items =
+                    [
+                        new QualityIncidentListItem
+                        {
+                            IncidentNumber = "QI-001",
+                            Title = "压装力超上限",
+                            StationCode = "ST-01",
+                            RecipeCode = "R01",
+                            CreatedAt = now,
+                            WorkflowStep = QualityWorkflowStep.EffectivenessVerification
+                        }
+                    ]
+                }
             });
 
         var hub = new Mock<IRuntimeStatusHub>();
@@ -300,5 +323,21 @@ public class WorkbenchTodoTests : WebTestBase
         cut.Find("input[type='checkbox']").Change(true);
         cut.WaitForAssertion(() => Assert.Single(cut.FindAll("tr[data-todo-key]")));
         Assert.Equal("alarms-to-take", cut.Find("tr[data-todo-key]").GetAttribute("data-todo-key"));
+    }
+
+    [Fact]
+    public void Admin_workbench_supports_switching_modes_and_returning_to_admin_view()
+    {
+        UseRole(AppRoles.Administrator);
+
+        var cut = Context.Render<Workbench>();
+        cut.WaitForAssertion(() => Assert.Contains("管理员工作台", cut.Find(".dt-page-title").TextContent));
+        Assert.Contains("mud-button-filled", cut.FindAll("button").First(b => b.TextContent.Contains("管理员视角")).ClassName);
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("操作员模式")).Click();
+        cut.WaitForAssertion(() => Assert.Contains("操作员模式工作台", cut.Find(".dt-page-title").TextContent));
+
+        cut.FindAll("button").First(b => b.TextContent.Contains("管理员视角")).Click();
+        cut.WaitForAssertion(() => Assert.Contains("管理员工作台", cut.Find(".dt-page-title").TextContent));
     }
 }

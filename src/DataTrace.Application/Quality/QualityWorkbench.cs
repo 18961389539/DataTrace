@@ -75,6 +75,8 @@ public sealed class QualityIncidentWorkbenchCounts
     public int HighFrequencyStation { get; init; }
     public int HighFrequencyRecipe { get; init; }
     public int Escalated { get; init; }
+    public int TodayNew { get; init; }
+    public int AwaitingVerification { get; init; }
 }
 
 public sealed class QualityIncidentFrequencyGroup

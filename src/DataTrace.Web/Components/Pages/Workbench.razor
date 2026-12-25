@@ -2,6 +2,7 @@
 @attribute [Authorize]
 @using DataTrace.Application.Alarms
 @using DataTrace.Application.Realtime
+@using DataTrace.Domain.Constants
 @using DataTrace.Globalization
 @using DataTrace.Web.Services
 @using Microsoft.AspNetCore.Components.Authorization
@@ -12,6 +13,7 @@
 @inject AuthenticationStateProvider AuthState
 @inject AiShiftBriefingHostedService BriefingService
 @inject AiAssistantUiState AiUi
+@inject NavigationManager Navigation
 @implements IDisposable
 
 <AuthorizeView>
@@ -35,14 +37,20 @@
             </ChildContent>
             <Actions>
                 <MudButtonGroup Size="Size.Small" Variant="Variant.Outlined" aria-label="工作台模式切换">
-                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Operator ? Color.Primary : Color.Default)"
-                               Variant="@(_mode == DashboardWorkspaceMode.Operator ? Variant.Filled : Variant.Outlined)"
+                    @if (_isAdmin)
+                    {
+                        <MudButton Color="@(_usingAdminDefault ? Color.Primary : Color.Default)"
+                                   Variant="@(_usingAdminDefault ? Variant.Filled : Variant.Outlined)"
+                                   OnClick="SwitchToAdminDefaultAsync">管理员视角</MudButton>
+                    }
+                    <MudButton Color="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Operator ? Color.Primary : Color.Default)"
+                               Variant="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Operator ? Variant.Filled : Variant.Outlined)"
                                OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Operator))">操作员模式</MudButton>
-                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Engineer ? Color.Primary : Color.Default)"
-                               Variant="@(_mode == DashboardWorkspaceMode.Engineer ? Variant.Filled : Variant.Outlined)"
+                    <MudButton Color="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Engineer ? Color.Primary : Color.Default)"
+                               Variant="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Engineer ? Variant.Filled : Variant.Outlined)"
                                OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Engineer))">工程师模式</MudButton>
-                    <MudButton Color="@(_mode == DashboardWorkspaceMode.Quality ? Color.Primary : Color.Default)"
-                               Variant="@(_mode == DashboardWorkspaceMode.Quality ? Variant.Filled : Variant.Outlined)"
+                    <MudButton Color="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Quality ? Color.Primary : Color.Default)"
+                               Variant="@(!_usingAdminDefault && _mode == DashboardWorkspaceMode.Quality ? Variant.Filled : Variant.Outlined)"
                                OnClick="@(() => SwitchModeAsync(DashboardWorkspaceMode.Quality))">质量管理模式</MudButton>
                 </MudButtonGroup>
                 <MudButton Variant="Variant.Outlined" Size="Size.Small"
@@ -56,14 +64,23 @@
 
         @if (!string.IsNullOrWhiteSpace(BriefingService.LatestBriefing))
         {
+            var localGeneratedAt = BriefingService.GeneratedAt is { } generatedAt
+                ? (generatedAt.Kind == DateTimeKind.Utc ? generatedAt.ToLocalTime() : generatedAt)
+                : (DateTime?)null;
             <MudExpansionPanels Class="mb-3" Elevation="1">
-                <MudExpansionPanel Text="@($"AI 当班巡检简报（{BriefingService.GeneratedAt:HH:mm} 生成）")">
+                <MudExpansionPanel Text="@($"AI 当班巡检简报（{localGeneratedAt?.ToString("HH:mm") ?? "--:--"} 生成）")">
                     <MudText Typo="Typo.body2" Class="dt-ai-text">@BriefingService.LatestBriefing</MudText>
-                    <div class="mt-2 d-flex gap-2">
+                    <div class="mt-2 d-flex gap-2 flex-wrap">
                         <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
                                    StartIcon="@Icons.Material.Filled.AutoAwesome"
                                    OnClick="@(() => AiUi.AskQuestion("请展开分析当前巡检简报中的优先异常项，并给出具体处理步骤。"))">
                             继续追问 AI
+                        </MudButton>
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                                   StartIcon="@Icons.Material.Filled.Refresh"
+                                   Disabled="@_briefingLoading"
+                                   OnClick="RefreshBriefingAsync">
+                            @(_briefingLoading ? "生成中…" : "重新生成简报")
                         </MudButton>
                     </div>
                 </MudExpansionPanel>
@@ -85,7 +102,7 @@
         @if (_report is { } report)
         {
             var visibleItems = _onlyActionable
-                ? report.Items.Where(i => i.Count > 0).ToList()
+                ? report.Items.Where(i => i.Count > 0 || i.IsDegraded).ToList()
                 : report.Items;
 
             <section class="dt-workbench-todo" data-role="@report.Role" aria-label="今日待办">
@@ -96,16 +113,18 @@
                     </div>
                     <div class="dt-workbench-todo-meta">
                         <span class="dt-workbench-total" data-testid="todo-total">共 @report.TotalCount 项待处理</span>
+                        @if (report.UrgentActionableCount > 0)
+                        {
+                            <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Filled">
+                                @report.UrgentActionableCount 类紧急
+                            </MudChip>
+                        }
                         <span class="dt-workbench-updated" data-testid="todo-updated">更新于 @report.GeneratedAt.ToString("HH:mm:ss")</span>
                         @if (report.Items.Count > 0)
                         {
-                            <MudSwitch T="bool" @bind-Value="_onlyActionable" Color="Color.Primary" Size="Size.Small"
-                                       Label="仅看有待办项" />
+                            <MudSwitch T="bool" Value="_onlyActionable" ValueChanged="OnOnlyActionableChangedAsync"
+                                       Color="Color.Primary" Size="Size.Small" Label="仅看有待办项" />
                         }
-                        <MudButton Variant="Variant.Text" Size="Size.Small" class="dt-workbench-refresh"
-                                   OnClick="RefreshAsync" Disabled="@_loading">
-                            刷新
-                        </MudButton>
                     </div>
                 </div>
 
@@ -133,9 +152,21 @@
                             <tbody>
                                 @foreach (var item in visibleItems)
                                 {
-                                    <tr data-todo-key="@item.Key" class="@(item.Count > 0 ? "dt-todo-active" : "dt-todo-zero")">
+                                    <tr data-todo-key="@item.Key"
+                                        data-priority="@item.Priority.ToString().ToLowerInvariant()"
+                                        class="@(item.Count > 0 ? "dt-todo-active" : "dt-todo-zero")">
                                         <td>
-                                            <div class="dt-todo-title">@item.Title</div>
+                                            <div class="dt-todo-title d-flex align-center gap-2 flex-wrap">
+                                                <span>@item.Title</span>
+                                                @if (item.Priority == WorkbenchTodoPriority.Urgent && item.Count > 0)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Error" Variant="Variant.Outlined">紧急</MudChip>
+                                                }
+                                                @if (item.IsDegraded)
+                                                {
+                                                    <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined">降级</MudChip>
+                                                }
+                                            </div>
                                             @if (!string.IsNullOrWhiteSpace(item.Description))
                                             {
                                                 <div class="dt-todo-desc">@item.Description</div>
@@ -160,12 +191,12 @@
 
                 @if (report.Notes.Count > 0)
                 {
-                    <div class="dt-workbench-notes" role="status">
+                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined" Class="mt-3 dt-workbench-notes" role="status">
                         @foreach (var note in report.Notes)
                         {
                             <div>@note</div>
                         }
-                    </div>
+                    </MudAlert>
                 }
             </section>
         }
@@ -175,35 +206,45 @@
         }
 
         <h2 class="dt-section-title mt-4">常用入口</h2>
-        <div class="dt-workbench-grid">
-            @foreach (var card in workspace.Cards)
-            {
-                <MudPaper Outlined="true" Class="pa-4 dt-workbench-card" data-card-key="@card.Key">
-                    <MudText Typo="Typo.caption" Class="dt-muted">@card.Group</MudText>
-                    <MudText Typo="Typo.h6" Class="mb-1">@card.Title</MudText>
-                    <MudText Typo="Typo.body2" Class="dt-muted mb-3">@card.Description</MudText>
-                    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@card.Href" Class="dt-touch-target">
-                        进入
-                    </MudButton>
-                </MudPaper>
-            }
-        </div>
-        <MudPaper Outlined="true" Class="pa-4 mt-4">
-            <MudText Typo="Typo.subtitle1" Class="mb-2">仪表盘个性化</MudText>
-            <MudText Typo="Typo.body2" Class="dt-muted mb-2">可自定义卡片布局、工站范围、时间范围、指标类型、报警筛选、刷新频率、颜色规则与大屏模式。</MudText>
-            <MudButton Variant="Variant.Outlined" Color="Color.Primary" Href="/dashboard/config" Class="dt-touch-target">打开仪表盘配置</MudButton>
-        </MudPaper>
+        @foreach (var group in workspace.Cards.GroupBy(c => c.Group))
+        {
+            <div class="dt-workbench-group mb-3" data-card-group="@group.Key">
+                <MudText Typo="Typo.subtitle2" Class="dt-muted mb-2">@group.Key</MudText>
+                <div class="dt-workbench-grid">
+                    @foreach (var card in group)
+                    {
+                        <MudPaper Outlined="true" Class="pa-4 dt-workbench-card" data-card-key="@card.Key">
+                            <MudText Typo="Typo.h6" Class="mb-1">@card.Title</MudText>
+                            <MudText Typo="Typo.body2" Class="dt-muted mb-3">@card.Description</MudText>
+                            <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="@card.Href" Class="dt-touch-target mt-auto">
+                                进入
+                            </MudButton>
+                        </MudPaper>
+                    }
+                </div>
+            </div>
+        }
     </Authorized>
 </AuthorizeView>
 
 @code {
-    private static readonly TimeSpan EventRefreshCooldown = TimeSpan.FromSeconds(2);
+    private static readonly TimeSpan EventRefreshCooldown = TimeSpan.FromSeconds(3);
 
+    [SupplyParameterFromQuery(Name = "mode")]
+    public string? QueryMode { get; set; }
+
+    [SupplyParameterFromQuery(Name = "actionable")]
+    public bool? QueryOnlyActionable { get; set; }
+
+    private RoleWorkspaceDefinition? _defaultWorkspace;
     private RoleWorkspaceDefinition? _workspace;
     private DashboardWorkspaceMode _mode = DashboardWorkspaceMode.Operator;
+    private bool _isAdmin;
+    private bool _usingAdminDefault;
     private WorkbenchTodoReport? _report;
     private string? _userName;
     private bool _loading;
+    private bool _briefingLoading;
     private bool _pendingReload;
     private bool _onlyActionable;
     private string? _loadError;
@@ -216,11 +257,48 @@
     protected override async Task OnInitializedAsync()
     {
         var state = await AuthState.GetAuthenticationStateAsync();
-        _workspace = Workspaces.ForPrincipal(state.User);
+        _defaultWorkspace = Workspaces.ForPrincipal(state.User);
+        _isAdmin = string.Equals(_defaultWorkspace.Role, AppRoles.Administrator, StringComparison.OrdinalIgnoreCase);
         _userName = state.User.Identity?.Name;
+        _onlyActionable = QueryOnlyActionable ?? false;
+
+        ApplyInitialMode(state.User);
+
         await LoadAsync();
         RuntimeStatus.Changed += OnRealtimeEventChanged;
         AlarmBoard.Changed += OnRealtimeEventChanged;
+    }
+
+    private void ApplyInitialMode(System.Security.Claims.ClaimsPrincipal user)
+    {
+        if (!string.IsNullOrWhiteSpace(QueryMode))
+        {
+            if (_isAdmin && string.Equals(QueryMode, "admin", StringComparison.OrdinalIgnoreCase))
+            {
+                _usingAdminDefault = true;
+                _workspace = _defaultWorkspace;
+                return;
+            }
+
+            if (Enum.TryParse<DashboardWorkspaceMode>(QueryMode, ignoreCase: true, out var parsed))
+            {
+                _usingAdminDefault = false;
+                _mode = parsed;
+                _workspace = Workspaces.ForMode(parsed);
+                return;
+            }
+        }
+
+        if (_isAdmin)
+        {
+            _usingAdminDefault = true;
+            _workspace = _defaultWorkspace;
+            return;
+        }
+
+        _usingAdminDefault = false;
+        _mode = Workspaces.DefaultModeForPrincipal(user);
+        _workspace = _defaultWorkspace;
     }
 
     private async Task LoadAsync()
@@ -321,14 +399,69 @@
 
     private async Task SwitchModeAsync(DashboardWorkspaceMode mode)
     {
-        if (_mode == mode)
+        if (!_usingAdminDefault && _mode == mode)
         {
             return;
         }
 
+        _usingAdminDefault = false;
         _mode = mode;
         _workspace = Workspaces.ForMode(mode);
+        SyncQueryState();
         await RefreshAsync();
+    }
+
+    private async Task SwitchToAdminDefaultAsync()
+    {
+        if (!_isAdmin || _usingAdminDefault)
+        {
+            return;
+        }
+
+        _usingAdminDefault = true;
+        _workspace = _defaultWorkspace;
+        SyncQueryState();
+        await RefreshAsync();
+    }
+
+    private Task OnOnlyActionableChangedAsync(bool value)
+    {
+        _onlyActionable = value;
+        SyncQueryState();
+        return Task.CompletedTask;
+    }
+
+    private async Task RefreshBriefingAsync()
+    {
+        if (_briefingLoading)
+        {
+            return;
+        }
+
+        _briefingLoading = true;
+        try
+        {
+            await BriefingService.RefreshNowAsync();
+        }
+        finally
+        {
+            _briefingLoading = false;
+            if (!_disposed)
+            {
+                StateHasChanged();
+            }
+        }
+    }
+
+    private void SyncQueryState()
+    {
+        var modeParam = _usingAdminDefault ? "admin" : _mode.ToString().ToLowerInvariant();
+        var target = Navigation.GetUriWithQueryParameters(new Dictionary<string, object?>
+        {
+            ["mode"] = modeParam,
+            ["actionable"] = _onlyActionable ? "true" : null
+        });
+        Navigation.NavigateTo(target, replace: true);
     }
 
     public void Dispose()

@@ -1379,6 +1379,16 @@ public sealed class QualityIncidentStore : IQualityIncidentService
         var highStations = stationGroups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
         var highRecipes = recipeGroups.Select(group => group.Key).ToHashSet(StringComparer.Ordinal);
         var viewer = string.IsNullOrWhiteSpace(query.Viewer) ? null : query.Viewer.Trim();
+        var dayStart = now.Date;
+        var dayEnd = dayStart.AddDays(1);
+        var todayBase = db.QualityIncidents.AsNoTracking()
+            .Where(item => item.CreatedAt >= dayStart && item.CreatedAt < dayEnd);
+        if (query.StationId is { } todayStationId)
+        {
+            todayBase = todayBase.Where(item => item.StationId == todayStationId);
+        }
+
+        var todayNewCount = await todayBase.CountAsync(cancellationToken).ConfigureAwait(false);
 
         var counts = new QualityIncidentWorkbenchCounts
         {
@@ -1392,7 +1402,9 @@ public sealed class QualityIncidentStore : IQualityIncidentService
             Duplicate = all.Count(item => duplicateKeys.Contains((item.StationCode, item.RecipeCode))),
             HighFrequencyStation = all.Count(item => highStations.Contains(item.StationCode)),
             HighFrequencyRecipe = all.Count(item => highRecipes.Contains(item.RecipeCode)),
-            Escalated = all.Count(item => item.EscalationLevel > 0)
+            Escalated = all.Count(item => item.EscalationLevel > 0),
+            TodayNew = todayNewCount,
+            AwaitingVerification = all.Count(item => item.WorkflowStep == QualityWorkflowStep.EffectivenessVerification)
         };
 
         IEnumerable<QualityIncidentListItem> selected = query.View switch

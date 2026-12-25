@@ -14,6 +14,14 @@ using DataTrace.Globalization;
 
 namespace DataTrace.Web.Services;
 
+/// <summary>工作台待办优先级。</summary>
+public enum WorkbenchTodoPriority
+{
+    Urgent = 0,
+    Normal = 1,
+    Info = 2
+}
+
 /// <summary>工作台待办中的一条任务：数量与快捷操作均来自实时业务数据。</summary>
 public sealed record WorkbenchTodoItem(
     string Key,
@@ -21,7 +29,10 @@ public sealed record WorkbenchTodoItem(
     int Count,
     string ActionLabel,
     string Href,
-    string Description = "");
+    string Description = "",
+    WorkbenchTodoPriority Priority = WorkbenchTodoPriority.Normal,
+    bool IsQuantityMetric = false,
+    bool IsDegraded = false);
 
 /// <summary>角色工作台待办报告。Items 始终包含该角色的全部待办行（数量可为 0）。</summary>
 public sealed record WorkbenchTodoReport(
@@ -32,9 +43,12 @@ public sealed record WorkbenchTodoReport(
     IReadOnlyList<string> Notes,
     DateTime GeneratedAt)
 {
-    public int TotalCount => Items.Sum(item => item.Count);
+    /// <summary>事件/单据型待办总条数（排除工单剩余件数等产量型指标，避免大数量淹没高危报警）。</summary>
+    public int TotalCount => Items.Where(item => !item.IsQuantityMetric).Sum(item => item.Count);
 
     public int ActionableCount => Items.Count(item => item.Count > 0);
+
+    public int UrgentActionableCount => Items.Count(item => item.Count > 0 && item.Priority == WorkbenchTodoPriority.Urgent);
 }
 
 /// <summary>
@@ -78,57 +92,76 @@ public sealed class WorkbenchTodoService
         var items = new List<WorkbenchTodoItem>();
 
         var alarms = Resolve<IAlarmIncidents>();
-        var attention = alarms is null
-            ? []
-            : await SafeAsync(() => alarms.ListAttentionAsync(ct), [], notes, "报警", ct).ConfigureAwait(false);
+        var (attention, alarmDegraded) = alarms is null
+            ? ((IReadOnlyList<AlarmIncidentDraft>)[], false)
+            : await SafeWithStatusAsync(() => alarms.ListAttentionAsync(ct), (IReadOnlyList<AlarmIncidentDraft>)[], notes, "报警", ct).ConfigureAwait(false);
         var needsOwner = attention.Where(item => item.NeedsOwner).ToList();
         items.Add(new WorkbenchTodoItem(
             "alarms-to-take", "待接手报警", needsOwner.Count, "立即处理", "/alarms?group=NeedsOwner",
-            needsOwner.Count == 0
-                ? "当前没有等待接手的报警"
-                : $"最高优先级：{needsOwner.OrderByDescending(item => item.Severity).First().Message}"));
+            alarmDegraded
+                ? "报警数据暂时无法读取，数量暂按 0 展示"
+                : needsOwner.Count == 0
+                    ? "当前没有等待接手的报警"
+                    : $"最高优先级：{needsOwner.OrderByDescending(item => item.Severity).First().Message}",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: alarmDegraded));
 
         var trace = Resolve<IProductTraceabilityService>();
-        var pendingRetest = trace is null
-            ? []
-            : await SafeAsync(() => trace.ListPendingRetestAsync(ct), [], notes, "复测", ct).ConfigureAwait(false);
+        var (pendingRetest, retestDegraded) = trace is null
+            ? ((IReadOnlyList<ProductReworkRecord>)[], false)
+            : await SafeWithStatusAsync(() => trace.ListPendingRetestAsync(ct), (IReadOnlyList<ProductReworkRecord>)[], notes, "复测", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "retest-pending", "待复测产品", pendingRetest.Count, "查看产品", "/query?judge=Ng",
-            pendingRetest.Count == 0
-                ? "暂无待复测产品"
-                : $"待复测/返工结论待定：{Summarize(pendingRetest.Select(item => item.ProductSerialNo))}"));
+            retestDegraded
+                ? "复测数据暂时无法读取，数量暂按 0 展示"
+                : pendingRetest.Count == 0
+                    ? "暂无待复测产品"
+                    : $"待复测/返工结论待定：{Summarize(pendingRetest.Select(item => item.ProductSerialNo))}",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: retestDegraded));
 
         var config = Resolve<IConfigRepository>();
-        var orders = config is null
-            ? []
-            : await SafeAsync(() => config.GetWorkOrdersAsync(ct), [], notes, "工单", ct).ConfigureAwait(false);
+        var (orders, orderDegraded) = config is null
+            ? ((IReadOnlyList<WorkOrder>)[], false)
+            : await SafeWithStatusAsync(() => config.GetWorkOrdersAsync(ct), (IReadOnlyList<WorkOrder>)[], notes, "工单", ct).ConfigureAwait(false);
         var currentOrder = orders.FirstOrDefault(order => order.IsCurrent && order.Status is WorkOrderStatus.InProgress or WorkOrderStatus.Pending)
                            ?? orders.FirstOrDefault(order => order.IsCurrent);
         WorkOrderProgress? progress = null;
+        var progressDegraded = false;
         if (currentOrder is not null && config is not null)
         {
-            progress = await SafeAsyncNullable(() => config.GetWorkOrderProgressAsync(currentOrder, ct), notes, "工单进度", ct).ConfigureAwait(false);
+            (progress, progressDegraded) = await SafeNullableWithStatusAsync(() => config.GetWorkOrderProgressAsync(currentOrder, ct), notes, "工单进度", ct).ConfigureAwait(false);
         }
 
         var planned = currentOrder?.PlannedQuantity ?? progress?.PlannedQuantity ?? 0;
         var completed = progress?.Completed ?? 0;
+        var workorderDegraded = orderDegraded || progressDegraded;
         items.Add(new WorkbenchTodoItem(
-            "workorder-unfinished", "当前工单未完成", Math.Max(0, planned - completed), "查看进度", "/config/workorders",
-            currentOrder is null
-                ? "当前没有进行中的工单"
-                : $"当前工单 {currentOrder.Code}：已完成 {completed} / 计划 {(planned > 0 ? planned.ToString() : "未下达")}"));
+            "workorder-unfinished", "当前工单未完成（件）", Math.Max(0, planned - completed), "查看进度", "/config/workorders",
+            workorderDegraded
+                ? "工单数据暂时无法读取，数量暂按 0 展示"
+                : currentOrder is null
+                    ? "当前没有进行中的工单"
+                    : $"当前工单 {currentOrder.Code}：已完成 {completed} / 计划 {(planned > 0 ? planned.ToString() : "未下达")}",
+            WorkbenchTodoPriority.Info,
+            IsQuantityMetric: true,
+            IsDegraded: workorderDegraded));
 
-        var (incidents, workbench) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
-        var pendingConfirm = workbench?.Counts.PendingReview ?? incidents.Count(item => item.Status == QualityIncidentStatus.PendingReview);
+        var (workbench, qualityDegraded) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
+        var pendingConfirm = workbench?.Counts.PendingReview ?? 0;
         items.Add(new WorkbenchTodoItem(
             "incidents-confirm", "待确认异常", pendingConfirm, "查看详情", "/quality/incidents?queue=review",
-            pendingConfirm == 0 ? "暂无待确认质量异常" : $"{pendingConfirm} 条质量异常等待确认/复核"));
+            qualityDegraded
+                ? "质量异常数据暂时无法读取，数量暂按 0 展示"
+                : pendingConfirm == 0 ? "暂无待确认质量异常" : $"{pendingConfirm} 条质量异常等待确认/复核",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: qualityDegraded));
 
         return new WorkbenchTodoReport(
             AppRoles.Operator,
             "今日待办",
             "按实时报警、复测、工单与质量异常数据汇总，直接处理与你相关的现场任务。",
-            items, notes, now);
+            OrderItems(items), notes, now);
     }
 
     private async Task<WorkbenchTodoReport> BuildEngineerAsync(
@@ -138,13 +171,17 @@ public sealed class WorkbenchTodoService
         var config = Resolve<IConfigRepository>();
         var runtime = Resolve<IRuntimeStatusHub>();
 
-        var snapshot = config is null
-            ? null
-            : await SafeAsyncNullable(() => config.GetSnapshotAsync(ct), notes, "配置", ct).ConfigureAwait(false);
+        var (snapshot, configDegraded) = config is null
+            ? ((AppConfigurationSnapshot?)null, false)
+            : await SafeNullableWithStatusAsync(() => config.GetSnapshotAsync(ct), notes, "配置", ct).ConfigureAwait(false);
         var comm = EvaluateCommunicationFaults(runtime, snapshot);
         items.Add(new WorkbenchTodoItem(
             "comm-fault-stations", "通信异常工站", comm.Count, "进入诊断", "/diagnostics#diag-plc",
-            comm.Count == 0 ? "暂无通信异常工站" : $"通信异常：{Summarize(comm.Labels)}"));
+            comm.Count == 0
+                ? (configDegraded ? "配置快照读取失败，仅基于实时状态评估" : "暂无通信异常工站")
+                : $"通信异常：{Summarize(comm.Labels)}",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: configDegraded && comm.Count == 0));
 
         var diagnosis = Resolve<ITagQualityDiagnosisService>();
         var diagnosisReport = diagnosis?.Current ?? TagQualityDiagnosisReport.Empty;
@@ -153,75 +190,104 @@ public sealed class WorkbenchTodoService
             "data-anomaly-tags", "数据异常点位", actionable.Count, "联合试读", "/diagnostics/tag-quality",
             actionable.Count == 0
                 ? diagnosisReport.GeneratedAt > DateTime.MinValue ? "当前未发现可处置的数据异常点位" : "尚未产生点位诊断结果"
-                : $"待处置点位：{Summarize(actionable.Select(item => $"{item.StationCode}/{item.TagName}").Distinct())}"));
+                : $"待处置点位：{Summarize(actionable.Select(item => $"{item.StationCode}/{item.TagName}").Distinct())}",
+            WorkbenchTodoPriority.Normal));
 
         var drafts = Resolve<IConfigDraftStore>();
-        var draftKeys = drafts is null
-            ? []
-            : await SafeAsync(() => drafts.ListKeysAsync("", ct), [], notes, "配置草稿", ct).ConfigureAwait(false);
+        var (draftKeys, draftDegraded) = drafts is null
+            ? ((IReadOnlyList<string>)[], false)
+            : await SafeWithStatusAsync(() => drafts.ListKeysAsync("", ct), (IReadOnlyList<string>)[], notes, "配置草稿", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "config-drafts", "未完成配置草稿", draftKeys.Count, "继续编辑", "/config/stations",
-            draftKeys.Count == 0 ? "没有未完成的配置草稿" : $"草稿：{Summarize(draftKeys)}"));
+            draftDegraded
+                ? "配置草稿暂时无法读取，数量暂按 0 展示"
+                : draftKeys.Count == 0 ? "没有未完成的配置草稿" : $"草稿：{Summarize(draftKeys)}",
+            WorkbenchTodoPriority.Info,
+            IsDegraded: draftDegraded));
 
         var mes = Resolve<IMesReconciliationService>();
-        var mesReport = mes is null
-            ? null
-            : await SafeAsyncNullable(() => mes.BuildAsync(null, ct), notes, "MES 对账", ct).ConfigureAwait(false);
+        var (mesReport, mesDegraded) = mes is null
+            ? ((MesReconciliationReport?)null, false)
+            : await SafeNullableWithStatusAsync(() => mes.BuildAsync(null, ct), notes, "MES 对账", ct).ConfigureAwait(false);
         var mesFailures = CountMesFailures(mesReport);
         items.Add(new WorkbenchTodoItem(
             "mes-upload-failures", "MES 上传失败", mesFailures, "进入对账", "/mes-reconciliation",
-            mesFailures == 0 ? "暂无 MES 上传失败" : $"{mesFailures} 条 MES 出站记录失败/待人工核对"));
+            mesDegraded
+                ? "MES 对账数据暂时无法读取，数量暂按 0 展示"
+                : mesFailures == 0 ? "暂无 MES 上传失败" : $"{mesFailures} 条 MES 出站记录失败/待人工核对",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: mesDegraded));
 
         var trace = Resolve<IProductTraceabilityService>();
-        var equipment = trace is null
-            ? []
-            : await SafeAsync(() => trace.ListEquipmentAsync(null, ct), [], notes, "测试设备", ct).ConfigureAwait(false);
+        var (equipment, equipmentDegraded) = trace is null
+            ? ((IReadOnlyList<TestEquipment>)[], false)
+            : await SafeWithStatusAsync(() => trace.ListEquipmentAsync(null, ct), (IReadOnlyList<TestEquipment>)[], notes, "测试设备", ct).ConfigureAwait(false);
         var dueEquipment = EvaluateDueEquipment(equipment, now);
         items.Add(new WorkbenchTodoItem(
             "equipment-calibration-due", "即将到期的测试设备校准", dueEquipment.Count, "查看设备", "/trace",
-            dueEquipment.Count == 0
-                ? "暂无即将到期或已过期的测试设备"
-                : $"需关注：{Summarize(dueEquipment.Select(item => item.Label))}"));
+            equipmentDegraded
+                ? "测试设备数据暂时无法读取，数量暂按 0 展示"
+                : dueEquipment.Count == 0
+                    ? "暂无即将到期或已过期的测试设备"
+                    : $"需关注：{Summarize(dueEquipment.Select(item => item.Label))}",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: equipmentDegraded));
 
         var assetService = Resolve<IAssetManagementService>();
-        var assetReminders = assetService is null
-            ? []
-            : await SafeAsync(() => assetService.ListDueRemindersAsync(now, ct), [], notes, "设备维保", ct).ConfigureAwait(false);
+        var (assetReminders, assetDegraded) = assetService is null
+            ? ((IReadOnlyList<AssetDueReminder>)[], false)
+            : await SafeWithStatusAsync(() => assetService.ListDueRemindersAsync(now, ct), (IReadOnlyList<AssetDueReminder>)[], notes, "设备维保", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "asset-maintenance-due", "待处理设备保养/点检/校准", assetReminders.Count, "前往维保", "/assets",
-            assetReminders.Count == 0
-                ? "暂无临期或超期的设备维保与校准任务"
-                : $"需处理：{Summarize(assetReminders.Select(r => $"{r.AssetCode}({r.Kind})"))}"));
+            assetDegraded
+                ? "设备维保数据暂时无法读取，数量暂按 0 展示"
+                : assetReminders.Count == 0
+                    ? "暂无临期或超期的设备维保与校准任务"
+                    : $"需处理：{Summarize(assetReminders.Select(r => $"{r.AssetCode}({r.Kind})"))}",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: assetDegraded));
 
-        var reviews = config is null
-            ? []
-            : await SafeAsync(() => config.GetPendingConfigurationReviewsAsync(ct), [], notes, "配置审核", ct).ConfigureAwait(false);
+        var (reviews, reviewDegraded) = config is null
+            ? ((IReadOnlyList<ConfigurationReviewRecord>)[], false)
+            : await SafeWithStatusAsync(() => config.GetPendingConfigurationReviewsAsync(ct), (IReadOnlyList<ConfigurationReviewRecord>)[], notes, "配置审核", ct).ConfigureAwait(false);
         var pendingReviews = (reviews ?? []).Where(item => item is not null && item.Decision == ConfigurationReviewDecision.Pending).ToList();
         items.Add(new WorkbenchTodoItem(
             "config-reviews-pending", "待审核配置", pendingReviews.Count, "查看差异", "/config/settings#versions",
-            pendingReviews.Count == 0
-                ? "暂无待审核配置"
-                : $"等待审核：{Summarize(pendingReviews.Select(item => $"草稿 #{item.DraftId}（{item.SubmittedBy}）"))}"));
+            reviewDegraded
+                ? "配置审核队列暂时无法读取，数量暂按 0 展示"
+                : pendingReviews.Count == 0
+                    ? "暂无待审核配置"
+                    : $"等待审核：{Summarize(pendingReviews.Select(item => $"草稿 #{item.DraftId}（{item.SubmittedBy}）"))}",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: reviewDegraded));
 
         return new WorkbenchTodoReport(
             AppRoles.Engineer,
             "今日待办",
             "汇总通信、点位数据质量、配置草稿、MES 出站、设备校准与待审核配置，优先处理影响生产可靠性的任务。",
-            items, notes, now);
+            OrderItems(items), notes, now);
     }
 
     private async Task<WorkbenchTodoReport> BuildQualityAsync(
         string? userName, DateTime now, List<string> notes, CancellationToken ct)
     {
         var items = new List<WorkbenchTodoItem>();
-        var (incidents, workbench) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
+        var (workbench, qualityDegraded) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
         var runtime = Resolve<IRuntimeStatusHub>();
         var threshold = SystemDefaults.ConsecutiveNgAlarmCount;
+        var sampleItems = workbench?.Items.Items ?? [];
 
-        var todayItems = incidents.Where(item => item.CreatedAt.Date == now.Date).ToList();
+        var todayCount = workbench?.Counts.TodayNew ?? 0;
+        var todayNumbers = sampleItems.Where(item => item.CreatedAt.Date == now.Date).Select(i => i.IncidentNumber).ToList();
         items.Add(new WorkbenchTodoItem(
-            "quality-new-today", "今日新增质量异常", todayItems.Count, "查看异常", "/quality/incidents",
-            todayItems.Count == 0 ? "今日暂无新增质量异常" : $"今日新增 {todayItems.Count} 条：{Summarize(todayItems.Select(i => i.IncidentNumber))}"));
+            "quality-new-today", "今日新增质量异常", todayCount, "查看异常", "/quality/incidents",
+            qualityDegraded
+                ? "质量异常数据暂时无法读取，数量暂按 0 展示"
+                : todayCount == 0
+                    ? "今日暂无新增质量异常"
+                    : todayNumbers.Count > 0 ? $"今日新增 {todayCount} 条：{Summarize(todayNumbers)}" : $"今日新增 {todayCount} 条质量异常",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: qualityDegraded));
 
         var ngStations = (runtime?.NgStreaks ?? [])
             .Where(item => item.Kind == StationStreakKind.Quality && item.Count >= threshold)
@@ -232,7 +298,8 @@ public sealed class WorkbenchTodoService
             "quality-consecutive-ng", "连续不良工站", ngStations.Count, "查看工站", "/alarms?kind=ConsecutiveNg",
             ngStations.Count == 0
                 ? "暂无连续不良工站"
-                : $"连续不良：{Summarize(ngStations.Select(item => $"{item.StationCode}（连续 {item.Count} 件）"))}"));
+                : $"连续不良：{Summarize(ngStations.Select(item => $"{item.StationCode}（连续 {item.Count} 件）"))}",
+            WorkbenchTodoPriority.Urgent));
 
         var driftPoints = new Dictionary<(int StationId, int TagId), string>();
         foreach (var drift in runtime?.DriftNotices ?? [])
@@ -247,33 +314,50 @@ public sealed class WorkbenchTodoService
 
         items.Add(new WorkbenchTodoItem(
             "quality-capability-decline", "过程能力下降点位", driftPoints.Count, "查看点位", "/diagnostics/tag-quality",
-            driftPoints.Count == 0 ? "暂无过程能力下降/控制图漂移点位" : $"需关注：{Summarize(driftPoints.Values)}"));
+            driftPoints.Count == 0 ? "暂无过程能力下降/控制图漂移点位" : $"需关注：{Summarize(driftPoints.Values)}",
+            WorkbenchTodoPriority.Normal));
 
-        var awaitingVerification = incidents.Where(item => item.WorkflowStep == QualityWorkflowStep.EffectivenessVerification).ToList();
+        var awaitingCount = workbench?.Counts.AwaitingVerification ?? 0;
+        var awaitingLabels = sampleItems
+            .Where(item => item.WorkflowStep == QualityWorkflowStep.EffectivenessVerification)
+            .Select(item => $"{item.IncidentNumber} {item.Title}")
+            .ToList();
         items.Add(new WorkbenchTodoItem(
-            "quality-actions-to-verify", "待验证纠正措施", awaitingVerification.Count, "验证措施", "/quality/incidents",
-            awaitingVerification.Count == 0
-                ? "暂无待验证纠正措施"
-                : $"待效果验证：{Summarize(awaitingVerification.Select(item => $"{item.IncidentNumber} {item.Title}"))}"));
+            "quality-actions-to-verify", "待验证纠正措施", awaitingCount, "验证措施", "/quality/incidents",
+            qualityDegraded
+                ? "质量异常数据暂时无法读取，数量暂按 0 展示"
+                : awaitingCount == 0
+                    ? "暂无待验证纠正措施"
+                    : awaitingLabels.Count > 0 ? $"待效果验证：{Summarize(awaitingLabels)}" : $"{awaitingCount} 项纠正措施等待效果验证",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: qualityDegraded));
 
         var trace = Resolve<IProductTraceabilityService>();
-        var suspectBatches = trace is null
-            ? []
-            : await SafeAsync(() => trace.ListSuspectComponentBatchesAsync(ct), [], notes, "零部件批次", ct).ConfigureAwait(false);
+        var (suspectBatches, batchDegraded) = trace is null
+            ? ((IReadOnlyList<string>)[], false)
+            : await SafeWithStatusAsync(() => trace.ListSuspectComponentBatchesAsync(ct), (IReadOnlyList<string>)[], notes, "零部件批次", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "quality-abnormal-batches", "异常零部件批次", suspectBatches.Count, "查看批次", "/trace",
-            suspectBatches.Count == 0 ? "暂无涉及待复测/返工产品的异常零部件批次" : $"涉及批次：{Summarize(suspectBatches)}"));
+            batchDegraded
+                ? "零部件批次数据暂时无法读取，数量暂按 0 展示"
+                : suspectBatches.Count == 0 ? "暂无涉及待复测/返工产品的异常零部件批次" : $"涉及批次：{Summarize(suspectBatches)}",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: batchDegraded));
 
         var repeated = workbench?.Counts.Duplicate ?? 0;
         items.Add(new WorkbenchTodoItem(
             "quality-recurrence", "同类问题复发提醒", repeated, "查看复发", "/quality/incidents?queue=duplicate",
-            repeated == 0 ? "近 30 天暂无同类问题重复发生" : $"{repeated} 条质量异常与历史问题重复发生/高频复发"));
+            qualityDegraded
+                ? "质量异常数据暂时无法读取，数量暂按 0 展示"
+                : repeated == 0 ? "近 30 天暂无同类问题重复发生" : $"{repeated} 条质量异常与历史问题重复发生/高频复发",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: qualityDegraded));
 
         return new WorkbenchTodoReport(
             AppRoles.QualityEngineer,
             "今日待办",
             "聚焦今日新增异常、连续不良、过程能力下降、纠正措施验证、异常批次与同类问题复发。",
-            items, notes, now);
+            OrderItems(items), notes, now);
     }
 
     private async Task<WorkbenchTodoReport> BuildAdminAsync(
@@ -284,74 +368,96 @@ public sealed class WorkbenchTodoService
         var runtime = Resolve<IRuntimeStatusHub>();
 
         var alarms = Resolve<IAlarmIncidents>();
-        var attention = alarms is null
-            ? []
-            : await SafeAsync(() => alarms.ListAttentionAsync(ct), [], notes, "报警", ct).ConfigureAwait(false);
+        var (attention, alarmDegraded) = alarms is null
+            ? ((IReadOnlyList<AlarmIncidentDraft>)[], false)
+            : await SafeWithStatusAsync(() => alarms.ListAttentionAsync(ct), (IReadOnlyList<AlarmIncidentDraft>)[], notes, "报警", ct).ConfigureAwait(false);
+        var needsOwnerCount = attention.Count(item => item.NeedsOwner);
         items.Add(new WorkbenchTodoItem(
-            "alarms-to-take", "待接手报警", attention.Count(item => item.NeedsOwner), "立即处理", "/alarms?group=NeedsOwner",
-            "需要立即接手处置的当前报警"));
+            "alarms-to-take", "待接手报警", needsOwnerCount, "立即处理", "/alarms?group=NeedsOwner",
+            alarmDegraded ? "报警数据暂时无法读取，数量暂按 0 展示" : "需要立即接手处置的当前报警",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: alarmDegraded));
 
-        var reviews = config is null
-            ? []
-            : await SafeAsync(() => config.GetPendingConfigurationReviewsAsync(ct), [], notes, "配置审核", ct).ConfigureAwait(false);
+        var (reviews, reviewDegraded) = config is null
+            ? ((IReadOnlyList<ConfigurationReviewRecord>)[], false)
+            : await SafeWithStatusAsync(() => config.GetPendingConfigurationReviewsAsync(ct), (IReadOnlyList<ConfigurationReviewRecord>)[], notes, "配置审核", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
             "config-reviews-pending", "待审核配置",
             (reviews ?? []).Count(item => item is not null && item.Decision == ConfigurationReviewDecision.Pending),
-            "查看差异", "/config/settings#versions", "配置双人审核队列中等待管理员审核的草稿"));
+            "查看差异", "/config/settings#versions",
+            reviewDegraded ? "配置审核队列暂时无法读取，数量暂按 0 展示" : "配置双人审核队列中等待管理员审核的草稿",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: reviewDegraded));
 
         var drafts = Resolve<IConfigDraftStore>();
-        var draftKeys = drafts is null
-            ? []
-            : await SafeAsync(() => drafts.ListKeysAsync("", ct), [], notes, "配置草稿", ct).ConfigureAwait(false);
+        var (draftKeys, draftDegraded) = drafts is null
+            ? ((IReadOnlyList<string>)[], false)
+            : await SafeWithStatusAsync(() => drafts.ListKeysAsync("", ct), (IReadOnlyList<string>)[], notes, "配置草稿", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
-            "config-drafts", "未完成配置草稿", draftKeys.Count, "继续编辑", "/config/stations", "本机保存但尚未发布的配置草稿"));
+            "config-drafts", "未完成配置草稿", draftKeys.Count, "继续编辑", "/config/stations",
+            draftDegraded ? "配置草稿暂时无法读取，数量暂按 0 展示" : "本机保存但尚未发布的配置草稿",
+            WorkbenchTodoPriority.Info,
+            IsDegraded: draftDegraded));
 
         var mes = Resolve<IMesReconciliationService>();
-        var mesReport = mes is null
-            ? null
-            : await SafeAsyncNullable(() => mes.BuildAsync(null, ct), notes, "MES 对账", ct).ConfigureAwait(false);
+        var (mesReport, mesDegraded) = mes is null
+            ? ((MesReconciliationReport?)null, false)
+            : await SafeNullableWithStatusAsync(() => mes.BuildAsync(null, ct), notes, "MES 对账", ct).ConfigureAwait(false);
         items.Add(new WorkbenchTodoItem(
-            "mes-upload-failures", "MES 上传失败", CountMesFailures(mesReport), "进入对账", "/mes-reconciliation", "MES 出站失败与待人工核对记录"));
+            "mes-upload-failures", "MES 上传失败", CountMesFailures(mesReport), "进入对账", "/mes-reconciliation",
+            mesDegraded ? "MES 对账数据暂时无法读取，数量暂按 0 展示" : "MES 出站失败与待人工核对记录",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: mesDegraded));
 
-        var snapshot = config is null
-            ? null
-            : await SafeAsyncNullable(() => config.GetSnapshotAsync(ct), notes, "配置", ct).ConfigureAwait(false);
+        var (snapshot, configDegraded) = config is null
+            ? ((AppConfigurationSnapshot?)null, false)
+            : await SafeNullableWithStatusAsync(() => config.GetSnapshotAsync(ct), notes, "配置", ct).ConfigureAwait(false);
         var comm = EvaluateCommunicationFaults(runtime, snapshot);
         items.Add(new WorkbenchTodoItem(
             "comm-fault-stations", "通信异常工站", comm.Count, "进入诊断", "/diagnostics#diag-plc",
-            comm.Count == 0 ? "暂无通信异常工站" : $"通信异常：{Summarize(comm.Labels)}"));
+            comm.Count == 0
+                ? (configDegraded ? "配置快照读取失败，仅基于实时状态评估" : "暂无通信异常工站")
+                : $"通信异常：{Summarize(comm.Labels)}",
+            WorkbenchTodoPriority.Urgent,
+            IsDegraded: configDegraded && comm.Count == 0));
 
-        var (incidents, _) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
-        var todayNew = incidents.Count(item => item.CreatedAt.Date == now.Date);
+        var (workbench, qualityDegraded) = await LoadQualitySnapshotAsync(userName, now, notes, ct).ConfigureAwait(false);
+        var todayNew = workbench?.Counts.TodayNew ?? 0;
         items.Add(new WorkbenchTodoItem(
             "quality-new-today", "今日新增质量异常", todayNew, "查看异常", "/quality/incidents",
-            todayNew == 0 ? "今日暂无新增质量异常" : $"今日新增 {todayNew} 条质量异常"));
+            qualityDegraded
+                ? "质量异常数据暂时无法读取，数量暂按 0 展示"
+                : todayNew == 0 ? "今日暂无新增质量异常" : $"今日新增 {todayNew} 条质量异常",
+            WorkbenchTodoPriority.Normal,
+            IsDegraded: qualityDegraded));
 
         return new WorkbenchTodoReport(
             AppRoles.Administrator,
             "今日待办",
             "汇总配置审核、报警、MES 对账、通信异常与质量异常，帮助你快速分派和决策。",
-            items, notes, now);
+            OrderItems(items), notes, now);
     }
 
-    private async Task<(IReadOnlyList<QualityIncidentListItem> Items, QualityIncidentWorkbenchResult? Workbench)> LoadQualitySnapshotAsync(
+    private async Task<(QualityIncidentWorkbenchResult? Workbench, bool Degraded)> LoadQualitySnapshotAsync(
         string? userName, DateTime now, List<string> notes, CancellationToken ct)
     {
         var incidentsService = Resolve<IQualityIncidentService>();
         if (incidentsService is null)
         {
-            return ([], null);
+            return (null, false);
         }
 
-        var list = await SafeAsyncNullable(
-            () => incidentsService.ListAsync(new QualityIncidentQuery { Skip = 0, Take = 500 }, ct),
-            notes, "质量异常", ct).ConfigureAwait(false);
-        var workbench = await SafeAsyncNullable(
+        return await SafeNullableWithStatusAsync(
             () => incidentsService.GetWorkbenchAsync(
-                new QualityIncidentWorkbenchQuery { Viewer = userName, Now = now, Take = 1 }, ct),
+                new QualityIncidentWorkbenchQuery { Viewer = userName, Now = now, Take = 20 }, ct),
             notes, "质量异常工作台", ct).ConfigureAwait(false);
-        return ((IReadOnlyList<QualityIncidentListItem>)(list?.Items ?? []), workbench);
     }
+
+    private static IReadOnlyList<WorkbenchTodoItem> OrderItems(IEnumerable<WorkbenchTodoItem> items)
+        => items
+            .OrderBy(item => item.Count == 0 && !item.IsDegraded ? 1 : 0)
+            .ThenBy(item => (int)item.Priority)
+            .ToList();
 
     private static int CountMesFailures(MesReconciliationReport? report)
     {
@@ -444,7 +550,7 @@ public sealed class WorkbenchTodoService
 
     private T? Resolve<T>() where T : class => _services.GetService(typeof(T)) as T;
 
-    private static async Task<T> SafeAsync<T>(
+    private static async Task<(T Value, bool Degraded)> SafeWithStatusAsync<T>(
         Func<Task<T>> action,
         T fallback,
         List<string> notes,
@@ -454,7 +560,7 @@ public sealed class WorkbenchTodoService
         try
         {
             var result = await action().ConfigureAwait(false);
-            return result ?? fallback;
+            return (result ?? fallback, false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -463,11 +569,11 @@ public sealed class WorkbenchTodoService
         catch (Exception)
         {
             notes.Add($"{label}数据暂时无法读取，对应待办数量暂按 0 展示。");
-            return fallback;
+            return (fallback, true);
         }
     }
 
-    private static async Task<T?> SafeAsyncNullable<T>(
+    private static async Task<(T? Value, bool Degraded)> SafeNullableWithStatusAsync<T>(
         Func<Task<T>> action,
         List<string> notes,
         string label,
@@ -475,7 +581,7 @@ public sealed class WorkbenchTodoService
     {
         try
         {
-            return await action().ConfigureAwait(false);
+            return (await action().ConfigureAwait(false), false);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -484,7 +590,7 @@ public sealed class WorkbenchTodoService
         catch (Exception)
         {
             notes.Add($"{label}数据暂时无法读取，对应待办数量暂按 0 展示。");
-            return null;
+            return (null, true);
         }
     }
 
