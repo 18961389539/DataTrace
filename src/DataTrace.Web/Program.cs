@@ -73,6 +73,7 @@ builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiChatClient>(sp =
     sp.GetRequiredService<DataTrace.Application.AiAssistant.OpenAiCompatibleChatClient>());
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiDataHub, DataTrace.Application.AiAssistant.AiDataHub>();
 builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiAssistantService, DataTrace.Application.AiAssistant.AiAssistantService>();
+builder.Services.AddScoped<DataTrace.Web.Services.AiAssistantUiState>();
 
 var mcpPath = McpAuthentication.Path;
 if (string.IsNullOrWhiteSpace(dataRoot))

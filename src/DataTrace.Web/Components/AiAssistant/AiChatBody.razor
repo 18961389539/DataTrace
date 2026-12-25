@@ -1,0 +1,190 @@
+@using DataTrace.Application.AiAssistant
+@using DataTrace.Web.Services
+@inject IAiAssistantService Assistant
+@inject AiAssistantUiState UiState
+
+@if (UiState.ContextPage.SuggestedQuestions.Count > 0 && UiState.Messages.Count == 0)
+{
+    <div class="dt-ai-suggestions" aria-label="推荐问题">
+        <MudText Typo="Typo.overline" Class="dt-muted">本页可问</MudText>
+        @foreach (var suggestion in UiState.ContextPage.SuggestedQuestions)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                       Class="dt-ai-chip" FullWidth="false"
+                       OnClick="@(() => AskAsync(suggestion))">
+                @suggestion
+            </MudButton>
+        }
+    </div>
+}
+
+<div class="dt-ai-messages" role="log" aria-live="polite">
+    @if (UiState.Messages.Count == 0)
+    {
+        <div class="dt-ai-empty">
+            <MudText Typo="Typo.body2" Class="dt-muted">
+                当前上下文：@UiState.ContextPage.Describe()
+            </MudText>
+            <MudText Typo="Typo.caption" Class="dt-muted mt-1">
+                可点击上方推荐问题，或直接输入问题。按 Enter 发送，Ctrl+K 随时唤起/收起抽屉。
+            </MudText>
+        </div>
+    }
+
+    @foreach (var message in UiState.Messages)
+    {
+        <div class="@MessageClass(message.Role)">
+            <MudText Typo="Typo.caption" Class="dt-muted">
+                @(message.Role == AiChatMessage.RoleUser ? "我" : "助手") · @message.At.ToString("HH:mm")
+            </MudText>
+            <MudText Typo="Typo.body2" Class="dt-ai-text">@message.Content</MudText>
+            @if (message.Evidence is { Count: > 0 } evidence)
+            {
+                <div class="dt-ai-evidence">
+                    <MudText Typo="Typo.overline" Class="dt-muted">证据（可追溯）</MudText>
+                    @foreach (var item in evidence)
+                    {
+                        <div class="dt-ai-evidence-item">
+                            <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Default">@item.Source</MudChip>
+                            <span>@item.Title：@item.Summary</span>
+                            @if (!string.IsNullOrEmpty(item.Link))
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                           Href="@item.Link" OnClick="NotifyNavigated">查看原始记录</MudButton>
+                            }
+                        </div>
+                    }
+                </div>
+            }
+            @if (message.Actions is { Count: > 0 } actions)
+            {
+                <div class="dt-ai-actions">
+                    @foreach (var action in actions)
+                    {
+                        @if (action.Kind == "navigate" && !string.IsNullOrEmpty(action.Link))
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                       Href="@action.Link" OnClick="NotifyNavigated"
+                                       title="@(action.ConfirmHint ?? action.Label)">
+                                @action.Label
+                            </MudButton>
+                        }
+                        else if (!string.IsNullOrEmpty(action.Draft))
+                        {
+                            <MudTooltip Text="@(action.ConfirmHint ?? "草稿仅供人工确认，不会自动保存")">
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning">
+                                    @action.Label
+                                </MudButton>
+                            </MudTooltip>
+                        }
+                    }
+                </div>
+            }
+        </div>
+    }
+
+    @if (_busy)
+    {
+        <div class="dt-ai-message dt-ai-message--assistant">
+            <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mt-2" />
+        </div>
+    }
+</div>
+
+<div class="dt-ai-input">
+    <MudTextField T="string" @bind-Value="_draft" Label="问产线数据…" Lines="2"
+                  Immediate="true" Variant="Variant.Outlined" Margin="Margin.Dense"
+                  OnKeyUp="OnKeyUpAsync"
+                  aria-label="向 AI 助手提问" />
+    <div class="dt-ai-input-actions">
+        <MudText Typo="Typo.caption" Class="dt-muted flex-grow-1">
+            @AiPermissionPolicy.SafetyShort()
+        </MudText>
+        <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                   Disabled="@(_busy || string.IsNullOrWhiteSpace(_draft))"
+                   OnClick="@(() => AskAsync(_draft))">
+            发送
+        </MudButton>
+    </div>
+</div>
+
+@code {
+    [Parameter] public EventCallback OnNavigated { get; set; }
+
+    private bool _busy;
+    private string _draft = "";
+
+    private async Task NotifyNavigated()
+    {
+        if (OnNavigated.HasDelegate)
+        {
+            await OnNavigated.InvokeAsync();
+        }
+    }
+
+    private async Task OnKeyUpAsync(KeyboardEventArgs args)
+    {
+        if (args.Key == "Enter" && !args.ShiftKey && !string.IsNullOrWhiteSpace(_draft))
+        {
+            await AskAsync(_draft);
+        }
+    }
+
+    private async Task AskAsync(string? question)
+    {
+        if (_busy || string.IsNullOrWhiteSpace(question))
+        {
+            return;
+        }
+
+        _busy = true;
+        _draft = "";
+        UiState.Messages.Add(new AiChatMessage(AiChatMessage.RoleUser, question.Trim(), DateTime.Now));
+        UiState.Notify();
+        StateHasChanged();
+
+        try
+        {
+            var request = new AiChatRequest(
+                Question: question.Trim(),
+                Page: UiState.ContextPage,
+                History: UiState.Messages.ToList(),
+                UserName: null,
+                Roles: null);
+            var answer = await Assistant.AskAsync(request);
+
+            var content = answer.Text;
+            if (!string.IsNullOrWhiteSpace(answer.Caution))
+            {
+                content += "\n\n⚠ " + answer.Caution;
+            }
+
+            content += "\n\n" + answer.SafetyNote;
+
+            UiState.Messages.Add(new AiChatMessage(
+                AiChatMessage.RoleAssistant,
+                content,
+                DateTime.Now,
+                answer.Evidence,
+                answer.Actions));
+        }
+        catch (Exception ex)
+        {
+            UiState.Messages.Add(new AiChatMessage(
+                AiChatMessage.RoleAssistant,
+                $"抱歉，分析失败：{ErrorMessages.ToUserMessage(ex)}\n\n{AiPermissionPolicy.SafetyShort()}",
+                DateTime.Now));
+        }
+        finally
+        {
+            _busy = false;
+            UiState.Notify();
+            StateHasChanged();
+        }
+    }
+
+    private static string MessageClass(string role)
+        => role == AiChatMessage.RoleUser
+            ? "dt-ai-message dt-ai-message--user"
+            : "dt-ai-message dt-ai-message--assistant";
+}

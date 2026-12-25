@@ -8029,49 +8029,46 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     background: color-mix(in srgb, var(--mud-palette-success) 12%, transparent);
 }
 
-/* ===== 内置 AI 助手（右侧可展开） ===== */
-.dt-ai {
+/* ===== 内置 AI 助手（顶栏/Ctrl+K 覆盖抽屉 + 独立工作台） ===== */
+.dt-ai-backdrop {
     position: fixed;
-    top: 72px;
+    inset: 0;
+    z-index: 1290;
+    background: rgba(0, 0, 0, 0.32);
+}
+
+.dt-ai-drawer {
+    position: fixed;
+    top: 0;
     right: 0;
-    bottom: 16px;
-    z-index: 1200;
-    display: flex;
-    flex-direction: row;
-    pointer-events: none;
-}
-
-.dt-ai-rail {
-    pointer-events: auto;
-    display: flex;
-    flex-direction: column;
-    align-items: center;
-    gap: 6px;
-    padding: 8px 4px;
-    background: var(--mud-palette-surface);
-    border: 1px solid var(--mud-palette-lines-default);
-    border-right: none;
-    border-radius: 8px 0 0 8px;
-    box-shadow: -2px 2px 8px rgba(0, 0, 0, 0.12);
-}
-
-.dt-ai-rail-label {
-    writing-mode: vertical-rl;
-    font-size: 0.7rem;
-    letter-spacing: 0.2em;
-    color: var(--mud-palette-text-secondary);
-}
-
-.dt-ai-panel {
-    pointer-events: auto;
-    width: min(420px, 92vw);
+    bottom: 0;
+    width: min(480px, 94vw);
+    z-index: 1300;
     display: flex;
     flex-direction: column;
     background: var(--mud-palette-surface);
-    border: 1px solid var(--mud-palette-lines-default);
-    border-radius: 8px 0 0 8px;
-    box-shadow: -4px 4px 16px rgba(0, 0, 0, 0.18);
-    max-height: calc(100vh - 100px);
+    border-left: 1px solid var(--mud-palette-lines-default);
+    box-shadow: -8px 0 28px rgba(0, 0, 0, 0.22);
+}
+
+.dt-ai-workbench {
+    max-width: 960px;
+    margin: 0 auto;
+    height: calc(100vh - 104px);
+    display: flex;
+    flex-direction: column;
+}
+
+.dt-ai-workbench-card {
+    flex: 1;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+
+.dt-ai-empty {
+    padding: 16px 8px;
 }
 
 .dt-ai-panel-head {
@@ -8175,9 +8172,9 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 }
 
 @media (max-width: 600px) {
-    .dt-ai-panel {
+    .dt-ai-drawer {
         width: 100vw;
-        border-radius: 0;
+        border-left: none;
     }
 }
 

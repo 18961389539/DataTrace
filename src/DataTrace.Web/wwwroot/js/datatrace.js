@@ -525,3 +525,30 @@ window.dtConfigDraftKeys = function () {
     }
     return keys;
 };
+
+// 8.6 AI 助手全局快捷键：Ctrl+K / Cmd+K 切换抽屉，Esc 关闭抽屉。
+window.dtAiShortcut = (function () {
+    var handler = null;
+    return {
+        register: function (dotNetRef) {
+            if (handler) {
+                document.removeEventListener('keydown', handler);
+            }
+            handler = function (e) {
+                if ((e.ctrlKey || e.metaKey) && e.key && e.key.toLowerCase() === 'k') {
+                    e.preventDefault();
+                    dotNetRef.invokeMethodAsync('OnAiShortcutToggle');
+                } else if (e.key === 'Escape') {
+                    dotNetRef.invokeMethodAsync('OnAiShortcutClose');
+                }
+            };
+            document.addEventListener('keydown', handler);
+        },
+        unregister: function () {
+            if (handler) {
+                document.removeEventListener('keydown', handler);
+                handler = null;
+            }
+        }
+    };
+})();

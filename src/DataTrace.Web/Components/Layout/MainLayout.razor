@@ -13,6 +13,7 @@
 @inject AuthenticationStateProvider Auth
 @inject DtToast Toast
 @inject NavigationManager Nav
+@inject AiAssistantUiState AiUi
 
 <MudThemeProvider Theme="DataTraceTheme.Current" @bind-IsDarkMode="_isDarkMode" />
 <MudPopoverProvider />
@@ -60,6 +61,17 @@
                 </MudTooltip>
             }
             <ThemeModeSwitch IsDarkMode="_isDarkMode" OnToggle="ToggleThemeAsync" />
+            <AuthorizeView>
+                <Authorized>
+                    <MudTooltip Text="AI 助手 (Ctrl+K)">
+                        <MudButton Variant="Variant.Text" Color="Color.Inherit" Class="dt-ai-appbar-btn"
+                                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                                   OnClick="@(() => AiUi.Toggle())" aria-label="打开 AI 助手">
+                            <span class="dt-account-label">AI 助手</span>
+                        </MudButton>
+                    </MudTooltip>
+                </Authorized>
+            </AuthorizeView>
         </div>
         <AuthorizeView>
             <Authorized>
