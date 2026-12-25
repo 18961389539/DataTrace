@@ -235,6 +235,19 @@ public static class AiPermissionPolicy
         => "只读查询与分析；改配置需工程师确认，不写 PLC / 不放行。";
 }
 
+/// <summary>大模型 HTTP 接口协议类型。</summary>
+public enum AiApiProtocol
+{
+    /// <summary>自动识别：BaseUrl 以 /responses 结尾走 Responses API，否则走 Chat Completions。</summary>
+    Auto = 0,
+
+    /// <summary>OpenAI Chat Completions API（POST /v1/chat/completions）。</summary>
+    ChatCompletions = 1,
+
+    /// <summary>OpenAI Responses API（POST /v1/responses）。</summary>
+    Responses = 2
+}
+
 /// <summary>助手配置（appsettings: AiAssistant）。</summary>
 public sealed class AiAssistantOptions
 {
@@ -243,7 +256,10 @@ public sealed class AiAssistantOptions
     /// <summary>运行模式。</summary>
     public AiAssistantMode Mode { get; set; } = AiAssistantMode.RulesOnly;
 
-    /// <summary>OpenAI 兼容接口基址，如 <c>http://127.0.0.1:8080/v1</c>。</summary>
+    /// <summary>接口协议类型；默认 Auto 根据 BaseUrl 自动识别。</summary>
+    public AiApiProtocol ApiProtocol { get; set; } = AiApiProtocol.Auto;
+
+    /// <summary>OpenAI 兼容接口基址，如 <c>http://127.0.0.1:8080/v1</c> 或 <c>https://host/v1/responses</c>。</summary>
     public string? BaseUrl { get; set; }
 
     /// <summary>API Key；本地模型通常留空。</summary>

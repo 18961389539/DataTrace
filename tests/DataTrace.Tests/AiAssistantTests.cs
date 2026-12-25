@@ -180,4 +180,127 @@ public class AiAssistantTests
         Assert.Equal(1, (int)AiAssistantMode.Local);
         Assert.Equal(2, (int)AiAssistantMode.Cloud);
     }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatClient_Uses_Responses_Api_When_Configured()
+    {
+        string? capturedUrl = null;
+        string? capturedAuth = null;
+        string? capturedBody = null;
+
+        var handler = new StubHttpMessageHandler((req, ct) =>
+        {
+            capturedUrl = req.RequestUri?.ToString();
+            capturedAuth = req.Headers.Authorization?.ToString();
+            capturedBody = req.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult();
+
+            const string json = """
+                {
+                  "id": "resp_1",
+                  "output": [
+                    { "type": "reasoning", "summary": [] },
+                    {
+                      "type": "message",
+                      "content": [
+                        { "type": "output_text", "text": "产线运行正常，今日产量 100 件。" }
+                      ]
+                    }
+                  ]
+                }
+                """;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var options = new AiAssistantOptions
+        {
+            Mode = AiAssistantMode.Cloud,
+            ApiProtocol = AiApiProtocol.Auto,
+            BaseUrl = "https://controlworks.cn/v1/responses",
+            ApiKey = "test-key",
+            Model = "qwen4-35b-a3b-public",
+            MaxTokens = 2048,
+            Temperature = 0.7
+        };
+
+        var client = new OpenAiCompatibleChatClient(
+            http,
+            options,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OpenAiCompatibleChatClient>.Instance);
+
+        var reply = await client.CompleteAsync(
+        [
+            ("system", "你是助手"),
+            ("user", "今天产量如何？")
+        ]);
+
+        Assert.Equal("https://controlworks.cn/v1/responses", capturedUrl);
+        Assert.Equal("Bearer test-key", capturedAuth);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"instructions\"", capturedBody);
+        Assert.Contains("\"input\"", capturedBody);
+        Assert.Contains("\"max_output_tokens\":2048", capturedBody);
+        Assert.Equal("产线运行正常，今日产量 100 件。", reply);
+    }
+
+    [Fact]
+    public async Task OpenAiCompatibleChatClient_Uses_ChatCompletions_By_Default()
+    {
+        string? capturedUrl = null;
+        string? capturedBody = null;
+
+        var handler = new StubHttpMessageHandler((req, ct) =>
+        {
+            capturedUrl = req.RequestUri?.ToString();
+            capturedBody = req.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult();
+
+            const string json = """
+                {
+                  "choices": [
+                    { "message": { "role": "assistant", "content": "ChatCompletions 回复" } }
+                  ]
+                }
+                """;
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var options = new AiAssistantOptions
+        {
+            Mode = AiAssistantMode.Local,
+            BaseUrl = "http://127.0.0.1:8080/v1",
+            Model = "qwen2.5-7b-instruct"
+        };
+
+        var client = new OpenAiCompatibleChatClient(
+            http,
+            options,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OpenAiCompatibleChatClient>.Instance);
+
+        var reply = await client.CompleteAsync([("user", "你好")]);
+
+        Assert.Equal("http://127.0.0.1:8080/v1/chat/completions", capturedUrl);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"messages\"", capturedBody);
+        Assert.Equal("ChatCompletions 回复", reply);
+    }
+
+    private sealed class StubHttpMessageHandler : HttpMessageHandler
+    {
+        private readonly Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> _handler;
+
+        public StubHttpMessageHandler(Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> handler)
+        {
+            _handler = handler;
+        }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+            => Task.FromResult(_handler(request, cancellationToken));
+    }
 }

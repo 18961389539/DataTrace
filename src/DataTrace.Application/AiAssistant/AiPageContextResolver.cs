@@ -81,7 +81,8 @@ public static class AiPageContextResolver
         // .NET 在 Unix 上会把 "/alarms?station=1" 解析成 file: URI，查询串会丢在
         // AbsolutePath 之外，因此只有真正的 HTTP(S) 地址才交给 Uri 解析。
         if (Uri.TryCreate(uri, UriKind.Absolute, out var absolute)
-            && absolute.Scheme is Uri.UriSchemeHttp or Uri.UriSchemeHttps)
+            && (string.Equals(absolute.Scheme, Uri.UriSchemeHttp, StringComparison.OrdinalIgnoreCase)
+                || string.Equals(absolute.Scheme, Uri.UriSchemeHttps, StringComparison.OrdinalIgnoreCase)))
         {
             return (absolute.AbsolutePath, absolute.Query.TrimStart('?'));
         }

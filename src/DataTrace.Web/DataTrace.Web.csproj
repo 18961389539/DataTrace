@@ -4,6 +4,7 @@
     <Nullable>enable</Nullable>
     <ImplicitUsings>enable</ImplicitUsings>
     <ApplicationIcon>wwwroot\icons\datatrace.ico</ApplicationIcon>
+    <UserSecretsId>datatrace-web-dev-secrets</UserSecretsId>
     <!-- SDK 的 SourceLink 会往 InformationalVersion 追加 "+<40 位 sha>"，会盖掉下面算出来的盖章值。 -->
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
   </PropertyGroup>
