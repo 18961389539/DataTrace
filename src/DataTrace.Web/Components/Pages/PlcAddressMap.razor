@@ -9,6 +9,7 @@
 @inject IPlcAddressReserveStore Reserves
 @inject IJSRuntime Js
 @inject DtToast Toast
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.PlcAddressMap" Description="@PageDescriptions.PlcAddressMap" Busy="@_busy">
     <ChildContent>
@@ -18,6 +19,11 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Warning">保留 @(_map?.ReservedCount ?? 0)</MudChip>
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"当前 PLC 地址已使用 {_map?.UsedCount ?? 0} 个、重叠 {_map?.OverlapCount ?? 0} 个、空闲 {_map?.FreeCount ?? 0} 个，请结合点位列表与通信性能给出地址冲突排查及连续块读优化建议。"))">
+            AI 地址优化
+        </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.Refresh"
                    OnClick="LoadAsync" Disabled="_busy">刷新</MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.FileDownload"

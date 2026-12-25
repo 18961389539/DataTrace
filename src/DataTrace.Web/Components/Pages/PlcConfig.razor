@@ -8,6 +8,7 @@
 @inject IDialogService DialogService
 @inject DtToast Toast
 @inject IConfigDraftStore Drafts
+@inject AiAssistantUiState AiUi
 
 @* 主操作按钮进页头 Actions，与型号/用户页一致：落在页头右端，
    而不是在标题和表格之间另起一行、把「共 N 台」挤成唯一的操作位。 *@
@@ -16,6 +17,11 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_items.Count 台</MudChip>
     </ChildContent>
     <Actions>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"当前共配置 {_items.Count} 台 PLC 连接，请结合采集诊断与通信耗时给出超时时间、并发数及扫描周期的调优建议。"))">
+            AI 连接调优
+        </MudButton>
         <MudText Typo="Typo.caption" Class="dt-muted">共 @_items.Count 台，被工站引用的连接不能删除</MudText>
         <MudTooltip Text="重新读取 PLC 连接">
             <MudIconButton Icon="@Icons.Material.Filled.Refresh" aria-label="刷新 PLC 连接"

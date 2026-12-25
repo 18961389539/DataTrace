@@ -103,6 +103,7 @@
             {
                 <MudTooltip Arrow="true" Text="导出整份报表为 PDF（直通率、型号汇总、不良与预警榜、过程能力、趋势摘要）">
                     <ChildContent>
+                        <MudCheckBox T="bool" @bind-Value="_includeAiSummaryInPdf" Label="附带 AI 摘要" Dense="true" Size="Size.Small" Class="mr-2" />
                         <MudButton Variant="Variant.Outlined" OnClick="ExportPdfReport" Color="Color.Primary"
                                    Disabled="@(_loading || _exportingPdf || _fpy.Count == 0)"
                                    StartIcon="@(_exportingPdf ? Icons.Material.Filled.Sync : Icons.Material.Filled.PictureAsPdf)">
@@ -1682,6 +1683,7 @@ private async Task OnStationChanged(int? stationId)
 
     /// <summary>PDF 报告生成中：同一时刻只允许一次，期间按钮禁用。</summary>
     private bool _exportingPdf;
+    private bool _includeAiSummaryInPdf = true;
     private bool _exportIsBackground;
     private int _exportProgressPercent;
     private string _exportProgressStage = "";
@@ -1763,6 +1765,27 @@ private async Task OnStationChanged(int? stationId)
         {
             var context = await BuildExportContextAsync("ReportPdf");
             var model = await BuildPdfModelAsync(context, "");
+            if (_includeAiSummaryInPdf)
+            {
+                _exportProgressPercent = 15;
+                _exportProgressStage = "正在生成 AI 质量摘要";
+                try
+                {
+                    var aiService = Services.GetService<DataTrace.Application.AiAssistant.IAiAssistantService>();
+                    if (aiService is not null)
+                    {
+                        var aiAnswer = await aiService.AskAsync(new DataTrace.Application.AiAssistant.AiChatRequest(
+                            Question: $"请为区间 {DateRangeFilter.Format(_from, _to)}（合计 {_fpy.Sum(x => x.Total)} 条，OK {_fpy.Sum(x => x.Ok)} 条）生成不超过 220 字的纯文本质量管理摘要，包含产能、直通率、主要异常与建议。",
+                            Page: DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve("/reports"),
+                            History: []));
+                        model = model with { AiSummary = aiAnswer.Text };
+                    }
+                }
+                catch
+                {
+                    // AI 摘要生成失败不阻断 PDF 导出。
+                }
+            }
             var estimatedRows = _fpy.Sum(x => x.Total) + _trend.Count;
             var queue = Services.GetService<IReportExportQueue>();
             ReportExportResult? result = null;

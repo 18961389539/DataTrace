@@ -18,12 +18,18 @@
 @inject DtToast Toast
 @inject IAuditLogger Audit
 @inject AuthenticationStateProvider Auth
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Simulate"
             Description="@PageDescriptions.Simulate"
             HelpRoute="simulate"
             Busy="@_busy">
     <ChildContent>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请根据当前产线工站配置，生成一份可用于 FAT/SAT 现场联调的异常仿真验收测试场景清单（含超限判废、跳站漏站、报警触发与 MES 断网补传）。"))">
+            AI 验收场景
+        </MudButton>
         @if (Dirty)
         {
             <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Warning">有未保存的参数</MudChip>

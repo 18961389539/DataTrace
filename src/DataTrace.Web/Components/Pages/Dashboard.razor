@@ -21,6 +21,7 @@
 @inject IJSRuntime Js
 @inject IDialogService DialogService
 @inject ILineAlarmBoard AlarmBoard
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Dashboard" HelpRoute="/" Busy="@_shiftBusy">
     <ChildContent>
@@ -54,6 +55,11 @@
 
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请速览今日产线运行状况：按小时/班次对比产量、总结当前最紧急的报警与需要优先处理的工站。"))">
+            AI 异常速览
+        </MudButton>
         <MudText Typo="Typo.caption" Class="@(_dataStale ? "dt-clock-stale" : "dt-muted")"
                  aria-label="@(_dataStale ? "本地时钟不代表数据仍在更新" : null)">
             PLC @_plcs.Count(p => p.Connected)/@_plcs.Count

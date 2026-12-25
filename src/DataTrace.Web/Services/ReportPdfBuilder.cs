@@ -54,6 +54,9 @@ public sealed record ReportPdfModel
     /// <summary>报告模板：标题区、客户 Logo、工厂/设备名称与自定义页脚。</summary>
     public ReportTemplate Template { get; init; } = ReportTemplate.Default;
 
+    /// <summary>可选的 AI 质量管理摘要（导出时勾选“附带 AI 摘要”后写入）。</summary>
+    public string? AiSummary { get; init; }
+
     /// <summary>KPI 区指标口径（与报表页同一批 MetricResult）。</summary>
     public IReadOnlyList<MetricResult> Metrics { get; init; } = [];
 
@@ -322,6 +325,16 @@ public static class ReportPdfBuilder
 
     private static void RenderYield(ColumnDescriptor column, ReportPdfModel model)
     {
+        if (!string.IsNullOrWhiteSpace(model.AiSummary))
+        {
+            column.Item().Border(0.75f).BorderColor(ColorBorder).Background("#F8FAFC").Padding(8).Column(ai =>
+            {
+                ai.Spacing(4);
+                ai.Item().Text("AI 质量管理摘要（只读辅助，供人工审阅）").FontSize(10.5f).SemiBold().FontColor("#1B6EC2");
+                ai.Item().Text(model.AiSummary.Trim()).FontSize(8.5f).LineHeight(1.35f);
+            });
+        }
+
         column.Item().Text("1. 直通率").FontSize(12f).SemiBold();
 
         column.Item().Text(t =>

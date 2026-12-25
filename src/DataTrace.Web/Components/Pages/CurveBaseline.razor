@@ -14,9 +14,15 @@
 @inject IConfigRepository Config
 @inject ICurveBaselineCache BaselineCache
 @inject DtToast Toast
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.CurveBaseline" Description="@PageDescriptions.CurveBaseline" HelpRoute="curve-baseline" Busy="@_loading">
     <ChildContent>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"请调用 get_curve_summary 评估曲线 #{_curveId}（型号 {_recipeCode ?? "默认"}）的基线健康度、样本覆盖情况与是否需要重建基线。"))">
+            AI 评估基线
+        </MudButton>
         <MudChip T="string" Size="Size.Small" Variant="Variant.Text" Color="Color.Info">
             @RecipeText(_report?.RecipeCode ?? _recipeCode)
         </MudChip>

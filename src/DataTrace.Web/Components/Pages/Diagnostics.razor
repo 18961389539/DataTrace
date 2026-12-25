@@ -25,6 +25,7 @@
 @inject IConfirmationRecoveryService ConfirmationRecovery
 @inject DataTrace.Domain.Operations.QueueCapacityRegistry CapacityRegistry
 @inject IServiceProvider Services
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @* 这一页的职责是回答"为什么变慢了、为什么没采上"，不是"这一件为什么判 NG"。
    所以三块内容都只读、只活在内存里，不参与看板的实时推送 —— 观测手段不该反过来成为负担。 *@
@@ -65,6 +66,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请对当前系统做一次一键运维体检：综合采集失败率、报警、MES 积压与质量异常单，按优先级列出处理清单。"))">
+            AI 一键体检
+        </MudButton>
         @* 暂停/刷新/复制与更新时间只留在下面那条吸顶工具条上：
            两处同时出现时，首屏会重复整套操作，1366 下还会把「本页说明」挤到单独一行。 *@
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.History"
