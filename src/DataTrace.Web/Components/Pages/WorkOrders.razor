@@ -10,6 +10,7 @@
 @inject IDialogService DialogService
 @inject DtToast Toast
 @inject IConfigDraftStore Drafts
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.WorkOrders"
             Description="@PageDescriptions.WorkOrders"
@@ -26,6 +27,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请查询当前工单列表与产出/良率情况，总结在制工单进度、拖累直通率的工站与潜在风险。"))">
+            AI 分析工单
+        </MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving"
                    StartIcon="@(_saving ? Icons.Material.Filled.Sync : Icons.Material.Filled.Add)"
                    OnClick="@(() => ShowEditor(null))">

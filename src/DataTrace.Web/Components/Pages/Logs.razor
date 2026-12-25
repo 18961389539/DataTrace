@@ -11,6 +11,7 @@
 @inject AuthenticationStateProvider AuthState
 @inject IJSRuntime Js
 @inject DtToast Toast
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Logs" HelpRoute="logs" Busy="_loading">
     <ChildContent>
@@ -18,6 +19,11 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">每页 @_pageSize</MudChip>
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请查询最近的审计日志（get_audit_logs）并与当前报警及良率变化对齐时间线，分析是否存在配置变更引发的异常。"))">
+            AI 变更影响归因
+        </MudButton>
         <MudText Typo="Typo.caption" Class="dt-muted">
             命中 @_total 条（配置库 AuditLogs；每页 @_pageSize 条）
         </MudText>

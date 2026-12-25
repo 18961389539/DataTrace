@@ -24,6 +24,7 @@
 @inject IJSRuntime Js
 @inject NavigationManager Nav
 @inject IServiceProvider Services
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Reports" HelpRoute="reports" Busy="_loading">
     <ChildContent>
@@ -31,6 +32,11 @@
         <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">共 @_fpy.Sum(x => x.Total) 条</MudChip>
     </ChildContent>
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"请为区间 {DateRangeFilter.Format(_from, _to)} 生成一份管理层质量摘要：包含产能对比、直通率、不良 Top 变化与重点改善建议。"))">
+            AI 质量摘要
+        </MudButton>
         <MudText Typo="Typo.caption" Class="dt-muted">改条件即重算</MudText>
     </Actions>
 </PageHeader>

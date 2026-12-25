@@ -22,6 +22,7 @@
 @inject DtToast Toast
 @inject IJSRuntime Js
 @inject NavigationManager Nav
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 @if (!_loaded)
 {
@@ -72,6 +73,11 @@ else
             }
         </ChildContent>
         <Actions>
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                       StartIcon="@Icons.Material.Filled.AutoAwesome"
+                       OnClick="@(() => AiUi.AskQuestion($"请诊断月库 {MonthKey} 记录 #{RecordId}（工站 {_record.StationCode}，判定 {_record.Judgement}），先调 get_record_detail 看明细，再结合同工站近期趋势判断是偶发抖动还是持续漂移。"))">
+                AI 诊断此记录
+            </MudButton>
             <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.ArrowBack" Href="@BackUrl">返回查询</MudButton>
             <MudTooltip Text="@(_navigationError ?? "按原列表顺序查看上一条")">
                 <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.ChevronLeft"

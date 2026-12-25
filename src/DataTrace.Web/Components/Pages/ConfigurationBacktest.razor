@@ -5,10 +5,16 @@
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
 @using DataTrace.Globalization
+@inject DataTrace.Web.Services.AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.ConfigurationBacktest" HelpRoute="config/backtest"
             Description="@PageDescriptions.ConfigurationBacktest" Busy="@(_loading || _running)">
     <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion("请结合当前或历史配置回测思路，评估收紧/放宽规格限可能带来的误杀与漏检风险，并给出建议边界。"))">
+            AI 解读回测风险
+        </MudButton>
         @if (_result is not null)
         {
             <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"

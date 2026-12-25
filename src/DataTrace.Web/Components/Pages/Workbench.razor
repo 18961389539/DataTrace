@@ -8,6 +8,8 @@
 @inject IServiceProvider Services
 @inject IRuntimeStatusHub RuntimeStatus
 @inject AuthenticationStateProvider AuthState
+@inject AiShiftBriefingHostedService BriefingService
+@inject AiAssistantUiState AiUi
 @implements IDisposable
 
 <PageTitle>@PageTitles.DocumentTitle("工作台")</PageTitle>
@@ -21,6 +23,22 @@
             <h1 class="dt-page-title">@workspace.Title</h1>
             <div class="dt-muted">@workspace.Subtitle</div>
         </div>
+
+        @if (!string.IsNullOrWhiteSpace(BriefingService.LatestBriefing))
+        {
+            <MudExpansionPanels Class="mb-3" Elevation="1">
+                <MudExpansionPanel Text="@($"AI 当班巡检简报（{BriefingService.GeneratedAt:HH:mm} 生成）")">
+                    <MudText Typo="Typo.body2" Class="dt-ai-text">@BriefingService.LatestBriefing</MudText>
+                    <div class="mt-2 d-flex gap-2">
+                        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary"
+                                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                                   OnClick="@(() => AiUi.AskQuestion("请展开分析当前巡检简报中的优先异常项，并给出具体处理步骤。"))">
+                            继续追问 AI
+                        </MudButton>
+                    </div>
+                </MudExpansionPanel>
+            </MudExpansionPanels>
+        }
 
         @if (_report is { } report)
         {

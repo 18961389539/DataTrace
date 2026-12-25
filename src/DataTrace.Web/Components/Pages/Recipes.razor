@@ -13,6 +13,7 @@
 @inject IDialogService DialogService
 @inject DtToast Toast
 @inject IConfigDraftStore Drafts
+@inject AiAssistantUiState AiUi
 
 <PageHeader Title="@PageTitles.Recipes"
             Description="@PageDescriptions.Recipes"
@@ -31,6 +32,11 @@
         }
     </ChildContent>
     <Actions>
+        <MudButton Variant="Variant.Outlined" Color="Color.Primary" Size="Size.Small"
+                   StartIcon="@Icons.Material.Filled.AutoAwesome"
+                   OnClick="@(() => AiUi.AskQuestion($"请结合点位配置与历史 SPC 过程能力，评估当前型号（{_active?.Name ?? "默认"}）限值是否合理，并给出公差优化建议。"))">
+            AI 建议公差
+        </MudButton>
         <MudButton Variant="Variant.Filled" Color="Color.Primary" Disabled="_saving"
                    StartIcon="@(_saving ? Icons.Material.Filled.Sync : Icons.Material.Filled.Add)"
                    OnClick="AddRecipe">

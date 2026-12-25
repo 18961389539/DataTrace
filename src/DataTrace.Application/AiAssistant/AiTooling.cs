@@ -56,6 +56,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
     private readonly ITagQualityDiagnosisCache? _tagQuality;
     private readonly IFaultKnowledgeService? _faultKb;
     private readonly ICurveTemplateService? _curveTemplates;
+    private readonly IAuditLogger? _audit;
 
     public AiToolExecutor(
         IConfigRepository config,
@@ -69,7 +70,8 @@ public sealed class AiToolExecutor : IAiToolExecutor
         ICollectorDiagnostics? collector = null,
         ITagQualityDiagnosisCache? tagQuality = null,
         IFaultKnowledgeService? faultKb = null,
-        ICurveTemplateService? curveTemplates = null)
+        ICurveTemplateService? curveTemplates = null,
+        IAuditLogger? audit = null)
     {
         _config = config;
         _store = store;
@@ -83,6 +85,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
         _tagQuality = tagQuality;
         _faultKb = faultKb;
         _curveTemplates = curveTemplates;
+        _audit = audit;
     }
 
     public IReadOnlyList<AiToolDefinition> Tools { get; } =
@@ -287,6 +290,28 @@ public sealed class AiToolExecutor : IAiToolExecutor
             }
             """),
         CreateTool(
+            "get_audit_logs",
+            "查询最近的配置变更与系统操作审计日志（操作人、动作、对象、旧值、新值与时间），用于变更影响归因。",
+            """
+            {
+              "type": "object",
+              "properties": {
+                "fromDate": { "type": "string", "description": "开始日期 YYYY-MM-DD，默认近 7 天" },
+                "keyword": { "type": "string", "description": "可选关键词过滤（如工站编码、点位名）" },
+                "take": { "type": "integer", "description": "最多返回条数 1-30，默认 20" }
+              }
+            }
+            """),
+        CreateTool(
+            "list_work_orders",
+            "查询工单列表（工单号、产品型号、计划产量、状态与时间），用于分析在制工单进度与风险。",
+            """
+            {
+              "type": "object",
+              "properties": {}
+            }
+            """),
+        CreateTool(
             "propose_config_draft",
             "生成工站或点位配置修改建议草稿与直达编辑页的链接（只生成草稿，不修改配置库）。",
             """
@@ -356,6 +381,8 @@ public sealed class AiToolExecutor : IAiToolExecutor
                 "get_curve_summary" => await GetCurveSummaryAsync(root, cancellationToken).ConfigureAwait(false),
                 "get_collection_diagnostics" => await GetCollectionDiagnosticsAsync(cancellationToken).ConfigureAwait(false),
                 "search_fault_kb" => await SearchFaultKbAsync(root, cancellationToken).ConfigureAwait(false),
+                "get_audit_logs" => await GetAuditLogsAsync(root, cancellationToken).ConfigureAwait(false),
+                "list_work_orders" => await ListWorkOrdersAsync(cancellationToken).ConfigureAwait(false),
                 "propose_config_draft" => ProposeConfigDraft(root),
                 "propose_action" => ProposeAction(root),
                 _ => (JsonSerializer.Serialize(new { error = $"未实现只读工具 {toolName}" }), new AiToolTrace(toolName, "工具未实现"))
@@ -1064,6 +1091,62 @@ public sealed class AiToolExecutor : IAiToolExecutor
             "search_fault_kb",
             $"匹配故障知识案例 {cases.Count} 条，活跃报警匹配 {activeMatches.Count} 项",
             "/diagnostics/fault-knowledge"));
+    }
+
+    private async Task<(string, AiToolTrace)> GetAuditLogsAsync(JsonElement args, CancellationToken ct)
+    {
+        if (_audit is null)
+        {
+            return (JsonSerializer.Serialize(new { error = "审计日志服务不可用" }), new AiToolTrace("get_audit_logs", "审计服务不可用"));
+        }
+
+        var from = GetDate(args, "fromDate", DateTime.Today.AddDays(-7)).Date;
+        var keyword = GetString(args, "keyword");
+        var take = Math.Clamp(GetInt(args, "take") ?? 20, 1, 30);
+
+        var (items, total) = await _audit.QueryAsync(
+            keyword: keyword,
+            fromInclusive: from,
+            skip: 0,
+            take: take,
+            cancellationToken: ct).ConfigureAwait(false);
+        var json = JsonSerializer.Serialize(new
+        {
+            total,
+            items = items.Select(l => new
+            {
+                id = l.Id,
+                at = l.Time.ToString("yyyy-MM-dd HH:mm:ss"),
+                user = l.UserName,
+                action = l.Action,
+                entity = l.EntityType,
+                key = l.EntityKey,
+                oldVal = l.OldValue,
+                newVal = l.NewValue
+            })
+        });
+        return (json, new AiToolTrace("get_audit_logs", $"查询审计日志命中 {total} 条（展示 {items.Count} 条）", "/logs"));
+    }
+
+    private async Task<(string, AiToolTrace)> ListWorkOrdersAsync(CancellationToken ct)
+    {
+        var orders = await _config.GetWorkOrdersAsync(ct).ConfigureAwait(false);
+        var json = JsonSerializer.Serialize(new
+        {
+            total = orders.Count,
+            items = orders.Take(20).Select(o => new
+            {
+                id = o.Id,
+                code = o.Code,
+                model = o.Model,
+                plannedQuantity = o.PlannedQuantity,
+                status = o.Status.ToString(),
+                isCurrent = o.IsCurrent,
+                startDate = o.StartDate?.ToString("yyyy-MM-dd"),
+                endDate = o.EndDate?.ToString("yyyy-MM-dd")
+            })
+        });
+        return (json, new AiToolTrace("list_work_orders", $"查询工单 {orders.Count} 张", "/config/workorders"));
     }
 
     private static (string, AiToolTrace) ProposeConfigDraft(JsonElement args)
