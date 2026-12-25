@@ -69,7 +69,7 @@ public static partial class McpFieldPolicy
 
     private static readonly HashSet<string> EngineerOnlyFields = new(StringComparer.OrdinalIgnoreCase)
     {
-        "plcAddress", "plcEndpoint", "connectionFingerprint", "deviceEventId",
+        "plcAddress", "deviceStateAddress", "plcEndpoint", "connectionFingerprint", "deviceEventId",
         "certificateThumbprint", "diagnosticsRaw"
     };
 

@@ -29,6 +29,7 @@
 @inject IPlcAddressReserveStore AddressReserves
 @inject NavigationManager Navigation
 @inject IRuntimeStatusHub RuntimeStatus
+@inject IServiceProvider Services
 @using System.Text.Json
 @using System.Text.Json.Serialization
 
@@ -153,7 +154,7 @@
             @foreach (var station in _stations)
             {
                 var selected = station.Id == _current?.Id;
-                <div class="@(selected ? "station-list-item active" : "station-list-item")">
+                <div @key="station.Id" class="@(selected ? "station-list-item active" : "station-list-item")">
                     <button type="button" class="station-list-item-select"
                             aria-pressed="@(selected ? "true" : "false")"
                             @onclick="() => Select(station)">
@@ -370,6 +371,70 @@
                         <MudText Typo="Typo.caption" Class="dt-muted">
                             有料地址读到 0 时，该工位本轮按空位记录（不判定、不告警）。
                         </MudText>
+
+                        <MudDivider Class="my-3" />
+
+                        <MudText Typo="Typo.subtitle2">设备状态（可选 · Int16 七态）</MudText>
+                        <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+                            配置工站物理设备状态寄存器（Int16 字地址，如 D100），采集循环将随触发扫描周期读取并展示到看板；留空表示不读取。
+                            七态约定：<b>0=离线/未就绪 · 1=自动运行 · 2=待料/堵料 · 3=换型/调试 · 4=人工暂停 · 5=设备故障 · 6=急停</b>。
+                        </MudText>
+                        <MudGrid>
+                            <MudItem xs="12" md="6">
+                                <MudTextField @bind-Value="_current.DeviceStateAddress" @bind-Value:after="OnDeviceStateAddressChanged"
+                                              Label="设备状态地址（可选）" Immediate="true" aria-label="设备状态地址"
+                                              HelperText="@($"{AddressHelper}；留空表示不启用")"
+                                              data-dt-validation="deviceState" Error="@(_deviceStateError is not null)" ErrorText="@_deviceStateError" />
+                                <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="mt-1 flex-wrap">
+                                    @if (CurrentPlc is not null)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                                   StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                                                   Disabled="_busy" OnClick="RecommendDeviceStateAddress">
+                                            推荐空闲地址
+                                        </MudButton>
+                                        @if (CanProbeDeviceState)
+                                        {
+                                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Secondary"
+                                                       StartIcon="@(_probingDeviceState ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)"
+                                                       Disabled="@(_busy || _probingDeviceState || _deviceStateError is not null || string.IsNullOrWhiteSpace(_current.DeviceStateAddress))"
+                                                       OnClick="ProbeDeviceStateAsync">
+                                                @(_probingDeviceState ? "读取中…" : "试读状态")
+                                            </MudButton>
+                                        }
+                                    }
+                                    @if (DeviceStateOccupancyHint is { } dsHint)
+                                    {
+                                        <MudText Typo="Typo.caption" Class="dt-muted">@dsHint</MudText>
+                                    }
+                                </MudStack>
+                                @if (!string.IsNullOrWhiteSpace(_deviceStateRecommendNote))
+                                {
+                                    <MudText Typo="Typo.caption" Color="Color.Info" Class="d-block mt-1">@_deviceStateRecommendNote</MudText>
+                                }
+                                @if (_deviceStateProbeNote is { } dsProbe)
+                                {
+                                    <MudAlert Severity="@(_deviceStateProbeOk ? Severity.Success : Severity.Warning)"
+                                              Dense="true" Variant="Variant.Outlined" Class="mt-1">
+                                        @dsProbe
+                                    </MudAlert>
+                                }
+                            </MudItem>
+                            @if (DeviceStateConflicts is { Count: > 0 } dsConflicts)
+                            {
+                                <MudItem xs="12" md="6">
+                                    <MudAlert Severity="Severity.Warning" Dense="true" Variant="Variant.Outlined">
+                                        <MudText Typo="Typo.caption" Class="d-block">设备状态地址与已有占用重叠：</MudText>
+                                        <ul class="ma-0 pl-4">
+                                            @foreach (var conflict in dsConflicts.Take(2))
+                                            {
+                                                <li><MudText Typo="Typo.caption">@conflict.Message</MudText></li>
+                                            }
+                                        </ul>
+                                    </MudAlert>
+                                </MudItem>
+                            }
+                        </MudGrid>
 
                         <MudDivider Class="my-3" />
 
@@ -624,10 +689,12 @@
                     </MudTabPanel>
                     <MudTabPanel Text="@($"报警（{_current.Alarms.Count} 个）")">
                         <MudText Typo="Typo.caption" Class="dt-muted mb-3">
-                            自定义设备报警条目；有关联点位时按最近一次采集值与限值比较；采样周期字段为连续监视预留，当前判定随报警后台约 5 秒汇总。
+                            自定义设备报警条目：支持直接配置 PLC 位/字地址（如 M10 = True，由采集主循环按采样周期独立读取）或关联测量点位按限值比较。
                         </MudText>
-                        <MudStack Row="true" AlignItems="AlignItems.Center" Class="mb-3">
+                        <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="mb-3">
                             <MudSpacer />
+                            <MudButton Variant="Variant.Outlined" Color="Color.Secondary" StartIcon="@Icons.Material.Filled.PlaylistAdd"
+                                       OnClick="BatchAddAlarms" Disabled="_busy">批量新增</MudButton>
                             <MudButton Variant="Variant.Filled" Color="Color.Primary" StartIcon="@Icons.Material.Filled.Add"
                                        OnClick="AddAlarm" Disabled="_busy">新增报警</MudButton>
                         </MudStack>
@@ -635,9 +702,9 @@
                             <HeaderContent>
                                 <MudTh>名称</MudTh>
                                 <MudTh>启用</MudTh>
-                                <MudTh>关联点位</MudTh>
-                                <MudTh>条件</MudTh>
-                                <MudTh>限值</MudTh>
+                                <MudTh>来源（点位 / PLC 地址）</MudTh>
+                                <MudTh>条件与阈值</MudTh>
+                                <MudTh>级别</MudTh>
                                 <MudTh>采样周期(ms)</MudTh>
                                 <MudTh>备注</MudTh>
                                 <MudTh></MudTh>
@@ -649,12 +716,60 @@
                                                Color="Color.Primary" Disabled="_busy"
                                                aria-label="@($"{(context.Enabled ? "停用" : "启用")}报警 {context.Name}")" />
                                 </MudTd>
-                                <MudTd DataLabel="关联点位">@AlarmTagName(context)</MudTd>
-                                <MudTd DataLabel="条件">@(context.Compare == StationAlarmCompare.Above ? "高于" : "低于")</MudTd>
-                                <MudTd DataLabel="限值">@(context.Limit?.ToString() ?? "—")</MudTd>
+                                <MudTd DataLabel="来源（点位 / PLC 地址）">
+                                    @if (!string.IsNullOrWhiteSpace(context.PlcAddress))
+                                    {
+                                        <span>PLC：@context.PlcAddress</span>
+                                        @if (LiveAlarmState(context) is { } liveAlarm)
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ml-1"
+                                                     Color="@(liveAlarm.Active ? Color.Error : Color.Success)">
+                                                @(liveAlarm.Active ? $"实时：报警中 ({liveAlarm.RawValue})" : $"实时：正常 ({liveAlarm.RawValue})")
+                                            </MudChip>
+                                        }
+                                        else if (_alarmRowProbes.TryGetValue(context.Id, out var rowProbe))
+                                        {
+                                            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Class="ml-1"
+                                                     Color="@(!rowProbe.Ok ? Color.Warning : (context.TriggerWhenTrue ? rowProbe.Value!.Value : !rowProbe.Value!.Value) ? Color.Error : Color.Success)">
+                                                @(!rowProbe.Ok
+                                                    ? $"试读失败：{rowProbe.Error}"
+                                                    : (context.TriggerWhenTrue ? rowProbe.Value!.Value : !rowProbe.Value!.Value)
+                                                        ? $"试读：触发 ({rowProbe.RawText})"
+                                                        : $"试读：正常 ({rowProbe.RawText})")
+                                            </MudChip>
+                                        }
+                                    }
+                                    else
+                                    {
+                                        <span>@AlarmTagName(context)</span>
+                                    }
+                                </MudTd>
+                                <MudTd DataLabel="条件与阈值">
+                                    @if (!string.IsNullOrWhiteSpace(context.PlcAddress))
+                                    {
+                                        <span>@(context.TriggerWhenTrue ? "= True（非0）" : "= False（0）")</span>
+                                    }
+                                    else
+                                    {
+                                        <span>@(context.Compare == StationAlarmCompare.Above ? "高于" : "低于") @(context.Limit?.ToString() ?? "—")</span>
+                                    }
+                                </MudTd>
+                                <MudTd DataLabel="级别">@AlarmSeverityText(context.Severity)</MudTd>
                                 <MudTd DataLabel="采样周期(ms)">@context.SampleIntervalMs</MudTd>
                                 <MudTd DataLabel="备注">@(context.Remark ?? "—")</MudTd>
                                 <MudTd Class="dt-nowrap">
+                                    @if (!string.IsNullOrWhiteSpace(context.PlcAddress) && CanProbeDeviceState)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Secondary"
+                                                   Disabled="@(_busy || _probingAlarmId == context.Id)"
+                                                   aria-label="@($"试读报警 {context.Name}")"
+                                                   OnClick="@(() => ProbeAlarmRowAsync(context))">
+                                            @(_probingAlarmId == context.Id ? "读取中…" : "试读")
+                                        </MudButton>
+                                    }
+                                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
+                                               aria-label="@($"复制报警 {context.Name}")"
+                                               OnClick="@(() => CopyAlarm(context))">复制</MudButton>
                                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Disabled="_busy"
                                                aria-label="@($"编辑报警 {context.Name}")"
                                                OnClick="@(() => EditAlarm(context))">编辑</MudButton>
@@ -880,6 +995,20 @@
 
                 break;
 
+            case StationHealthActionKinds.EditAlarm:
+                _tab = 3;
+                var alarm = action.EntityId is > 0
+                    ? _current.Alarms.FirstOrDefault(item => item.Id == action.EntityId.Value)
+                    : null;
+                alarm ??= _current.Alarms.FirstOrDefault(item =>
+                    string.Equals(item.Name, action.Target, StringComparison.OrdinalIgnoreCase));
+                if (alarm is not null)
+                {
+                    await EditAlarm(alarm);
+                }
+
+                break;
+
             case StationHealthActionKinds.TrialRead:
                 if (!_busy && !_trialBusy)
                 {
@@ -1025,6 +1154,162 @@
     private string? _sequenceError;
     private string? _triggerError;
     private string? _triggerValueError;
+    private string? _deviceStateError;
+    private string? _deviceStateRecommendNote;
+    private bool _probingDeviceState;
+    private string? _deviceStateProbeNote;
+    private bool _deviceStateProbeOk;
+
+    private bool CanProbeDeviceState => CurrentPlc is not null
+        && Services.GetService(typeof(IPlcConnectionProbe)) is IPlcConnectionProbe;
+
+    private async Task ProbeDeviceStateAsync()
+    {
+        if (_current is null || CurrentPlc is null || _probingDeviceState
+            || string.IsNullOrWhiteSpace(_current.DeviceStateAddress))
+        {
+            return;
+        }
+
+        if (Services.GetService(typeof(IPlcConnectionProbe)) is not IPlcConnectionProbe probe)
+        {
+            return;
+        }
+
+        _probingDeviceState = true;
+        try
+        {
+            var res = await probe.ReadAsync(CurrentPlc, _current.DeviceStateAddress, PlcDataType.Int16, 0);
+            if (!res.Ok)
+            {
+                _deviceStateProbeOk = false;
+                _deviceStateProbeNote = $"试读失败：{res.Error}";
+                return;
+            }
+
+            if (res.Words.Length > 0)
+            {
+                var code = (short)res.Words[0];
+                var defined = StationDeviceStateRules.TryDecode(code, out _);
+                _deviceStateProbeOk = defined;
+                _deviceStateProbeNote = defined
+                    ? $"当前读值：{StationDeviceStateRules.FormatCode(code)}（原始字 {res.RawText}，耗时 {res.ElapsedMs} ms）"
+                    : $"当前读值：{StationDeviceStateRules.FormatCode(code)}（原始字 {res.RawText}），不在 0–6 七态约定内";
+            }
+            else
+            {
+                _deviceStateProbeOk = true;
+                _deviceStateProbeNote = $"当前读值：{res.Display}（耗时 {res.ElapsedMs} ms）";
+            }
+        }
+        finally
+        {
+            _probingDeviceState = false;
+        }
+    }
+
+    private StationLiveDeviceAlarm? LiveAlarmState(StationAlarmDefinition alarm)
+    {
+        if (_current is null || string.IsNullOrWhiteSpace(alarm.PlcAddress))
+        {
+            return null;
+        }
+
+        var runtime = RuntimeStatus.Stations.FirstOrDefault(s => s.StationId == _current.Id);
+        return runtime?.LiveDeviceAlarms.FirstOrDefault(a =>
+            (alarm.Id > 0 && a.AlarmId == alarm.Id)
+            || string.Equals(a.Name, alarm.Name, StringComparison.OrdinalIgnoreCase));
+    }
+
+    private string? DeviceStateOccupancyHint
+    {
+        get
+        {
+            if (_current is null || CurrentPlc?.Brand is not { } brand
+                || string.IsNullOrWhiteSpace(_current.DeviceStateAddress))
+            {
+                return null;
+            }
+
+            return PlcAddressOccupancy.TryCompute(brand, _current.DeviceStateAddress, PlcDataType.Int16, 0, out var occ)
+                ? $"占用 {occ.RangeText}（Int16 · {occ.WordCount} 个寄存器）"
+                : null;
+        }
+    }
+
+    private IReadOnlyList<PlcAddressConflict> DeviceStateConflicts
+    {
+        get
+        {
+            if (_current is null || CurrentPlc?.Brand is not { } brand
+                || string.IsNullOrWhiteSpace(_current.DeviceStateAddress))
+            {
+                return [];
+            }
+
+            // 排除设备状态地址自己（只跟站内其他字段/点位/报警及同 PLC 其他工站比对）。
+            var clone = WithoutDeviceState(_current);
+            var peerStations = _stations
+                .Where(s => s.Id != _current.Id && s.PlcConnectionId == _current.PlcConnectionId)
+                .ToList();
+            return PlcAddressConflictAnalyzer.Analyze(
+                brand, _current.DeviceStateAddress, PlcDataType.Int16, 0,
+                excludeTagId: null, _current.Tags.ToList(), clone, peerStations, CurrentPlc);
+        }
+    }
+
+    private void OnDeviceStateAddressChanged()
+    {
+        _deviceStateRecommendNote = null;
+        _deviceStateProbeNote = null;
+        ValidateStation();
+    }
+
+    private void RecommendDeviceStateAddress()
+    {
+        if (_current is null || CurrentPlc?.Brand is not { } brand)
+        {
+            return;
+        }
+
+        var clone = WithoutDeviceState(_current);
+        var peerStations = _stations
+            .Where(s => s.Id != _current.Id && s.PlcConnectionId == _current.PlcConnectionId)
+            .ToList();
+        if (PlcAddressRecommender.TryRecommend(
+                brand, PlcDataType.Int16, 0, _current.DeviceStateAddress,
+                excludeTagId: null, _current.Tags.ToList(), clone, peerStations, CurrentPlc,
+                _reservedAddressOccupancies, out var recommendation))
+        {
+            _current.DeviceStateAddress = recommendation.Address;
+            _deviceStateRecommendNote = $"已推荐 {recommendation.Address}（{recommendation.Reason}）";
+            ValidateStation();
+        }
+        else
+        {
+            _deviceStateRecommendNote = "当前区域未能找到空闲字地址，请手动填写。";
+        }
+    }
+
+    private static Station WithoutDeviceState(Station source) => new()
+    {
+        Id = source.Id,
+        PlcConnectionId = source.PlcConnectionId,
+        Code = source.Code,
+        Name = source.Name,
+        TriggerAddress = source.TriggerAddress,
+        DeviceStateAddress = "",
+        ConfirmationRequestAddress = source.ConfirmationRequestAddress,
+        ConfirmationAckAddress = source.ConfirmationAckAddress,
+        EventIdAddress = source.EventIdAddress,
+        PalletCodeAddress = source.PalletCodeAddress,
+        PalletCodeDataType = source.PalletCodeDataType,
+        PalletCodeLength = source.PalletCodeLength,
+        Positions = source.Positions,
+        Tags = source.Tags,
+        Curves = source.Curves,
+        Alarms = source.Alarms
+    };
     private string? _palletError;
     private string? _palletLengthError;
     private string? _occupiedError;
@@ -1042,6 +1327,7 @@
         ("code", "编码", _codeError, -1), ("name", "工站名称", _nameError, -1),
         ("plc", "所属 PLC", _plcError, -1), ("sequence", "产线顺序", _sequenceError, -1),
         ("trigger", "触发 / 回写地址", _triggerError, 0), ("triggerValue", "触发值", _triggerValueError, 0),
+        ("deviceState", "设备状态地址", _deviceStateError, 0),
         ("pallet", "托盘码地址", _palletError, 0), ("palletLength", "托盘码长度", _palletLengthError, 0),
         ("occupied", "有料地址", _occupiedError, 0), ("first", "首站", _firstError, 0),
         ("last", "末站", _lastError, 0), ("strategy", "采集策略", _strategyError, 0),
@@ -1382,6 +1668,9 @@
 
         _palletError = AddressError(
             _current.PalletCodeAddress, "托盘码地址不能为空", _current.PalletCodeDataType, _current.PalletCodeLength);
+        _deviceStateError = string.IsNullOrWhiteSpace(_current.DeviceStateAddress)
+            ? null
+            : AddressError(_current.DeviceStateAddress, "设备状态地址不能为空", PlcDataType.Int16, 0);
         _occupiedError = string.IsNullOrWhiteSpace(_occupiedAddress)
             ? null
             : AddressError(_occupiedAddress, "有料地址不能为空", PlcDataType.Int16, 0);
@@ -1530,6 +1819,7 @@
             ValidateStation();
             return _codeError is null && _nameError is null && _plcError is null
                    && _sequenceError is null && _triggerError is null && _triggerValueError is null
+                   && _deviceStateError is null
                    && _palletError is null && _palletLengthError is null && _occupiedError is null
                    && _strategyError is null && _dataPathError is null
                    && _firstError is null && _lastError is null;
@@ -2309,6 +2599,9 @@
 
         ClearTrial();
         ClearErrors();
+        _deviceStateRecommendNote = null;
+        _deviceStateProbeNote = null;
+        _alarmRowProbes.Clear();
         var id = station.Id;
         await Guard("读取工站", async () =>
         {
@@ -2381,7 +2674,7 @@
         _showValidationSummary = false;
         _pendingFocus = null;
         _codeError = _nameError = _plcError = _sequenceError = null;
-        _triggerError = _triggerValueError = _palletError = _palletLengthError = _occupiedError = null;
+        _triggerError = _triggerValueError = _deviceStateError = _palletError = _palletLengthError = _occupiedError = null;
         _dataPathError = _dataPathWarning = null;
         _firstError = _lastError = null;
     }
@@ -2527,10 +2820,10 @@
 
         var before = _stations.FirstOrDefault(s => s.Id == _current.Id);
         var oldSnap = before is null ? null
-            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; enabled={before.Enabled}; strategy={DescribeStrategy(before)}";
+            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; deviceState={before.DeviceStateAddress}; enabled={before.Enabled}; strategy={DescribeStrategy(before)}";
         var audit = await AuditOf(
             "Save", "Station", _current.Code, oldSnap,
-            $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; " +
+            $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; deviceState={_current.DeviceStateAddress}; " +
             $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; strategy={DescribeStrategy(_current)}; " +
             $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}");
         try
@@ -2686,34 +2979,153 @@
         if (alarm.TagDefinitionId is not int tagId || _current is null) return "—";
         return _current.Tags.FirstOrDefault(t => t.Id == tagId)?.Name ?? $"#{tagId}";
     }
-    private Task AddAlarm() => ShowAlarmDialog(
-        new StationAlarmDefinition
+    private static string AlarmSeverityText(AlarmSeverity severity) => severity switch
+    {
+        AlarmSeverity.Critical => "紧急",
+        AlarmSeverity.High => "高",
+        _ => "提示"
+    };
+
+    private Task AddAlarm() => AddAlarmWithAnchor(previousAlarm: null);
+
+    private Task AddAlarmWithAnchor(StationAlarmDefinition? previousAlarm)
+    {
+        var recommendedAddress = RecommendNextAlarmAddress(previousAlarm);
+        return ShowAlarmDialog(
+            new StationAlarmDefinition
+            {
+                StationId = _current?.Id ?? 0,
+                Enabled = true,
+                PlcAddress = string.IsNullOrWhiteSpace(recommendedAddress) ? null : recommendedAddress,
+                TriggerWhenTrue = true,
+                Severity = previousAlarm?.Severity ?? AlarmSeverity.Critical,
+                Compare = StationAlarmCompare.Above,
+                SampleIntervalMs = previousAlarm?.SampleIntervalMs is >= 500 and <= 60000
+                    ? previousAlarm.SampleIntervalMs
+                    : 2000
+            },
+            isNew: true);
+    }
+
+    private string RecommendNextAlarmAddress(StationAlarmDefinition? previousAlarm)
+    {
+        var station = _current;
+        if (station is null || CurrentPlc?.Brand is not { } brand)
         {
-            StationId = _current?.Id ?? 0,
-            Enabled = true,
-            Compare = StationAlarmCompare.Above,
-            SampleIntervalMs = 2000
-        },
-        isNew: true);
+            return "";
+        }
+
+        var anchor = !string.IsNullOrWhiteSpace(previousAlarm?.PlcAddress)
+            ? previousAlarm.PlcAddress
+            : station.Alarms
+                .Where(a => !string.IsNullOrWhiteSpace(a.PlcAddress))
+                .OrderByDescending(a => a.Id)
+                .Select(a => a.PlcAddress)
+                .FirstOrDefault();
+        var peerStations = _stations
+            .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
+            .ToList();
+        return PlcAddressRecommender.TryRecommendAlarmAddress(
+            brand, anchor, null, null, station, peerStations, CurrentPlc, _reservedAddressOccupancies,
+            out var recommended, out _)
+            ? recommended
+            : "";
+    }
+
+    private readonly Dictionary<int, PlcBitProbeResult> _alarmRowProbes = new();
+    private int? _probingAlarmId;
+
+    private async Task ProbeAlarmRowAsync(StationAlarmDefinition alarm)
+    {
+        if (CurrentPlc is null || string.IsNullOrWhiteSpace(alarm.PlcAddress) || _probingAlarmId is not null)
+        {
+            return;
+        }
+
+        if (Services.GetService(typeof(IPlcConnectionProbe)) is not IPlcConnectionProbe probe)
+        {
+            return;
+        }
+
+        _probingAlarmId = alarm.Id;
+        try
+        {
+            var res = await probe.ReadBitAsync(CurrentPlc, alarm.PlcAddress);
+            _alarmRowProbes[alarm.Id] = res;
+            if (!res.Ok)
+            {
+                Toast.Add($"试读 {alarm.Name}（{alarm.PlcAddress}）失败：{res.Error}", Severity.Warning);
+            }
+        }
+        finally
+        {
+            _probingAlarmId = null;
+        }
+    }
+
+    private Task CopyAlarm(StationAlarmDefinition source)
+    {
+        var copy = source.Clone();
+        copy.Id = 0;
+        copy.Name = $"{source.Name}_复制";
+        if (!string.IsNullOrWhiteSpace(source.PlcAddress))
+        {
+            var nextAddr = RecommendNextAlarmAddress(source);
+            if (!string.IsNullOrWhiteSpace(nextAddr))
+            {
+                copy.PlcAddress = nextAddr;
+            }
+        }
+
+        return ShowAlarmDialog(copy, isNew: true);
+    }
 
     private Task EditAlarm(StationAlarmDefinition alarm) => ShowAlarmDialog(alarm.Clone(), isNew: false);
+
     private async Task ShowAlarmDialog(StationAlarmDefinition alarm, bool isNew)
     {
         if (_current is null || _busy) return;
         var station = _current;
+        var peerStations = _stations
+            .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
+            .ToList();
         var parameters = new DialogParameters
         {
             ["Alarm"] = alarm,
             ["IsNew"] = isNew,
+            ["Brand"] = CurrentPlc?.Brand,
             ["Tags"] = station.Tags.ToList(),
-            ["Siblings"] = station.Alarms.ToList()
+            ["Siblings"] = station.Alarms.ToList(),
+            ["Station"] = station,
+            ["PeerStations"] = peerStations,
+            ["Connection"] = CurrentPlc,
+            ["ReservedOccupancies"] = _reservedAddressOccupancies
         };
         var dialog = await DialogService.ShowAsync<StationAlarmEditDialog>(
             isNew ? "新增报警" : $"编辑报警 · {alarm.Name}",
             parameters,
             new DialogOptions { MaxWidth = MaxWidth.Medium, FullWidth = true, CloseOnEscapeKey = true });
+        if (dialog is null) return;
         var result = await dialog.Result;
-        if (result is null || result.Canceled || result.Data is not StationAlarmDefinition edited) return;
+        if (result is null || result.Canceled) return;
+
+        StationAlarmDefinition edited;
+        var saveAndNext = false;
+        if (result.Data is StationAlarmSaveAndNextRequest nextReq)
+        {
+            edited = nextReq.Alarm;
+            saveAndNext = true;
+        }
+        else if (result.Data is StationAlarmDefinition saved)
+        {
+            edited = saved;
+        }
+        else
+        {
+            return;
+        }
+
+        var savedOk = false;
         await Run(isNew ? "添加报警" : "保存报警", async () =>
         {
             edited.StationId = station.Id;
@@ -2725,12 +3137,73 @@
 
             var oldAlarm = isNew ? null : station.Alarms.FirstOrDefault(a => a.Id == edited.Id);
             var oldSnap = oldAlarm is null ? null
-                : $"{oldAlarm.Name}; enabled={oldAlarm.Enabled}; tag={oldAlarm.TagDefinitionId}; limit={oldAlarm.Limit}";
+                : $"{oldAlarm.Name}; enabled={oldAlarm.Enabled}; plc={oldAlarm.PlcAddress}; triggerTrue={oldAlarm.TriggerWhenTrue}; severity={oldAlarm.Severity}; tag={oldAlarm.TagDefinitionId}; limit={oldAlarm.Limit}";
             await Changes.SaveStationAlarmAsync(edited, await AuditOf(
                 isNew ? "Create" : "Save", "StationAlarmDefinition", $"{station.Code}/{edited.Name}", oldSnap,
-                $"enabled={edited.Enabled}; tag={edited.TagDefinitionId}; compare={edited.Compare}; limit={edited.Limit}; interval={edited.SampleIntervalMs}"));
+                $"enabled={edited.Enabled}; plc={edited.PlcAddress}; triggerTrue={edited.TriggerWhenTrue}; severity={edited.Severity}; tag={edited.TagDefinitionId}; compare={edited.Compare}; limit={edited.Limit}; interval={edited.SampleIntervalMs}"));
             await RefreshAfterChildChange(station, _tab);
             Toast.Add(isNew ? $"报警 {edited.Name} 已添加" : $"报警 {edited.Name} 已保存", Severity.Success);
+            savedOk = true;
+        });
+
+        if (savedOk && saveAndNext)
+        {
+            await AddAlarmWithAnchor(edited);
+        }
+    }
+
+    private async Task BatchAddAlarms()
+    {
+        if (_current is null || _busy) return;
+        var station = _current;
+        var peerStations = _stations
+            .Where(s => s.Id != station.Id && s.PlcConnectionId == station.PlcConnectionId)
+            .ToList();
+        var dialog = await DialogService.ShowAsync<StationAlarmBatchDialog>(
+            "批量生成 PLC 位报警",
+            new DialogParameters
+            {
+                ["Brand"] = CurrentPlc?.Brand,
+                ["InitialStartAddress"] = RecommendNextAlarmAddress(null),
+                ["Station"] = station,
+                ["PeerStations"] = peerStations,
+                ["Connection"] = CurrentPlc,
+                ["Siblings"] = station.Alarms.ToList(),
+                ["ReservedOccupancies"] = _reservedAddressOccupancies
+            },
+            new DialogOptions { MaxWidth = MaxWidth.Large, FullWidth = true, CloseOnEscapeKey = true });
+        if (dialog is null) return;
+        var result = await dialog.Result;
+        if (result is null || result.Canceled || result.Data is not IReadOnlyList<StationAlarmDefinition> items || items.Count == 0)
+        {
+            return;
+        }
+
+        await Run("批量添加报警", async () =>
+        {
+            if (!await ConfirmChildAsync($"批量新增 {items.Count} 条报警",
+                    baselineStation =>
+                    {
+                        foreach (var item in items)
+                        {
+                            item.StationId = station.Id;
+                            ReplaceAlarm(baselineStation, item);
+                        }
+                    }))
+            {
+                return;
+            }
+
+            foreach (var item in items)
+            {
+                item.StationId = station.Id;
+                await Changes.SaveStationAlarmAsync(item, await AuditOf(
+                    "Create", "StationAlarmDefinition", $"{station.Code}/{item.Name}", null,
+                    $"batch; enabled={item.Enabled}; plc={item.PlcAddress}; triggerTrue={item.TriggerWhenTrue}; severity={item.Severity}; interval={item.SampleIntervalMs}"));
+            }
+
+            await RefreshAfterChildChange(station, _tab);
+            Toast.Add($"已批量添加 {items.Count} 条 PLC 设备报警", Severity.Success);
         });
     }
     private Task ToggleAlarmEnabled(StationAlarmDefinition alarm, bool enabled) => Run("保存报警", async () =>

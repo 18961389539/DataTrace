@@ -523,7 +523,8 @@ public static class ConfigurationDiffEngine
                     return;
                 }
 
-                if (diff.Field is "compare" or "limit" or "enabled" or "tagDefinitionId")
+                if (diff.Field is "compare" or "limit" or "enabled" or "tagDefinitionId"
+                    or "plcAddress" or "triggerWhenTrue" or "severity")
                 {
                     _judgmentRules.Add($"报警 {diff.Display} {diff.Field}: {diff.BeforeValue} → {diff.AfterValue}");
                 }

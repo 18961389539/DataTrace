@@ -83,6 +83,40 @@
                                         <td>—</td>
                                         <td class="dt-trial-ok">—</td>
                                     </tr>
+                                    @if (!string.IsNullOrWhiteSpace(Trial.DeviceStateAddress))
+                                    {
+                                        <tr>
+                                            <td>设备状态</td>
+                                            <td>@Trial.DeviceStateAddress</td>
+                                            <td class="dt-trial-raw">@(string.IsNullOrEmpty(Trial.DeviceStateRawText) ? "—" : Trial.DeviceStateRawText)</td>
+                                            <td>@(Trial.DeviceStateText ?? "—")</td>
+                                            <td>—</td>
+                                            <td>—</td>
+                                            <td>—</td>
+                                            <td>@(string.IsNullOrEmpty(Trial.ByteOrder) ? "—" : Trial.ByteOrder)</td>
+                                            <td>0–6 七态</td>
+                                            <td class="@TrialCellClass(Trial.DeviceStateError is not null, Trial.DeviceStateCode is { } dsCode && !DataTrace.Domain.Enums.StationDeviceStateRules.TryDecode(dsCode, out _))">
+                                                @(Trial.DeviceStateError ?? (Trial.DeviceStateCode is { } c && DataTrace.Domain.Enums.StationDeviceStateRules.TryDecode(c, out _) ? "已读到" : "未定义码"))
+                                            </td>
+                                        </tr>
+                                    }
+                                    @foreach (var alarm in Trial.DeviceAlarms)
+                                    {
+                                        <tr>
+                                            <td>报警 · @alarm.Name</td>
+                                            <td>@alarm.Address</td>
+                                            <td class="dt-trial-raw">@alarm.RawText</td>
+                                            <td>@(alarm.Active is true ? "报警中" : alarm.Active is false ? "正常" : "—")</td>
+                                            <td>—</td>
+                                            <td>—</td>
+                                            <td>—</td>
+                                            <td>—</td>
+                                            <td>@(alarm.TriggerWhenTrue ? "True 报警" : "False 报警")</td>
+                                            <td class="@TrialCellClass(alarm.Error is not null, alarm.Active is true)">
+                                                @(alarm.Error ?? (alarm.Active is true ? "已触发" : "正常"))
+                                            </td>
+                                        </tr>
+                                    }
                                     @foreach (var tag in Trial.Tags)
                                     {
                                         <tr>

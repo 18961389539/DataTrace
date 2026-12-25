@@ -263,6 +263,69 @@ public class ConfigurationEnhancementTests
         Assert.Equal(ConfigurationReviewDecision.Published, result.Record.Decision);
     }
 
+    [Fact]
+    public void Safety_analyzer_blocks_alarm_write_collision_and_duplicate_plc_address_while_allowing_mitsubishi_hex()
+    {
+        var snapshot = ApplicationTestSnapshots.Create(brand: PlcBrand.MitsubishiMc3E, triggerAddress: "D100", tagAddress: "D110");
+        var station = snapshot.Stations.Single();
+        station.Alarms =
+        [
+            new StationAlarmDefinition { Id = 1, StationId = 1, Name = "正常十六进制位", Enabled = true, PlcAddress = "X1A" },
+            new StationAlarmDefinition { Id = 2, StationId = 1, Name = "碰撞触发字内位", Enabled = true, PlcAddress = "D100.2" },
+            new StationAlarmDefinition { Id = 3, StationId = 1, Name = "重复A", Enabled = true, PlcAddress = "M20" },
+            new StationAlarmDefinition { Id = 4, StationId = 1, Name = "重复B", Enabled = true, PlcAddress = "m20" }
+        ];
+
+        var report = new ConfigurationSafetyAnalyzer().Analyze(snapshot);
+        Assert.True(report.HasBlocking);
+        Assert.DoesNotContain(report.Issues, i => i.Message.Contains("X1A"));
+        Assert.Contains(report.Issues, i => i.Code == "TriggerResponseAddressConflict" && i.Message.Contains("D100.2"));
+        Assert.Contains(report.Issues, i => i.Code == "DuplicateAlarmAddress" && i.Message.Contains("M20"));
+    }
+
+    [Fact]
+    public void Diff_engine_tracks_plc_address_and_trigger_level_edits_in_alarm_judgment_rules()
+    {
+        var before = ApplicationTestSnapshots.Create();
+        before.Stations.Single().Alarms =
+        [
+            new StationAlarmDefinition { Id = 1, StationId = 1, Name = "电机过热", Enabled = true, PlcAddress = "M10", TriggerWhenTrue = true }
+        ];
+
+        var after = ConfigurationCandidateFactory.WithAlarm(
+            before,
+            new StationAlarmDefinition { Id = 1, StationId = 1, Name = "电机过热", Enabled = true, PlcAddress = "M12", TriggerWhenTrue = false });
+
+        var preview = ConfigurationDiffEngine.Analyze(before, after);
+        Assert.Contains(preview.Impact.AffectedJudgmentRules, r => r.Contains("plcAddress") && r.Contains("M10") && r.Contains("M12"));
+        Assert.Contains(preview.Impact.AffectedJudgmentRules, r => r.Contains("triggerWhenTrue"));
+    }
+
+    [Fact]
+    public void Configuration_simulation_evaluates_direct_plc_bit_alarms_for_both_open_and_closed_contacts()
+    {
+        var snapshot = ApplicationTestSnapshots.Create(lower: 0, upper: 10);
+        snapshot.Stations.Single().Alarms =
+        [
+            new StationAlarmDefinition { Id = 1, StationId = 1, Name = "电机过热", Enabled = true, PlcAddress = "M10", TriggerWhenTrue = true, Severity = AlarmSeverity.Critical },
+            new StationAlarmDefinition { Id = 2, StationId = 1, Name = "安全光栅", Enabled = true, PlcAddress = "M11", TriggerWhenTrue = false, Severity = AlarmSeverity.Critical }
+        ];
+
+        var sim = new ConfigurationSimulationService().Run(new ConfigurationSimulationRequest
+        {
+            Snapshot = snapshot,
+            PointRawValues = new Dictionary<string, double?> { ["ST010/压力"] = 5 },
+            DirectAlarmBits = new Dictionary<string, bool>
+            {
+                ["ST010/电机过热"] = true,
+                ["ST010/M11"] = false
+            }
+        });
+
+        Assert.Contains(sim.Steps, s => s.Name == "AlarmJudgement" && s.Subject == "ST010/电机过热" && s.Message.Contains("将触发"));
+        Assert.Contains(sim.Steps, s => s.Name == "AlarmJudgement" && s.Subject == "ST010/安全光栅" && s.Message.Contains("将触发"));
+    }
+
     private sealed class StubVersionService(
         ConfigurationVersionSnapshot source,
         ConfigurationVersionSnapshot draft) : IConfigurationVersionService

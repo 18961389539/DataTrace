@@ -107,7 +107,7 @@ public static class StationHealthInspector
         if (plc is not null)
         {
             var conflictFindings = BuildConflictFindings(
-                plc, target, ownUsages, peerUsages, heartbeatUsages, reservedOccupancies, conflictTagNames);
+                plc, target, allStations, ownUsages, peerUsages, heartbeatUsages, reservedOccupancies, conflictTagNames);
             foreach (var finding in conflictFindings)
             {
                 AddFinding(buckets[StationHealthCheckKeys.AddressConflict], finding);
@@ -169,6 +169,10 @@ public static class StationHealthInspector
 
         // 9. MES 配置：未启用以「未启用」展示；启用后检查端点与末站映射。
         BuildMesFindings(target, allStations, settings, buckets[StationHealthCheckKeys.Mes]);
+
+        // 10. 设备状态与直连 PLC 报警：试读校验、未定义状态码与多离散位合并优化建议。
+        BuildDeviceStateFindings(target, plc, trial, buckets[StationHealthCheckKeys.Basic]);
+        BuildAlarmFindings(target, plc, trial, buckets[StationHealthCheckKeys.Alarms]);
 
         var checks = new List<StationHealthCheck>
         {
@@ -660,6 +664,7 @@ public static class StationHealthInspector
     private static List<StationHealthFinding> BuildConflictFindings(
         PlcConnection plc,
         Station target,
+        IReadOnlyList<Station> allStations,
         IReadOnlyList<PlcAddressUsage> ownUsages,
         IReadOnlyList<PlcAddressUsage> peerUsages,
         IReadOnlyList<PlcAddressUsage> heartbeatUsages,
@@ -690,6 +695,13 @@ public static class StationHealthInspector
                 }
 
                 if (!left.Usage.Occupancy.Overlaps(right.Usage.Occupancy))
+                {
+                    continue;
+                }
+
+                // 两条设备报警如果落在同一个字的不同位（如 D500.0 与 D500.1），属于推荐的单字打包读取，不判冲突。
+                if (left.Usage.Category == "设备报警" && right.Usage.Category == "设备报警"
+                    && AreDistinctBitsInSameWord(brand, target, allStations, left.Usage, right.Usage))
                 {
                     continue;
                 }
@@ -753,6 +765,17 @@ public static class StationHealthInspector
                         StationHealthActionKinds.OpenTab,
                         null,
                         2));
+                }
+                else if (movableOwn && movable.Category == "设备报警")
+                {
+                    var alarm = target.Alarms.FirstOrDefault(a =>
+                        string.Equals(a.Name, movable.Name, StringComparison.OrdinalIgnoreCase));
+                    actions.Add(new StationHealthAction(
+                        "定位报警",
+                        StationHealthActionKinds.EditAlarm,
+                        movable.Name,
+                        3,
+                        alarm is { Id: > 0 } ? alarm.Id : null));
                 }
                 else
                 {
@@ -996,6 +1019,7 @@ public static class StationHealthInspector
     private static string FieldForFixedCategory(string category) => category switch
     {
         "触发 / 响应地址" => "trigger",
+        "设备状态地址" => "deviceState",
         "托盘码地址" => "pallet",
         "有料地址" => "occupied",
         "确认请求地址" or "确认响应地址" or "事件号地址" => "trigger",
@@ -1006,8 +1030,197 @@ public static class StationHealthInspector
     private static int FieldTabForFixedCategory(string category) => category switch
     {
         "曲线数据区域" => 2,
+        "设备报警" => 3,
         _ => 0
     };
+
+    private static bool AreDistinctBitsInSameWord(
+        PlcBrand brand,
+        Station target,
+        IReadOnlyList<Station> allStations,
+        PlcAddressUsage leftUsage,
+        PlcAddressUsage rightUsage)
+    {
+        string? FindAddress(PlcAddressUsage usage)
+        {
+            var sourceStation = string.IsNullOrWhiteSpace(usage.StationCode)
+                ? target
+                : allStations.FirstOrDefault(s => string.Equals(s.Code, usage.StationCode, StringComparison.OrdinalIgnoreCase));
+            return sourceStation?.Alarms
+                .FirstOrDefault(a => string.Equals(a.Name, usage.Name, StringComparison.OrdinalIgnoreCase))
+                ?.PlcAddress;
+        }
+
+        var leftAddr = FindAddress(leftUsage);
+        var rightAddr = FindAddress(rightUsage);
+        if (string.IsNullOrWhiteSpace(leftAddr) || string.IsNullOrWhiteSpace(rightAddr))
+        {
+            return false;
+        }
+
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, leftAddr, out var leftParsed, out _)
+            || !PlcAddressValidator.TryValidateBitOrWord(brand, rightAddr, out var rightParsed, out _))
+        {
+            return false;
+        }
+
+        if (!leftParsed.IsBit || !rightParsed.IsBit)
+        {
+            return false;
+        }
+
+        var range = PlcAddressRanges.For(brand, leftParsed.Area);
+        return range is { IsBitArea: false } && leftParsed.BitIndex != rightParsed.BitIndex;
+    }
+
+    private static void BuildDeviceStateFindings(
+        Station target,
+        PlcConnection? plc,
+        StationTrialResult? trial,
+        List<StationHealthFinding> findings)
+    {
+        if (string.IsNullOrWhiteSpace(target.DeviceStateAddress))
+        {
+            return;
+        }
+
+        if (plc is null
+            || !PlcAddressValidator.TryValidate(plc.Brand, target.DeviceStateAddress, out _, out _))
+        {
+            return;
+        }
+
+        if (trial is null)
+        {
+            AddFinding(findings, new StationHealthFinding(
+                StationHealthCheckKeys.Basic,
+                StationHealthGrade.Unverified,
+                "设备状态地址待试读验证",
+                $"已配置 7 态设备状态地址「{target.DeviceStateAddress.Trim()}」（Int16），尚未通过试读确认能否正常读回状态码。",
+                "点击「试读一次」确认读回的寄存器值在 0–6 约定范围内。",
+                [
+                    new StationHealthAction("试读验证", StationHealthActionKinds.TrialRead, "trial", 0),
+                    new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0)
+                ]));
+            return;
+        }
+
+        if (!trial.Ok)
+        {
+            return;
+        }
+
+        if (!string.IsNullOrWhiteSpace(trial.DeviceStateError))
+        {
+            AddFinding(findings, new StationHealthFinding(
+                StationHealthCheckKeys.Basic,
+                StationHealthGrade.MustFix,
+                "设备状态地址试读失败",
+                $"设备状态地址「{target.DeviceStateAddress.Trim()}」试读失败：{trial.DeviceStateError}",
+                "检查该 Int16 字地址是否存在越界或连接异常，修正后重新试读。",
+                [
+                    new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0),
+                    new StationHealthAction("重新试读", StationHealthActionKinds.TrialRead, "trial", 0)
+                ]));
+        }
+        else if (trial.DeviceStateCode is { } code && !StationDeviceStateRules.TryDecode(code, out _))
+        {
+            AddFinding(findings, new StationHealthFinding(
+                StationHealthCheckKeys.Basic,
+                StationHealthGrade.Suggestion,
+                $"设备状态寄存器读到未定义状态码 {code}",
+                $"当前设备状态地址「{target.DeviceStateAddress.Trim()}」读回值为 {code}（{trial.DeviceStateRawText}），不在 0–6 七态约定内。",
+                "请与 PLC 程序核对状态码定义（0=离线、1=自动运行、2=待料/堵料、3=换型/调试、4=人工暂停、5=设备故障、6=急停），或确认地址是否指错寄存器。",
+                [new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0)]));
+        }
+    }
+
+    private static void BuildAlarmFindings(
+        Station target,
+        PlcConnection? plc,
+        StationTrialResult? trial,
+        List<StationHealthFinding> findings)
+    {
+        var directAlarms = target.Alarms
+            .Where(a => a is not null && a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress))
+            .ToList();
+        if (directAlarms.Count == 0)
+        {
+            return;
+        }
+
+        // 若启用了 >= 3 条离散纯位报警（如 M10、M11、M12），提示可用字内位（如 D500.0..D500.15）合并成单次 PLC 字读。
+        if (plc is not null)
+        {
+            var pureBitCount = directAlarms.Count(a =>
+                PlcAddressValidator.TryValidateBitOrWord(plc.Brand, a.PlcAddress, out var parsed, out _)
+                && parsed.IsBit
+                && PlcAddressRanges.For(plc.Brand, parsed.Area) is { IsBitArea: true });
+            if (pureBitCount >= 3)
+            {
+                AddFinding(findings, new StationHealthFinding(
+                    StationHealthCheckKeys.Alarms,
+                    StationHealthGrade.Suggestion,
+                    $"可考虑将 {pureBitCount} 条离散位报警合并为字内位读取",
+                    $"当前工站配置了 {pureBitCount} 条独立纯位地址报警，每次轮询需逐位发送 PLC 读取请求；而同一字内位（如 D500.0～D500.15）会自动合并成 1 次字读取。",
+                    "若 PLC 程序方便映射，建议将多条报警位汇总到连续状态字中按字内位读取，降低总线占用；当前配置仍可正常工作。",
+                    [new StationHealthAction("定位到报警页签", StationHealthActionKinds.OpenTab, null, 3)]));
+            }
+        }
+
+        if (trial is null)
+        {
+            var first = directAlarms[0];
+            AddFinding(findings, new StationHealthFinding(
+                StationHealthCheckKeys.Alarms,
+                StationHealthGrade.Unverified,
+                $"{directAlarms.Count} 条 PLC 设备报警待试读验证",
+                $"已启用 {directAlarms.Count} 条直连 PLC 地址报警（如「{first.Name}」{first.PlcAddress}），尚未通过试读确认读回值与触发电平。",
+                "点击「试读一次」查看各报警位当前 True/False 与触发状态，也可在编辑弹窗内单点试读。",
+                [
+                    new StationHealthAction("试读验证", StationHealthActionKinds.TrialRead, "trial", 3),
+                    new StationHealthAction("定位到报警页签", StationHealthActionKinds.OpenTab, null, 3)
+                ]));
+            return;
+        }
+
+        if (!trial.Ok)
+        {
+            return;
+        }
+
+        foreach (var alarm in directAlarms)
+        {
+            var read = trial.DeviceAlarms.FirstOrDefault(item =>
+                string.Equals(item.Name, alarm.Name, StringComparison.OrdinalIgnoreCase));
+            if (read is null)
+            {
+                AddFinding(findings, new StationHealthFinding(
+                    StationHealthCheckKeys.Alarms,
+                    StationHealthGrade.Unverified,
+                    $"报警「{alarm.Name}」待试读验证",
+                    $"最近一次试读未包含新加/修改的 PLC 报警「{alarm.Name}」（{alarm.PlcAddress}）。",
+                    "重新点击「试读一次」确认地址可读。",
+                    [
+                        new StationHealthAction("试读验证", StationHealthActionKinds.TrialRead, "trial", 3),
+                        new StationHealthAction("定位报警", StationHealthActionKinds.EditAlarm, alarm.Name, 3, alarm.Id > 0 ? alarm.Id : null)
+                    ]));
+            }
+            else if (!string.IsNullOrWhiteSpace(read.Error))
+            {
+                AddFinding(findings, new StationHealthFinding(
+                    StationHealthCheckKeys.Alarms,
+                    StationHealthGrade.MustFix,
+                    $"报警「{alarm.Name}」试读失败",
+                    $"报警「{alarm.Name}」（地址 {alarm.PlcAddress}）试读失败：{read.Error}",
+                    "检查位/字地址写法及 PLC 中对应继电器/DB 块是否存在，修正后重新试读。",
+                    [
+                        new StationHealthAction("定位报警", StationHealthActionKinds.EditAlarm, alarm.Name, 3, alarm.Id > 0 ? alarm.Id : null),
+                        new StationHealthAction("重新试读", StationHealthActionKinds.TrialRead, "trial", 3)
+                    ]));
+            }
+        }
+    }
 
     private static string FormatTagTypeLabel(TagDefinition tag)
         => tag.DataType == PlcDataType.String && tag.Length > 0
@@ -1334,6 +1547,11 @@ public static class StationHealthInspector
             }
 
             actions.Add(new StationHealthAction(label, StationHealthActionKinds.LocateField, field, 0));
+        }
+
+        if (key == StationHealthCheckKeys.Basic && message.Contains("设备状态", StringComparison.Ordinal))
+        {
+            actions.Add(new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0));
         }
 
         if (key == StationHealthCheckKeys.PlcCommunication)

@@ -165,3 +165,19 @@ public interface IMesOutboxRelay
 {
     Task<int> RelayPendingAsync(int takePerMonth, CancellationToken cancellationToken = default);
 }
+
+/// <summary>MES 出站处理器运行时选项（响应流限长等）。</summary>
+public sealed class MesOutboxProcessorOptions
+{
+    public const string SectionName = "Mes:Outbox";
+
+    /// <summary>单次 MES 响应（投递与回查共用）最大允许读取字节数，默认 64 KiB。</summary>
+    public int MaxResponseBytes { get; set; } = Domain.Constants.SystemDefaults.MesOutboxMaxResponseBytes;
+
+    public MesOutboxProcessorOptions Normalize() => new()
+    {
+        MaxResponseBytes = MaxResponseBytes is >= 256 and <= 16 * 1024 * 1024
+            ? MaxResponseBytes
+            : Domain.Constants.SystemDefaults.MesOutboxMaxResponseBytes
+    };
+}

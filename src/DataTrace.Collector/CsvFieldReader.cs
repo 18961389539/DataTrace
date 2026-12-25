@@ -157,9 +157,15 @@ public static class CsvFieldReader
         }
 
         var data = rows[1];
+        if (data.Count != header.Count)
+        {
+            error = $"数据行列数与表头不一致：期望 {header.Count} 列，实际 {data.Count} 列";
+            return false;
+        }
+
         for (var i = 0; i < header.Count; i++)
         {
-            row[header[i]] = i < data.Count ? data[i] : "";
+            row[header[i]] = data[i];
         }
 
         error = null;

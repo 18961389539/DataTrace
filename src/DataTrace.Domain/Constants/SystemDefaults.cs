@@ -54,6 +54,9 @@ public static class SystemDefaults
     /// <summary>MES 响应摘要入库截断长度（字符）。</summary>
     public const int MesOutboxResponseSummaryLimit = 200;
 
+    /// <summary>MES 响应流默认最大读取字节数（64 KiB），防止大响应体撑爆内存。</summary>
+    public const int MesOutboxMaxResponseBytes = 64 * 1024;
+
     /// <summary>同一工站连续这么多件 NG 就呼叫。</summary>
     public const int ConsecutiveNgAlarmCount = 3;
 

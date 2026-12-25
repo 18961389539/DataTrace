@@ -16,7 +16,7 @@ public sealed class CatalogTools(IConfigRepository config, McpCallContext call, 
             .OrderBy(s => s.Sequence)
             .Select(s => new StationDto(
                 s.Id, s.Code, s.Name, s.Sequence, s.Enabled, s.IsFirstStation, s.IsLastStation,
-                s.Tags.Count, s.Curves.Count))
+                s.Tags.Count, s.Curves.Count, s.DeviceStateAddress, s.Alarms.Count))
             .ToList());
 
     private async Task<IReadOnlyList<StationDto>> GetCachedStationsAsync(

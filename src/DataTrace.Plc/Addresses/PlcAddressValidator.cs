@@ -19,6 +19,18 @@ public static class PlcAddressValidator
 
     /// <summary>校验地址文本并返回解析结果。</summary>
     public static bool TryValidate(PlcBrand brand, string? text, out PlcAddress address, out string? error)
+        => TryValidateCore(brand, text, allowBitAddress: false, out address, out error);
+
+    /// <summary>校验位或字地址（设备报警地址允许位地址如 M10、D100.3、DB1.DBX0.0、0x00010 或单字地址）。</summary>
+    public static bool TryValidateBitOrWord(PlcBrand brand, string? text, out PlcAddress address, out string? error)
+        => TryValidateCore(brand, text, allowBitAddress: true, out address, out error);
+
+    private static bool TryValidateCore(
+        PlcBrand brand,
+        string? text,
+        bool allowBitAddress,
+        out PlcAddress address,
+        out string? error)
     {
         address = null!;
         error = null;
@@ -37,7 +49,7 @@ public static class PlcAddressValidator
             return false;
         }
 
-        if (address.IsBit)
+        if (address.IsBit && !allowBitAddress)
         {
             error = $"位地址暂不支持，{PlcAddressExamples.BitHint(brand)}";
             return false;
@@ -46,7 +58,7 @@ public static class PlcAddressValidator
         // 超出品牌地址空间的写法（如 D70000）同样禁止保存：采集侧按范围校验会直接拒读。
         if (!PlcAddressRanges.TryValidate(
                 brand, address.Area, address.Offset, length: 1, address.OffsetUnit,
-                address.BitIndex, isBit: false, out var rangeError))
+                address.BitIndex, isBit: address.IsBit, out var rangeError))
         {
             error = $"地址超出驱动支持范围：{rangeError}";
             return false;

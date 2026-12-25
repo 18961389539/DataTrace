@@ -18,6 +18,10 @@ public sealed class ConfigurationSimulationRequest
     public IReadOnlyDictionary<string, float[]> CurveSeriesValues { get; init; }
         = new Dictionary<string, float[]>(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>直连 PLC 报警位模拟状态，键支持 <c>工站编码/报警名称</c> 或 <c>工站编码/PLC地址</c>（忽略大小写）。</summary>
+    public IReadOnlyDictionary<string, bool> DirectAlarmBits { get; init; }
+        = new Dictionary<string, bool>(StringComparer.OrdinalIgnoreCase);
+
     public string? RecipeCode { get; init; }
 
     public bool SimulatePlcReadFailure { get; init; }
@@ -212,6 +216,29 @@ public sealed class ConfigurationSimulationService : IConfigurationSimulationSer
             {
                 if (alarm is null || !alarm.Enabled)
                 {
+                    continue;
+                }
+
+                if (!string.IsNullOrWhiteSpace(alarm.PlcAddress))
+                {
+                    var addrText = alarm.PlcAddress.Trim();
+                    var byNameKey = $"{station.Code}/{alarm.Name}";
+                    var byAddrKey = $"{station.Code}/{addrText}";
+                    var hasBit = request.DirectAlarmBits.TryGetValue(byNameKey, out var bitVal)
+                                 || request.DirectAlarmBits.TryGetValue(byAddrKey, out bitVal);
+                    if (!hasBit)
+                    {
+                        steps.Add(new ConfigurationSimulationStep("AlarmJudgement", byNameKey, true,
+                            $"直连报警 {byNameKey}（PLC {addrText}）未提供模拟位值，保持未触发"));
+                        continue;
+                    }
+
+                    var bitTriggered = alarm.TriggerWhenTrue ? bitVal : !bitVal;
+                    var expectedText = alarm.TriggerWhenTrue ? "True" : "False";
+                    steps.Add(new ConfigurationSimulationStep("AlarmJudgement", byNameKey, true,
+                        bitTriggered
+                            ? $"直连报警 {byNameKey} 将触发：PLC {addrText} = {bitVal}（触发={expectedText}，级别 {alarm.Severity}）"
+                            : $"直连报警 {byNameKey} 未触发：PLC {addrText} = {bitVal}（触发={expectedText}）"));
                     continue;
                 }
 

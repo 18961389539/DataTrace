@@ -371,4 +371,41 @@ public class PlcAddressMemoryMapTests
         Assert.Equal("D104～D105", tagBlocks[1].RangeText);
         Assert.Empty(split.Errors);
     }
+
+    [Fact]
+    public void Memory_map_allows_distinct_bits_in_same_word_alarm_without_overlap_and_links_to_alarm_tab()
+    {
+        var connection = Keyence();
+        var station = new Station
+        {
+            Id = 10,
+            PlcConnectionId = 1,
+            Code = "ST010",
+            Name = "压装工站",
+            Sequence = 10,
+            DeviceStateAddress = "D400",
+            Alarms =
+            [
+                new StationAlarmDefinition { Id = 1, StationId = 10, Name = "电机过热", Enabled = true, PlcAddress = "D500.0" },
+                new StationAlarmDefinition { Id = 2, StationId = 10, Name = "伺服报警", Enabled = true, PlcAddress = "D500.1" }
+            ],
+            Enabled = true
+        };
+
+        var map = StationAddressConflictScanner.BuildMemoryMap(connection, [station]);
+
+        Assert.Equal(0, map.OverlapCount);
+        var alarmRows = map.Rows.Where(r => r.Category == "设备报警").ToList();
+        Assert.Equal(2, alarmRows.Count);
+        Assert.All(alarmRows, row =>
+        {
+            Assert.Equal(PlcAddressMapRowStatus.Used, row.Status);
+            Assert.Equal("/config/stations?station=10&tab=3", row.TargetUrl);
+        });
+        Assert.Contains(alarmRows, r => r.OwnerLabel.Contains("D500.0"));
+        Assert.Contains(alarmRows, r => r.OwnerLabel.Contains("D500.1"));
+
+        var stateRow = Assert.Single(map.Rows, r => r.Category == "设备状态地址");
+        Assert.Equal("/config/stations?station=10&tab=0", stateRow.TargetUrl);
+    }
 }

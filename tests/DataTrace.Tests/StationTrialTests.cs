@@ -379,6 +379,109 @@ public class StationTrialTests
         Assert.False(Assert.Single(result.Curves).ReadOk);
     }
 
+    [Theory]
+    [InlineData(0, StationDeviceState.Offline, "离线/未就绪")]
+    [InlineData(1, StationDeviceState.Running, "自动运行")]
+    [InlineData(2, StationDeviceState.IdleStarvedOrBlocked, "待料/堵料")]
+    [InlineData(3, StationDeviceState.ChangeoverOrManual, "换型/调试")]
+    [InlineData(4, StationDeviceState.Paused, "人工暂停")]
+    [InlineData(5, StationDeviceState.Fault, "设备故障")]
+    [InlineData(6, StationDeviceState.EmergencyStop, "急停")]
+    public async Task Reads_optional_int16_device_state_register_across_seven_states(
+        short rawCode,
+        StationDeviceState expectedState,
+        string expectedText)
+    {
+        var driver = new TrialDriver();
+        driver.Set(100, 1);
+        driver.Set(150, (ushort)rawCode);
+        driver.Set(200, ValueCodec.EncodeAscii("PLT1", 4, highByteFirst: true));
+
+        await using var queue = new PlcRequestQueue(driver);
+        var station = StationWith();
+        station.DeviceStateAddress = "D150";
+
+        var result = await Reader(new TrialQueueAccess { Queue = queue }).ReadAsync(station, Connection());
+
+        Assert.Null(result.Error);
+        Assert.Null(result.DeviceStateError);
+        Assert.Equal("D150", result.DeviceStateAddress);
+        Assert.Equal(rawCode, result.DeviceStateCode);
+        Assert.Contains(expectedText, result.DeviceStateText);
+        Assert.True(StationDeviceStateRules.TryDecode(result.DeviceStateCode!.Value, out var decoded));
+        Assert.Equal(expectedState, decoded);
+        Assert.Equal(0, driver.WriteCount);
+    }
+
+    [Fact]
+    public async Task Undefined_device_state_code_is_reported_without_failing_trial()
+    {
+        var driver = new TrialDriver();
+        driver.Set(100, 1);
+        driver.Set(150, 99);
+        driver.Set(200, ValueCodec.EncodeAscii("PLT1", 4, highByteFirst: true));
+
+        await using var queue = new PlcRequestQueue(driver);
+        var station = StationWith();
+        station.DeviceStateAddress = "D150";
+
+        var result = await Reader(new TrialQueueAccess { Queue = queue }).ReadAsync(station, Connection());
+
+        Assert.Null(result.Error);
+        Assert.Equal((short)99, result.DeviceStateCode);
+        Assert.Contains("99", result.DeviceStateText);
+        Assert.Contains("未知状态", result.DeviceStateText);
+        Assert.Equal(0, driver.WriteCount);
+    }
+
+    [Fact]
+    public async Task Reads_direct_plc_bit_and_word_bit_device_alarms_in_trial_without_writing()
+    {
+        var driver = new TrialDriver();
+        driver.Set(100, 1);
+        driver.Set(11, 1);         // M11 = True
+        driver.Set(150, 0b0000);   // D150.3 = False
+        driver.Set(200, ValueCodec.EncodeAscii("PLT1", 4, highByteFirst: true));
+
+        await using var queue = new PlcRequestQueue(driver);
+        var station = StationWith();
+        station.Alarms =
+        [
+            new StationAlarmDefinition
+            {
+                Id = 1,
+                StationId = station.Id,
+                Name = "电机过热",
+                Enabled = true,
+                PlcAddress = "M11",
+                TriggerWhenTrue = true
+            },
+            new StationAlarmDefinition
+            {
+                Id = 2,
+                StationId = station.Id,
+                Name = "变频器故障",
+                Enabled = true,
+                PlcAddress = "D150.3",
+                TriggerWhenTrue = true
+            }
+        ];
+
+        var result = await Reader(new TrialQueueAccess { Queue = queue }).ReadAsync(station, Connection());
+
+        Assert.Null(result.Error);
+        Assert.Equal(2, result.DeviceAlarms.Count);
+        var motor = Assert.Single(result.DeviceAlarms, a => a.Name == "电机过热");
+        Assert.Equal("M11", motor.Address);
+        Assert.True(motor.Active);
+        Assert.Equal("True (1)", motor.RawText);
+        var vfd = Assert.Single(result.DeviceAlarms, a => a.Name == "变频器故障");
+        Assert.Equal("D150.3", vfd.Address);
+        Assert.False(vfd.Active);
+        Assert.Equal("False (0)", vfd.RawText);
+        Assert.Equal(0, driver.WriteCount);
+    }
+
     // ---------- 替身 ----------
 
     private static StationTrialReader Reader(TrialQueueAccess access)

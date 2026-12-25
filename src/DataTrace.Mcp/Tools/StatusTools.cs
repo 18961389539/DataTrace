@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using DataTrace.Application.Realtime;
+using DataTrace.Domain.Enums;
 using DataTrace.Mcp.Models;
 using Microsoft.AspNetCore.Authorization;
 using ModelContextProtocol.Server;
@@ -61,7 +62,11 @@ public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, Tool
                 s.LastTags.Select(t => new LiveTagDto(
                     t.Name, t.Display, t.Unit, t.NumericValue, t.TextValue, t.OutOfLimit, t.Warning)).ToList(),
                 s.LastCurves.Select(c => new LiveCurveDto(
-                    c.Name, c.Judgement?.ToString(), c.JudgementReason)).ToList())).ToList(),
+                    c.Name, c.Judgement?.ToString(), c.JudgementReason)).ToList(),
+                s.DeviceStateCode,
+                s.DeviceStateCode is { } dsCode ? StationDeviceStateRules.FormatCode(dsCode) : null,
+                s.LiveDeviceAlarms.Select(a => new LiveDeviceAlarmDto(
+                    a.Name, a.Address, a.Active, a.RawValue, a.ObservedAt)).ToList())).ToList(),
             hub.Plcs.Select(p => new PlcStatusDto(
                 p.PlcConnectionId, p.Name, p.Connected, call.SanitizeError(p.LastError))).ToList(),
             hub.Recent.Select(r => new CollectFeedItemDto(

@@ -242,6 +242,146 @@ public static class PlcAddressConflictAnalyzer
             .ToList();
     }
 
+    /// <summary>
+    /// 面向「PLC 设备报警（M10 / D100.3 / DB1.DBX0.0 / D500）」的冲突分析：
+    /// 自动排除正在编辑的报警自身，并允许同一字内不同位（如 D500.0 与 D500.1）共享单字读取；
+    /// 仅当完全相同位、与整字重叠或与点位/触发/托盘码/曲线/设备状态/心跳等非报警区重叠时告警。
+    /// </summary>
+    public static IReadOnlyList<PlcAddressConflict> AnalyzeAlarm(
+        PlcBrand brand,
+        string? addressText,
+        int? excludeAlarmId,
+        string? excludeAlarmName,
+        Station? currentStation,
+        IReadOnlyList<Station>? peerStations,
+        PlcConnection? connection)
+    {
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, addressText, out var parsedCandidate, out _)
+            || !PlcAddressOccupancy.TryComputeBitOrWord(brand, addressText, out var candidate, out _))
+        {
+            return [];
+        }
+
+        var stationClone = currentStation;
+        if (currentStation is not null && (excludeAlarmId is > 0 || !string.IsNullOrWhiteSpace(excludeAlarmName)))
+        {
+            // 在分析中过滤掉正在编辑的报警本身，避免自己与自己冲突。
+            stationClone = new Station
+            {
+                Id = currentStation.Id,
+                PlcConnectionId = currentStation.PlcConnectionId,
+                Code = currentStation.Code,
+                Name = currentStation.Name,
+                TriggerAddress = currentStation.TriggerAddress,
+                DeviceStateAddress = currentStation.DeviceStateAddress,
+                ConfirmationRequestAddress = currentStation.ConfirmationRequestAddress,
+                ConfirmationAckAddress = currentStation.ConfirmationAckAddress,
+                EventIdAddress = currentStation.EventIdAddress,
+                PalletCodeAddress = currentStation.PalletCodeAddress,
+                PalletCodeDataType = currentStation.PalletCodeDataType,
+                PalletCodeLength = currentStation.PalletCodeLength,
+                Positions = currentStation.Positions,
+                Tags = currentStation.Tags,
+                Curves = currentStation.Curves,
+                Alarms = (currentStation.Alarms ?? [])
+                    .Where(a => !(excludeAlarmId is > 0 && a.Id == excludeAlarmId.Value)
+                                && !(!string.IsNullOrWhiteSpace(excludeAlarmName)
+                                     && a.Id == 0
+                                     && string.Equals(a.Name?.Trim(), excludeAlarmName.Trim(), StringComparison.OrdinalIgnoreCase)))
+                    .ToList()
+            };
+        }
+
+        var usages = CollectUsages(brand, excludeTagId: null, stationClone?.Tags?.ToList(), stationClone, peerStations, connection);
+        var peerAlarmLookup = BuildAlarmAddressLookup(brand, stationClone, peerStations);
+        var currentCode = currentStation?.Code;
+        var conflicts = new List<PlcAddressConflict>();
+
+        foreach (var usage in usages)
+        {
+            if (!candidate.Overlaps(usage.Occupancy))
+            {
+                continue;
+            }
+
+            if (usage.Category == "设备报警"
+                && peerAlarmLookup.TryGetValue((usage.StationCode ?? "", usage.Name), out var otherParsed))
+            {
+                if (SameAlarmBitOrWord(parsedCandidate, otherParsed))
+                {
+                    var message = BuildMessage(candidate, usage, PlcAddressConflictKind.ExactDuplicate, currentCode);
+                    conflicts.Add(new PlcAddressConflict(
+                        PlcAddressConflictSeverity.Warning,
+                        PlcAddressConflictKind.ExactDuplicate,
+                        usage.Category,
+                        usage.Name,
+                        usage.Occupancy.RangeText,
+                        message,
+                        usage.StationCode));
+                    continue;
+                }
+
+                // 同一个字里不同位（例如 D500.0 与 D500.1）共享一次 PLC 字读是推荐做法，不判冲突。
+                if (parsedCandidate.IsBit && otherParsed.IsBit
+                    && PlcAddressRanges.For(brand, parsedCandidate.Area) is { IsBitArea: false })
+                {
+                    continue;
+                }
+            }
+
+            var exact = candidate.SameRange(usage.Occupancy);
+            var (severity, kind) = usage.IsWrite
+                ? (PlcAddressConflictSeverity.HighRisk, PlcAddressConflictKind.WriteRegionOverlap)
+                : exact
+                    ? (PlcAddressConflictSeverity.Warning, PlcAddressConflictKind.ExactDuplicate)
+                    : (PlcAddressConflictSeverity.StrongWarning, PlcAddressConflictKind.PartialOverlap);
+
+            var msg = BuildMessage(candidate, usage, kind, currentCode);
+            conflicts.Add(new PlcAddressConflict(
+                severity, kind, usage.Category, usage.Name, usage.Occupancy.RangeText, msg, usage.StationCode));
+        }
+
+        return conflicts
+            .OrderByDescending(c => c.Severity)
+            .ThenBy(c => c.Message, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    private static Dictionary<(string StationCode, string Name), PlcAddress> BuildAlarmAddressLookup(
+        PlcBrand brand,
+        Station? currentStation,
+        IReadOnlyList<Station>? peerStations)
+    {
+        var map = new Dictionary<(string StationCode, string Name), PlcAddress>();
+        void AddStation(Station? s, string code)
+        {
+            if (s is null) return;
+            foreach (var alarm in s.Alarms ?? [])
+            {
+                if (alarm is null || string.IsNullOrWhiteSpace(alarm.PlcAddress)) continue;
+                if (PlcAddressValidator.TryValidateBitOrWord(brand, alarm.PlcAddress, out var parsed, out _))
+                {
+                    map[(code, alarm.Name ?? "")] = parsed;
+                }
+            }
+        }
+
+        AddStation(currentStation, "");
+        foreach (var peer in peerStations ?? [])
+        {
+            AddStation(peer, peer?.Code ?? "");
+        }
+
+        return map;
+    }
+
+    private static bool SameAlarmBitOrWord(PlcAddress left, PlcAddress right)
+        => string.Equals(left.Area, right.Area, StringComparison.OrdinalIgnoreCase)
+           && left.OffsetUnit == right.OffsetUnit
+           && left.Offset == right.Offset
+           && left.IsBit == right.IsBit
+           && (!left.IsBit || left.BitIndex == right.BitIndex);
+
     private static void AddTagUsage(
         List<PlcAddressUsage> usages,
         PlcBrand brand,
@@ -290,6 +430,31 @@ public static class PlcAddressConflictAnalyzer
             usages, brand, "触发 / 响应地址", "", stationCode,
             isWrite: true, station.TriggerAddress, PlcDataType.Int16, 0,
             stationId: station.Id, typeText: "Int16");
+
+        // 可选设备状态地址（只读 Int16 寄存器，7 态设备状态）。
+        if (!string.IsNullOrWhiteSpace(station.DeviceStateAddress))
+        {
+            AddUsage(
+                usages, brand, "设备状态地址", "", stationCode,
+                isWrite: false, station.DeviceStateAddress, PlcDataType.Int16, 0,
+                stationId: station.Id, typeText: "Int16");
+        }
+
+        // 可选独立 PLC 设备报警（支持 M10 等位地址、D100.3 字内位或单字地址，只读）。
+        foreach (var alarm in station.Alarms ?? [])
+        {
+            if (alarm is null || string.IsNullOrWhiteSpace(alarm.PlcAddress))
+            {
+                continue;
+            }
+
+            if (PlcAddressOccupancy.TryComputeBitOrWord(brand, alarm.PlcAddress, out var alarmOccupancy, out var isBit))
+            {
+                usages.Add(new PlcAddressUsage(
+                    "设备报警", alarm.Name ?? "", stationCode, IsWrite: false,
+                    alarmOccupancy, station.Id, null, isBit ? "Bool/位" : "Int16"));
+            }
+        }
 
         // 确认握手：确认请求由上位机写入（5 字），确认回执与事件号由 PLC 提供（只读）。
         AddUsageWords(

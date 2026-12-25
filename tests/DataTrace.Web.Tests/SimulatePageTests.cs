@@ -349,4 +349,35 @@ public class SimulatePageTests : WebTestBase
         Assert.Empty(Simulator.RunningChanges);
         Assert.Empty(Config.SavedSettings);
     }
+
+    [Fact]
+    public async Task SimulatorInjectsSevenStateDeviceStatusAndDirectBitAlarmIntoDriverMemory()
+    {
+        var station = St(1, "ST010", 1, plcId: 1);
+        station.DeviceStateAddress = "D1050";
+        station.Alarms =
+        [
+            new StationAlarmDefinition
+            {
+                Id = 1,
+                StationId = station.Id,
+                Name = "电机过热",
+                Enabled = true,
+                PlcAddress = "M10",
+                TriggerWhenTrue = true
+            }
+        ];
+
+        var cut = Render(stations: [station]);
+
+        Assert.Contains("设备状态与位报警联调", cut.Markup);
+        await cut.InvokeAsync(() => cut.FindAll("button").First(b => b.TextContent.Contains("5:设备故障")).Click());
+        Assert.True(Simulators.TryGet(1, out var driver));
+        Assert.Equal((short)5, (short)driver!.GetWord("D1050"));
+
+        await cut.InvokeAsync(() => cut.FindComponents<MudBlazor.MudSwitch<bool>>()
+            .Single(s => (s.Instance.Label ?? "").Contains("电机过热"))
+            .Instance.ValueChanged.InvokeAsync(true));
+        Assert.True(driver.GetBit("M10"));
+    }
 }

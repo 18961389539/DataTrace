@@ -564,6 +564,405 @@ public sealed class CollectionDualStorageP03Tests
         Assert.Single(await emergency.ListEntriesAsync());
     }
 
+    [Fact]
+    public async Task Emergency_single_item_failure_does_not_block_independent_sessions_persists_backoff_across_restart_and_recovers()
+    {
+        using var emergencyWorkspace = new TempWorkspace();
+        var tier = new EmergencyCacheTier(
+            "local-emergency",
+            Path.Combine(emergencyWorkspace.Root, "emergency"),
+            1024 * 1024, 1024 * 1024, IsNetwork: false);
+        var emergencyStore = new FileEmergencyCacheStore([tier]);
+
+        var failSessionA = true;
+        var attempts = new List<string>();
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 10, 20, 8, 30, 0, TimeSpan.Zero));
+
+        await using var harness = await CollectHarness.CreateAsync(configureServices: services =>
+        {
+            services.RemoveAll<IEmergencyCacheStore>();
+            services.AddSingleton<IEmergencyCacheStore>(emergencyStore);
+            services.RemoveAll<ICollectWriter>();
+            services.AddScoped<ICollectWriter>(sp => new InterceptingCollectWriter(
+                sp.GetRequiredService<RuntimeStore>(),
+                req =>
+                {
+                    attempts.Add(req.Record.SerialNo);
+                    if (failSessionA && req.Record.SerialNo == "SN-A")
+                    {
+                        return new InvalidDataException("A 条目配方字段校验失败");
+                    }
+
+                    return null;
+                }));
+        });
+
+        var reqA = BuildRequest("SN-A", "P-A", stationId: 10, stationCode: "ST010", triggerTime: new DateTime(2026, 10, 20, 8, 30, 1));
+        var reqB = BuildRequest("SN-B", "P-B", stationId: 11, stationCode: "ST011", triggerTime: new DateTime(2026, 10, 20, 8, 30, 2));
+        var reqC = BuildRequest("SN-C", "P-C", stationId: 12, stationCode: "ST012", triggerTime: new DateTime(2026, 10, 20, 8, 30, 3));
+        var savedA = await emergencyStore.SaveAsync(reqA);
+        await emergencyStore.SaveAsync(reqB);
+        await emergencyStore.SaveAsync(reqC);
+
+        var options = new SpoolReplayOptions
+        {
+            YieldToRealtime = false,
+            MaxEntriesPerRun = 20,
+            EmergencyMaxFailureCount = 5,
+            EmergencyBaseBackoffSeconds = 10,
+            EmergencyMaxBackoffSeconds = 300
+        };
+        var runner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: emergencyStore,
+            timeProvider: clock);
+
+        // 首轮：A 失败但 B、C 同轮成功入库，A 保留且记录了失败次数/原因/下次重试时间。
+        Assert.Equal(2, await runner.ReplayAllAsync());
+        Assert.Equal(["SN-A", "SN-B", "SN-C"], attempts);
+
+        var remaining = Assert.Single(await emergencyStore.ListEntriesAsync());
+        Assert.Equal(savedA.Id, remaining.Id);
+        Assert.Equal(1, remaining.FailureAttempts);
+        Assert.Contains("配方字段校验失败", remaining.LastError);
+        Assert.Equal(clock.GetUtcNow().AddSeconds(10), remaining.NextAttemptAtUtc);
+        Assert.False(remaining.ReplayManualReviewRequired);
+
+        // 积压服务能查到 A 的失败原因。
+        using (var scope = harness.Provider.CreateScope())
+        {
+            var backlog = await scope.ServiceProvider.GetRequiredService<ICollectionBacklogService>().BuildAsync();
+            var itemA = Assert.Single(backlog.Items, x => x.SerialNo == "SN-A");
+            Assert.Contains("配方字段校验失败", itemA.Reason);
+            Assert.Contains("补传失败 1 次", itemA.RepairResult);
+        }
+
+        // 模拟进程重启并修复 A；但仅过了 5 秒仍在退避期，重启后的 runner 不得立即重试 A。
+        attempts.Clear();
+        failSessionA = false;
+        clock.Advance(TimeSpan.FromSeconds(5));
+        var restartedStore = new FileEmergencyCacheStore([tier]);
+        var restartedRunner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: restartedStore,
+            timeProvider: clock);
+
+        Assert.Equal(0, await restartedRunner.ReplayAllAsync());
+        Assert.Empty(attempts);
+        Assert.Single(await restartedStore.ListEntriesAsync());
+
+        // 推进时钟越过退避期后再补传：A 成功入库，三个独立会话各有一条记录。
+        clock.Advance(TimeSpan.FromSeconds(6));
+        Assert.Equal(1, await restartedRunner.ReplayAllAsync());
+        Assert.Equal(["SN-A"], attempts);
+        Assert.Empty(await restartedStore.ListEntriesAsync());
+
+        var query = harness.Scope.ServiceProvider.GetRequiredService<ICollectQuery>();
+        Assert.True(await query.ExistsCollectAsync(reqA.MonthKey, "SN-A", reqA.Record.StationId, reqA.Record.TriggerTime));
+        Assert.True(await query.ExistsCollectAsync(reqB.MonthKey, "SN-B", reqB.Record.StationId, reqB.Record.TriggerTime));
+        Assert.True(await query.ExistsCollectAsync(reqC.MonthKey, "SN-C", reqC.Record.StationId, reqC.Record.TriggerTime));
+    }
+
+    [Fact]
+    public async Task Emergency_same_session_entries_never_replay_out_of_order_when_earlier_entry_fails()
+    {
+        using var emergencyWorkspace = new TempWorkspace();
+        var tier = new EmergencyCacheTier(
+            "local-emergency",
+            Path.Combine(emergencyWorkspace.Root, "emergency"),
+            1024 * 1024, 1024 * 1024, IsNetwork: false);
+        var emergencyStore = new FileEmergencyCacheStore([tier]);
+
+        var failFirstOfSessionA = true;
+        var savedOrder = new List<string>();
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 10, 20, 9, 0, 0, TimeSpan.Zero));
+
+        await using var harness = await CollectHarness.CreateAsync(configureServices: services =>
+        {
+            services.RemoveAll<IEmergencyCacheStore>();
+            services.AddSingleton<IEmergencyCacheStore>(emergencyStore);
+            services.RemoveAll<ICollectWriter>();
+            services.AddScoped<ICollectWriter>(sp => new InterceptingCollectWriter(
+                sp.GetRequiredService<RuntimeStore>(),
+                req =>
+                {
+                    if (failFirstOfSessionA && req.Record.SerialNo == "SN-SEQ-A" && req.Record.StationId == 10)
+                    {
+                        return new InvalidOperationException("工站 10 数据暂时异常");
+                    }
+
+                    savedOrder.Add($"{req.Record.SerialNo}@{req.Record.StationId}");
+                    return null;
+                }));
+        });
+
+        // 先在月库建立会话 SN-SEQ-A 的首站，模拟后续工站 10、20 的两条顺序依赖记录进入应急缓存。
+        var seedA = BuildRequest("SN-SEQ-A", "P-SEQ-A", stationId: 5, stationCode: "ST005", triggerTime: new DateTime(2026, 10, 20, 9, 0, 0));
+        using (var seedScope = harness.Provider.CreateScope())
+        {
+            await seedScope.ServiceProvider.GetRequiredService<RuntimeStore>().SaveAsync(seedA);
+        }
+
+        var sessionIdA = seedA.Record.PalletSessionId;
+        var a1 = BuildRequest("SN-SEQ-A", "P-SEQ-A", stationId: 10, stationCode: "ST010", triggerTime: new DateTime(2026, 10, 20, 9, 0, 1));
+        a1.UpsertSession!.Id = sessionIdA;
+        a1.Record.PalletSessionId = sessionIdA;
+
+        var a2Time = new DateTime(2026, 10, 20, 9, 0, 2);
+        var a2 = new CollectSaveRequest
+        {
+            MonthKey = "202610",
+            UpsertSession = new PalletSession
+            {
+                Id = sessionIdA,
+                SerialNo = "SN-SEQ-A",
+                PalletCode = "P-SEQ-A",
+                StartTime = seedA.Record.TriggerTime,
+                EndTime = a2Time.AddSeconds(1),
+                Status = SessionStatus.Closed
+            },
+            CloseSession = true,
+            RemoveActiveSession = true,
+            Record = new CollectRecord
+            {
+                PalletSessionId = sessionIdA,
+                SerialNo = "SN-SEQ-A",
+                PalletCode = "P-SEQ-A",
+                StationId = 20,
+                StationCode = "ST020",
+                TriggerTime = a2Time,
+                CompleteTime = a2Time.AddSeconds(1),
+                DurationMs = 1000,
+                ResultCode = ResultCodes.Success,
+                Judgement = Judgement.Ok,
+                RecipeCode = "P03"
+            },
+            RequiresWriteBack = true
+        };
+
+        var b1 = BuildRequest("SN-SEQ-B", "P-SEQ-B", stationId: 10, stationCode: "ST010", triggerTime: new DateTime(2026, 10, 20, 9, 0, 3));
+        await emergencyStore.SaveAsync(a1);
+        await emergencyStore.SaveAsync(a2);
+        await emergencyStore.SaveAsync(b1);
+
+        var options = new SpoolReplayOptions
+        {
+            YieldToRealtime = false,
+            MaxEntriesPerRun = 20,
+            EmergencyBaseBackoffSeconds = 10
+        };
+        var runner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: emergencyStore,
+            timeProvider: clock);
+
+        // A1 失败：独立会话 B1 正常入库，但同会话 A2 不得越序。
+        Assert.Equal(1, await runner.ReplayAllAsync());
+        Assert.Equal(["SN-SEQ-B@10"], savedOrder);
+
+        // 重启后 A1 仍在退避期时，A2 依然不得越序。
+        var restarted = new FileEmergencyCacheStore([tier]);
+        var restartedRunner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: restarted,
+            timeProvider: clock);
+        Assert.Equal(0, await restartedRunner.ReplayAllAsync());
+        Assert.Equal(["SN-SEQ-B@10"], savedOrder);
+
+        // 退避期满并修复 A1 后，A1 先于 A2 按顺序补传完成。
+        failFirstOfSessionA = false;
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(2, await restartedRunner.ReplayAllAsync());
+        Assert.Equal(["SN-SEQ-B@10", "SN-SEQ-A@10", "SN-SEQ-A@20"], savedOrder);
+        Assert.Empty(await restarted.ListEntriesAsync());
+    }
+
+    [Fact]
+    public async Task Emergency_entry_escalates_to_manual_review_at_threshold_and_succeeds_after_manual_replay()
+    {
+        using var emergencyWorkspace = new TempWorkspace();
+        var tier = new EmergencyCacheTier(
+            "local-emergency",
+            Path.Combine(emergencyWorkspace.Root, "emergency"),
+            1024 * 1024, 1024 * 1024, IsNetwork: false);
+        var emergencyStore = new FileEmergencyCacheStore([tier]);
+
+        var failA = true;
+        var attemptCount = 0;
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 10, 20, 10, 0, 0, TimeSpan.Zero));
+
+        await using var harness = await CollectHarness.CreateAsync(configureServices: services =>
+        {
+            services.RemoveAll<IEmergencyCacheStore>();
+            services.AddSingleton<IEmergencyCacheStore>(emergencyStore);
+            services.RemoveAll<ICollectWriter>();
+            services.AddScoped<ICollectWriter>(sp => new InterceptingCollectWriter(
+                sp.GetRequiredService<RuntimeStore>(),
+                req =>
+                {
+                    attemptCount++;
+                    return failA ? new InvalidDataException("永久性字段错误") : null;
+                }));
+        });
+
+        var reqA = BuildRequest("SN-POISON", "P-POISON");
+        var saved = await emergencyStore.SaveAsync(reqA);
+
+        var options = new SpoolReplayOptions
+        {
+            YieldToRealtime = false,
+            EmergencyMaxFailureCount = 2,
+            EmergencyBaseBackoffSeconds = 5,
+            EmergencyMaxBackoffSeconds = 60
+        };
+        var runner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: emergencyStore,
+            timeProvider: clock);
+
+        Assert.Equal(0, await runner.ReplayAllAsync());
+        clock.Advance(TimeSpan.FromSeconds(6));
+        Assert.Equal(0, await runner.ReplayAllAsync());
+
+        var entry = Assert.Single(await emergencyStore.ListEntriesAsync());
+        Assert.Equal(2, entry.FailureAttempts);
+        Assert.True(entry.ReplayManualReviewRequired);
+        Assert.Null(entry.NextAttemptAtUtc);
+
+        using (var scope = harness.Provider.CreateScope())
+        {
+            var backlog = await scope.ServiceProvider.GetRequiredService<ICollectionBacklogService>().BuildAsync();
+            var item = Assert.Single(backlog.Items, x => x.SerialNo == "SN-POISON");
+            Assert.Equal(CollectionBacklogState.ManualReview, item.State);
+            Assert.Contains("已转人工核对", item.RepairResult);
+        }
+
+        // 转人工核对后，后台自动循环即使推进时间也不再重复试写，原件仍保留。
+        clock.Advance(TimeSpan.FromHours(1));
+        Assert.Equal(0, await runner.ReplayAllAsync());
+        Assert.Equal(2, attemptCount);
+        Assert.Single(await emergencyStore.ListEntriesAsync());
+
+        // 人工修复后单条补传成功并清除原件。
+        failA = false;
+        var manualResult = await runner.ReplayOneAsync(saved.Id);
+        Assert.True(manualResult.Ok, manualResult.Error);
+        Assert.Empty(await emergencyStore.ListEntriesAsync());
+    }
+
+    [Fact]
+    public async Task Emergency_store_unavailable_stops_round_immediately_and_backs_off_without_per_item_retries()
+    {
+        using var emergencyWorkspace = new TempWorkspace();
+        var tier = new EmergencyCacheTier(
+            "local-emergency",
+            Path.Combine(emergencyWorkspace.Root, "emergency"),
+            1024 * 1024, 1024 * 1024, IsNetwork: false);
+        var emergencyStore = new FileEmergencyCacheStore([tier]);
+
+        var dbUnavailable = true;
+        var attemptCount = 0;
+        var clock = new MutableTimeProvider(new DateTimeOffset(2026, 10, 20, 11, 0, 0, TimeSpan.Zero));
+
+        await using var harness = await CollectHarness.CreateAsync(configureServices: services =>
+        {
+            services.RemoveAll<IEmergencyCacheStore>();
+            services.AddSingleton<IEmergencyCacheStore>(emergencyStore);
+            services.RemoveAll<ICollectWriter>();
+            services.AddScoped<ICollectWriter>(sp => new InterceptingCollectWriter(
+                sp.GetRequiredService<RuntimeStore>(),
+                _ =>
+                {
+                    attemptCount++;
+                    return dbUnavailable ? new IOException("runtime database disk offline") : null;
+                }));
+        });
+
+        await emergencyStore.SaveAsync(BuildRequest("SN-DB-1", "P-DB-1", stationId: 10, triggerTime: new DateTime(2026, 10, 20, 11, 0, 1)));
+        await emergencyStore.SaveAsync(BuildRequest("SN-DB-2", "P-DB-2", stationId: 11, triggerTime: new DateTime(2026, 10, 20, 11, 0, 2)));
+        await emergencyStore.SaveAsync(BuildRequest("SN-DB-3", "P-DB-3", stationId: 12, triggerTime: new DateTime(2026, 10, 20, 11, 0, 3)));
+
+        var options = new SpoolReplayOptions
+        {
+            YieldToRealtime = false,
+            EmergencyStoreOutageBackoffSeconds = 15,
+            EmergencyMaxBackoffSeconds = 300
+        };
+        var runner = new SpoolReplayRunner(
+            harness.Provider.GetRequiredService<IServiceScopeFactory>(),
+            harness.Provider.GetRequiredService<ISpoolStore>(),
+            NullLogger<SpoolReplayRunner>.Instance,
+            options,
+            diagnostics: null,
+            emergencyCache: emergencyStore,
+            timeProvider: clock);
+
+        // 第一条即遭遇库整体不可用：立刻结束本轮，不对第 2、3 条重复试写，也不累加单条毒丸次数。
+        Assert.Equal(0, await runner.ReplayAllAsync());
+        Assert.Equal(1, attemptCount);
+        Assert.All(await emergencyStore.ListEntriesAsync(), e => Assert.Equal(0, e.FailureAttempts));
+
+        // 整体退避期内再次执行，不再试写任何条目。
+        clock.Advance(TimeSpan.FromSeconds(5));
+        Assert.Equal(0, await runner.ReplayAllAsync());
+        Assert.Equal(1, attemptCount);
+
+        // 退避期满且数据库恢复后，3 条全部补传成功。
+        dbUnavailable = false;
+        clock.Advance(TimeSpan.FromSeconds(11));
+        Assert.Equal(3, await runner.ReplayAllAsync());
+        Assert.Equal(4, attemptCount);
+        Assert.Empty(await emergencyStore.ListEntriesAsync());
+    }
+
+    private sealed class MutableTimeProvider(DateTimeOffset initialUtc) : TimeProvider
+    {
+        private DateTimeOffset _utcNow = initialUtc;
+        public override DateTimeOffset GetUtcNow() => _utcNow;
+        public void Advance(TimeSpan delta) => _utcNow = _utcNow.Add(delta);
+    }
+
+    private sealed class InterceptingCollectWriter(
+        ICollectWriter inner,
+        Func<CollectSaveRequest, Exception?> beforeSave) : ICollectWriter
+    {
+        public Task SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
+        {
+            if (beforeSave(request) is { } ex)
+            {
+                throw ex;
+            }
+
+            return inner.SaveAsync(request, cancellationToken);
+        }
+
+        public Task RepairPostCommitStateAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)
+            => inner.RepairPostCommitStateAsync(request, cancellationToken);
+
+        public Task MarkSessionAbnormalAsync(string monthKey, long sessionId, DateTime endTime, CancellationToken cancellationToken = default)
+            => inner.MarkSessionAbnormalAsync(monthKey, sessionId, endTime, cancellationToken);
+    }
+
     private sealed class AlwaysFailingWriter : ICollectWriter
     {
         public Task SaveAsync(CollectSaveRequest request, CancellationToken cancellationToken = default)

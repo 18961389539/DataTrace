@@ -148,6 +148,39 @@ public sealed class PlcRequestQueue : IAsyncDisposable
         }, PlcMetrics.OpRead, priority, timeout, traceId, cancellationToken);
     }
 
+    public Task<bool> ReadBitAsync(
+        PlcAddress start,
+        PlcQueuePriority priority = PlcQueuePriority.Normal,
+        CancellationToken cancellationToken = default,
+        string? traceId = null,
+        TimeSpan? timeout = null)
+    {
+        var address = Describe(start);
+        return EnqueueAsync<bool>(async ct =>
+        {
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                await EnsureConnectedAsync(ct).ConfigureAwait(false);
+                var bit = await _driver.ReadBitAsync(start, ct).ConfigureAwait(false);
+                Traffic.Record(new PlcExchange(
+                    DateTime.Now, PlcExchangeKind.Read, address, 1,
+                    sw.ElapsedMilliseconds, true, null, [bit ? (ushort)1 : (ushort)0]));
+                return bit;
+            }
+            catch (Exception ex) when (ex is not OperationCanceledException)
+            {
+                Traffic.Record(new PlcExchange(
+                    DateTime.Now, PlcExchangeKind.Read, address, 1,
+                    sw.ElapsedMilliseconds, false, ex.Message, [])
+                {
+                    TimedOut = IsTimeout(ex)
+                });
+                throw;
+            }
+        }, PlcMetrics.OpRead, priority, timeout, traceId, cancellationToken);
+    }
+
     public Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
         => WriteWordsAsync(start, words, PlcQueuePriority.Normal, cancellationToken);
 

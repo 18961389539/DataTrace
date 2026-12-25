@@ -4,7 +4,9 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Collector
 @using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
 @using DataTrace.Domain.Validation
+@using DataTrace.Globalization
 @using DataTrace.Application.Identity
 @using DataTrace.Plc.Simulator
 @inject IConfigRepository Config
@@ -159,6 +161,58 @@
                     单站触发只把该站的触发寄存器置位；采集端下一轮扫描才会采集。
                     从非首站开始时，若该托盘还没有在制会话，采集端会按「跳站」记一条异常记录。
                 </MudText>
+            }
+
+            @if (SimulatorSignalStations.Count > 0)
+            {
+                <MudDivider Class="my-4" />
+                <MudText Typo="Typo.subtitle2" Class="mb-1">设备状态与位报警联调（Simulator 实时注入）</MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mb-2">
+                    直接改写模拟器内存寄存器与报警位，用于无硬件联调看板 7 态显示与 M10 = True 报警/自动消警。
+                </MudText>
+                @foreach (var station in SimulatorSignalStations)
+                {
+                    var capturedStation = station;
+                    <MudPaper Outlined="true" Class="pa-3 mb-2">
+                        <MudText Typo="Typo.body2" Class="mb-2"><b>@capturedStation.Code</b> @capturedStation.Name</MudText>
+                        @if (!string.IsNullOrWhiteSpace(capturedStation.DeviceStateAddress))
+                        {
+                            <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
+                                <MudText Typo="Typo.caption" Class="dt-muted">设备状态（@capturedStation.DeviceStateAddress）：</MudText>
+                                @foreach (StationDeviceState ds in Enum.GetValues<StationDeviceState>())
+                                {
+                                    var code = (short)ds;
+                                    var active = ReadSimDeviceState(capturedStation) == code;
+                                    <MudButton Size="Size.Small"
+                                               Variant="@(active ? Variant.Filled : Variant.Outlined)"
+                                               Color="@(ds is StationDeviceState.Fault or StationDeviceState.EmergencyStop ? Color.Error : ds == StationDeviceState.Running ? Color.Success : Color.Default)"
+                                               OnClick="@(() => SetSimDeviceStateAsync(capturedStation, code))">
+                                        @($"{code}:{DisplayLabels.StationDeviceStateText(code)}")
+                                    </MudButton>
+                                }
+                            </MudStack>
+                        }
+                        @{
+                            var simAlarms = capturedStation.Alarms.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)).ToList();
+                        }
+                        @if (simAlarms.Count > 0)
+                        {
+                            <MudStack Row="true" Spacing="2" AlignItems="AlignItems.Center" Class="flex-wrap">
+                                <MudText Typo="Typo.caption" Class="dt-muted">PLC 报警位：</MudText>
+                                @foreach (var alarm in simAlarms)
+                                {
+                                    var capturedAlarm = alarm;
+                                    var bitVal = ReadSimAlarmBit(capturedStation, capturedAlarm);
+                                    var triggered = capturedAlarm.TriggerWhenTrue ? bitVal : !bitVal;
+                                    <MudSwitch T="bool" Value="bitVal"
+                                               ValueChanged="@(v => SetSimAlarmBitAsync(capturedStation, capturedAlarm, v))"
+                                               Color="@(triggered ? Color.Error : Color.Success)"
+                                               Label="@($"{capturedAlarm.Name}（{capturedAlarm.PlcAddress}={(bitVal ? "1" : "0")} · {(triggered ? "报警中" : "正常")}）")" />
+                                }
+                            </MudStack>
+                        }
+                    </MudPaper>
+                }
             }
         </MudPaper>
     </MudItem>
@@ -510,6 +564,76 @@
         {
             _triggering = null;
         }
+    }
+
+    private IReadOnlyList<Station> SimulatorSignalStations
+        => _stations
+            .Where(s => _plcs.TryGetValue(s.PlcConnectionId, out var plc)
+                        && plc.Brand == PlcBrand.Simulator
+                        && (!string.IsNullOrWhiteSpace(s.DeviceStateAddress)
+                            || s.Alarms.Any(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress))))
+            .ToList();
+
+    private short? ReadSimDeviceState(Station station)
+    {
+        if (string.IsNullOrWhiteSpace(station.DeviceStateAddress)
+            || !Simulators.TryGet(station.PlcConnectionId, out var driver))
+        {
+            return null;
+        }
+
+        return (short)driver.GetWord(station.DeviceStateAddress.Trim());
+    }
+
+    private async Task SetSimDeviceStateAsync(Station station, short code)
+    {
+        if (string.IsNullOrWhiteSpace(station.DeviceStateAddress))
+        {
+            return;
+        }
+
+        var driver = Simulators.Get(station.PlcConnectionId);
+        if (!driver.IsConnected)
+        {
+            await driver.ConnectAsync();
+        }
+
+        driver.SetInt16(station.DeviceStateAddress.Trim(), code);
+        await AuditSafe("SimSetDeviceState", $"{station.Code}/{station.DeviceStateAddress}", null,
+            $"{code}:{DisplayLabels.StationDeviceStateText(code)}");
+        Toast.Add($"{station.Code} 设备状态已设为 {StationDeviceStateRules.FormatCode(code)}", Severity.Info);
+    }
+
+    private bool ReadSimAlarmBit(Station station, StationAlarmDefinition alarm)
+    {
+        if (string.IsNullOrWhiteSpace(alarm.PlcAddress)
+            || !Simulators.TryGet(station.PlcConnectionId, out var driver))
+        {
+            return false;
+        }
+
+        return driver.GetBit(alarm.PlcAddress.Trim());
+    }
+
+    private async Task SetSimAlarmBitAsync(Station station, StationAlarmDefinition alarm, bool value)
+    {
+        if (string.IsNullOrWhiteSpace(alarm.PlcAddress))
+        {
+            return;
+        }
+
+        var driver = Simulators.Get(station.PlcConnectionId);
+        if (!driver.IsConnected)
+        {
+            await driver.ConnectAsync();
+        }
+
+        driver.SetBit(alarm.PlcAddress.Trim(), value);
+        var active = alarm.TriggerWhenTrue ? value : !value;
+        await AuditSafe("SimSetAlarmBit", $"{station.Code}/{alarm.PlcAddress}", null,
+            $"{alarm.Name}={value} (active={active})");
+        Toast.Add($"{station.Code} {alarm.Name}（{alarm.PlcAddress}）已设为 {(value ? "True" : "False")}",
+            active ? Severity.Warning : Severity.Success);
     }
 
     public void Dispose()

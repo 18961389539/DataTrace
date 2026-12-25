@@ -67,7 +67,15 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     // next scan; its own queue remains serial and cannot accumulate polling jobs.
     private readonly ConcurrentDictionary<int, Task<PlcPollRound>> _pollRounds = new();
     private readonly ConcurrentDictionary<int, StartupTriggerGate> _startupTriggerGates = new();
+    private readonly ConcurrentDictionary<int, DeviceAlarmSample> _deviceAlarmSamples = new();
     private readonly object _startupTriggerGateLock = new();
+
+    private sealed record DeviceAlarmSample(
+        string Address,
+        bool TriggerWhenTrue,
+        bool BitValue,
+        DateTime ObservedAtUtc,
+        DateTime ObservedAtLocal);
     private long _completedScanMs;
     private long _completedHeartbeatMs;
     private readonly Dictionary<int, string> _signatures = new();
@@ -543,9 +551,27 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             PublishPlcHealth(health);
         }
 
+        var activeAlarmById = snapshot.Stations
+            .Where(s => s.Enabled)
+            .SelectMany(s => s.Alarms.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+            .ToDictionary(a => a.Id);
+        foreach (var (staleAlarmId, cachedSample) in _deviceAlarmSamples.ToList())
+        {
+            if (!activeAlarmById.TryGetValue(staleAlarmId, out var latestAlarm)
+                || !string.Equals(cachedSample.Address, latestAlarm.PlcAddress!.Trim(), StringComparison.OrdinalIgnoreCase))
+            {
+                _deviceAlarmSamples.TryRemove(staleAlarmId, out _);
+            }
+            else if (cachedSample.TriggerWhenTrue != latestAlarm.TriggerWhenTrue)
+            {
+                _deviceAlarmSamples[staleAlarmId] = cachedSample with { TriggerWhenTrue = latestAlarm.TriggerWhenTrue };
+            }
+        }
+
         foreach (var station in snapshot.Stations)
         {
             var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
+            var hasDirectAlarms = station.Enabled && station.Alarms.Any(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress));
             _status.UpsertStation(new StationRuntimeStatus
             {
                 StationId = station.Id,
@@ -569,6 +595,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 LastRecordId = previous?.LastRecordId,
                 LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
                 LastWriteBackOk = previous?.LastWriteBackOk ?? false,
+                DeviceStateCode = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceStateCode : null,
+                DeviceState = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceState : null,
+                DeviceStateUpdatedAt = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceStateUpdatedAt : null,
+                LiveDeviceAlarms = hasDirectAlarms ? BuildLiveDeviceAlarmsFor(station) : [],
                 LastTags = previous?.LastTags ?? [],
                 LastCurves = previous?.LastCurves ?? []
             });
@@ -670,6 +700,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             LastRecordId = previous?.LastRecordId,
             LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
             LastWriteBackOk = previous?.LastWriteBackOk ?? false,
+            DeviceStateCode = previous?.DeviceStateCode,
+            DeviceState = previous?.DeviceState,
+            DeviceStateUpdatedAt = previous?.DeviceStateUpdatedAt,
+            LiveDeviceAlarms = previous?.LiveDeviceAlarms ?? [],
             LastTags = previous?.LastTags ?? [],
             LastCurves = previous?.LastCurves ?? []
         });
@@ -704,6 +738,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             LastRecordId = previous.LastRecordId,
             LastWriteBackAttempts = previous.LastWriteBackAttempts,
             LastWriteBackOk = previous.LastWriteBackOk,
+            DeviceStateCode = previous.DeviceStateCode,
+            DeviceState = previous.DeviceState,
+            DeviceStateUpdatedAt = previous.DeviceStateUpdatedAt,
+            LiveDeviceAlarms = previous.LiveDeviceAlarms,
             LastTags = previous.LastTags,
             LastCurves = previous.LastCurves
         });
@@ -1110,13 +1148,21 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 PublishPlcHealth(_health.ReportCoolingDown(
                     plc.Id, plc.Name, queue.Breaker.FailureStreak,
                     CooldownUntilOf(queue)));
+                MarkPlcOfflineDeviceStates(snapshot, plc.Id);
                 continue;
             }
 
             var stations = snapshot.Stations
                 .Where(s => s.Enabled && s.PlcConnectionId == plc.Id && AcquisitionStrategyConfig.RequiresPlcTrigger(s))
                 .ToList();
-            if (stations.Count == 0)
+            var deviceStateStations = snapshot.Stations
+                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id && !string.IsNullOrWhiteSpace(s.DeviceStateAddress))
+                .ToList();
+            var directAlarmStations = snapshot.Stations
+                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id
+                            && s.Alarms.Any(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+                .ToList();
+            if (stations.Count == 0 && deviceStateStations.Count == 0 && directAlarmStations.Count == 0)
             {
                 continue;
             }
@@ -1162,30 +1208,162 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 });
             }
 
-            if (requests.Count == 0)
+            foreach (var station in deviceStateStations)
+            {
+                if (!queue.Driver.TryParseAddress(station.DeviceStateAddress, out var stateAddr))
+                {
+                    WarnSkipped($"ds_parse_{station.Id}",
+                        $"工站 {station.Code} 的设备状态地址「{station.DeviceStateAddress}」解析失败，本轮跳过设备状态读取");
+                    continue;
+                }
+
+                if (stateAddr.IsBit)
+                {
+                    WarnSkipped($"ds_bit_{station.Id}",
+                        $"工站 {station.Code} 的设备状态地址「{station.DeviceStateAddress}」是位地址，仅支持 Int16 字地址（如 D100）");
+                    continue;
+                }
+
+                requests.Add(new AddressReadRequest
+                {
+                    Key = $"ds_{station.Id}",
+                    Address = stateAddr,
+                    WordCount = 1
+                });
+            }
+
+            var nowUtc = DateTime.UtcNow;
+            var wordBitAlarms = new List<(Station Station, StationAlarmDefinition Alarm, PlcAddress Parsed)>();
+            var pureBitAlarms = new List<(Station Station, StationAlarmDefinition Alarm, PlcAddress Parsed)>();
+            foreach (var station in directAlarmStations)
+            {
+                foreach (var alarm in station.Alarms.Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+                {
+                    if (_deviceAlarmSamples.TryGetValue(alarm.Id, out var prevSample)
+                        && string.Equals(prevSample.Address, alarm.PlcAddress!.Trim(), StringComparison.OrdinalIgnoreCase)
+                        && (nowUtc - prevSample.ObservedAtUtc).TotalMilliseconds < Math.Clamp(alarm.SampleIntervalMs, 500, 60000))
+                    {
+                        continue;
+                    }
+
+                    if (!PlcAddressValidator.TryValidateBitOrWord(plc.Brand, alarm.PlcAddress, out var alarmAddr, out var alarmAddrErr))
+                    {
+                        WarnSkipped($"da_parse_{station.Id}_{alarm.Id}",
+                            $"工站 {station.Code} 设备报警「{alarm.Name}」地址「{alarm.PlcAddress}」无效：{alarmAddrErr}");
+                        continue;
+                    }
+
+                    var range = PlcAddressRanges.For(plc.Brand, alarmAddr.Area);
+                    var canBatchAsWord = !alarmAddr.IsBit
+                        || (range is { IsBitArea: false } && plc.Brand != PlcBrand.SiemensS7);
+                    if (canBatchAsWord)
+                    {
+                        var wordAddr = alarmAddr.IsBit
+                            ? new PlcAddress(alarmAddr.Area, alarmAddr.Offset, -1, AddressKind.Word, $"{alarmAddr.Area}{alarmAddr.Offset}", alarmAddr.OffsetUnit)
+                            : alarmAddr;
+                        requests.Add(new AddressReadRequest
+                        {
+                            Key = $"da_{alarm.Id}",
+                            Address = wordAddr,
+                            WordCount = 1
+                        });
+                        wordBitAlarms.Add((station, alarm, alarmAddr));
+                    }
+                    else
+                    {
+                        pureBitAlarms.Add((station, alarm, alarmAddr));
+                    }
+                }
+            }
+
+            if (requests.Count == 0 && pureBitAlarms.Count == 0)
             {
                 continue;
             }
 
             try
             {
-                // 阶段 1：触发检测。批量读触发位按阶段策略执行（超时/取消见 CollectStageCatalog）。
-                var (plan, buffers) = await _stages.RunAsync(CollectStage.TriggerDetection, async ct =>
+                ReadPlan? plan = null;
+                ushort[][] buffers = [];
+                if (requests.Count > 0)
                 {
-                    var built = ReadPlanBuilder.Build(requests, queue.Driver.Capabilities.MaxWordsPerRead, plc.MergeGapWords);
-                    var blocks = new ushort[built.Blocks.Count][];
-                    for (var i = 0; i < built.Blocks.Count; i++)
+                    // 阶段 1：触发检测与设备状态/字报警块读。批量读按阶段策略执行（超时/取消见 CollectStageCatalog）。
+                    (plan, buffers) = await _stages.RunAsync(CollectStage.TriggerDetection, async ct =>
                     {
-                        var block = built.Blocks[i];
-                        blocks[i] = await queue.ReadWordsAsync(block.StartAddress(), block.WordCount, ct)
-                            .ConfigureAwait(false);
-                    }
+                        var built = ReadPlanBuilder.Build(requests, queue.Driver.Capabilities.MaxWordsPerRead, plc.MergeGapWords);
+                        var blocks = new ushort[built.Blocks.Count][];
+                        for (var i = 0; i < built.Blocks.Count; i++)
+                        {
+                            var block = built.Blocks[i];
+                            blocks[i] = await queue.ReadWordsAsync(block.StartAddress(), block.WordCount, ct)
+                                .ConfigureAwait(false);
+                        }
 
-                    return (built, blocks);
-                }, cancellationToken).ConfigureAwait(false);
+                        return (built, blocks);
+                    }, cancellationToken).ConfigureAwait(false);
+                }
+
+                foreach (var (_, alarm, parsed) in pureBitAlarms)
+                {
+                    var bitVal = await queue.ReadBitAsync(parsed, PlcQueuePriority.Normal, cancellationToken)
+                        .ConfigureAwait(false);
+                    var sampledAt = DateTime.Now;
+                    _deviceAlarmSamples[alarm.Id] = new DeviceAlarmSample(
+                        alarm.PlcAddress!.Trim(), alarm.TriggerWhenTrue, bitVal, DateTime.UtcNow, sampledAt);
+                }
 
                 // 独立连接状态：本 PLC 请求成功 → Connected，熔断连击清零（其余 PLC 的档案不动）。
                 PublishPlcHealth(_health.ReportSuccess(plc.Id, plc.Name));
+
+                if (plan is not null)
+                {
+                    foreach (var (_, alarm, parsed) in wordBitAlarms)
+                    {
+                        if (!plan.Items.ContainsKey($"da_{alarm.Id}"))
+                        {
+                            continue;
+                        }
+
+                        var words = plan.GetWords($"da_{alarm.Id}", buffers);
+                        if (words.Length == 0)
+                        {
+                            continue;
+                        }
+
+                        var bitVal = parsed.IsBit
+                            ? (words[0] & (1 << Math.Clamp(parsed.BitIndex, 0, 15))) != 0
+                            : words[0] != 0;
+                        _deviceAlarmSamples[alarm.Id] = new DeviceAlarmSample(
+                            alarm.PlcAddress!.Trim(), alarm.TriggerWhenTrue, bitVal, DateTime.UtcNow, DateTime.Now);
+                    }
+                }
+
+                foreach (var station in directAlarmStations)
+                {
+                    ObserveStationDeviceAlarms(station);
+                }
+
+                if (plan is not null)
+                {
+                    foreach (var station in deviceStateStations)
+                    {
+                        if (!plan.Items.ContainsKey($"ds_{station.Id}"))
+                        {
+                            continue;
+                        }
+
+                        var dsWords = plan.GetWords($"ds_{station.Id}", buffers);
+                        if (dsWords.Length > 0)
+                        {
+                            ObserveStationDeviceState(station, (short)dsWords[0]);
+                        }
+                    }
+                }
+
+                if (plan is null)
+                {
+                    continue;
+                }
 
                 foreach (var station in stations)
                 {
@@ -1244,6 +1422,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                             LastRecordId = previous?.LastRecordId,
                             LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
                             LastWriteBackOk = false,
+                            DeviceStateCode = previous?.DeviceStateCode,
+                            DeviceState = previous?.DeviceState,
+                            DeviceStateUpdatedAt = previous?.DeviceStateUpdatedAt,
+                            LiveDeviceAlarms = previous?.LiveDeviceAlarms ?? [],
                             LastTags = previous?.LastTags ?? [],
                             LastCurves = previous?.LastCurves ?? []
                         });
@@ -1276,6 +1458,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                                 LastRecordId = pending.CollectRecordId ?? previous?.LastRecordId,
                                 LastWriteBackAttempts = pending.Attempts,
                                 LastWriteBackOk = false,
+                                DeviceStateCode = previous?.DeviceStateCode,
+                                DeviceState = previous?.DeviceState,
+                                DeviceStateUpdatedAt = previous?.DeviceStateUpdatedAt,
+                                LiveDeviceAlarms = previous?.LiveDeviceAlarms ?? [],
                                 LastTags = previous?.LastTags ?? [],
                                 LastCurves = previous?.LastCurves ?? []
                             });
@@ -1347,6 +1533,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 var breaker = queue.Breaker;
                 PublishPlcHealth(_health.ReportFailure(
                     plc.Id, plc.Name, ex.Message, breaker.FailureStreak, CooldownUntilOf(queue)));
+                MarkPlcOfflineDeviceStates(snapshot, plc.Id);
             }
         }
 
@@ -1356,6 +1543,110 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             skipReasons,
             missed,
             queueAgeMs);
+    }
+
+    private List<StationLiveDeviceAlarm> BuildLiveDeviceAlarmsFor(Station station)
+    {
+        var list = new List<StationLiveDeviceAlarm>();
+        foreach (var alarm in station.Alarms
+                     .Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress))
+                     .OrderBy(a => a.Name, StringComparer.Ordinal))
+        {
+            if (!_deviceAlarmSamples.TryGetValue(alarm.Id, out var sample))
+            {
+                continue;
+            }
+
+            var active = alarm.TriggerWhenTrue ? sample.BitValue : !sample.BitValue;
+            list.Add(new StationLiveDeviceAlarm(
+                alarm.Id,
+                alarm.Name,
+                alarm.PlcAddress!.Trim(),
+                active,
+                sample.BitValue ? "True (1)" : "False (0)",
+                sample.ObservedAtLocal));
+        }
+
+        return list;
+    }
+
+    private void ObserveStationDeviceAlarms(Station station)
+    {
+        var list = BuildLiveDeviceAlarmsFor(station);
+
+        var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
+        _status.UpsertStation(new StationRuntimeStatus
+        {
+            StationId = station.Id,
+            StationCode = station.Code,
+            StationName = station.Name,
+            Sequence = station.Sequence,
+            State = previous?.State ?? (station.Enabled ? StationRuntimeState.Idle : StationRuntimeState.Disabled),
+            LastPalletCode = previous?.LastPalletCode,
+            LastSerialNo = previous?.LastSerialNo,
+            LastResultCode = previous?.LastResultCode,
+            LastJudgement = previous?.LastJudgement ?? Judgement.None,
+            LastCompleteTime = previous?.LastCompleteTime,
+            LastPieceGap = previous?.LastPieceGap,
+            LastDurationMs = previous?.LastDurationMs,
+            LastError = previous?.LastError,
+            LastMonthKey = previous?.LastMonthKey,
+            LastRecordId = previous?.LastRecordId,
+            LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
+            LastWriteBackOk = previous?.LastWriteBackOk ?? false,
+            DeviceStateCode = previous?.DeviceStateCode,
+            DeviceState = previous?.DeviceState,
+            DeviceStateUpdatedAt = previous?.DeviceStateUpdatedAt,
+            LiveDeviceAlarms = list,
+            LastTags = previous?.LastTags ?? [],
+            LastCurves = previous?.LastCurves ?? []
+        });
+    }
+
+    private void MarkPlcOfflineDeviceStates(AppConfigurationSnapshot snapshot, int plcId)
+    {
+        foreach (var station in snapshot.Stations.Where(s =>
+                     s.Enabled && s.PlcConnectionId == plcId && !string.IsNullOrWhiteSpace(s.DeviceStateAddress)))
+        {
+            ObserveStationDeviceState(station, (short)StationDeviceState.Offline);
+        }
+    }
+
+    private void ObserveStationDeviceState(Station station, short rawCode)
+    {
+        var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
+        var decoded = StationDeviceStateRules.TryDecode(rawCode, out var state) ? state : (StationDeviceState?)null;
+        if (previous is not null && previous.DeviceStateCode == rawCode && previous.DeviceState == decoded)
+        {
+            return;
+        }
+
+        _status.UpsertStation(new StationRuntimeStatus
+        {
+            StationId = station.Id,
+            StationCode = station.Code,
+            StationName = station.Name,
+            Sequence = station.Sequence,
+            State = previous?.State ?? (station.Enabled ? StationRuntimeState.Idle : StationRuntimeState.Disabled),
+            LastPalletCode = previous?.LastPalletCode,
+            LastSerialNo = previous?.LastSerialNo,
+            LastResultCode = previous?.LastResultCode,
+            LastJudgement = previous?.LastJudgement ?? Judgement.None,
+            LastCompleteTime = previous?.LastCompleteTime,
+            LastPieceGap = previous?.LastPieceGap,
+            LastDurationMs = previous?.LastDurationMs,
+            LastError = previous?.LastError,
+            LastMonthKey = previous?.LastMonthKey,
+            LastRecordId = previous?.LastRecordId,
+            LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
+            LastWriteBackOk = previous?.LastWriteBackOk ?? false,
+            DeviceStateCode = rawCode,
+            DeviceState = decoded,
+            DeviceStateUpdatedAt = DateTime.Now,
+            LiveDeviceAlarms = previous?.LiveDeviceAlarms ?? [],
+            LastTags = previous?.LastTags ?? [],
+            LastCurves = previous?.LastCurves ?? []
+        });
     }
 
     private void MarkStationBacklog(Station station, string skipReason)
@@ -1392,6 +1683,10 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             LastRecordId = previous?.LastRecordId,
             LastWriteBackAttempts = previous?.LastWriteBackAttempts ?? 0,
             LastWriteBackOk = previous?.LastWriteBackOk ?? false,
+            DeviceStateCode = previous?.DeviceStateCode,
+            DeviceState = previous?.DeviceState,
+            DeviceStateUpdatedAt = previous?.DeviceStateUpdatedAt,
+            LiveDeviceAlarms = previous?.LiveDeviceAlarms ?? [],
             LastTags = previous?.LastTags ?? [],
             LastCurves = previous?.LastCurves ?? []
         });

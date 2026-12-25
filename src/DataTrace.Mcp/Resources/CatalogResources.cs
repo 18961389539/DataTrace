@@ -35,7 +35,8 @@ public sealed class CatalogResources(
             .OrderBy(s => s.Sequence)
             .Select(s => new StationCatalogEntryDto(
                 new StationDto(s.Id, s.Code, s.Name, s.Sequence, s.Enabled,
-                    s.IsFirstStation, s.IsLastStation, s.Tags.Count, s.Curves.Count),
+                    s.IsFirstStation, s.IsLastStation, s.Tags.Count, s.Curves.Count,
+                    s.DeviceStateAddress, s.Alarms.Count),
                 s.Tags.OrderBy(t => t.Name, StringComparer.Ordinal).Select(t => new TagDto(
                     t.Id, t.StationId, t.Name, t.Unit, t.Purpose.ToString(),
                     t.LowerLimit, t.UpperLimit, t.WarningLowerLimit, t.WarningUpperLimit,

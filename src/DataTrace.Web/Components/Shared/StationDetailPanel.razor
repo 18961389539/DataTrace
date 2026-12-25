@@ -67,10 +67,21 @@
             {
                 @if (_abnormalCount == 0)
                 {
-                    <MudText Typo="Typo.body2" Class="dt-muted py-2">本件没有超限、预警或无数据的点位；曲线判据也没有违例。</MudText>
+                    <MudText Typo="Typo.body2" Class="dt-muted py-2">本件没有超限、预警或无数据的点位；曲线判据也没有违例，当前无设备报警。</MudText>
                 }
                 else
                 {
+                    @foreach (var deviceAlarm in ActiveDeviceAlarms)
+                    {
+                        <div class="dt-detail-curve-issue">
+                            <MudText Typo="Typo.subtitle2" Color="Color.Error">
+                                设备报警 · @deviceAlarm.Name（@deviceAlarm.Address）
+                            </MudText>
+                            <MudText Typo="Typo.body2">
+                                当前读值：@deviceAlarm.RawValue · 触发于 @deviceAlarm.ObservedAt.ToString("HH:mm:ss")
+                            </MudText>
+                        </div>
+                    }
                     @foreach (var tag in AbnormalTags)
                     {
                         <div class="@TagClass(tag) dt-detail-tag-row">
@@ -205,6 +216,30 @@
                 <MudSimpleTable Dense="true" Hover="false" Class="dt-detail-diag">
                     <tbody>
                     <tr><td>工站状态</td><td>@View.State</td></tr>
+                    @if (View.DeviceStateCode is { } deviceCode)
+                    {
+                        <tr>
+                            <td>设备物理状态</td>
+                            <td>
+                                @DisplayLabels.StationDeviceStateText(deviceCode)（状态码 @deviceCode）
+                                @if (View.DeviceStateUpdatedAt is { } dsAt)
+                                {
+                                    <span class="dt-muted"> · 更新于 @dsAt.ToString("HH:mm:ss")</span>
+                                }
+                            </td>
+                        </tr>
+                    }
+                    @if (View.LiveDeviceAlarms.Count > 0)
+                    {
+                        <tr>
+                            <td>直连设备报警</td>
+                            <td>
+                                @(ActiveDeviceAlarms.Count > 0
+                                    ? $"触发中 {ActiveDeviceAlarms.Count} 条：{string.Join("、", ActiveDeviceAlarms.Select(a => $"{a.Name}({a.Address})"))}"
+                                    : $"共 {View.LiveDeviceAlarms.Count} 条，当前全部正常")
+                            </td>
+                        </tr>
+                    }
                     <tr><td>最近判定</td><td>@(View.LastJudgement == Judgement.None ? "未判定" : DisplayLabels.JudgementText(View.LastJudgement))</td></tr>
                     <tr><td>结果码</td><td>@(View.LastResultCode is { } code ? $"{code} {ResultCodes.Describe(code)}" : "-")</td></tr>
                     <tr><td>托盘 / 流水</td><td>@(View.LastPalletCode ?? "-") / @(View.LastSerialNo ?? "-")</td></tr>
@@ -268,8 +303,12 @@
 
     private string PinStateText => (!Following).ToString().ToLowerInvariant();
 
+    private IReadOnlyList<StationLiveDeviceAlarm> ActiveDeviceAlarms
+        => View?.LiveDeviceAlarms.Where(a => a.Active).ToList() ?? [];
+
     private int _abnormalCount
-        => (View?.LastTags ?? []).Count(t => t.OutOfLimit || t.Warning || IsNoData(t))
+        => ActiveDeviceAlarms.Count
+           + (View?.LastTags ?? []).Count(t => t.OutOfLimit || t.Warning || IsNoData(t))
            + (View?.LastCurves ?? []).Count(c => c.Judgement == Judgement.Ng);
 
     private IReadOnlyList<StationLiveTag> AbnormalTags

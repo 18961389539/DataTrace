@@ -1593,7 +1593,7 @@ else
                     ? $"/query?view=trace&sessionId={sessionId}" : "/query?view=trace"),
             LineAlarmKind.StationFault or LineAlarmKind.ConsecutiveProcess => ("打开运行诊断", "/diagnostics" + (station.Length > 0 ? "?" + station.TrimStart('&') : "")),
             LineAlarmKind.CustomDevice => ("打开工站配置",
-                station.Length > 0 ? "/config/stations?" + station.TrimStart('&') : "/config/stations"),
+                station.Length > 0 ? "/config/stations?" + station.TrimStart('&') + "&tab=3" : "/config/stations?tab=3"),
             _ => ("打开运行诊断", "/diagnostics")
         };
     }

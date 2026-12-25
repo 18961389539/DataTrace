@@ -58,8 +58,40 @@ partial class RuntimeStatusHub
            && a.LastRecordId == b.LastRecordId
            && a.LastWriteBackAttempts == b.LastWriteBackAttempts
            && a.LastWriteBackOk == b.LastWriteBackOk
+           && a.DeviceStateCode == b.DeviceStateCode
+           && a.DeviceState == b.DeviceState
+           && SameDeviceAlarms(a.LiveDeviceAlarms, b.LiveDeviceAlarms)
            && SameTags(a.LastTags, b.LastTags)
            && SameCurves(a.LastCurves, b.LastCurves);
+
+    private static bool SameDeviceAlarms(IReadOnlyList<StationLiveDeviceAlarm> a, IReadOnlyList<StationLiveDeviceAlarm> b)
+    {
+        if (ReferenceEquals(a, b))
+        {
+            return true;
+        }
+
+        if (a.Count != b.Count)
+        {
+            return false;
+        }
+
+        for (var i = 0; i < a.Count; i++)
+        {
+            var left = a[i];
+            var right = b[i];
+            if (left.AlarmId != right.AlarmId
+                || left.Name != right.Name
+                || left.Address != right.Address
+                || left.Active != right.Active
+                || left.RawValue != right.RawValue)
+            {
+                return false;
+            }
+        }
+
+        return true;
+    }
 
     private static bool SameTags(IReadOnlyList<StationLiveTag> a, IReadOnlyList<StationLiveTag> b)
     {

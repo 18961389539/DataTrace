@@ -179,6 +179,67 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
             SampledAt: DateTime.Now);
     }
 
+    public async Task<EmergencyCacheFailureState> NoteFailureAsync(
+        string id,
+        string error,
+        DateTimeOffset? nextAttemptAtUtc = null,
+        bool requireManualReview = false,
+        DateTimeOffset? attemptedAtUtc = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (!string.IsNullOrWhiteSpace(id))
+        {
+            foreach (var tier in _tiers)
+            {
+                try
+                {
+                    var recorded = await tier.NoteFailureAsync(
+                        id, error, nextAttemptAtUtc, requireManualReview, attemptedAtUtc, cancellationToken)
+                        .ConfigureAwait(false);
+                    if (recorded is not null)
+                    {
+                        return recorded;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                }
+            }
+        }
+
+        return new EmergencyCacheFailureState(
+            1,
+            TruncateError(error),
+            attemptedAtUtc ?? DateTimeOffset.UtcNow,
+            nextAttemptAtUtc,
+            requireManualReview);
+    }
+
+    public async Task ClearFailureAsync(string id, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(id))
+        {
+            return;
+        }
+
+        foreach (var tier in _tiers)
+        {
+            try
+            {
+                await tier.ClearFailureAsync(id, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+            }
+        }
+    }
+
+    private static string TruncateError(string? error)
+    {
+        var text = string.IsNullOrWhiteSpace(error) ? "未知错误" : error.Trim();
+        return text.Length <= 512 ? text : text[..512];
+    }
+
     private sealed class TierJournal
     {
         private const int HeaderSize = 52;
@@ -194,8 +255,10 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
 
         private readonly EmergencyCacheTier _tier;
         private readonly string _journalPath;
+        private readonly string _failureDirectory;
         private readonly SemaphoreSlim _gate = new(1, 1);
         private readonly Dictionary<string, LiveEntry> _live = new(StringComparer.Ordinal);
+        private readonly Dictionary<string, EmergencyCacheFailureState> _failures = new(StringComparer.Ordinal);
 
         private bool _initialized;
         private bool _healthy;
@@ -210,6 +273,7 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
         {
             _tier = tier;
             _journalPath = Path.Combine(tier.Directory, JournalFileName);
+            _failureDirectory = Path.Combine(tier.Directory, "failures");
             _capacity = tier.CapacityBytes > 0 ? tier.CapacityBytes : 16L * 1024 * 1024;
             _preallocatedBytes = tier.PreallocateBytes > 0 ? Math.Min(tier.PreallocateBytes, _capacity) : _capacity;
             InitializeSync();
@@ -265,7 +329,9 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
                 }
 
                 _live.Clear();
+                _failures.Clear();
                 _offset = ScanRecords();
+                LoadFailuresUnsafe();
                 _initialized = true;
                 _healthy = true;
                 _lastError = null;
@@ -471,6 +537,8 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
             try
             {
                 EnsureReadyUnsafe();
+                _failures.Remove(id);
+                TryDeleteFailureFileUnsafe(id);
                 if (!_live.Remove(id))
                 {
                     return;
@@ -500,6 +568,116 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
             finally
             {
                 _gate.Release();
+            }
+        }
+
+        public async Task<EmergencyCacheFailureState?> NoteFailureAsync(
+            string id,
+            string error,
+            DateTimeOffset? nextAttemptAtUtc,
+            bool requireManualReview,
+            DateTimeOffset? attemptedAtUtc,
+            CancellationToken cancellationToken)
+        {
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                EnsureReadyUnsafe();
+                if (!_live.ContainsKey(id))
+                {
+                    return null;
+                }
+
+                _failures.TryGetValue(id, out var previous);
+                var next = new EmergencyCacheFailureState(
+                    (previous?.Attempts ?? 0) + 1,
+                    TruncateError(error),
+                    attemptedAtUtc ?? DateTimeOffset.UtcNow,
+                    nextAttemptAtUtc,
+                    requireManualReview || (previous?.RequiresManualReview ?? false));
+                _failures[id] = next;
+
+                try
+                {
+                    Directory.CreateDirectory(_failureDirectory);
+                    var path = FailureFilePath(id);
+                    await StorageIo.WriteAtomicAsync(
+                        path,
+                        async stream => await JsonSerializer.SerializeAsync(stream, next, JsonOptions, cancellationToken).ConfigureAwait(false),
+                        cancellationToken).ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+                {
+                    _lastError = ex.Message;
+                }
+
+                return next;
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        public async Task ClearFailureAsync(string id, CancellationToken cancellationToken)
+        {
+            await _gate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                EnsureReadyUnsafe();
+                _failures.Remove(id);
+                TryDeleteFailureFileUnsafe(id);
+            }
+            finally
+            {
+                _gate.Release();
+            }
+        }
+
+        private void LoadFailuresUnsafe()
+        {
+            if (!Directory.Exists(_failureDirectory))
+            {
+                return;
+            }
+
+            foreach (var entryId in _live.Keys)
+            {
+                try
+                {
+                    var path = FailureFilePath(entryId);
+                    if (!File.Exists(path))
+                    {
+                        continue;
+                    }
+
+                    var json = File.ReadAllBytes(path);
+                    var state = JsonSerializer.Deserialize<EmergencyCacheFailureState>(json, JsonOptions);
+                    if (state is not null)
+                    {
+                        _failures[entryId] = state;
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or InvalidDataException)
+                {
+                }
+            }
+        }
+
+        private string FailureFilePath(string id)
+        {
+            StorageIo.EnsureSafeFileName(id);
+            return Path.Combine(_failureDirectory, id + ".err.json");
+        }
+
+        private void TryDeleteFailureFileUnsafe(string id)
+        {
+            try
+            {
+                StorageIo.TryDelete(FailureFilePath(id));
+            }
+            catch (InvalidDataException)
+            {
             }
         }
 
@@ -571,7 +749,9 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
         }
 
         private EmergencyCacheEntry ToEntry(LiveEntry entry)
-            => new(
+        {
+            _failures.TryGetValue(entry.Id, out var failure);
+            return new EmergencyCacheEntry(
                 entry.Id,
                 _tier.Name,
                 entry.SavedAtUtc,
@@ -583,7 +763,13 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
                 entry.Request.Record.StationId,
                 entry.Request.ConfirmationDeviceEventId,
                 entry.Request.Record.EventIdentity,
-                entry.Request);
+                entry.Request,
+                FailureAttempts: failure?.Attempts ?? 0,
+                LastError: failure?.LastError,
+                LastAttemptAtUtc: failure?.LastAttemptAtUtc,
+                NextAttemptAtUtc: failure?.NextAttemptAtUtc,
+                ReplayManualReviewRequired: failure?.RequiresManualReview ?? false);
+        }
 
         private static string Sanitize(string? value)
         {

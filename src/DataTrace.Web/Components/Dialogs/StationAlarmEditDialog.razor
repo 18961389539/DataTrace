@@ -1,51 +1,175 @@
+@using DataTrace.Collector
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
+@using DataTrace.Plc.Addresses
+@using DataTrace.Web.Services
+@using Microsoft.Extensions.DependencyInjection
+@inject IServiceProvider Services
 
 <MudDialog>
     <TitleContent>
         <h2 class="dt-section-title">@(IsNew ? "新增报警" : $"编辑报警 · {Alarm.Name}")</h2>
     </TitleContent>
     <DialogContent>
-        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
-            自定义设备报警条目。有关联点位时按最近一次采集值与限值比较；采样周期字段为连续监视预留，当前判定随报警后台约 5 秒汇总。
+        <MudText Typo="Typo.caption" Class="dt-muted mb-2">
+            支持直接绑定 PLC 位/字地址（@BitExamplesText，由采集循环按采样周期独立扫描）或关联测量点位按限值比较。
         </MudText>
+
+        @if (_usePlcAddress)
+        {
+            <div class="mb-3" aria-label="常见设备报警预设">
+                <MudText Typo="Typo.caption" Class="dt-muted d-block mb-1">常见工业预设（点击一键填入名称、电平与级别）：</MudText>
+                <MudStack Row="true" Spacing="1" Class="flex-wrap">
+                    @foreach (var preset in StationAlarmPreset.Common)
+                    {
+                        var captured = preset;
+                        <MudChip T="string" Size="Size.Small"
+                                 Variant="@(string.Equals(Alarm.Name?.Trim(), captured.Name, StringComparison.OrdinalIgnoreCase) ? Variant.Filled : Variant.Outlined)"
+                                 Color="@(captured.Severity == AlarmSeverity.Critical ? Color.Error : captured.Severity == AlarmSeverity.High ? Color.Warning : Color.Info)"
+                                 OnClick="@(() => ApplyPreset(captured))">
+                            @captured.Name
+                        </MudChip>
+                    }
+                </MudStack>
+            </div>
+        }
+
         <MudGrid>
-            <MudItem xs="12" md="6">
+            <MudItem xs="12" md="5">
                 <MudTextField @bind-Value="Alarm.Name" @bind-Value:after="Validate" Label="名称"
                               Immediate="true" Error="@(_nameError is not null)" ErrorText="@_nameError"
                               aria-label="报警名称" />
             </MudItem>
-            <MudItem xs="12" md="6">
+            <MudItem xs="12" md="4">
+                <MudSelect T="bool" Value="_usePlcAddress" ValueChanged="OnModeChanged" Label="触发方式" aria-label="报警触发方式">
+                    <MudSelectItem T="bool" Value="true">PLC 位/字地址（如 M10 = True）</MudSelectItem>
+                    <MudSelectItem T="bool" Value="false">关联点位限值</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="3">
                 <MudSwitch T="bool" @bind-Value="Alarm.Enabled" Color="Color.Primary" Label="启用" aria-label="启用报警" />
             </MudItem>
-            <MudItem xs="12" md="6">
-                <MudSelect T="int?" @bind-Value="Alarm.TagDefinitionId" @bind-Value:after="Validate"
-                           Label="关联点位" Clearable="true" HelperText="留空表示仅作配置占位，不参与限值判定"
-                           aria-label="关联点位">
-                    @foreach (var tag in Tags.OrderBy(t => t.Name))
+
+            @if (_usePlcAddress)
+            {
+                <MudItem xs="12" md="6">
+                    <MudTextField @bind-Value="Alarm.PlcAddress" @bind-Value:after="OnAddressChanged"
+                                  Label="PLC 报警地址" Immediate="true" aria-label="PLC 报警地址"
+                                  HelperText="@AddressHelperText"
+                                  Error="@(_addressError is not null)" ErrorText="@_addressError" />
+                    <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="mt-1 flex-wrap">
+                        @if (EffectiveBrand is not null)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
+                                       StartIcon="@Icons.Material.Filled.AutoFixHigh"
+                                       OnClick="ApplyRecommendedAddress">
+                                推荐空闲地址
+                            </MudButton>
+                        }
+                        @if (CanProbeBit)
+                        {
+                            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Secondary"
+                                       StartIcon="@(_probing ? Icons.Material.Filled.Sync : Icons.Material.Filled.Visibility)"
+                                       Disabled="@(_probing || _addressError is not null || string.IsNullOrWhiteSpace(Alarm.PlcAddress))"
+                                       OnClick="ProbeBitAsync">
+                                @(_probing ? "读取中…" : "试读此地址")
+                            </MudButton>
+                        }
+                    </MudStack>
+                    @if (!string.IsNullOrWhiteSpace(_recommendNote))
                     {
-                        <MudSelectItem T="int?" Value="@((int?)tag.Id)">@tag.Name</MudSelectItem>
+                        <MudText Typo="Typo.caption" Color="Color.Info" Class="d-block mt-1">@_recommendNote</MudText>
                     }
+                </MudItem>
+                <MudItem xs="12" md="6">
+                    <MudSelect T="bool" @bind-Value="Alarm.TriggerWhenTrue" Label="触发电平" aria-label="报警触发电平">
+                        <MudSelectItem T="bool" Value="true">True / 非 0 时报警（常开）</MudSelectItem>
+                        <MudSelectItem T="bool" Value="false">False / 0 时报警（常闭）</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+
+                @if (_conflicts.Count > 0)
+                {
+                    <MudItem xs="12">
+                        <MudAlert Severity="@(_conflicts.Any(c => c.RequiresAdministrator) ? Severity.Error : Severity.Warning)"
+                                  Dense="true" Variant="Variant.Outlined" role="alert">
+                            <MudText Typo="Typo.caption" Class="d-block">
+                                检测到地址「@(Alarm.PlcAddress?.Trim())」与以下占用重叠（同字不同位如 D500.0 与 D500.1 共享读取不会告警）：
+                            </MudText>
+                            <ul class="ma-0 pl-4">
+                                @foreach (var conflict in _conflicts.Take(3))
+                                {
+                                    <li><MudText Typo="Typo.caption">@conflict.Message</MudText></li>
+                                }
+                            </ul>
+                            @if (EffectiveBrand is not null)
+                            {
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning" Class="mt-1"
+                                           OnClick="ApplyRecommendedAddress">改用推荐空闲位</MudButton>
+                            }
+                        </MudAlert>
+                    </MudItem>
+                }
+
+                @if (_probeResult is { } probe)
+                {
+                    <MudItem xs="12">
+                        @if (!probe.Ok)
+                        {
+                            <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined">
+                                试读「@probe.Address」失败：@probe.Error
+                            </MudAlert>
+                        }
+                        else
+                        {
+                            var wouldTrigger = Alarm.TriggerWhenTrue ? probe.Value!.Value : !probe.Value!.Value;
+                            <MudAlert Severity="@(wouldTrigger ? Severity.Warning : Severity.Success)" Dense="true" Variant="Variant.Outlined">
+                                <b>@probe.Address</b> 当前读值：<b>@probe.RawText</b>（耗时 @probe.ElapsedMs ms） ·
+                                按当前电平将判定为：<b>@(wouldTrigger ? "⚠️ 报警触发中" : "✓ 正常")</b>
+                            </MudAlert>
+                        }
+                    </MudItem>
+                }
+            }
+            else
+            {
+                <MudItem xs="12" md="6">
+                    <MudSelect T="int?" @bind-Value="Alarm.TagDefinitionId" @bind-Value:after="Validate"
+                               Label="关联点位" Clearable="true" HelperText="留空表示仅作配置占位，不参与限值判定"
+                               aria-label="关联点位">
+                        @foreach (var tag in Tags.OrderBy(t => t.Name))
+                        {
+                            <MudSelectItem T="int?" Value="@((int?)tag.Id)">@tag.Name</MudSelectItem>
+                        }
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudSelect T="StationAlarmCompare" @bind-Value="Alarm.Compare" Label="条件" aria-label="报警比较条件">
+                        <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Above">高于</MudSelectItem>
+                        <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Below">低于</MudSelectItem>
+                    </MudSelect>
+                </MudItem>
+                <MudItem xs="12" md="3">
+                    <MudNumericField T="double?" @bind-Value="Alarm.Limit" @bind-Value:after="Validate"
+                                     Label="限值" Immediate="true" aria-label="报警限值"
+                                     Error="@(_limitError is not null)" ErrorText="@_limitError" />
+                </MudItem>
+            }
+
+            <MudItem xs="12" md="4">
+                <MudSelect T="AlarmSeverity" @bind-Value="Alarm.Severity" Label="严重级别" aria-label="报警严重级别">
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.Critical">紧急（Critical）</MudSelectItem>
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.High">高（High）</MudSelectItem>
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.Info">提示（Info）</MudSelectItem>
                 </MudSelect>
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudSelect T="StationAlarmCompare" @bind-Value="Alarm.Compare" Label="条件" aria-label="报警比较条件">
-                    <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Above">高于</MudSelectItem>
-                    <MudSelectItem T="StationAlarmCompare" Value="StationAlarmCompare.Below">低于</MudSelectItem>
-                </MudSelect>
-            </MudItem>
-            <MudItem xs="12" md="3">
-                <MudNumericField T="double?" @bind-Value="Alarm.Limit" @bind-Value:after="Validate"
-                                 Label="限值" Immediate="true" aria-label="报警限值"
-                                 Error="@(_limitError is not null)" ErrorText="@_limitError" />
             </MudItem>
             <MudItem xs="12" md="4">
                 <MudNumericField T="int" @bind-Value="Alarm.SampleIntervalMs" @bind-Value:after="Validate"
                                  Label="采样周期(ms)" Immediate="true" Min="500" Max="60000"
-                                 HelperText="预留：500–60000，默认 2000" aria-label="报警采样周期毫秒"
+                                 HelperText="500–60000，默认 2000" aria-label="报警采样周期毫秒"
                                  Error="@(_intervalError is not null)" ErrorText="@_intervalError" />
             </MudItem>
-            <MudItem xs="12" md="8">
+            <MudItem xs="12" md="4">
                 <MudTextField @bind-Value="Alarm.Remark" @bind-Value:after="Validate" Label="备注"
                               Immediate="true" Error="@(_remarkError is not null)" ErrorText="@_remarkError"
                               aria-label="报警备注" />
@@ -54,6 +178,12 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="Cancel">取消</MudButton>
+        @if (IsNew)
+        {
+            <MudButton Color="Color.Secondary" Variant="Variant.Outlined" OnClick="SubmitAndNext" Disabled="@(!CanSubmit)">
+                保存并新增下一条
+            </MudButton>
+        }
         <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">确定</MudButton>
     </DialogActions>
 </MudDialog>
@@ -63,18 +193,138 @@
 
     [Parameter] public StationAlarmDefinition Alarm { get; set; } = new();
     [Parameter] public bool IsNew { get; set; }
+    [Parameter] public PlcBrand? Brand { get; set; }
     [Parameter] public IReadOnlyList<TagDefinition> Tags { get; set; } = [];
     [Parameter] public IReadOnlyList<StationAlarmDefinition> Siblings { get; set; } = [];
+    [Parameter] public Station? Station { get; set; }
+    [Parameter] public IReadOnlyList<Station> PeerStations { get; set; } = [];
+    [Parameter] public PlcConnection? Connection { get; set; }
+    [Parameter] public IReadOnlyList<PlcAddressOccupancy> ReservedOccupancies { get; set; } = [];
 
+    private bool _usePlcAddress = true;
     private string? _nameError;
+    private string? _addressError;
     private string? _limitError;
     private string? _intervalError;
     private string? _remarkError;
+    private string? _recommendNote;
+    private IReadOnlyList<PlcAddressConflict> _conflicts = [];
+    private PlcBitProbeResult? _probeResult;
+    private bool _probing;
 
-    private bool CanSubmit => _nameError is null && _limitError is null && _intervalError is null && _remarkError is null
+    private PlcBrand? EffectiveBrand => Connection?.Brand ?? Brand;
+
+    private string BitExamplesText => EffectiveBrand is { } brand
+        ? PlcAddressExamples.DescribeBits(brand) is { Length: > 0 } desc ? $"如 {desc}" : "如 M10 = True、D100.3"
+        : "如 M10 = True、D100.3、DB1.DBX0.0";
+
+    private string AddressHelperText => EffectiveBrand is { } brand
+        ? $"当前品牌示例：{PlcAddressExamples.DescribeBits(brand)}（支持非 0 报警的字地址）"
+        : "支持位地址（M10、D100.3、DB1.DBX0.0、0x00010）或非 0 即报警的字地址";
+
+    private bool CanProbeBit => Connection is not null && Services.GetService<IPlcConnectionProbe>() is not null;
+
+    private bool CanSubmit => _nameError is null
+                              && _addressError is null
+                              && _limitError is null
+                              && _intervalError is null
+                              && _remarkError is null
                               && !string.IsNullOrWhiteSpace(Alarm.Name);
 
-    protected override void OnParametersSet() => Validate();
+    protected override void OnParametersSet()
+    {
+        _usePlcAddress = !string.IsNullOrWhiteSpace(Alarm.PlcAddress) || Alarm.TagDefinitionId is null;
+        Validate();
+    }
+
+    private void OnModeChanged(bool usePlcAddress)
+    {
+        _usePlcAddress = usePlcAddress;
+        _probeResult = null;
+        _recommendNote = null;
+        Validate();
+    }
+
+    private void OnAddressChanged()
+    {
+        _probeResult = null;
+        _recommendNote = null;
+        Validate();
+    }
+
+    private void ApplyPreset(StationAlarmPreset preset)
+    {
+        Alarm.Name = preset.Name;
+        Alarm.TriggerWhenTrue = preset.TriggerWhenTrue;
+        Alarm.Severity = preset.Severity;
+        Alarm.SampleIntervalMs = preset.SampleIntervalMs;
+        if (string.IsNullOrWhiteSpace(Alarm.Remark))
+        {
+            Alarm.Remark = preset.Remark;
+        }
+
+        if (string.IsNullOrWhiteSpace(Alarm.PlcAddress) && EffectiveBrand is not null)
+        {
+            ApplyRecommendedAddress();
+            return;
+        }
+
+        Validate();
+    }
+
+    private void ApplyRecommendedAddress()
+    {
+        if (EffectiveBrand is not { } brand)
+        {
+            return;
+        }
+
+        var anchor = !string.IsNullOrWhiteSpace(Alarm.PlcAddress)
+            ? Alarm.PlcAddress
+            : Siblings.Where(s => s.Id != Alarm.Id && !string.IsNullOrWhiteSpace(s.PlcAddress))
+                .OrderByDescending(s => s.Id)
+                .Select(s => s.PlcAddress)
+                .FirstOrDefault();
+
+        int? excludeId = !IsNew && Alarm.Id > 0 ? Alarm.Id : null;
+        if (PlcAddressRecommender.TryRecommendAlarmAddress(
+                brand, anchor, excludeId, Alarm.Name, Station, PeerStations, Connection, ReservedOccupancies,
+                out var recommended, out var reason))
+        {
+            Alarm.PlcAddress = recommended;
+            _recommendNote = $"已自动填入 {recommended}（{reason}）";
+            _probeResult = null;
+            Validate();
+        }
+        else
+        {
+            _recommendNote = "当前区域未能找到可用位地址，请手动指定起始区域。";
+        }
+    }
+
+    private async Task ProbeBitAsync()
+    {
+        if (Connection is null || _probing || string.IsNullOrWhiteSpace(Alarm.PlcAddress))
+        {
+            return;
+        }
+
+        var probe = Services.GetService<IPlcConnectionProbe>();
+        if (probe is null)
+        {
+            return;
+        }
+
+        _probing = true;
+        try
+        {
+            _probeResult = await probe.ReadBitAsync(Connection, Alarm.PlcAddress);
+        }
+        finally
+        {
+            _probing = false;
+        }
+    }
 
     private void Validate()
     {
@@ -85,9 +335,40 @@
                 ? "该工站下已有同名报警"
                 : null;
 
-        _limitError = Alarm.TagDefinitionId is not null && Alarm.Limit is null
-            ? "已关联点位时必须填写限值"
-            : null;
+        _addressError = null;
+        _limitError = null;
+        _conflicts = [];
+        if (_usePlcAddress)
+        {
+            var addr = (Alarm.PlcAddress ?? "").Trim();
+            if (addr.Length == 0)
+            {
+                _addressError = "请填写 PLC 报警地址（如 M10、D100.3）";
+            }
+            else if (addr.Length > 64)
+            {
+                _addressError = "PLC 报警地址不能超过 64 个字符";
+            }
+            else if (EffectiveBrand is { } brand)
+            {
+                if (!PlcAddressValidator.TryValidateBitOrWord(brand, addr, out _, out var addrErr))
+                {
+                    _addressError = addrErr;
+                }
+                else if (Station is not null)
+                {
+                    int? excludeId = !IsNew && Alarm.Id > 0 ? Alarm.Id : null;
+                    _conflicts = PlcAddressConflictAnalyzer.AnalyzeAlarm(
+                        brand, addr, excludeId, IsNew ? null : Alarm.Name, Station, PeerStations, Connection);
+                }
+            }
+        }
+        else
+        {
+            _limitError = Alarm.TagDefinitionId is not null && Alarm.Limit is null
+                ? "已关联点位时必须填写限值"
+                : null;
+        }
 
         _intervalError = Alarm.SampleIntervalMs is < 500 or > 60000
             ? "采样周期需在 500–60000 ms"
@@ -100,16 +381,48 @@
 
     private void Submit()
     {
-        Validate();
-        if (!CanSubmit)
+        if (!TryNormalizeAlarm(out var normalized))
         {
             return;
         }
 
+        MudDialog?.Close(DialogResult.Ok(normalized));
+    }
+
+    private void SubmitAndNext()
+    {
+        if (!TryNormalizeAlarm(out var normalized))
+        {
+            return;
+        }
+
+        MudDialog?.Close(DialogResult.Ok(new StationAlarmSaveAndNextRequest(normalized)));
+    }
+
+    private bool TryNormalizeAlarm(out StationAlarmDefinition normalized)
+    {
+        Validate();
+        normalized = Alarm;
+        if (!CanSubmit)
+        {
+            return false;
+        }
+
         Alarm.Name = Alarm.Name.Trim();
         Alarm.Remark = string.IsNullOrWhiteSpace(Alarm.Remark) ? null : Alarm.Remark.Trim();
+        if (_usePlcAddress)
+        {
+            Alarm.PlcAddress = (Alarm.PlcAddress ?? "").Trim();
+            Alarm.TagDefinitionId = null;
+            Alarm.Limit = null;
+        }
+        else
+        {
+            Alarm.PlcAddress = null;
+        }
+
         if (Alarm.SampleIntervalMs < 500) Alarm.SampleIntervalMs = 500;
         if (Alarm.SampleIntervalMs > 60000) Alarm.SampleIntervalMs = 60000;
-        MudDialog?.Close(DialogResult.Ok(Alarm));
+        return true;
     }
 }

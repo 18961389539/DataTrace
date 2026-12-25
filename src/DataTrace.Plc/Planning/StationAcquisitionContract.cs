@@ -156,6 +156,25 @@ public static class StationAcquisitionContract
             });
         }
 
+        if (!string.IsNullOrWhiteSpace(station.DeviceStateAddress))
+        {
+            if (!capability.TryValidateAddress(
+                    station.DeviceStateAddress, PlcDataType.Int16, 0, 1, 0,
+                    out var deviceStateAddress, out var deviceStateError, parser))
+            {
+                errors.Add($"设备状态地址非法: {deviceStateError}");
+            }
+            else
+            {
+                requests.Add(new AddressReadRequest
+                {
+                    Key = "device_state",
+                    Address = deviceStateAddress,
+                    WordCount = 1
+                });
+            }
+        }
+
         foreach (var pos in station.Positions.Where(p => !string.IsNullOrWhiteSpace(p.OccupiedAddress)))
         {
             if (!capability.TryValidateAddress(

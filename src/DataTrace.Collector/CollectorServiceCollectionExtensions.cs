@@ -1,4 +1,5 @@
 using DataTrace.Application.Acquisition;
+using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Validation;
@@ -31,6 +32,9 @@ public static class CollectorServiceCollectionExtensions
         var replayOptions = (configuration?.GetSection(SpoolReplayOptions.SectionName).Get<SpoolReplayOptions>()
             ?? new SpoolReplayOptions()).Normalize();
         services.AddSingleton(replayOptions);
+        var mesOptions = (configuration?.GetSection(MesOutboxProcessorOptions.SectionName).Get<MesOutboxProcessorOptions>()
+            ?? new MesOutboxProcessorOptions()).Normalize();
+        services.AddSingleton(mesOptions);
         services.TryAddSingleton<PlcWriteGuardRegistry>();
         services.AddSingleton<ICollectFailureEvidenceStore, CollectFailureEvidenceStore>();
         // 失败留证的窄投影：诊断服务要把它和月库、报警放在一起看，

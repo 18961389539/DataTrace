@@ -243,6 +243,10 @@ public sealed class ConfirmationRecoveryService : IConfirmationRecoveryService
                     LastRecordId = previous.LastRecordId,
                     LastWriteBackAttempts = previous.LastWriteBackAttempts,
                     LastWriteBackOk = mode == PendingConfirmationResolutionMode.SameEventConfirmed,
+                    DeviceStateCode = previous.DeviceStateCode,
+                    DeviceState = previous.DeviceState,
+                    DeviceStateUpdatedAt = previous.DeviceStateUpdatedAt,
+                    LiveDeviceAlarms = previous.LiveDeviceAlarms,
                     LastTags = previous.LastTags,
                     LastCurves = previous.LastCurves
                 });

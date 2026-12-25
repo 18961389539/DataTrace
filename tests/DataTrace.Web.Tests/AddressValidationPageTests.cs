@@ -59,7 +59,7 @@ public class AddressValidationPageTests : WebTestBase
     }
 
     private static Task ClickTabAsync(IRenderedFragment cut, string text)
-        => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains(text)).ClickAsync();
+        => cut.InvokeAsync(() => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains(text)).Click());
 
     private void SeedStationPage(PlcConnection? plc = null, params Station[] extraStations)
     {

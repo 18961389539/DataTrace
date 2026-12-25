@@ -26,6 +26,7 @@ public static class StationHealthActionKinds
     public const string OpenTab = "tab";
     public const string EditTag = "tag";
     public const string EditCurve = "curve";
+    public const string EditAlarm = "alarm";
     public const string TrialRead = "trial";
     public const string OpenUrl = "url";
 }

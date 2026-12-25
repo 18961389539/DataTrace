@@ -1,3 +1,4 @@
+using System.Data.Common;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
 using DataTrace.Application.Storage;
@@ -22,7 +23,11 @@ public sealed class SpoolReplayRunner
     private readonly SpoolReplayOptions _options;
     private readonly ICollectorDiagnostics? _diagnostics;
     private readonly IEmergencyCacheStore? _emergency;
+    private readonly TimeProvider _timeProvider;
     private readonly SemaphoreSlim _gate = new(1, 1);
+
+    private DateTimeOffset? _emergencyStoreBackoffUntilUtc;
+    private int _consecutiveStoreOutages;
 
     public SpoolReplayRunner(
         IServiceScopeFactory scopeFactory,
@@ -30,7 +35,8 @@ public sealed class SpoolReplayRunner
         ILogger<SpoolReplayRunner> logger,
         SpoolReplayOptions? options = null,
         ICollectorDiagnostics? diagnostics = null,
-        IEmergencyCacheStore? emergencyCache = null)
+        IEmergencyCacheStore? emergencyCache = null,
+        TimeProvider? timeProvider = null)
     {
         _scopeFactory = scopeFactory;
         _spool = spool;
@@ -38,6 +44,7 @@ public sealed class SpoolReplayRunner
         _options = (options ?? new SpoolReplayOptions()).Normalize();
         _diagnostics = diagnostics;
         _emergency = emergencyCache;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
 
     /// <summary>一个批次的文件数：一次目录枚举喂一批，批内逐条补传并删除。</summary>
@@ -91,10 +98,20 @@ public sealed class SpoolReplayRunner
 
             if (_emergency is not null && _emergency.IsConfigured)
             {
+                var blockedSessions = new HashSet<string>(StringComparer.Ordinal);
+                var attemptedIds = new HashSet<string>(StringComparer.Ordinal);
                 while (true)
                 {
                     if (cancellationToken.IsCancellationRequested) return done;
                     if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) return done;
+
+                    var nowUtc = _timeProvider.GetUtcNow();
+                    if (_emergencyStoreBackoffUntilUtc is { } outageUntil && nowUtc < outageUntil)
+                    {
+                        _logger.LogInformation("应急缓存补传处于存储故障退避期（至 {Until:O}），本轮跳过试写", outageUntil);
+                        return done;
+                    }
+
                     if (_options.YieldToRealtime && IsRealtimeCollectionActive())
                     {
                         await Task.Delay(Math.Max(1, _options.DelayBetweenEntriesMs * 4), cancellationToken).ConfigureAwait(false);
@@ -111,25 +128,65 @@ public sealed class SpoolReplayRunner
                         break;
                     }
 
+                    var progressed = false;
+                    var anyReady = false;
                     foreach (var entry in entries)
                     {
                         if (cancellationToken.IsCancellationRequested) return done;
                         if (_options.MaxEntriesPerRun > 0 && done >= _options.MaxEntriesPerRun) return done;
+
+                        var sessionKey = SessionDependencyKey(entry);
+                        nowUtc = _timeProvider.GetUtcNow();
+
+                        // 已转人工核对或仍在退避期的条目不再自动试写，并阻塞同会话后续有顺序依赖的记录。
+                        if (entry.ReplayManualReviewRequired)
+                        {
+                            blockedSessions.Add(sessionKey);
+                            continue;
+                        }
+
+                        if (entry.NextAttemptAtUtc is { } nextAttempt && nowUtc < nextAttempt)
+                        {
+                            blockedSessions.Add(sessionKey);
+                            continue;
+                        }
+
+                        if (blockedSessions.Contains(sessionKey))
+                        {
+                            continue;
+                        }
+
+                        if (!attemptedIds.Add(entry.Id))
+                        {
+                            continue;
+                        }
+
+                        anyReady = true;
                         if (done > 0 && _options.DelayBetweenEntriesMs > 0)
                         {
                             await Task.Delay(_options.DelayBetweenEntriesMs, cancellationToken).ConfigureAwait(false);
                         }
 
-                        var result = await TryReplayEmergencyAsync(entry).ConfigureAwait(false);
-                        if (!result.Ok) return done;
+                        var outcome = await TryReplayEmergencyAsync(entry).ConfigureAwait(false);
+                        if (outcome.StoreUnavailable)
+                        {
+                            return done;
+                        }
+
+                        if (!outcome.Result.Ok)
+                        {
+                            blockedSessions.Add(sessionKey);
+                            continue;
+                        }
+
+                        progressed = true;
                         done++;
                         onProgress?.Invoke(done);
                     }
 
-                    // 本轮列出的条目都应已处理；下一轮再确认是否还有新条目。
-                    if (entries.Count > 0)
+                    if (!progressed || !anyReady)
                     {
-                        continue;
+                        break;
                     }
                 }
             }
@@ -162,7 +219,14 @@ public sealed class SpoolReplayRunner
                     : null;
                 if (emergencyRequest is not null)
                 {
-                    return await TryReplayEmergencyRequestAsync(fileName, emergencyRequest).ConfigureAwait(false);
+                    var existing = (await _emergency!.ListEntriesAsync(cancellationToken).ConfigureAwait(false))
+                        .FirstOrDefault(x => string.Equals(x.Id, fileName, StringComparison.Ordinal));
+                    var outcome = await TryReplayEmergencyRequestAsync(
+                        fileName,
+                        emergencyRequest,
+                        existing?.Tier,
+                        existing?.FailureAttempts ?? 0).ConfigureAwait(false);
+                    return outcome.Result;
                 }
 
                 return new SpoolReplayResult(false, "这条缓存已经不在了（多半刚被补传成功或已被清理）");
@@ -194,24 +258,132 @@ public sealed class SpoolReplayRunner
         }
     }
 
-    private async Task<SpoolReplayResult> TryReplayEmergencyAsync(EmergencyCacheEntry entry)
-        => await TryReplayEmergencyRequestAsync(entry.Id, entry.Request, entry.Tier).ConfigureAwait(false);
+    private readonly record struct EmergencyReplayOutcome(SpoolReplayResult Result, bool StoreUnavailable);
 
-    private async Task<SpoolReplayResult> TryReplayEmergencyRequestAsync(string id, CollectSaveRequest request, string? tier = null)
+    private Task<EmergencyReplayOutcome> TryReplayEmergencyAsync(EmergencyCacheEntry entry)
+        => TryReplayEmergencyRequestAsync(entry.Id, entry.Request, entry.Tier, entry.FailureAttempts);
+
+    private async Task<EmergencyReplayOutcome> TryReplayEmergencyRequestAsync(
+        string id,
+        CollectSaveRequest request,
+        string? tier,
+        int previousAttempts)
     {
         try
         {
-            return await ReplayCoreAsync(
+            var result = await ReplayCoreAsync(
                 request,
                 () => _emergency!.DeleteAsync(id),
                 successLabel: $"应急缓存补传成功 {id}（层 {tier ?? "unknown"}）",
                 skipLabel: $"应急缓存补传跳过 {id}").ConfigureAwait(false);
+            _consecutiveStoreOutages = 0;
+            _emergencyStoreBackoffUntilUtc = null;
+            return new EmergencyReplayOutcome(result, StoreUnavailable: false);
         }
         catch (Exception ex) when (ex is not OperationCanceledException)
         {
-            _logger.LogWarning(ex, "应急缓存补传失败 {EmergencyId} {Serial}，稍后重试", id, request.Record.SerialNo);
-            return new SpoolReplayResult(false, ex.Message);
+            var nowUtc = _timeProvider.GetUtcNow();
+            if (IsStoreUnavailableException(ex))
+            {
+                _consecutiveStoreOutages++;
+                var outageBackoff = ComputeBackoff(
+                    _options.EmergencyStoreOutageBackoffSeconds,
+                    _consecutiveStoreOutages,
+                    _options.EmergencyMaxBackoffSeconds);
+                _emergencyStoreBackoffUntilUtc = outageBackoff > TimeSpan.Zero ? nowUtc + outageBackoff : null;
+                _logger.LogWarning(ex,
+                    "应急缓存补传检测到数据库或存储整体不可用（{EmergencyId} {Serial}），本轮立即结束并退避 {BackoffSeconds} 秒",
+                    id, request.Record.SerialNo, outageBackoff.TotalSeconds);
+                return new EmergencyReplayOutcome(new SpoolReplayResult(false, ex.Message), StoreUnavailable: true);
+            }
+
+            var nextAttempts = previousAttempts + 1;
+            var requireManualReview = nextAttempts >= _options.EmergencyMaxFailureCount;
+            var retryBackoff = requireManualReview
+                ? TimeSpan.Zero
+                : ComputeBackoff(_options.EmergencyBaseBackoffSeconds, nextAttempts, _options.EmergencyMaxBackoffSeconds);
+            var nextAttemptAtUtc = requireManualReview
+                ? (DateTimeOffset?)null
+                : retryBackoff > TimeSpan.Zero ? nowUtc + retryBackoff : nowUtc;
+            await _emergency!.NoteFailureAsync(
+                id,
+                ex.Message,
+                nextAttemptAtUtc,
+                requireManualReview,
+                nowUtc).ConfigureAwait(false);
+
+            if (requireManualReview)
+            {
+                _logger.LogError(ex,
+                    "应急缓存补传连续失败达到阈值 {Threshold} 次（{EmergencyId} {Serial}），已转人工核对并保留原件",
+                    _options.EmergencyMaxFailureCount, id, request.Record.SerialNo);
+            }
+            else
+            {
+                _logger.LogWarning(ex,
+                    "应急缓存补传单条失败（第 {Attempt} 次，{EmergencyId} {Serial}），仅暂停同会话后续记录，下次重试 {NextAttemptAt:O}",
+                    nextAttempts, id, request.Record.SerialNo, nextAttemptAtUtc);
+            }
+
+            return new EmergencyReplayOutcome(new SpoolReplayResult(false, ex.Message), StoreUnavailable: false);
         }
+    }
+
+    private static string SessionDependencyKey(EmergencyCacheEntry entry)
+    {
+        if (!string.IsNullOrWhiteSpace(entry.SerialNo))
+        {
+            return $"sn:{entry.MonthKey ?? ""}|{entry.SerialNo}";
+        }
+
+        if (!string.IsNullOrWhiteSpace(entry.PalletCode))
+        {
+            return $"pal:{entry.MonthKey ?? ""}|{entry.PalletCode}";
+        }
+
+        return $"id:{entry.Id}";
+    }
+
+    private static TimeSpan ComputeBackoff(int baseSeconds, int attempt, int maxSeconds)
+    {
+        if (baseSeconds <= 0 || maxSeconds <= 0)
+        {
+            return TimeSpan.Zero;
+        }
+
+        var shift = Math.Clamp(attempt - 1, 0, 10);
+        var seconds = Math.Min((long)maxSeconds, (long)baseSeconds << shift);
+        return TimeSpan.FromSeconds(seconds);
+    }
+
+    internal static bool IsStoreUnavailableException(Exception ex)
+    {
+        switch (ex)
+        {
+            case AggregateException agg:
+                return agg.InnerExceptions.Any(IsStoreUnavailableException);
+            case InvalidDataException:
+                return false;
+            case IOException or UnauthorizedAccessException or TimeoutException:
+                return true;
+            case DbException dbEx:
+                return !IsPerRecordDbError(dbEx);
+        }
+
+        return ex.InnerException is not null && IsStoreUnavailableException(ex.InnerException);
+    }
+
+    private static bool IsPerRecordDbError(DbException dbEx)
+    {
+        var code = dbEx.ErrorCode;
+        var sqliteProp = dbEx.GetType().GetProperty("SqliteErrorCode");
+        if (sqliteProp?.PropertyType == typeof(int) && sqliteProp.GetValue(dbEx) is int sqliteCode)
+        {
+            code = sqliteCode;
+        }
+
+        // SQLite 约束冲突(19) 与数据类型不匹配(20) 属于单条数据错误；其余（BUSY/LOCKED/READONLY/IOERR/CORRUPT/FULL/CANTOPEN 等）按库不可用处理。
+        return code is 19 or 20;
     }
 
     private async Task<SpoolReplayResult> ReplayCoreAsync(

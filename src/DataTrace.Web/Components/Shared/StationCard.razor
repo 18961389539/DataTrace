@@ -3,6 +3,7 @@
 @using DataTrace.Application.Runtime
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Enums
+@using DataTrace.Globalization
 
 @* 工站卡片。
    看板每 5 秒有一次定时重画，用来推进相对时间；整页重画会把每张卡的点位、
@@ -88,6 +89,13 @@
                两者语义独立 —— 采集中不等于 NG，故障也不代表上一件被判废。左边框只跟左芯片。 *@
             <MudChip T="string" Size="Size.Small" Color="@StateColor" Icon="@StateIcon"
                      Class="dt-station-status">@StateLabel</MudChip>
+            @if (Station.DeviceStateCode is { } deviceCode)
+            {
+                <MudTooltip Text="@DeviceStateTooltip(deviceCode)" Arrow="true" Placement="Placement.Top">
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@DeviceStateColor(deviceCode)"
+                             Class="dt-station-device-state">设备：@DisplayLabels.StationDeviceStateText(deviceCode)</MudChip>
+                </MudTooltip>
+            }
             @if (HasLastOutcome)
             {
                 <MudTooltip Text="@OutcomeTooltip" Arrow="true" Placement="Placement.Top">
@@ -126,6 +134,11 @@
                     {
                         <a class="dt-overview-issue dt-overview-alarm" href="@AlarmListHref"
                            @onclick:stopPropagation="true">@AlarmOverviewText</a>
+                    }
+                    else if (ActiveLiveDeviceAlarmNames is { Length: > 0 } liveAlarmNames)
+                    {
+                        <a class="dt-overview-issue dt-overview-alarm" href="@AlarmListHref"
+                           @onclick:stopPropagation="true">设备报警：@liveAlarmNames</a>
                     }
                     @if (Station.State == StationRuntimeState.Fault)
                     {
@@ -748,6 +761,45 @@
     private static string FormatLimit(double? value)
         => value?.ToString("0.###", Culture) ?? "—";
 
+    private string ActiveLiveDeviceAlarmNames
+        => string.Join("、", Station.LiveDeviceAlarms.Where(a => a.Active).Select(a => a.Name));
+
+    private string DeviceStateTooltip(short rawCode)
+    {
+        var label = DisplayLabels.StationDeviceStateText(rawCode);
+        var time = Station.DeviceStateUpdatedAt?.ToString("HH:mm:ss") ?? "刚刚";
+        var oeeHint = StationDeviceStateRules.TryDecode(rawCode, out var state)
+            ? state switch
+            {
+                StationDeviceState.Running => "正常运行（计入 OEE 有效运行时间）",
+                StationDeviceState.IdleStarvedOrBlocked => "待料/堵料（上游缺料或下游堵塞）",
+                StationDeviceState.ChangeoverOrManual => "换型/手动调试（计入 OEE 切换停机损失）",
+                StationDeviceState.Paused => "人工暂停（计入 OEE 停机损失）",
+                StationDeviceState.Fault => "设备故障（计入 OEE 故障停机损失）",
+                StationDeviceState.EmergencyStop => "急停触发（计入 OEE 严重停机损失）",
+                _ => "离线或未就绪"
+            }
+            : "未定义状态码（约定 0–6）";
+        return $"状态码 {rawCode} · {label} · {oeeHint} · 更新于 {time}";
+    }
+
+    private static Color DeviceStateColor(short rawCode)
+    {
+        if (!StationDeviceStateRules.TryDecode(rawCode, out var state))
+        {
+            return Color.Warning;
+        }
+
+        return state switch
+        {
+            StationDeviceState.Running => Color.Success,
+            StationDeviceState.IdleStarvedOrBlocked => Color.Info,
+            StationDeviceState.ChangeoverOrManual or StationDeviceState.Paused => Color.Warning,
+            StationDeviceState.Fault or StationDeviceState.EmergencyStop => Color.Error,
+            _ => Color.Default
+        };
+    }
+
     private string BuildFingerprint()
     {
         var sb = new System.Text.StringBuilder();
@@ -761,6 +813,8 @@
           .Append(Station.LastResultCode).Append('|')
           .Append(Station.LastWriteBackAttempts).Append('|')
           .Append(Station.LastWriteBackOk).Append('|')
+          .Append(Station.DeviceStateCode).Append('|')
+          .Append(Station.DeviceState).Append('|')
           .Append(ConfiguredCurves is not null).Append('|')
           .Append(ShiftCounts?.Ok).Append('/').Append(ShiftCounts?.Ng).Append('|')
           .Append(OpenAlarmCount).Append(':').Append(OpenAlarmHint).Append('|')
@@ -772,6 +826,11 @@
           .Append(Station.LastDurationMs).Append('|')
           .Append(Station.LastPieceGap).Append('|')
           .Append(Station.LastRecordId).Append('|');
+
+        foreach (var alarm in Station.LiveDeviceAlarms)
+        {
+            sb.Append(alarm.AlarmId).Append(':').Append(alarm.Active).Append(':').Append(alarm.RawValue).Append('|');
+        }
 
         foreach (var tag in Station.LastTags)
         {

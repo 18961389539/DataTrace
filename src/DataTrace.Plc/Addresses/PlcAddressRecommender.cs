@@ -255,4 +255,170 @@ public static class PlcAddressRecommender
 
         return "按品牌示例地址推荐";
     }
+
+    /// <summary>
+    /// 推荐下一个可用的 PLC 设备报警位/字地址（支持纯位 M10/MR100/0x00010、字内位 D500.0/CIO0.0、西门子字节位 DB1.DBX0.0）。
+    /// 当站内已有报警且地址合法时，从当前/最后一条报警位紧接着向后找（含自动位进位，如 D500.15 → D501.0、DB1.DBX0.7 → DB1.DBX1.0）；
+    /// 当站内还没有位报警时，从该品牌首选位地址示例（如三菱 M10、西门子 DB1.DBX0.0）开始查找首个无冲突地址。
+    /// </summary>
+    public static bool TryRecommendAlarmAddress(
+        PlcBrand brand,
+        string? anchorAddress,
+        int? excludeAlarmId,
+        string? excludeAlarmName,
+        Station? currentStation,
+        IReadOnlyList<Station>? peerStations,
+        PlcConnection? connection,
+        IReadOnlyList<PlcAddressOccupancy>? reservedOccupancies,
+        out string recommendedAddress,
+        out string reason)
+    {
+        recommendedAddress = "";
+        reason = "";
+
+        var anchor = anchorAddress?.Trim() ?? "";
+        var hasAnchor = anchor.Length > 0
+                        && PlcAddressValidator.TryValidateBitOrWord(brand, anchor, out _, out _);
+
+        string candidate;
+        bool fromAnchor;
+        if (hasAnchor)
+        {
+            fromAnchor = true;
+            if (!TryAdvanceAlarmAddress(brand, anchor, out candidate))
+            {
+                return false;
+            }
+        }
+        else
+        {
+            fromAnchor = false;
+            var bitSample = PlcAddressExamples.ForBits(brand).FirstOrDefault()?.Text;
+            if (string.IsNullOrWhiteSpace(bitSample))
+            {
+                return false;
+            }
+
+            candidate = bitSample;
+        }
+
+        var skipped = 0;
+        for (var attempts = 0; attempts < 512; attempts++)
+        {
+            if (!PlcAddressValidator.TryValidateBitOrWord(brand, candidate, out _, out _)
+                || !PlcAddressOccupancy.TryComputeBitOrWord(brand, candidate, out var occupancy, out _))
+            {
+                return false;
+            }
+
+            var hasReserved = reservedOccupancies is not null
+                              && reservedOccupancies.Any(r => r.Overlaps(occupancy));
+            var conflicts = PlcAddressConflictAnalyzer.AnalyzeAlarm(
+                brand, candidate, excludeAlarmId, excludeAlarmName, currentStation, peerStations, connection);
+            if (!hasReserved && conflicts.Count == 0)
+            {
+                recommendedAddress = candidate;
+                reason = fromAnchor
+                    ? skipped == 0
+                        ? $"紧接上一报警地址 {anchor} 之后"
+                        : $"紧接 {anchor} 之后（已跳过 {skipped} 处已用/冲突地址）"
+                    : skipped == 0
+                        ? "品牌默认位报警起始地址"
+                        : $"已跳过 {skipped} 处已用/冲突地址";
+                return true;
+            }
+
+            skipped++;
+            if (!TryAdvanceAlarmAddress(brand, candidate, out candidate))
+            {
+                return false;
+            }
+        }
+
+        return false;
+    }
+
+    /// <summary>按品牌地址规则将当前报警位/字地址递增 1 位（或按字加 1），用于连贯批量生成连续位地址。</summary>
+    public static bool TryAdvanceAlarmAddress(PlcBrand brand, string? currentAddress, out string nextAddress)
+    {
+        nextAddress = "";
+        var trimmed = currentAddress?.Trim() ?? "";
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, trimmed, out var parsed, out _))
+        {
+            return false;
+        }
+
+        var range = PlcAddressRanges.For(brand, parsed.Area);
+        if (!parsed.IsBit)
+        {
+            var stride = parsed.OffsetUnit == OffsetUnit.Byte ? 2 : 1;
+            var nextOffset = parsed.Offset + stride;
+            if (!PlcAddressOccupancy.TryComputeAt(brand, parsed.Area, nextOffset, 1, parsed.OffsetUnit, trimmed, out var occ))
+            {
+                return false;
+            }
+
+            nextAddress = occ.StartText;
+            return PlcAddressValidator.TryValidateBitOrWord(brand, nextAddress, out _, out _);
+        }
+
+        if (brand == PlcBrand.ModbusTcp)
+        {
+            var upper = trimmed.ToUpperInvariant();
+            if (upper.StartsWith("0X", StringComparison.Ordinal) || upper.StartsWith("1X", StringComparison.Ordinal))
+            {
+                var digits = upper[2..];
+                var nextOffset = parsed.Offset + 1;
+                nextAddress = trimmed[..2].ToLowerInvariant() + nextOffset.ToString($"D{digits.Length}");
+            }
+            else
+            {
+                var nextNum = parsed.Area == "DISCRETE" ? 10001 + parsed.Offset + 1 : 1 + parsed.Offset + 1;
+                nextAddress = nextNum.ToString($"D{trimmed.Length}");
+            }
+
+            return PlcAddressValidator.TryValidateBitOrWord(brand, nextAddress, out _, out _);
+        }
+
+        if (range is { IsBitArea: true } && !trimmed.Contains('.'))
+        {
+            var nextOffset = parsed.Offset + 1;
+            var hex = brand == PlcBrand.MitsubishiMc3E && parsed.Area is "X" or "Y" or "B" or "W" or "SB" or "SW";
+            var offsetText = hex ? nextOffset.ToString("X") : nextOffset.ToString();
+            nextAddress = $"{parsed.Area}{offsetText}";
+            return PlcAddressValidator.TryValidateBitOrWord(brand, nextAddress, out _, out _);
+        }
+
+        var maxBit = parsed.OffsetUnit == OffsetUnit.Byte ? 7 : 15;
+        var nextBit = parsed.BitIndex + 1;
+        var nextWordOrByteOffset = parsed.Offset;
+        if (nextBit > maxBit)
+        {
+            nextBit = 0;
+            nextWordOrByteOffset++;
+        }
+
+        if (brand == PlcBrand.SiemensS7)
+        {
+            nextAddress = parsed.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+                ? $"{parsed.Area}.DBX{nextWordOrByteOffset}.{nextBit}"
+                : $"{parsed.Area}{nextWordOrByteOffset}.{nextBit}";
+            return PlcAddressValidator.TryValidateBitOrWord(brand, nextAddress, out _, out _);
+        }
+
+        var dotIndex = trimmed.IndexOf('.');
+        var head = dotIndex > 0 ? trimmed[..dotIndex] : trimmed;
+        var prefixLen = 0;
+        while (prefixLen < head.Length && char.IsLetter(head[prefixLen]))
+        {
+            prefixLen++;
+        }
+
+        var prefix = prefixLen > 0 ? head[..prefixLen].ToUpperInvariant() : parsed.Area;
+        var isHexWord = brand == PlcBrand.MitsubishiMc3E && parsed.Area is "W" or "SW";
+        var offStr = isHexWord ? nextWordOrByteOffset.ToString("X") : nextWordOrByteOffset.ToString();
+        var bitStr = isHexWord ? nextBit.ToString("X") : nextBit.ToString();
+        nextAddress = $"{prefix}{offStr}.{bitStr}";
+        return PlcAddressValidator.TryValidateBitOrWord(brand, nextAddress, out _, out _);
+    }
 }

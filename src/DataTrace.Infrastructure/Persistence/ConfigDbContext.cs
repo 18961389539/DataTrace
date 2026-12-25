@@ -83,6 +83,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
         builder.Entity<StationAlarmDefinition>(e =>
         {
             e.Property(x => x.Name).HasMaxLength(64).IsRequired();
+            e.Property(x => x.PlcAddress).HasMaxLength(64);
             e.Property(x => x.Remark).HasMaxLength(200);
             e.HasIndex(x => new { x.StationId, x.Name }).IsUnique();
             e.HasOne(x => x.Station)

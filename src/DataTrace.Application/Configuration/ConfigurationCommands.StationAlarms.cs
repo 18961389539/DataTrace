@@ -12,7 +12,10 @@ public sealed record SaveStationAlarmCommand(
     StationAlarmCompare Compare,
     double? Limit,
     int SampleIntervalMs,
-    string? Remark)
+    string? Remark,
+    string? PlcAddress = null,
+    bool TriggerWhenTrue = true,
+    AlarmSeverity Severity = AlarmSeverity.Critical)
 {
     public static SaveStationAlarmCommand From(StationAlarmDefinition alarm) => new(
         alarm.Id,
@@ -23,7 +26,10 @@ public sealed record SaveStationAlarmCommand(
         alarm.Compare,
         alarm.Limit,
         alarm.SampleIntervalMs,
-        alarm.Remark);
+        alarm.Remark,
+        alarm.PlcAddress,
+        alarm.TriggerWhenTrue,
+        alarm.Severity);
 
     public StationAlarmDefinition ToEntity() => new()
     {
@@ -35,6 +41,9 @@ public sealed record SaveStationAlarmCommand(
         Compare = Compare,
         Limit = Limit,
         SampleIntervalMs = SampleIntervalMs,
-        Remark = Remark
+        Remark = Remark,
+        PlcAddress = PlcAddress,
+        TriggerWhenTrue = TriggerWhenTrue,
+        Severity = Severity
     };
 }

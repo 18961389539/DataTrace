@@ -112,6 +112,49 @@ public sealed record PlcAddressOccupancy(
     }
 
     /// <summary>
+    /// 计算设备报警地址（支持 M10 等纯位、D100.3 等字内位，以及 D500 等字地址）的占用范围，供写入区冲突检测。
+    /// </summary>
+    public static bool TryComputeBitOrWord(
+        PlcBrand brand,
+        string? addressText,
+        out PlcAddressOccupancy occupancy,
+        out bool isBit)
+    {
+        occupancy = null!;
+        isBit = false;
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, addressText, out var address, out _))
+        {
+            return false;
+        }
+
+        isBit = address.IsBit;
+        if (!address.IsBit)
+        {
+            return TryBuild(brand, address, 1, out occupancy);
+        }
+
+        var range = PlcAddressRanges.For(brand, address.Area);
+        if (range is { IsBitArea: false } && brand != PlcBrand.SiemensS7)
+        {
+            var wordAddr = new PlcAddress(address.Area, address.Offset, -1, AddressKind.Word, $"{address.Area}{address.Offset}", address.OffsetUnit);
+            return TryBuild(brand, wordAddr, 1, out occupancy);
+        }
+
+        var text = string.IsNullOrWhiteSpace(address.Original) ? $"{address.Area}{address.Offset}" : address.Original;
+        occupancy = new PlcAddressOccupancy(
+            text,
+            text,
+            text,
+            WordCount: 1,
+            ByteCount: 1,
+            Area: address.Area,
+            StartOffset: address.Offset,
+            EndOffset: address.Offset,
+            OffsetUnit: address.OffsetUnit);
+        return true;
+    }
+
+    /// <summary>
     /// 按指定区域与起始偏移构造占用范围（推荐地址时把偏移换算成该品牌的地址写法）。
     /// </summary>
     /// <param name="brand">PLC 品牌。</param>

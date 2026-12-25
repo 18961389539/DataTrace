@@ -36,8 +36,30 @@ public static class StationCustomAlarmRules
             }
 
             var code = string.IsNullOrWhiteSpace(station.Code) ? station.Id.ToString() : station.Code;
+            var deviceStateText = status.DeviceState is { } ds
+                ? StationDeviceStateRules.DisplayText(ds)
+                : null;
             foreach (var alarm in station.Alarms.Where(a => a.Enabled).OrderBy(a => a.Name, StringComparer.Ordinal))
             {
+                if (!string.IsNullOrWhiteSpace(alarm.PlcAddress))
+                {
+                    var direct = status.LiveDeviceAlarms.FirstOrDefault(x => x.AlarmId == alarm.Id);
+                    if (direct is { Active: true })
+                    {
+                        var expectedText = alarm.TriggerWhenTrue ? "True" : "False";
+                        alarms.Add(new LineAlarm(
+                            KeyOf(station.Id, alarm.Id),
+                            LineAlarmKind.CustomDevice,
+                            $"工站 {code} {alarm.Name}：{alarm.PlcAddress.Trim()} = {direct.RawValue}（触发={expectedText}）",
+                            StationId: station.Id,
+                            DeviceState: deviceStateText,
+                            Severity: alarm.Severity,
+                            RawValue: direct.RawValue));
+                    }
+
+                    continue;
+                }
+
                 if (alarm.TagDefinitionId is not int tagId || alarm.Limit is not double limit)
                 {
                     continue;
@@ -68,7 +90,12 @@ public static class StationCustomAlarmRules
                 alarms.Add(new LineAlarm(
                     KeyOf(station.Id, alarm.Id),
                     LineAlarmKind.CustomDevice,
-                    $"工站 {code} {alarm.Name}：当前 {value}，限值 {limit}（{compareText}）"));
+                    $"工站 {code} {alarm.Name}：当前 {value}，限值 {limit}（{compareText}）",
+                    StationId: station.Id,
+                    TagDefinitionId: tag.Id,
+                    DeviceState: deviceStateText,
+                    Severity: alarm.Severity,
+                    RawValue: value.ToString("0.###")));
             }
         }
 

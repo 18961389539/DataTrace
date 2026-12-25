@@ -78,7 +78,8 @@ public sealed record PlcConnectionCapability(
         double offset,
         out PlcAddress address,
         out string? error,
-        IAddressParser? parser)
+        IAddressParser? parser,
+        bool allowBitAddress = false)
     {
         address = null!;
         error = null;
@@ -96,7 +97,7 @@ public sealed record PlcConnectionCapability(
             return false;
         }
 
-        if (address.IsBit)
+        if (address.IsBit && !allowBitAddress)
         {
             error = $"位地址暂不支持：地址 {trimmed} 是位地址，采集读不到位地址（请改用字地址，非 0 即 true）";
             return false;
@@ -120,6 +121,12 @@ public sealed record PlcConnectionCapability(
             if (type == PlcDataType.String && length <= 0)
             {
                 error = "字符串长度必须大于 0";
+                return false;
+            }
+
+            if (address.IsBit && type != PlcDataType.Bool)
+            {
+                error = $"位地址 {trimmed} 仅支持布尔状态读取，不支持数据类型 {type}";
                 return false;
             }
 

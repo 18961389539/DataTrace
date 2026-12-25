@@ -187,4 +187,32 @@ public class StationDetailPanelTests
         Assert.Contains("ST03 压装站", provider.Markup);
         Assert.Contains("dt-detail-tabs", provider.Markup);
     }
+
+    [Fact]
+    public async Task Shows_live_device_alarms_in_issues_and_device_state_in_diagnostics()
+    {
+        await using var ctx = NewContext();
+        var station = Station("SN200", 88);
+        station.DeviceStateCode = (short)StationDeviceState.Fault;
+        station.DeviceState = StationDeviceState.Fault;
+        station.DeviceStateUpdatedAt = new DateTime(2026, 12, 24, 14, 30, 0);
+        station.LiveDeviceAlarms =
+        [
+            new StationLiveDeviceAlarm(1, "电机过热", "M10", Active: true, "True (1)", new DateTime(2026, 12, 24, 14, 30, 0))
+        ];
+
+        var cut = ctx.Render<StationDetailPanel>(p => p.Add(x => x.Station, station));
+
+        // 异常页签展示直连设备报警且计入异常数量
+        Assert.Contains("异常（3）", cut.Markup);
+        Assert.Contains("设备报警 · 电机过热（M10）", cut.Markup);
+        Assert.Contains("True (1)", cut.Markup);
+
+        // 诊断页签展示物理 7 态与直连设备报警概览
+        cut.FindAll(".dt-detail-tab")[3].Click();
+        Assert.Contains("设备物理状态", cut.Markup);
+        Assert.Contains("故障", cut.Markup);
+        Assert.Contains("状态码 5", cut.Markup);
+        Assert.Contains("触发中 1 条：电机过热(M10)", cut.Markup);
+    }
 }

@@ -292,9 +292,12 @@ public static class StationProvisioner
             }
 
             version = await repository.GetVersionAsync(cancellationToken).ConfigureAwait(false);
+            var alarmAuditDetail = !string.IsNullOrWhiteSpace(alarm.PlcAddress)
+                ? $"PLC {alarm.PlcAddress} (trigger={alarm.TriggerWhenTrue})"
+                : $"{alarm.Compare} {alarm.Limit}";
             await changes.SaveStationAlarmAsync(
                     alarm,
-                    Audit(actor, "Create", "StationAlarm", $"{station.Code}/{alarm.Name}", $"{alarm.Compare} {alarm.Limit}", reason, version),
+                    Audit(actor, "Create", "StationAlarm", $"{station.Code}/{alarm.Name}", alarmAuditDetail, reason, version),
                     cancellationToken)
                 .ConfigureAwait(false);
         }

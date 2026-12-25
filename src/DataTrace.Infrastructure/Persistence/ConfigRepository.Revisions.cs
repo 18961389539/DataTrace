@@ -743,6 +743,10 @@ partial class ConfigRepository
                 throw new InvalidDataException($"修订 {revisionId} 的工站 {station.Code}：{lengthError}");
             ValidateAddress(plc.Brand, station.TriggerAddress, $"工站 {station.Code} 触发地址", revisionId);
             ValidateAddress(plc.Brand, station.PalletCodeAddress, $"工站 {station.Code} 托盘码地址", revisionId);
+            if (!string.IsNullOrWhiteSpace(station.DeviceStateAddress))
+            {
+                ValidateAddress(plc.Brand, station.DeviceStateAddress, $"工站 {station.Code} 设备状态地址", revisionId);
+            }
             EnsureUnique(station.Tags.Select(x => x.Id), $"工站 {station.Code} 点位", revisionId);
             EnsureUnique(station.Alarms.Select(x => x.Id), $"工站 {station.Code} 报警", revisionId);
             EnsureUnique(station.Curves.Select(x => x.Id), $"工站 {station.Code} 曲线", revisionId);
@@ -760,6 +764,12 @@ partial class ConfigRepository
             {
                 if (alarm.StationId != station.Id)
                     throw new InvalidDataException($"修订 {revisionId} 的报警 {alarm.Name} 外键与所属工站不一致");
+                if (!string.IsNullOrWhiteSpace(alarm.PlcAddress)
+                    && !PlcAddressValidator.TryValidateBitOrWord(plc.Brand, alarm.PlcAddress, out _, out var alarmAddrError))
+                {
+                    throw new InvalidDataException($"配置修订 {revisionId} 的工站 {station.Code} 报警 {alarm.Name} 地址无效：{alarmAddrError}");
+                }
+
                 if (alarm.TagDefinitionId is { } alarmTagId && !tagIds.Contains(alarmTagId))
                     throw new InvalidDataException($"修订 {revisionId} 的报警 {alarm.Name} 引用了不存在的点位");
             }

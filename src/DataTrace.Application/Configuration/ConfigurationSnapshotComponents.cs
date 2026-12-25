@@ -177,7 +177,8 @@ public sealed record StationSnapshot(
     string DataFileEventField = "",
     int DataFileStabilityWindowMs = 200,
     int DataFileMaxAgeMs = 300000,
-    string AcquisitionStrategyJson = "");
+    string AcquisitionStrategyJson = "",
+    string DeviceStateAddress = "");
 
 public sealed record ProductPositionSnapshot(
     int Id,
@@ -285,7 +286,10 @@ public sealed record StationAlarmSnapshot(
     StationAlarmCompare Compare,
     double? Limit,
     int SampleIntervalMs,
-    string? Remark);
+    string? Remark,
+    string? PlcAddress = null,
+    bool TriggerWhenTrue = true,
+    AlarmSeverity Severity = AlarmSeverity.Critical);
 
 public sealed record AlgorithmSnapshot(
     string ComponentHash,
@@ -494,7 +498,8 @@ public static class ConfigurationSnapshotComponents
             s.DataFileEventField,
             s.DataFileStabilityWindowMs,
             s.DataFileMaxAgeMs,
-            s.AcquisitionStrategyJson ?? "");
+            s.AcquisitionStrategyJson ?? "",
+            s.DeviceStateAddress ?? "");
 
     private static TagPointSnapshot ToTag(TagDefinition t)
         => new(
@@ -602,7 +607,10 @@ public static class ConfigurationSnapshotComponents
                 a.Compare,
                 a.Limit,
                 a.SampleIntervalMs,
-                a.Remark)))
+                a.Remark,
+                a.PlcAddress,
+                a.TriggerWhenTrue,
+                a.Severity)))
             .OrderBy(x => x.StationId)
             .ThenBy(x => x.Id)
             .ThenBy(x => x.Name, StringComparer.Ordinal)

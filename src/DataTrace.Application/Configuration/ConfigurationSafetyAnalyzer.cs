@@ -1,4 +1,5 @@
 using System.Text.RegularExpressions;
+using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -212,7 +213,8 @@ public sealed class ConfigurationSafetyAnalyzer
                 ("事件号地址", station.EventIdAddress),
                 ("确认请求地址", station.ConfirmationRequestAddress),
                 ("确认响应地址", station.ConfirmationAckAddress),
-                ("托盘码地址", station.PalletCodeAddress)
+                ("托盘码地址", station.PalletCodeAddress),
+                ("设备状态地址", station.DeviceStateAddress)
             };
             foreach (var (label, value) in responseAddresses)
             {
@@ -272,6 +274,55 @@ public sealed class ConfigurationSafetyAnalyzer
                     }
                 }
             }
+
+            // 直连 PLC 设备报警（如 M10 / D100.3）不得落入触发或确认写回寄存器，避免被回写覆盖。
+            var writeAddresses = new[] { trigger, NormalizeAddress(station.ConfirmationRequestAddress) }
+                .Where(x => x.Length > 0)
+                .ToHashSet(StringComparer.Ordinal);
+            foreach (var alarm in (station.Alarms ?? []).Where(a => a is not null && a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+            {
+                var alarmAddr = NormalizeAddress(alarm.PlcAddress);
+                var alarmBaseWord = alarmAddr.Contains('.') && plc?.Brand != PlcBrand.SiemensS7
+                    ? alarmAddr[..alarmAddr.IndexOf('.')]
+                    : alarmAddr;
+                if (writeAddresses.Contains(alarmAddr) || writeAddresses.Contains(alarmBaseWord))
+                {
+                    issues.Add(new ConfigurationSafetyIssue(
+                        "TriggerResponseAddressConflict",
+                        ConfigurationSafetySeverity.Blocking,
+                        $"工站 {station.Code} 设备报警「{alarm.Name}」地址 {alarmAddr} 与触发/写入握手寄存器冲突",
+                        station.Code,
+                        alarmAddr));
+                }
+            }
+        }
+
+        // 同一个 PLC 下多条启用报警不得绑定完全相同的位/字地址（避免双重触发与语义混乱）。
+        var alarmBindings = new Dictionary<(int PlcId, string Address), List<(string StationCode, string AlarmName)>>();
+        foreach (var station in stations)
+        {
+            foreach (var alarm in (station.Alarms ?? []).Where(a => a is not null && a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+            {
+                var key = (station.PlcConnectionId, NormalizeAddress(alarm.PlcAddress));
+                if (!alarmBindings.TryGetValue(key, out var list))
+                {
+                    list = [];
+                    alarmBindings[key] = list;
+                }
+
+                list.Add((station.Code, alarm.Name));
+            }
+        }
+
+        foreach (var ((plcId, address), list) in alarmBindings.Where(kv => kv.Value.Count > 1))
+        {
+            plcs.TryGetValue(plcId, out var plc);
+            issues.Add(new ConfigurationSafetyIssue(
+                "DuplicateAlarmAddress",
+                ConfigurationSafetySeverity.Blocking,
+                $"PLC「{plc?.Name ?? plcId.ToString()}」报警地址 {address} 被多条报警重复绑定：{string.Join("、", list.Select(x => $"{x.StationCode}/{x.AlarmName}"))}",
+                list[0].StationCode,
+                address));
         }
     }
 
@@ -401,13 +452,18 @@ public sealed class ConfigurationSafetyAnalyzer
                 continue;
             }
 
-            CheckAddress(plc.Brand, station.TriggerAddress, $"工站 {station.Code} 触发地址", station.Code, issues);
+            if (AcquisitionStrategyConfig.RequiresPlcTrigger(station) || !string.IsNullOrWhiteSpace(station.TriggerAddress))
+            {
+                CheckAddress(plc.Brand, station.TriggerAddress, $"工站 {station.Code} 触发地址", station.Code, issues);
+            }
+
             CheckAddress(plc.Brand, station.PalletCodeAddress, $"工站 {station.Code} 托盘码地址", station.Code, issues);
             foreach (var (label, address) in new[]
                      {
                          ("事件号地址", station.EventIdAddress),
                          ("确认请求地址", station.ConfirmationRequestAddress),
-                         ("确认响应地址", station.ConfirmationAckAddress)
+                         ("确认响应地址", station.ConfirmationAckAddress),
+                         ("设备状态地址", station.DeviceStateAddress)
                      })
             {
                 if (!string.IsNullOrWhiteSpace(address))
@@ -429,6 +485,20 @@ public sealed class ConfigurationSafetyAnalyzer
                             station.Code,
                             tag.Name));
                     }
+                }
+            }
+
+            foreach (var alarm in (station.Alarms ?? []).Where(a => a is not null && a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
+            {
+                var alarmErr = _addressChecker(plc.Brand, alarm.PlcAddress!);
+                if (!string.IsNullOrWhiteSpace(alarmErr) && !alarmErr.Contains("位地址", StringComparison.Ordinal))
+                {
+                    issues.Add(new ConfigurationSafetyIssue(
+                        "UnparseablePlcAddress",
+                        ConfigurationSafetySeverity.Blocking,
+                        $"工站 {station.Code} 设备报警「{alarm.Name}」地址「{alarm.PlcAddress}」无法解析：{alarmErr}",
+                        station.Code,
+                        alarm.PlcAddress));
                 }
             }
 
@@ -674,8 +744,8 @@ public sealed class ConfigurationSafetyAnalyzer
         {
             PlcBrand.Simulator => null,
             PlcBrand.MitsubishiMc3E => MatchWithError(
-                @"^(SM|SD|X|Y|M|L|F|B|D|W|R|ZR|TN|TS|TC|CS|CC|CN)\d+(\.\d+)?$",
-                text, "三菱地址示例：D100、D100.3、M100"),
+                @"^(SM|SD|SB|SW|X|Y|M|L|F|B|D|W|R|ZR|TN|TS|TC|CS|CC|CN)[0-9A-F]+(\.[0-9A-F]+)?$",
+                text, "三菱地址示例：D100、D100.3、M100、X1A"),
             PlcBrand.SiemensS7 => MatchWithError(
                 @"^(?:(?:DB\d+\.)?(?:DBX|DBB|DBW|DBD)\d+(?:\.\d+)?|[IQM]\d+(?:\.\d+)?|DB\d\.DB[XBWD]\d+(?:\.\d+)?)$",
                 text, "西门子地址示例：DB1.DBW0、DB1.DBX0.0、M10.0、I0.0、Q0.0"),

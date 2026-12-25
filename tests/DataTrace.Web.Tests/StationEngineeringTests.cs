@@ -389,6 +389,56 @@ public class StationEngineeringTests
     }
 
     [Fact]
+    public void Clone_shifts_word_bit_alarm_and_comparer_formats_direct_plc_alarm_summary()
+    {
+        var plc = SamplePlc();
+        var source = SampleOp10();
+        source.DeviceStateAddress = "D1050";
+        source.Alarms.Add(new StationAlarmDefinition
+        {
+            Id = 20,
+            StationId = source.Id,
+            Name = "字内位报警",
+            Enabled = true,
+            PlcAddress = "D500.3",
+            TriggerWhenTrue = true,
+            Severity = AlarmSeverity.Critical
+        });
+        source.Alarms.Add(new StationAlarmDefinition
+        {
+            Id = 21,
+            StationId = source.Id,
+            Name = "纯位报警",
+            Enabled = true,
+            PlcAddress = "M10",
+            TriggerWhenTrue = false,
+            Severity = AlarmSeverity.High
+        });
+
+        var blueprint = StationBlueprintBuilder.CloneForCopy(source, plc, "OP20", "压装工站20", 20, 100);
+        Assert.Equal("D1150", blueprint.Station.DeviceStateAddress);
+        Assert.Equal("D600.3", blueprint.Station.Alarms.Single(a => a.Name == "字内位报警").PlcAddress);
+        Assert.Equal("M10", blueprint.Station.Alarms.Single(a => a.Name == "纯位报警").PlcAddress);
+        Assert.Contains(blueprint.AddressChanges, c => c.Field == "字内位报警" && c.Before == "D500.3" && c.After == "D600.3");
+        Assert.Contains(blueprint.Issues, i => i.Message.Contains("纯位报警") && i.Message.Contains("M10"));
+
+        // 新增一条 PLC 直连报警时，Comparer 应展示语义化 PLC 地址规则，而不是“高于 —”
+        var right = StationBlueprintBuilder.CloneForCopy(source, plc, "OP10", "压装工站10", 10, 0).Station;
+        right.Alarms.Add(new StationAlarmDefinition
+        {
+            Name = "新电机过热",
+            Enabled = true,
+            PlcAddress = "M12",
+            TriggerWhenTrue = true,
+            Severity = AlarmSeverity.Critical
+        });
+        var diff = StationConfigComparer.Compare(source, right);
+        var addedAlarm = Assert.Single(diff, c => c.Target == "报警「新电机过热」");
+        Assert.Contains("PLC M12 = True", addedAlarm.After);
+        Assert.DoesNotContain("高于", addedAlarm.After);
+    }
+
+    [Fact]
     public void Inspector_reports_limit_dependency_and_recipe_override_errors_with_impact()
     {
         var plc = SamplePlc();

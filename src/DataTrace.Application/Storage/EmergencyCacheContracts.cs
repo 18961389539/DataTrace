@@ -38,7 +38,15 @@ public sealed record EmergencyCacheSnapshot(
     public static EmergencyCacheSnapshot Disabled { get; } = new(false, false, 0, 0, 0, [], DateTime.Now);
 }
 
-/// <summary>应急缓存中的一条原始采集快照（带设备事件号、事件身份与内容哈希）。</summary>
+/// <summary>应急缓存条目的补传失败状态（旁车持久化）：失败次数、原因、下次重试时间与人工核对标记。</summary>
+public sealed record EmergencyCacheFailureState(
+    int Attempts,
+    string? LastError,
+    DateTimeOffset? LastAttemptAtUtc,
+    DateTimeOffset? NextAttemptAtUtc,
+    bool RequiresManualReview = false);
+
+/// <summary>应急缓存中的一条原始采集快照（带设备事件号、事件身份、内容哈希与补传失败状态）。</summary>
 public sealed record EmergencyCacheEntry(
     string Id,
     string Tier,
@@ -51,7 +59,12 @@ public sealed record EmergencyCacheEntry(
     int? StationId,
     long? DeviceEventId,
     string? EventIdentity,
-    CollectSaveRequest Request);
+    CollectSaveRequest Request,
+    int FailureAttempts = 0,
+    string? LastError = null,
+    DateTimeOffset? LastAttemptAtUtc = null,
+    DateTimeOffset? NextAttemptAtUtc = null,
+    bool ReplayManualReviewRequired = false);
 
 /// <summary>应急缓存落盘成功的回执：层名与内容哈希可追溯。</summary>
 public sealed record EmergencyCacheSaveResult(
@@ -89,4 +102,21 @@ public interface IEmergencyCacheStore
     Task<EmergencyCacheSnapshot> DescribeAsync(CancellationToken cancellationToken = default);
 
     EmergencyCacheSnapshot Describe();
+
+    Task<EmergencyCacheFailureState> NoteFailureAsync(
+        string id,
+        string error,
+        DateTimeOffset? nextAttemptAtUtc = null,
+        bool requireManualReview = false,
+        DateTimeOffset? attemptedAtUtc = null,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new EmergencyCacheFailureState(
+            1,
+            error,
+            attemptedAtUtc ?? DateTimeOffset.UtcNow,
+            nextAttemptAtUtc,
+            requireManualReview));
+
+    Task ClearFailureAsync(string id, CancellationToken cancellationToken = default)
+        => Task.CompletedTask;
 }

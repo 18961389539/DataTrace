@@ -3,6 +3,7 @@ using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Domain.Validation;
+using DataTrace.Plc.Addresses;
 using DataTrace.Plc.Planning;
 
 namespace DataTrace.Web.Services;
@@ -319,7 +320,14 @@ public static class StationConfigInspector
                 Error("报警", "报警名称不能为空");
             }
 
-            if (alarm.TagDefinitionId is > 0)
+            if (!string.IsNullOrWhiteSpace(alarm.PlcAddress))
+            {
+                if (plc is not null && !PlcAddressValidator.TryValidateBitOrWord(plc.Brand, alarm.PlcAddress, out _, out var alarmAddrErr))
+                {
+                    Error("报警", $"报警「{alarm.Name}」的 PLC 地址「{alarm.PlcAddress}」无效：{alarmAddrErr}");
+                }
+            }
+            else if (alarm.TagDefinitionId is > 0)
             {
                 if (!tagIds.Contains(alarm.TagDefinitionId.Value))
                 {

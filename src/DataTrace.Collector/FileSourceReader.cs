@@ -60,6 +60,7 @@ public sealed record SourceTagValue(double? Numeric, string? Text);
 public sealed class FileSourceReader
 {
     public const long MaxInputBytes = 16L * 1024 * 1024;
+    public const int MaxIdentityHistory = 1024;
 
     private sealed class ConsumptionState
     {
@@ -67,6 +68,9 @@ public sealed class FileSourceReader
         public string? LastFingerprint;
         public string? LastSha256;
         public readonly HashSet<string> Identities = new(StringComparer.Ordinal);
+        public readonly Queue<string> IdentityQueue = new();
+        public readonly HashSet<string> InFlightIdentities = new(StringComparer.Ordinal);
+        public readonly HashSet<string> InFlightFiles = new(StringComparer.Ordinal);
     }
 
     // 最近一次已消费的文件标识/事件标识：旧设备原地覆写同一文件时，靠它识别"上一件残留"。
@@ -303,19 +307,23 @@ public sealed class FileSourceReader
                 fileIdentity: fingerprint);
         }
 
+        var hasIdentity = identityField.Length > 0 && !string.IsNullOrWhiteSpace(outcome.EventIdentity);
+        var eventIdentity = hasIdentity ? outcome.EventIdentity! : null;
+        var fileToken = $"{fingerprint}|{sha256}";
+
         lock (state.Gate)
         {
-            if (identityField.Length > 0 && !string.IsNullOrWhiteSpace(outcome.EventIdentity))
+            if (eventIdentity is not null)
             {
-                if (state.Identities.Contains(outcome.EventIdentity!))
+                if (state.Identities.Contains(eventIdentity) || state.InFlightIdentities.Contains(eventIdentity))
                 {
                     _logger.LogWarning(
-                        "工站 {Station} 的数据文件事件标识 {Identity} 已消费，疑似上一件残留，拒绝记到下一件：{Path}",
-                        station.Code, outcome.EventIdentity, path);
+                        "工站 {Station} 的数据文件事件标识 {Identity} 已消费或正在处理，疑似上一件残留，拒绝记到下一件：{Path}",
+                        station.Code, eventIdentity, path);
                     return FileSourceRead.Failure(
                         FileSourceReadStatus.Stale,
                         Domain.Constants.ResultCodes.FileSourceFailed,
-                        $"数据文件事件标识「{outcome.EventIdentity}」与已消费件相同，疑似上一件残留，无法证明属于当前产品，请人工核对",
+                        $"数据文件事件标识「{eventIdentity}」与已消费件相同，疑似上一件残留，无法证明属于当前产品，请人工核对",
                         sourceFormat: formatText,
                         sourceEncoding: outcome.Encoding,
                         originalFileName: originalFileName,
@@ -323,16 +331,46 @@ public sealed class FileSourceReader
                         eventIdentity: outcome.EventIdentity,
                         fileIdentity: fingerprint);
                 }
+
+                state.InFlightIdentities.Add(eventIdentity);
             }
-            else if (state.LastFingerprint == fingerprint && state.LastSha256 == sha256)
+            else
             {
-                _logger.LogWarning(
-                    "工站 {Station} 的数据文件与上一件已消费文件相同（文件标识与摘要均未变化），疑似上一件残留：{Path}",
-                    station.Code, path);
+                if ((state.LastFingerprint == fingerprint && state.LastSha256 == sha256)
+                    || state.InFlightFiles.Contains(fileToken))
+                {
+                    _logger.LogWarning(
+                        "工站 {Station} 的数据文件与上一件已消费文件相同（文件标识与摘要均未变化），疑似上一件残留：{Path}",
+                        station.Code, path);
+                    return FileSourceRead.Failure(
+                        FileSourceReadStatus.Stale,
+                        Domain.Constants.ResultCodes.FileSourceFailed,
+                        "数据文件与上一件已消费文件相同（文件标识与摘要未变化），疑似上一件残留，无法证明属于当前产品，请人工核对",
+                        sourceFormat: formatText,
+                        sourceEncoding: outcome.Encoding,
+                        originalFileName: originalFileName,
+                        sha256: sha256,
+                        eventIdentity: outcome.EventIdentity,
+                        fileIdentity: fingerprint);
+                }
+
+                state.InFlightFiles.Add(fileToken);
+            }
+        }
+
+        var committed = false;
+        (bool Ok, string Path, long Size, uint Crc, string? Error) archivedResult;
+        try
+        {
+            archivedResult = await ArchiveAsync(station, triggerTime, palletCode, bytes, format, originalFileName,
+                outcome.Encoding, outcome.EventIdentity, sha256, cancellationToken).ConfigureAwait(false);
+            if (!archivedResult.Ok)
+            {
+                _logger.LogError("工站 {Station} 原始数据归档失败", station.Code);
                 return FileSourceRead.Failure(
-                    FileSourceReadStatus.Stale,
-                    Domain.Constants.ResultCodes.FileSourceFailed,
-                    "数据文件与上一件已消费文件相同（文件标识与摘要未变化），疑似上一件残留，无法证明属于当前产品，请人工核对",
+                    FileSourceReadStatus.ArchiveFailed,
+                    Domain.Constants.ResultCodes.ArchiveFailed,
+                    $"原始数据归档失败：{archivedResult.Error}",
                     sourceFormat: formatText,
                     sourceEncoding: outcome.Encoding,
                     originalFileName: originalFileName,
@@ -340,37 +378,47 @@ public sealed class FileSourceReader
                     eventIdentity: outcome.EventIdentity,
                     fileIdentity: fingerprint);
             }
-        }
 
-        var archivedResult = await ArchiveAsync(station, triggerTime, palletCode, bytes, format, originalFileName,
-            outcome.Encoding, outcome.EventIdentity, sha256, cancellationToken).ConfigureAwait(false);
-        if (!archivedResult.Ok)
-        {
-            _logger.LogError("工站 {Station} 原始数据归档失败", station.Code);
-            return FileSourceRead.Failure(
-                FileSourceReadStatus.ArchiveFailed,
-                Domain.Constants.ResultCodes.ArchiveFailed,
-                $"原始数据归档失败：{archivedResult.Error}",
-                sourceFormat: formatText,
-                sourceEncoding: outcome.Encoding,
-                originalFileName: originalFileName,
-                sha256: sha256,
-                eventIdentity: outcome.EventIdentity,
-                fileIdentity: fingerprint);
-        }
-
-        lock (state.Gate)
-        {
-            state.LastFingerprint = fingerprint;
-            state.LastSha256 = sha256;
-            if (identityField.Length > 0 && !string.IsNullOrWhiteSpace(outcome.EventIdentity))
+            lock (state.Gate)
             {
-                if (state.Identities.Count > 1024)
+                state.LastFingerprint = fingerprint;
+                state.LastSha256 = sha256;
+                if (eventIdentity is not null)
                 {
-                    state.Identities.Clear();
+                    state.InFlightIdentities.Remove(eventIdentity);
+                    if (state.Identities.Add(eventIdentity))
+                    {
+                        state.IdentityQueue.Enqueue(eventIdentity);
+                        while (state.Identities.Count > MaxIdentityHistory)
+                        {
+                            var oldest = state.IdentityQueue.Dequeue();
+                            state.Identities.Remove(oldest);
+                        }
+                    }
+                }
+                else
+                {
+                    state.InFlightFiles.Remove(fileToken);
                 }
 
-                state.Identities.Add(outcome.EventIdentity!);
+                committed = true;
+            }
+        }
+        finally
+        {
+            if (!committed)
+            {
+                lock (state.Gate)
+                {
+                    if (eventIdentity is not null)
+                    {
+                        state.InFlightIdentities.Remove(eventIdentity);
+                    }
+                    else
+                    {
+                        state.InFlightFiles.Remove(fileToken);
+                    }
+                }
             }
         }
 

@@ -325,4 +325,58 @@ public class StationHealthInspectorTests
         Assert.Equal(StationHealthCheckState.Unverified, report.FindCheck(StationHealthCheckKeys.AddressConflict)!.State);
         Assert.Equal(StationHealthCheckState.Unverified, report.FindCheck(StationHealthCheckKeys.TriggerAddress)!.State);
     }
+
+    [Fact]
+    public void Device_state_and_direct_plc_alarms_participate_in_health_checks_and_word_packing_advice()
+    {
+        var plc = Plc();
+        var station = Station(plc);
+        station.DeviceStateAddress = "D1050";
+        station.Alarms.Add(new StationAlarmDefinition { Id = 1, Name = "报警1", Enabled = true, PlcAddress = "M10" });
+        station.Alarms.Add(new StationAlarmDefinition { Id = 2, Name = "报警2", Enabled = true, PlcAddress = "M11" });
+        station.Alarms.Add(new StationAlarmDefinition { Id = 3, Name = "报警3", Enabled = true, PlcAddress = "M12" });
+        station.Alarms.Add(new StationAlarmDefinition { Id = 4, Name = "字报警A", Enabled = true, PlcAddress = "D500.0" });
+        station.Alarms.Add(new StationAlarmDefinition { Id = 5, Name = "字报警B", Enabled = true, PlcAddress = "D500.1" });
+
+        // 1) 未试读时设备状态与报警均提示待试读，且 D500.0 与 D500.1 不报冲突
+        var unverifiedReport = StationHealthInspector.Inspect(
+            station, [station], [plc], [ActiveRecipe()], MesDisabled(),
+            plcStatuses: [ConnectedStatus(plc)], ignoreStationId: station.Id);
+
+        Assert.Equal(StationHealthCheckState.Passed, unverifiedReport.FindCheck(StationHealthCheckKeys.AddressConflict)!.State);
+        Assert.Contains(unverifiedReport.FindCheck(StationHealthCheckKeys.Basic)!.Findings,
+            f => f.Grade == StationHealthGrade.Unverified && f.Title.Contains("设备状态"));
+        var alarmFindings = unverifiedReport.FindCheck(StationHealthCheckKeys.Alarms)!.Findings;
+        Assert.Contains(alarmFindings, f => f.Grade == StationHealthGrade.Suggestion && f.Title.Contains("合并为字内位读取"));
+        Assert.Contains(alarmFindings, f => f.Grade == StationHealthGrade.Unverified && f.Title.Contains("待试读验证"));
+
+        // 2) 试读返回未定义状态码 99 与报警错误时精准分级
+        var trial = new StationTrialResult(
+            DateTime.Now, 12, 1, 20,
+            new StationTrialTrigger("D1000", 1, 1, true, null),
+            "PLT1", true, [], [], null)
+        {
+            DeviceStateAddress = "D1050",
+            DeviceStateCode = 99,
+            DeviceStateRawText = "0x0063",
+            DeviceStateText = "99（未知状态）",
+            DeviceAlarms =
+            [
+                new StationTrialDeviceAlarm("报警1", "M10", true, true, "True (1)", null),
+                new StationTrialDeviceAlarm("报警2", "M11", true, null, "—", "M11 越界"),
+                new StationTrialDeviceAlarm("报警3", "M12", true, false, "False (0)", null),
+                new StationTrialDeviceAlarm("字报警A", "D500.0", true, false, "False (0)", null),
+                new StationTrialDeviceAlarm("字报警B", "D500.1", true, false, "False (0)", null)
+            ]
+        };
+
+        var testedReport = StationHealthInspector.Inspect(
+            station, [station], [plc], [ActiveRecipe()], MesDisabled(),
+            plcStatuses: [ConnectedStatus(plc)], trial: trial, ignoreStationId: station.Id);
+
+        Assert.Contains(testedReport.FindCheck(StationHealthCheckKeys.Basic)!.Findings,
+            f => f.Grade == StationHealthGrade.Suggestion && f.Title.Contains("未定义状态码 99"));
+        Assert.Contains(testedReport.FindCheck(StationHealthCheckKeys.Alarms)!.Findings,
+            f => f.Grade == StationHealthGrade.MustFix && f.Title.Contains("报警「报警2」试读失败"));
+    }
 }

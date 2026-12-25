@@ -18,6 +18,12 @@ public class Station
     public string TriggerAddress { get; set; } = "";
     public short TriggerValue { get; set; } = 1;
 
+    /// <summary>
+    /// 可选：工站物理设备状态 Int16 字地址（如 D100），按 0–6 七态定义：
+    /// 0=离线/未就绪、1=自动运行、2=待料/堵料、3=换型/调试、4=人工暂停、5=设备故障、6=急停。
+    /// </summary>
+    public string DeviceStateAddress { get; set; } = "";
+
     /// <summary>可选条件确认协议：PLC 持久、不可复用的 UInt64 事件号（低字在前，4 字）。</summary>
     public string EventIdAddress { get; set; } = "";
     /// <summary>5 字原子请求块：[事件号的4字, 结果码]，PLC 仅接受匹配当前事件的请求。</summary>

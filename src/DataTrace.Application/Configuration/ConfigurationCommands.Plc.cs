@@ -125,7 +125,8 @@ public sealed record SaveStationCommand(
     string DataFileEventField = "",
     int DataFileStabilityWindowMs = 200,
     int DataFileMaxAgeMs = 300000,
-    string AcquisitionStrategyJson = "")
+    string AcquisitionStrategyJson = "",
+    string DeviceStateAddress = "")
 {
     public static SaveStationCommand From(Station station) => new(
         station.Id,
@@ -151,7 +152,8 @@ public sealed record SaveStationCommand(
         station.DataFileEventField,
         station.DataFileStabilityWindowMs,
         station.DataFileMaxAgeMs,
-        station.AcquisitionStrategyJson ?? "");
+        station.AcquisitionStrategyJson ?? "",
+        station.DeviceStateAddress ?? "");
 
     public Station ToEntity() => new()
     {
@@ -164,6 +166,7 @@ public sealed record SaveStationCommand(
         IsLastStation = IsLastStation,
         TriggerAddress = TriggerAddress,
         TriggerValue = TriggerValue,
+        DeviceStateAddress = DeviceStateAddress,
         EventIdAddress = EventIdAddress,
         ConfirmationRequestAddress = ConfirmationRequestAddress,
         ConfirmationAckAddress = ConfirmationAckAddress,

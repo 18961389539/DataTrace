@@ -151,6 +151,12 @@ public static class PlcAddressMemoryMapBuilder
             {
                 if (entries[i].Usage.Occupancy.Overlaps(entries[j].Usage.Occupancy))
                 {
+                    if (entries[i].Usage.Category == "设备报警" && entries[j].Usage.Category == "设备报警"
+                        && AreDistinctBitsInSameWord(brand, stations, entries[i].Usage, entries[j].Usage))
+                    {
+                        continue;
+                    }
+
                     overlapFlags[j] = true;
                 }
             }
@@ -204,7 +210,7 @@ public static class PlcAddressMemoryMapBuilder
                     occupancy.StartText,
                     occupancy.EndText,
                     occupancy.RangeText,
-                    OwnerLabelOf(usage),
+                    OwnerLabelOf(usage, stations),
                     usage.Category,
                     string.IsNullOrWhiteSpace(usage.TypeText) ? "—" : usage.TypeText!,
                     status,
@@ -443,16 +449,67 @@ public static class PlcAddressMemoryMapBuilder
         return merged;
     }
 
-    private static string OwnerLabelOf(PlcAddressUsage usage) => usage.Category switch
+    private static string OwnerLabelOf(PlcAddressUsage usage, IReadOnlyList<Station> stations)
     {
-        "点位" => usage.Name,
-        "曲线数据区域" => usage.Name,
-        "有料地址" => $"{usage.Category} {usage.Name}".Trim(),
-        "PLC 心跳地址" => "PLC 心跳",
-        "触发 / 响应地址" => "触发 / 响应",
-        "保留区" => string.IsNullOrWhiteSpace(usage.Name) ? "保留区" : usage.Name,
-        _ => string.IsNullOrWhiteSpace(usage.Name) ? usage.Category : $"{usage.Category}（{usage.Name}）"
-    };
+        if (usage.Category == "设备报警")
+        {
+            var rawAddr = FindAlarmAddress(stations, usage);
+            if (!string.IsNullOrWhiteSpace(rawAddr)
+                && !string.Equals(rawAddr.Trim(), usage.Occupancy.RangeText, StringComparison.OrdinalIgnoreCase))
+            {
+                return $"设备报警（{usage.Name} · {rawAddr.Trim()}）";
+            }
+        }
+
+        return usage.Category switch
+        {
+            "点位" => usage.Name,
+            "曲线数据区域" => usage.Name,
+            "有料地址" => $"{usage.Category} {usage.Name}".Trim(),
+            "PLC 心跳地址" => "PLC 心跳",
+            "触发 / 响应地址" => "触发 / 响应",
+            "保留区" => string.IsNullOrWhiteSpace(usage.Name) ? "保留区" : usage.Name,
+            _ => string.IsNullOrWhiteSpace(usage.Name) ? usage.Category : $"{usage.Category}（{usage.Name}）"
+        };
+    }
+
+    private static string? FindAlarmAddress(IReadOnlyList<Station> stations, PlcAddressUsage usage)
+    {
+        var station = usage.StationId is > 0
+            ? stations.FirstOrDefault(s => s.Id == usage.StationId.Value)
+            : stations.FirstOrDefault(s => string.Equals(s.Code, usage.StationCode, StringComparison.OrdinalIgnoreCase));
+        return station?.Alarms
+            .FirstOrDefault(a => string.Equals(a.Name, usage.Name, StringComparison.OrdinalIgnoreCase))
+            ?.PlcAddress;
+    }
+
+    private static bool AreDistinctBitsInSameWord(
+        PlcBrand brand,
+        IReadOnlyList<Station> stations,
+        PlcAddressUsage leftUsage,
+        PlcAddressUsage rightUsage)
+    {
+        var leftAddr = FindAlarmAddress(stations, leftUsage);
+        var rightAddr = FindAlarmAddress(stations, rightUsage);
+        if (string.IsNullOrWhiteSpace(leftAddr) || string.IsNullOrWhiteSpace(rightAddr))
+        {
+            return false;
+        }
+
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, leftAddr, out var leftParsed, out _)
+            || !PlcAddressValidator.TryValidateBitOrWord(brand, rightAddr, out var rightParsed, out _))
+        {
+            return false;
+        }
+
+        if (!leftParsed.IsBit || !rightParsed.IsBit)
+        {
+            return false;
+        }
+
+        var range = PlcAddressRanges.For(brand, leftParsed.Area);
+        return range is { IsBitArea: false } && leftParsed.BitIndex != rightParsed.BitIndex;
+    }
 
     private static string? TargetUrlOf(PlcConnection connection, PlcAddressUsage usage)
     {
@@ -481,6 +538,11 @@ public static class PlcAddressMemoryMapBuilder
         if (usage.Category == "曲线数据区域")
         {
             return $"/config/stations?station={usage.StationId}&tab=2";
+        }
+
+        if (usage.Category == "设备报警")
+        {
+            return $"/config/stations?station={usage.StationId}&tab=3";
         }
 
         return $"/config/stations?station={usage.StationId}&tab=0";

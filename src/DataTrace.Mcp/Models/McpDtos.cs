@@ -62,7 +62,9 @@ public sealed record StationDto(
     bool IsFirstStation,
     bool IsLastStation,
     int TagCount,
-    int CurveCount);
+    int CurveCount,
+    string? DeviceStateAddress = null,
+    int AlarmCount = 0);
 
 public sealed record TagDto(
     int Id,
@@ -414,6 +416,13 @@ public sealed record LiveTagDto(
 
 public sealed record LiveCurveDto(string Name, string? Judgement, string? Reason);
 
+public sealed record LiveDeviceAlarmDto(
+    string Name,
+    string PlcAddress,
+    bool Active,
+    string RawValue,
+    DateTime ObservedAt);
+
 public sealed record StationStatusDto(
     int StationId,
     string Code,
@@ -431,7 +440,10 @@ public sealed record StationStatusDto(
     bool LastWriteBackOk,
     int LastWriteBackAttempts,
     IReadOnlyList<LiveTagDto> Tags,
-    IReadOnlyList<LiveCurveDto> Curves);
+    IReadOnlyList<LiveCurveDto> Curves,
+    short? DeviceStateCode = null,
+    string? DeviceState = null,
+    IReadOnlyList<LiveDeviceAlarmDto>? LiveDeviceAlarms = null);
 
 public sealed record PlcStatusDto(int Id, string Name, bool Connected, string? LastError);
 

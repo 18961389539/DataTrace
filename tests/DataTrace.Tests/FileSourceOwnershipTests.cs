@@ -253,4 +253,251 @@ public sealed class FileSourceOwnershipTests
         Assert.Contains(read.Sha256!, manifest);
         Assert.Contains(read.ArchivePath, manifest);
     }
+
+    [Fact]
+    public async Task Event_identity_history_evicts_oldest_fifo_instead_of_clearing_all()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "result.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Json, eventField: "eventId");
+        var reader = new FileSourceReader(new MemoryArchiveStore(), NullLogger.Instance);
+        var baseTime = new DateTime(2026, 3, 5, 8, 0, 0);
+
+        for (var i = 1; i <= FileSourceReader.MaxIdentityHistory + 2; i++)
+        {
+            File.WriteAllText(path, $$"""{"eventId": "E{{i:D4}}", "force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+            var read = await reader.ReadAsync(station, baseTime.AddSeconds(i), $"P{i:D4}", CancellationToken.None);
+            Assert.Equal(FileSourceReadStatus.Ok, read.Status);
+        }
+
+        // 第 1025 条刚消费过，只能淘汰最老的 1、2 号，不能整批清空导致 1025 放行。
+        File.WriteAllText(path, """{"eventId": "E1025", "force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+        var replayRecent = await reader.ReadAsync(station, baseTime.AddSeconds(2000), "P9991", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.Stale, replayRecent.Status);
+        Assert.Contains("E1025", replayRecent.Error);
+
+        // 最老的 E0001 已被逐出 1024 窗口，再次出现可被接收。
+        File.WriteAllText(path, """{"eventId": "E0001", "force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+        var replayEvicted = await reader.ReadAsync(station, baseTime.AddSeconds(2001), "P9992", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.Ok, replayEvicted.Status);
+    }
+
+    [Fact]
+    public async Task Concurrent_reads_of_same_event_allow_at_most_one_success_and_do_not_double_archive()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "result.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Json, eventField: "eventId");
+        File.WriteAllText(path, """{"eventId": "CONC-01", "force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+
+        var archiveEntered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseArchive = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var archive = new MemoryArchiveStore(onWriteAsync: async _ =>
+        {
+            archiveEntered.TrySetResult();
+            await releaseArchive.Task.ConfigureAwait(false);
+        });
+        var reader = new FileSourceReader(archive, NullLogger.Instance);
+
+        var firstTask = reader.ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+        await archiveEntered.Task;
+
+        var second = await reader.ReadAsync(station, DateTime.Now.AddMilliseconds(10), "P0002", CancellationToken.None);
+        releaseArchive.TrySetResult();
+        var first = await firstTask;
+
+        Assert.Equal(FileSourceReadStatus.Ok, first.Status);
+        Assert.Equal(FileSourceReadStatus.Stale, second.Status);
+        Assert.Equal(1, archive.WriteCount);
+    }
+
+    [Fact]
+    public async Task Archive_failure_releases_inflight_reservation_so_retry_can_succeed()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "result.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Json, eventField: "eventId");
+        File.WriteAllText(path, """{"eventId": "RETRY-01", "force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+
+        var shouldFail = true;
+        var archive = new MemoryArchiveStore(onWriteAsync: _ =>
+        {
+            if (shouldFail)
+            {
+                throw new IOException("模拟磁盘暂时不可用");
+            }
+
+            return Task.CompletedTask;
+        });
+        var reader = new FileSourceReader(archive, NullLogger.Instance);
+
+        var failed = await reader.ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.ArchiveFailed, failed.Status);
+
+        shouldFail = false;
+        var retried = await reader.ReadAsync(station, DateTime.Now.AddSeconds(1), "P0001", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.Ok, retried.Status);
+        Assert.Equal(1, archive.WriteCount);
+    }
+
+    [Fact]
+    public async Task Legacy_mode_concurrent_reads_and_archive_retry_behave_safely()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "legacy.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Json);
+        File.WriteAllText(path, """{"force": 12.5, "temp": 40}""", new UTF8Encoding(false));
+
+        var shouldFail = true;
+        var archive = new MemoryArchiveStore(onWriteAsync: _ =>
+        {
+            if (shouldFail)
+            {
+                throw new IOException("模拟归档故障");
+            }
+
+            return Task.CompletedTask;
+        });
+        var reader = new FileSourceReader(archive, NullLogger.Instance);
+
+        var failed = await reader.ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.ArchiveFailed, failed.Status);
+
+        shouldFail = false;
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var concurrentArchive = new MemoryArchiveStore(onWriteAsync: async _ =>
+        {
+            entered.TrySetResult();
+            await release.Task.ConfigureAwait(false);
+        });
+        var concurrentReader = new FileSourceReader(concurrentArchive, NullLogger.Instance);
+
+        var retryTask = concurrentReader.ReadAsync(station, DateTime.Now.AddSeconds(1), "P0001", CancellationToken.None);
+        await entered.Task;
+        var second = await concurrentReader.ReadAsync(station, DateTime.Now.AddSeconds(2), "P0002", CancellationToken.None);
+        release.TrySetResult();
+        var first = await retryTask;
+
+        Assert.Equal(FileSourceReadStatus.Ok, first.Status);
+        Assert.Equal(FileSourceReadStatus.Stale, second.Status);
+        Assert.Equal(1, concurrentArchive.WriteCount);
+    }
+
+    [Theory]
+    [InlineData("force,temp\n12\n", "期望 2 列，实际 1 列")]
+    [InlineData("force,temp\n12,34,56\n", "期望 2 列，实际 3 列")]
+    public async Task Csv_column_count_mismatch_returns_format_error_archives_keeps_source_and_emits_no_values(
+        string csv,
+        string expectedDetail)
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "result.csv");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Csv);
+        var reader = NewReader(workspace.Path("store"));
+
+        File.WriteAllText(path, csv, new UTF8Encoding(false));
+        var read = await reader.ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+
+        Assert.Equal(FileSourceReadStatus.FormatError, read.Status);
+        Assert.Contains(expectedDetail, read.Error);
+        Assert.Contains("已归档", read.Error);
+        Assert.Empty(read.Values);
+        Assert.True(File.Exists(path));
+        Assert.Equal(csv, File.ReadAllText(path));
+    }
+
+    [Fact]
+    public async Task Csv_empty_cell_and_quoted_comma_follow_column_rules_without_false_mismatch()
+    {
+        using var workspace = new TempWorkspace();
+        var path = workspace.Path("device", "result.csv");
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        var station = NewStation(path, DataFileFormat.Csv);
+        station.Tags.Add(new TagDefinition
+        {
+            Id = 3,
+            Name = "说明",
+            Address = "note",
+            DataType = PlcDataType.String,
+            Source = TagDataSource.JsonFile,
+            Enabled = true,
+            IsRequired = false
+        });
+        var reader = NewReader(workspace.Path("store"));
+
+        // 12,,note1 -> 3 列均存在，第 2 列空值按空值规则不产出数值，不误报格式错误或缺列。
+        File.WriteAllText(path, "force,temp,note\n12,,\n", new UTF8Encoding(false));
+        var emptyCell = await reader.ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.Ok, emptyCell.Status);
+        Assert.Equal(12, emptyCell.Values[1].Numeric);
+        Assert.False(emptyCell.Values.ContainsKey(2));
+        Assert.Equal("", emptyCell.Values[3].Text);
+
+        // 带引号的逗号不误判为额外一列。
+        File.SetLastWriteTimeUtc(path, DateTime.UtcNow.AddMilliseconds(50));
+        File.WriteAllText(path, "force,temp,note\n12.5,40,\"A,B\"\n", new UTF8Encoding(false));
+        var quotedComma = await reader.ReadAsync(station, DateTime.Now.AddSeconds(1), "P0002", CancellationToken.None);
+        Assert.Equal(FileSourceReadStatus.Ok, quotedComma.Status);
+        Assert.Equal(12.5, quotedComma.Values[1].Numeric);
+        Assert.Equal(40, quotedComma.Values[2].Numeric);
+        Assert.Equal("A,B", quotedComma.Values[3].Text);
+    }
+
+    private sealed class MemoryArchiveStore : DataTrace.Application.Runtime.ICollectArchiveStore
+    {
+        private readonly Func<CancellationToken, Task>? _onWriteAsync;
+        private int _writeCount;
+
+        public MemoryArchiveStore(Func<CancellationToken, Task>? onWriteAsync = null)
+        {
+            _onWriteAsync = onWriteAsync;
+        }
+
+        public int WriteCount => Volatile.Read(ref _writeCount);
+
+        public async Task<(string RelativePath, long FileSize, uint Crc32)> WriteAsync(
+            DateTime triggerTime,
+            string palletCode,
+            int stationId,
+            byte[] content,
+            CancellationToken cancellationToken = default)
+        {
+            if (_onWriteAsync is not null)
+            {
+                await _onWriteAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var seq = Interlocked.Increment(ref _writeCount);
+            return ($"{triggerTime:yyyy/MM/dd}/{palletCode}-{seq}.json", content.Length, 1u);
+        }
+
+        public async Task<(string RelativePath, long FileSize, uint Crc32)> WriteWithMetadataAsync(
+            DataTrace.Application.Runtime.CollectArchiveWriteRequest request,
+            CancellationToken cancellationToken = default)
+        {
+            if (_onWriteAsync is not null)
+            {
+                await _onWriteAsync(cancellationToken).ConfigureAwait(false);
+            }
+
+            var seq = Interlocked.Increment(ref _writeCount);
+            var ext = request.Format == DataFileFormat.Csv ? "csv" : "json";
+            return ($"{request.TriggerTime:yyyy/MM/dd}/{request.PalletCode}-{seq}.{ext}", request.Content.Length, 1u);
+        }
+
+        public Task<byte[]> ReadAsync(string relativePath, uint? expectedCrc = null, CancellationToken cancellationToken = default)
+            => Task.FromResult(Array.Empty<byte>());
+
+        public Task DeleteFileAsync(string relativePath, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+
+        public Task DeleteMonthAsync(string yyyy, string mm, CancellationToken cancellationToken = default)
+            => Task.CompletedTask;
+    }
 }

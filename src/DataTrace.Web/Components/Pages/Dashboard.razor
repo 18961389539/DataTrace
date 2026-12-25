@@ -58,6 +58,10 @@
                  aria-label="@(_dataStale ? "本地时钟不代表数据仍在更新" : null)">
             PLC @_plcs.Count(p => p.Connected)/@_plcs.Count
             · 采集中 @_stations.Count(s => s.State == StationRuntimeState.Busy)
+            @if (DeviceStateOverviewText is { } deviceOverview)
+            {
+                <text> · @deviceOverview</text>
+            }
             · <LiveClock />
         </MudText>
         <InfoHint Topic="HelpTexts.StaleData" />
@@ -1339,9 +1343,31 @@ else
             _ => true
         };
 
+    private string? DeviceStateOverviewText
+    {
+        get
+        {
+            var withState = _orderedStations.Where(s => s.DeviceStateCode is not null).ToList();
+            if (withState.Count == 0)
+            {
+                return null;
+            }
+
+            var running = withState.Count(s => s.DeviceState == StationDeviceState.Running);
+            var faults = withState.Count(s => s.DeviceState is StationDeviceState.Fault or StationDeviceState.EmergencyStop);
+            var pausedOrChangeover = withState.Count(s => s.DeviceState is StationDeviceState.Paused or StationDeviceState.ChangeoverOrManual or StationDeviceState.IdleStarvedOrBlocked);
+            var parts = new List<string> { $"设备运行 {running}" };
+            if (pausedOrChangeover > 0) parts.Add($"停等/暂停 {pausedOrChangeover}");
+            if (faults > 0) parts.Add($"故障/急停 {faults}");
+            return string.Join(" · ", parts);
+        }
+    }
+
     /// <summary>「需关注」与顶部报警共用同一套判断，避免报警已响而工站不计入需关注。</summary>
     private bool IsAttention(StationRuntimeStatus station)
         => station.State == StationRuntimeState.Fault
+           || station.DeviceState is StationDeviceState.Fault or StationDeviceState.EmergencyStop
+           || station.LiveDeviceAlarms.Any(a => a.Active)
            || station.LastJudgement == Judgement.Ng
            || station.LastTags.Any(tag => tag.OutOfLimit || tag.Warning || IsNoData(tag))
            || !string.IsNullOrEmpty(station.LastError)

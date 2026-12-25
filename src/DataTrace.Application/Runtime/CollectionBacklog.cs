@@ -87,12 +87,28 @@ public sealed class SpoolReplayOptions
     /// <summary>检测到实时采集进行中时让路：延迟后结束本轮，下一轮再继续。</summary>
     public bool YieldToRealtime { get; set; } = true;
 
+    /// <summary>应急缓存单条补传连续数据错误达到此次数后转人工核对（默认 5 次）。</summary>
+    public int EmergencyMaxFailureCount { get; set; } = 5;
+
+    /// <summary>应急缓存单条数据错误退避基数秒数（默认 5 秒，指数退避）。</summary>
+    public int EmergencyBaseBackoffSeconds { get; set; } = 5;
+
+    /// <summary>应急缓存退避上限秒数（默认 300 秒）。</summary>
+    public int EmergencyMaxBackoffSeconds { get; set; } = 300;
+
+    /// <summary>数据库整体不可用时暂停应急补传的基数秒数（默认 15 秒）。</summary>
+    public int EmergencyStoreOutageBackoffSeconds { get; set; } = 15;
+
     public SpoolReplayOptions Normalize() => new()
     {
         MaxEntriesPerRun = MaxEntriesPerRun >= 0 ? MaxEntriesPerRun : 200,
         BatchSize = BatchSize is >= 1 and <= 256 ? BatchSize : 16,
         DelayBetweenEntriesMs = DelayBetweenEntriesMs is >= 0 and <= 5000 ? DelayBetweenEntriesMs : 0,
-        YieldToRealtime = YieldToRealtime
+        YieldToRealtime = YieldToRealtime,
+        EmergencyMaxFailureCount = EmergencyMaxFailureCount > 0 ? EmergencyMaxFailureCount : 5,
+        EmergencyBaseBackoffSeconds = EmergencyBaseBackoffSeconds is >= 0 and <= 3600 ? EmergencyBaseBackoffSeconds : 5,
+        EmergencyMaxBackoffSeconds = EmergencyMaxBackoffSeconds is >= 0 and <= 86400 ? EmergencyMaxBackoffSeconds : 300,
+        EmergencyStoreOutageBackoffSeconds = EmergencyStoreOutageBackoffSeconds is >= 0 and <= 3600 ? EmergencyStoreOutageBackoffSeconds : 15
     };
 }
 

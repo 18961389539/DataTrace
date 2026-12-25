@@ -745,12 +745,16 @@ public sealed class MesReceiptAndReconciliationTests
         await repo.SaveSettingsAsync(settings);
     }
 
-    private static MesOutboxProcessor CreateMesProcessor(InfrastructureContext ctx, IHttpClientFactory http)
+    private static MesOutboxProcessor CreateMesProcessor(
+        InfrastructureContext ctx,
+        IHttpClientFactory http,
+        MesOutboxProcessorOptions? options = null)
         => new(
             ctx.ScopeFactory,
             http,
             ctx.Provider.GetRequiredService<IMesOutboxRelay>(),
-            ctx.Logger<MesOutboxProcessor>());
+            ctx.Logger<MesOutboxProcessor>(),
+            options);
 
     private static async Task<long> AddPendingAsync(
         InfrastructureContext ctx,
@@ -794,6 +798,227 @@ public sealed class MesReceiptAndReconciliationTests
 
     private static HttpResponseMessage Json(HttpStatusCode status, string json)
         => new(status) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
+
+    [Fact]
+    public async Task Delivery_and_status_query_enforce_streaming_body_limit_without_false_success()
+    {
+        const int limit = SystemDefaults.MesOutboxMaxResponseBytes;
+        const int oneMiB = 1024 * 1024;
+
+        await using var ctx = await InfrastructureContext.CreateAsync();
+        await EnableMesAsync(ctx, "http://mes.local/push", MesReceiptMode.Structured,
+            queryEndpoint: "http://mes.local/status/{idempotencyKey}");
+
+        var normalId = await AddPendingAsync(ctx, "SN-NORM", "P-NORM");
+        var exactId = await AddPendingAsync(ctx, "SN-EXACT", "P-EXACT");
+        var oversizeId = await AddPendingAsync(ctx, "SN-BIG-DELIVERY", "P-BIG-DELIVERY");
+        var afterBigId = await AddPendingAsync(ctx, "SN-AFTER-BIG", "P-AFTER-BIG");
+        var queryOversizeId = await AddPendingAsync(ctx, "SN-BIG-QUERY", "P-BIG-QUERY");
+        var queryExactId = await AddPendingAsync(ctx, "SN-EXACT-QUERY", "P-EXACT-QUERY");
+
+        var trackedStreams = new Dictionary<string, TrackingReadStream>(StringComparer.Ordinal);
+        var handler = new ScriptedHandler((request, body) =>
+        {
+            if (request.Method == HttpMethod.Get)
+            {
+                var uri = request.RequestUri?.ToString() ?? "";
+                if (uri.Contains("SN-BIG-QUERY", StringComparison.Ordinal))
+                {
+                    var bigJson = BuildPaddedJsonSuccess("R-QBIG", oneMiB);
+                    var content = new NoLengthStreamingContent(bigJson);
+                    trackedStreams["query-oversize"] = content.Stream;
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+                }
+
+                if (uri.Contains("SN-EXACT-QUERY", StringComparison.Ordinal))
+                {
+                    var exactJson = BuildPaddedJsonSuccess("R-QEXACT", limit);
+                    Assert.Equal(limit, exactJson.Length);
+                    return new HttpResponseMessage(HttpStatusCode.OK) { Content = new NoLengthStreamingContent(exactJson) };
+                }
+            }
+
+            if (body.Contains("SN-EXACT\"", StringComparison.Ordinal))
+            {
+                var exactJson = BuildPaddedJsonSuccess("R-EXACT", limit);
+                Assert.Equal(limit, exactJson.Length);
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = new NoLengthStreamingContent(exactJson) };
+            }
+
+            if (body.Contains("SN-BIG-DELIVERY", StringComparison.Ordinal))
+            {
+                var bigJson = BuildPaddedJsonSuccess("R-BIG", oneMiB);
+                var content = new NoLengthStreamingContent(bigJson);
+                trackedStreams["delivery-oversize"] = content.Stream;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+
+            if (body.Contains("SN-BIG-QUERY", StringComparison.Ordinal)
+                || body.Contains("SN-EXACT-QUERY", StringComparison.Ordinal))
+            {
+                return Json(HttpStatusCode.Accepted, """{"success":false,"code":"ACCEPTED","receiptNo":"R-WAIT","message":"已受理"}""");
+            }
+
+            return Json(HttpStatusCode.OK, """{"success":true,"code":"0","receiptNo":"R-NORM","message":"ok"}""");
+        });
+
+        // 1) 首轮投递：正常、恰好 64 KiB、无长度头 1 MiB 超限、后续正常消息、202 受理消息。
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler)),
+            () => ReadStatus(ctx, normalId) == MesOutboxStatus.Booked
+                  && ReadStatus(ctx, exactId) == MesOutboxStatus.Booked
+                  && ReadStatus(ctx, oversizeId) == MesOutboxStatus.ManualReview
+                  && ReadStatus(ctx, afterBigId) == MesOutboxStatus.Booked
+                  && ReadStatus(ctx, queryOversizeId) != MesOutboxStatus.Pending
+                  && ReadStatus(ctx, queryExactId) != MesOutboxStatus.Pending);
+
+        Assert.Equal(MesOutboxStatus.Booked, ReadStatus(ctx, normalId));
+        Assert.Equal("R-EXACT", ReadItem(ctx, exactId).CustomerReceiptNo);
+        Assert.Equal(MesOutboxStatus.Booked, ReadStatus(ctx, afterBigId));
+
+        var bigDelivery = ReadItem(ctx, oversizeId);
+        Assert.Equal(MesOutboxStatus.ManualReview, bigDelivery.Status);
+        Assert.Contains("回执过大", bigDelivery.LastError);
+        Assert.Contains("需核对", bigDelivery.LastError);
+        Assert.NotNull(bigDelivery.LastResponseSummary);
+        Assert.True(bigDelivery.LastResponseSummary!.Length <= SystemDefaults.MesOutboxResponseSummaryLimit);
+        Assert.True(trackedStreams["delivery-oversize"].TotalBytesRead <= limit + 1);
+        Assert.Equal(limit + 1, trackedStreams["delivery-oversize"].TotalBytesRead);
+
+        // 2) 回查路径：恰好 64 KiB 正常入账，无长度头 1 MiB 超限转人工核对且最多读取 limit + 1 字节。
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler)),
+            () => ReadStatus(ctx, queryExactId) == MesOutboxStatus.Booked
+                  && ReadStatus(ctx, queryOversizeId) == MesOutboxStatus.ManualReview);
+
+        Assert.Equal("R-QEXACT", ReadItem(ctx, queryExactId).CustomerReceiptNo);
+        var bigQuery = ReadItem(ctx, queryOversizeId);
+        Assert.Equal(MesOutboxStatus.ManualReview, bigQuery.Status);
+        Assert.Contains("回执过大", bigQuery.LastError);
+        Assert.Contains("需核对", bigQuery.LastError);
+        Assert.True(trackedStreams["query-oversize"].TotalBytesRead <= limit + 1);
+        Assert.Equal(limit + 1, trackedStreams["query-oversize"].TotalBytesRead);
+    }
+
+    [Fact]
+    public async Task Legacy_mode_keeps_2xx_success_with_bounded_summary_on_oversize_response()
+    {
+        const int limit = 512;
+        await using var ctx = await InfrastructureContext.CreateAsync();
+        await EnableMesAsync(ctx, "http://mes.local/push", MesReceiptMode.LegacyHttp2xx);
+
+        var legacyBigId = await AddPendingAsync(ctx, "SN-LEGACY-BIG", "P-LEGACY-BIG");
+        var legacyNextId = await AddPendingAsync(ctx, "SN-LEGACY-NEXT", "P-LEGACY-NEXT");
+
+        TrackingReadStream? bigStream = null;
+        var handler = new ScriptedHandler((_, body) =>
+        {
+            if (body.Contains("SN-LEGACY-BIG", StringComparison.Ordinal))
+            {
+                var content = new NoLengthStreamingContent(Encoding.UTF8.GetBytes(new string('X', 256 * 1024)));
+                bigStream = content.Stream;
+                return new HttpResponseMessage(HttpStatusCode.OK) { Content = content };
+            }
+
+            return new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("OK", Encoding.UTF8, "text/plain") };
+        });
+
+        await ctx.RunAsync(
+            CreateMesProcessor(ctx, new ScriptedClientFactory(handler), new MesOutboxProcessorOptions { MaxResponseBytes = limit }),
+            () => ReadStatus(ctx, legacyBigId) == MesOutboxStatus.Sent
+                  && ReadStatus(ctx, legacyNextId) == MesOutboxStatus.Sent);
+
+        var big = ReadItem(ctx, legacyBigId);
+        Assert.Equal(MesOutboxStatus.Sent, big.Status);
+        Assert.NotNull(big.LastResponseSummary);
+        Assert.Equal(SystemDefaults.MesOutboxResponseSummaryLimit, big.LastResponseSummary!.Length);
+        Assert.NotNull(bigStream);
+        Assert.Equal(limit + 1, bigStream!.TotalBytesRead);
+    }
+
+    private static byte[] BuildPaddedJsonSuccess(string receiptNo, int exactByteLength)
+    {
+        var prefix = $$"""{"success":true,"code":"0","receiptNo":"{{receiptNo}}","message":"ok","pad":""";
+        var suffix = "\"}";
+        var padLength = exactByteLength - Encoding.UTF8.GetByteCount(prefix) - Encoding.UTF8.GetByteCount(suffix) - 1;
+        if (padLength < 0)
+        {
+            throw new ArgumentOutOfRangeException(nameof(exactByteLength));
+        }
+
+        return Encoding.UTF8.GetBytes(prefix + "\"" + new string('a', padLength) + suffix);
+    }
+
+    private sealed class NoLengthStreamingContent(byte[] payload) : HttpContent
+    {
+        public TrackingReadStream Stream { get; } = new(payload);
+
+        protected override Task SerializeToStreamAsync(Stream stream, TransportContext? context)
+            => stream.WriteAsync(payload, 0, payload.Length);
+
+        protected override Task<Stream> CreateContentReadStreamAsync()
+            => Task.FromResult<Stream>(Stream);
+
+        protected override bool TryComputeLength(out long length)
+        {
+            length = -1;
+            return false;
+        }
+    }
+
+    private sealed class TrackingReadStream(byte[] payload) : Stream
+    {
+        private readonly MemoryStream _inner = new(payload, writable: false);
+        public int TotalBytesRead { get; private set; }
+
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => _inner.Length;
+        public override long Position { get => _inner.Position; set => throw new NotSupportedException(); }
+        public override void Flush() { }
+        public override long Seek(long offset, SeekOrigin origin) => throw new NotSupportedException();
+        public override void SetLength(long value) => throw new NotSupportedException();
+        public override void Write(byte[] buffer, int offset, int count) => throw new NotSupportedException();
+
+        public override int Read(byte[] buffer, int offset, int count)
+        {
+            var n = _inner.Read(buffer, offset, count);
+            TotalBytesRead += n;
+            return n;
+        }
+
+        public override int Read(Span<byte> buffer)
+        {
+            var n = _inner.Read(buffer);
+            TotalBytesRead += n;
+            return n;
+        }
+
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            var n = await _inner.ReadAsync(buffer, cancellationToken);
+            TotalBytesRead += n;
+            return n;
+        }
+
+        public override async Task<int> ReadAsync(byte[] buffer, int offset, int count, CancellationToken cancellationToken)
+        {
+            var n = await _inner.ReadAsync(buffer, offset, count, cancellationToken);
+            TotalBytesRead += n;
+            return n;
+        }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing)
+            {
+                _inner.Dispose();
+            }
+
+            base.Dispose(disposing);
+        }
+    }
 
     private sealed class ScriptedClientFactory(ScriptedHandler handler) : IHttpClientFactory
     {

@@ -1,3 +1,5 @@
+using System.Net.Http.Json;
+using System.Text;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
@@ -6,7 +8,6 @@ using DataTrace.Domain.Enums;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
-using System.Net.Http.Json;
 
 namespace DataTrace.Collector;
 
@@ -21,6 +22,7 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
     private readonly IHttpClientFactory _httpFactory;
     private readonly IMesOutboxRelay _relay;
     private readonly ILogger<MesOutboxProcessor> _logger;
+    private readonly int _maxResponseBytes;
 
     // 停机流程（改进项 3）：出站循环的停止闸门与退出信号，供停机流水线按阶段驱动。
     private readonly CancellationTokenSource _stopDelivery = new();
@@ -35,12 +37,14 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         IServiceScopeFactory scopeFactory,
         IHttpClientFactory httpFactory,
         IMesOutboxRelay relay,
-        ILogger<MesOutboxProcessor> logger)
+        ILogger<MesOutboxProcessor> logger,
+        MesOutboxProcessorOptions? options = null)
     {
         _scopeFactory = scopeFactory;
         _httpFactory = httpFactory;
         _relay = relay;
         _logger = logger;
+        _maxResponseBytes = (options ?? new MesOutboxProcessorOptions()).Normalize().MaxResponseBytes;
     }
 
     private static readonly IReadOnlySet<ShutdownPhase> OwnedShutdownPhases = new HashSet<ShutdownPhase>
@@ -194,11 +198,12 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                                 request.Headers.TryAddWithoutValidation("X-Message-Schema-Version", item.MessageSchemaVersion);
                             }
 
-                            using var response = await client.SendAsync(request, timeoutCts.Token)
+                            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
                                 .ConfigureAwait(false);
                             var statusCode = (int)response.StatusCode;
-                            var body = await ReadBodyAsync(response, timeoutCts.Token).ConfigureAwait(false);
-                            var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
+                            var bodyRead = await ReadBodyLimitedAsync(response, _maxResponseBytes, timeoutCts.Token)
+                                .ConfigureAwait(false);
+                            var summary = BuildResponseSummary(bodyRead, response.ReasonPhrase, _maxResponseBytes);
                             if (!profile.Structured)
                             {
                                 // 旧接口约定：HTTP 2xx 即完成；历史消息即使当前已切换结构化模式也仍按旧协议确认。
@@ -219,13 +224,15 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                             }
                             else
                             {
-                                var receipt = interpreter.InterpretStructured(
-                                    statusCode,
-                                    body,
-                                    profile.Mapping,
-                                    idempotencyKey: idempotencyKey,
-                                    knownReceiptNo: item.CustomerReceiptNo,
-                                    knownBusinessCode: item.BusinessCode);
+                                var receipt = bodyRead.ExceededLimit
+                                    ? CreateOversizeReceipt(statusCode, _maxResponseBytes)
+                                    : interpreter.InterpretStructured(
+                                        statusCode,
+                                        bodyRead.Body,
+                                        profile.Mapping,
+                                        idempotencyKey: idempotencyKey,
+                                        knownReceiptNo: item.CustomerReceiptNo,
+                                        knownBusinessCode: item.BusinessCode);
                                 RecordAttempt(MapStructuredAttempt(
                                     item, receipt, attemptCount, attemptedAt, summary, profile));
                             }
@@ -396,11 +403,54 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         return MesOutboxFailureKind.Unknown;
     }
 
-    private static async Task<string?> ReadBodyAsync(HttpResponseMessage response, CancellationToken cancellationToken)
+    internal readonly record struct LimitedResponseBody(string? Body, bool ExceededLimit, int BytesRead);
+
+    internal static async Task<LimitedResponseBody> ReadBodyLimitedAsync(
+        HttpResponseMessage response,
+        int maxBytes,
+        CancellationToken cancellationToken)
     {
+        if (response.Content is null)
+        {
+            return new LimitedResponseBody("", ExceededLimit: false, BytesRead: 0);
+        }
+
         try
         {
-            return await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken).ConfigureAwait(false);
+            using var buffer = new MemoryStream(Math.Min(maxBytes, 8192));
+            var chunk = new byte[Math.Min(8192, maxBytes + 1)];
+            var totalRead = 0;
+            while (totalRead <= maxBytes)
+            {
+                // 每次读取上限不超过剩余预算 (maxBytes + 1 - totalRead)，确保应用层最多读取 maxBytes + 1 字节。
+                var remainingBudget = (maxBytes + 1) - totalRead;
+                var toRead = Math.Min(chunk.Length, remainingBudget);
+                var read = await stream.ReadAsync(chunk.AsMemory(0, toRead), cancellationToken).ConfigureAwait(false);
+                if (read == 0)
+                {
+                    break;
+                }
+
+                var keep = Math.Min(read, maxBytes - totalRead);
+                if (keep > 0)
+                {
+                    buffer.Write(chunk, 0, keep);
+                }
+
+                totalRead += read;
+                if (totalRead > maxBytes)
+                {
+                    var previewLen = (int)Math.Min(buffer.Length, SystemDefaults.MesOutboxResponseSummaryLimit * 4);
+                    var preview = previewLen > 0
+                        ? ResolveEncoding(response).GetString(buffer.GetBuffer(), 0, previewLen)
+                        : "";
+                    return new LimitedResponseBody(preview, ExceededLimit: true, BytesRead: totalRead);
+                }
+            }
+
+            var body = ResolveEncoding(response).GetString(buffer.GetBuffer(), 0, (int)buffer.Length);
+            return new LimitedResponseBody(body, ExceededLimit: false, BytesRead: totalRead);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -408,9 +458,47 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
         }
         catch
         {
-            return null;
+            return new LimitedResponseBody(null, ExceededLimit: false, BytesRead: 0);
         }
     }
+
+    private static Encoding ResolveEncoding(HttpResponseMessage response)
+    {
+        var charset = response.Content?.Headers.ContentType?.CharSet?.Trim().Trim('"');
+        if (!string.IsNullOrWhiteSpace(charset))
+        {
+            try
+            {
+                return Encoding.GetEncoding(charset);
+            }
+            catch (ArgumentException)
+            {
+            }
+        }
+
+        return Encoding.UTF8;
+    }
+
+    private static string? BuildResponseSummary(LimitedResponseBody bodyRead, string? reasonPhrase, int maxBytes)
+    {
+        if (bodyRead.ExceededLimit)
+        {
+            var raw = string.IsNullOrWhiteSpace(bodyRead.Body) ? reasonPhrase : bodyRead.Body;
+            return Truncate(string.IsNullOrWhiteSpace(raw) ? $"回执超过 {maxBytes} 字节上限" : raw);
+        }
+
+        return Truncate(string.IsNullOrWhiteSpace(bodyRead.Body) ? reasonPhrase : bodyRead.Body);
+    }
+
+    private static MesReceipt CreateOversizeReceipt(int statusCode, int maxBytes)
+        => new(
+            MesAckCategory.ManualReview,
+            statusCode,
+            $"MES 回执过大（超过 {maxBytes} 字节上限），需核对",
+            Retryable: false,
+            Terminal: false,
+            IsBusinessSuccess: false,
+            StructureRecognized: false);
 
     private static MesOutboxAttempt MapStructuredAttempt(
         MesOutboxPending item,
@@ -494,17 +582,21 @@ public sealed class MesOutboxProcessor : BackgroundService, IShutdownParticipant
                 request.Headers.TryAddWithoutValidation("Idempotency-Key", idempotencyKey);
             }
 
-            using var response = await client.SendAsync(request, timeoutCts.Token).ConfigureAwait(false);
+            using var response = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead, timeoutCts.Token)
+                .ConfigureAwait(false);
             var statusCode = (int)response.StatusCode;
-            var body = await ReadBodyAsync(response, timeoutCts.Token).ConfigureAwait(false);
-            var summary = Truncate(string.IsNullOrWhiteSpace(body) ? response.ReasonPhrase : body);
-            var receipt = interpreter.InterpretStructured(
-                statusCode,
-                body,
-                profile.Mapping,
-                idempotencyKey: idempotencyKey,
-                knownReceiptNo: item.CustomerReceiptNo,
-                knownBusinessCode: item.BusinessCode);
+            var bodyRead = await ReadBodyLimitedAsync(response, _maxResponseBytes, timeoutCts.Token)
+                .ConfigureAwait(false);
+            var summary = BuildResponseSummary(bodyRead, response.ReasonPhrase, _maxResponseBytes);
+            var receipt = bodyRead.ExceededLimit
+                ? CreateOversizeReceipt(statusCode, _maxResponseBytes)
+                : interpreter.InterpretStructured(
+                    statusCode,
+                    bodyRead.Body,
+                    profile.Mapping,
+                    idempotencyKey: idempotencyKey,
+                    knownReceiptNo: item.CustomerReceiptNo,
+                    knownBusinessCode: item.BusinessCode);
             if (receipt.Category == MesAckCategory.Accepted)
             {
                 return;

@@ -42,6 +42,7 @@ public static class StationConfigComparer
 
         Scalar("触发 / 回写地址", left.TriggerAddress, right.TriggerAddress);
         Scalar("触发值", left.TriggerValue, right.TriggerValue);
+        Scalar("设备状态地址", left.DeviceStateAddress, right.DeviceStateAddress);
         Scalar("事件号地址", left.EventIdAddress, right.EventIdAddress);
         Scalar("确认请求地址", left.ConfirmationRequestAddress, right.ConfirmationRequestAddress);
         Scalar("确认回执地址", left.ConfirmationAckAddress, right.ConfirmationAckAddress);
@@ -296,7 +297,7 @@ public static class StationConfigComparer
             {
                 changes.Add(new StationFieldChange(
                     "报警", target, "整体", "—",
-                    $"新增（{(after!.Compare == StationAlarmCompare.Above ? "高于" : "低于")} {FormatValue(after.Limit)}）",
+                    $"新增（{DescribeAlarmSummary(after!, rightTags)}）",
                     StationFieldChange.Added));
                 continue;
             }
@@ -305,13 +306,16 @@ public static class StationConfigComparer
             {
                 changes.Add(new StationFieldChange(
                     "报警", target, "整体",
-                    $"存在（{(before.Compare == StationAlarmCompare.Above ? "高于" : "低于")} {FormatValue(before.Limit)}）", "—",
+                    $"存在（{DescribeAlarmSummary(before, leftTags)}）", "—",
                     StationFieldChange.Removed));
                 continue;
             }
 
             AddIfChanged(changes, "报警", target, "名称", before.Name, after.Name);
             AddIfChanged(changes, "报警", target, "启用", before.Enabled, after.Enabled);
+            AddIfChanged(changes, "报警", target, "PLC 地址", before.PlcAddress, after.PlcAddress);
+            AddIfChanged(changes, "报警", target, "触发电平", before.TriggerWhenTrue ? "True" : "False", after.TriggerWhenTrue ? "True" : "False");
+            AddIfChanged(changes, "报警", target, "严重级别", before.Severity, after.Severity);
             AddIfChanged(
                 changes, "报警", target, "关联点位",
                 before.TagDefinitionId is { } leftTagId && leftTags.TryGetValue(leftTagId, out var leftTagName)
@@ -325,6 +329,26 @@ public static class StationConfigComparer
             AddIfChanged(changes, "报警", target, "采样周期(ms)", before.SampleIntervalMs, after.SampleIntervalMs);
             AddIfChanged(changes, "报警", target, "备注", before.Remark, after.Remark);
         }
+    }
+
+    private static string DescribeAlarmSummary(StationAlarmDefinition alarm, IReadOnlyDictionary<int, string> tagNames)
+    {
+        var severity = alarm.Severity switch
+        {
+            AlarmSeverity.Critical => "紧急",
+            AlarmSeverity.High => "高",
+            _ => "提示"
+        };
+        if (!string.IsNullOrWhiteSpace(alarm.PlcAddress))
+        {
+            var level = alarm.TriggerWhenTrue ? "True" : "False";
+            return $"PLC {alarm.PlcAddress.Trim()} = {level} · {severity}";
+        }
+
+        var tagPrefix = alarm.TagDefinitionId is { } tagId && tagNames.TryGetValue(tagId, out var name)
+            ? $"点位 {name} "
+            : "";
+        return $"{tagPrefix}{(alarm.Compare == StationAlarmCompare.Above ? "高于" : "低于")} {FormatValue(alarm.Limit)} · {severity}";
     }
 
     private static void AddIfChanged(

@@ -74,7 +74,9 @@ internal static class MigrationBootstrap
         "20270103000000_AddProductTraceability",
         "20270104000000_AddTraceRouteAndReworkTiming",
         "20270105000000_AddShiftHandoverReports",
-        "20270106000000_AddFaultKnowledgeCases"
+        "20270106000000_AddFaultKnowledgeCases",
+        "20270107000000_AddStationDeviceStateAddress",
+        "20270107000001_AddStationAlarmPlcAddress"
     ];
 
     public static bool NeedsLegacyBootstrap(DbContext db)

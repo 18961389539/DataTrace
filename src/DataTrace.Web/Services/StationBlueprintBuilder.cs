@@ -56,6 +56,10 @@ public static class StationBlueprintBuilder
             targetPlc.Brand, addressOffset, displayCode, changes, issues,
             value => clone.TriggerAddress = value);
         ShiftAddress(
+            "工站", "设备状态地址", clone.DeviceStateAddress, PlcDataType.Int16, 0, 1,
+            targetPlc.Brand, addressOffset, displayCode, changes, issues,
+            value => clone.DeviceStateAddress = value);
+        ShiftAddress(
             "工站", "事件号地址", clone.EventIdAddress, PlcDataType.Int16, 0, 4,
             targetPlc.Brand, addressOffset, displayCode, changes, issues,
             value => clone.EventIdAddress = value);
@@ -127,6 +131,33 @@ public static class StationBlueprintBuilder
             alarm.Id = 0;
             alarm.StationId = 0;
             alarm.Station = null;
+            if (!string.IsNullOrWhiteSpace(alarm.PlcAddress))
+            {
+                if (PlcAddressValidator.TryValidateBitOrWord(targetPlc.Brand, alarm.PlcAddress, out var alarmAddr, out _))
+                {
+                    if (!alarmAddr.IsBit)
+                    {
+                        ShiftAddress(
+                            "报警", alarm.Name, alarm.PlcAddress, PlcDataType.Int16, 0, 1,
+                            targetPlc.Brand, addressOffset, displayCode, changes, issues,
+                            value => alarm.PlcAddress = value);
+                    }
+                    else if (addressOffset != 0)
+                    {
+                        ShiftBitAlarmAddress(
+                            alarm, alarmAddr, targetPlc.Brand, addressOffset, displayCode, changes, issues);
+                    }
+                }
+                else if (addressOffset != 0)
+                {
+                    issues.Add(new StationConfigIssue(
+                        StationIssueSeverity.Warning,
+                        "依赖",
+                        displayCode,
+                        $"报警「{alarm.Name}」的地址「{alarm.PlcAddress}」无法自动偏移，请确认新工站对应的报警地址"));
+                }
+            }
+
             if (alarm.TagDefinitionId is { } tagId && sourceTagsById.TryGetValue(tagId, out var linked))
             {
                 alarmLinks.Add(new StationAlarmTagLink(alarm, linked.Name));
@@ -296,6 +327,76 @@ public static class StationBlueprintBuilder
         if (!string.Equals(text, shifted, StringComparison.OrdinalIgnoreCase))
         {
             changes.Add(new StationAddressChange(scope, field, text, shifted));
+        }
+    }
+
+    private static void ShiftBitAlarmAddress(
+        StationAlarmDefinition alarm,
+        PlcAddress parsed,
+        PlcBrand brand,
+        int delta,
+        string stationCode,
+        List<StationAddressChange> changes,
+        List<StationConfigIssue> issues)
+    {
+        var original = alarm.PlcAddress!.Trim();
+        var range = PlcAddressRanges.For(brand, parsed.Area);
+        // 纯位区（如三菱 M10、基恩士 MR100、Modbus 0x00010）不按字偏移量自动平移，避免误跨区或撞位。
+        if (range is { IsBitArea: true } && parsed.OffsetUnit == OffsetUnit.Word && !original.Contains('.'))
+        {
+            issues.Add(new StationConfigIssue(
+                StationIssueSeverity.Warning,
+                "依赖",
+                stationCode,
+                $"报警「{alarm.Name}」使用了独立位地址「{original}」，复制时未自动偏移，请确认新工站对应的报警位地址"));
+            return;
+        }
+
+        var newOffset = (long)parsed.Offset + delta;
+        if (newOffset < 0 || newOffset > int.MaxValue)
+        {
+            issues.Add(new StationConfigIssue(
+                StationIssueSeverity.Error,
+                "地址偏移",
+                stationCode,
+                $"报警「{alarm.Name}」的位地址「{original}」偏移 {delta:+#;-#;0} 后超出范围"));
+            return;
+        }
+
+        string shifted;
+        if (brand == PlcBrand.SiemensS7)
+        {
+            shifted = parsed.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+                ? $"{parsed.Area}.DBX{newOffset}.{parsed.BitIndex}"
+                : $"{parsed.Area}{newOffset}.{parsed.BitIndex}";
+        }
+        else
+        {
+            var dotIdx = original.IndexOf('.');
+            var head = dotIdx > 0 ? original[..dotIdx] : original;
+            var prefixLen = 0;
+            while (prefixLen < head.Length && char.IsLetter(head[prefixLen])) prefixLen++;
+            var prefix = prefixLen > 0 ? head[..prefixLen].ToUpperInvariant() : parsed.Area;
+            var hex = brand == PlcBrand.MitsubishiMc3E && parsed.Area is "W" or "SW";
+            var offText = hex ? ((int)newOffset).ToString("X") : newOffset.ToString();
+            var bitText = hex ? parsed.BitIndex.ToString("X") : parsed.BitIndex.ToString();
+            shifted = $"{prefix}{offText}.{bitText}";
+        }
+
+        if (!PlcAddressValidator.TryValidateBitOrWord(brand, shifted, out _, out var err))
+        {
+            issues.Add(new StationConfigIssue(
+                StationIssueSeverity.Error,
+                "地址偏移",
+                stationCode,
+                $"报警「{alarm.Name}」偏移后无效：{err}"));
+            return;
+        }
+
+        alarm.PlcAddress = shifted;
+        if (!string.Equals(original, shifted, StringComparison.OrdinalIgnoreCase))
+        {
+            changes.Add(new StationAddressChange("报警", alarm.Name, original, shifted));
         }
     }
 }

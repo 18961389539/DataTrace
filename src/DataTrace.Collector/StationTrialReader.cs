@@ -187,6 +187,8 @@ public sealed class StationTrialReader : IStationTrialReader
         var trigger = await ReadTriggerAsync(station, queue, capability, timeout.Token).ConfigureAwait(false);
         var palletCode = TryPalletCode(station, connection, plan.Plan, buffers);
         var occupied = TryOccupied(plan.Plan, buffers);
+        var (deviceStateCode, deviceStateRaw, deviceStateText, deviceStateError) = TryDeviceState(station, plan.Plan, buffers);
+        var deviceAlarms = await ReadDirectAlarmsAsync(station, connection, queue, timeout.Token).ConfigureAwait(false);
         var (fileValues, fileError) = ReadFileValues(station);
 
         // 取不到配置快照不算失败：回落到点位默认限值，试读的其余结论照常给。
@@ -214,7 +216,13 @@ public sealed class StationTrialReader : IStationTrialReader
         {
             ByteOrder = capability.ByteOrderText,
             CapabilitySummary = capability.Describe(),
-            BlockComparisons = comparisons
+            BlockComparisons = comparisons,
+            DeviceStateAddress = string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? null : station.DeviceStateAddress.Trim(),
+            DeviceStateCode = deviceStateCode,
+            DeviceStateRawText = deviceStateRaw,
+            DeviceStateText = deviceStateText,
+            DeviceStateError = deviceStateError,
+            DeviceAlarms = deviceAlarms
         };
     }
 
@@ -332,6 +340,72 @@ public sealed class StationTrialReader : IStationTrialReader
         }
 
         return TryGetWords(plan, buffers, "occ_1", out var words) && words.Length > 0 && words[0] != 0;
+    }
+
+    private static (short? Code, string? RawText, string? Text, string? Error) TryDeviceState(
+        Station station,
+        ReadPlan plan,
+        IReadOnlyList<ushort[]> buffers)
+    {
+        if (string.IsNullOrWhiteSpace(station.DeviceStateAddress))
+        {
+            return (null, null, null, null);
+        }
+
+        if (!TryGetWords(plan, buffers, "device_state", out var words) || words.Length == 0)
+        {
+            return (null, null, null, "未读到设备状态寄存器");
+        }
+
+        var raw = words[0];
+        var code = (short)raw;
+        return (code, $"0x{raw:X4}", StationDeviceStateRules.FormatCode(code), null);
+    }
+
+    private static async Task<IReadOnlyList<StationTrialDeviceAlarm>> ReadDirectAlarmsAsync(
+        Station station,
+        PlcConnection connection,
+        PlcRequestQueue queue,
+        CancellationToken cancellationToken)
+    {
+        var alarms = station.Alarms
+            .Where(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress))
+            .OrderBy(a => a.Name, StringComparer.Ordinal)
+            .ToList();
+        if (alarms.Count == 0)
+        {
+            return [];
+        }
+
+        var results = new List<StationTrialDeviceAlarm>(alarms.Count);
+        foreach (var alarm in alarms)
+        {
+            var addrText = alarm.PlcAddress!.Trim();
+            if (!PlcAddressValidator.TryValidateBitOrWord(connection.Brand, addrText, out var parsed, out var err))
+            {
+                results.Add(new StationTrialDeviceAlarm(alarm.Name, addrText, alarm.TriggerWhenTrue, null, "—", err));
+                continue;
+            }
+
+            try
+            {
+                var bitVal = await queue.ReadBitAsync(parsed, TrialReadPriority, cancellationToken).ConfigureAwait(false);
+                var active = alarm.TriggerWhenTrue ? bitVal : !bitVal;
+                results.Add(new StationTrialDeviceAlarm(
+                    alarm.Name,
+                    addrText,
+                    alarm.TriggerWhenTrue,
+                    active,
+                    bitVal ? "True (1)" : "False (0)",
+                    null));
+            }
+            catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException)
+            {
+                results.Add(new StationTrialDeviceAlarm(alarm.Name, addrText, alarm.TriggerWhenTrue, null, "—", ex.Message));
+            }
+        }
+
+        return results;
     }
 
     private static string? TryPalletCode(

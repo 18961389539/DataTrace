@@ -130,4 +130,55 @@ public sealed class McpToolCatalogTests
         McpWriteOperations.RequireAllowed(McpWriteOperations.CreateQualityIncident);
         McpWriteOperations.RequireAllowed(McpWriteOperations.UpdateQualityIncident);
     }
+
+    [Fact]
+    public async Task Line_status_exposes_seven_state_device_status_and_live_alarms_with_role_redaction()
+    {
+        var hub = new DataTrace.Infrastructure.Realtime.RuntimeStatusHub();
+        hub.UpsertStation(new DataTrace.Application.Realtime.StationRuntimeStatus
+        {
+            StationId = 1,
+            StationCode = "ST010",
+            StationName = "压装工站",
+            Sequence = 1,
+            State = DataTrace.Domain.Enums.StationRuntimeState.Idle,
+            DeviceStateCode = (short)DataTrace.Domain.Enums.StationDeviceState.EmergencyStop,
+            DeviceState = DataTrace.Domain.Enums.StationDeviceState.EmergencyStop,
+            DeviceStateUpdatedAt = DateTime.Now,
+            LiveDeviceAlarms =
+            [
+                new DataTrace.Application.Realtime.StationLiveDeviceAlarm(
+                    1, "电机过热", "M10", Active: true, "True (1)", DateTime.Now)
+            ]
+        });
+
+        var engineerCtx = McpTestContext.Create(roles: [DataTrace.Domain.Constants.AppRoles.Engineer]);
+        var engineerTools = new StatusTools(hub, engineerCtx, McpTestContext.CreateAudit(engineerCtx, new RecordingAuditLogger()));
+        var envelope = await engineerTools.GetLineStatus();
+        var station = Assert.Single(envelope.Data!.Stations);
+        Assert.Equal((short)6, station.DeviceStateCode);
+        Assert.Contains("急停", station.DeviceState);
+        var alarm = Assert.Single(station.LiveDeviceAlarms!);
+        Assert.Equal("电机过热", alarm.Name);
+        Assert.Equal("M10", alarm.PlcAddress);
+        Assert.True(alarm.Active);
+
+        // 操作员角色必须对工程师级寄存器地址字段进行脱敏，工程师角色可见。
+        var dtoPayload = new
+        {
+            deviceStateAddress = "D1050",
+            plcAddress = "M10",
+            deviceState = station.DeviceState
+        };
+        var operatorRedacted = McpFieldPolicy.RedactToJson(
+            dtoPayload, new McpRedactionContext([DataTrace.Domain.Constants.AppRoles.Operator]));
+        Assert.DoesNotContain("D1050", operatorRedacted.Json);
+        Assert.DoesNotContain("M10", operatorRedacted.Json);
+        Assert.Contains("急停", operatorRedacted.Json);
+
+        var engineerRedacted = McpFieldPolicy.RedactToJson(
+            dtoPayload, new McpRedactionContext([DataTrace.Domain.Constants.AppRoles.Engineer]));
+        Assert.Contains("D1050", engineerRedacted.Json);
+        Assert.Contains("M10", engineerRedacted.Json);
+    }
 }

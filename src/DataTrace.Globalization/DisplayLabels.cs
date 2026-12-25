@@ -320,6 +320,17 @@ public static class DisplayLabels
         _ => state.ToString()
     };
 
+    /// <summary>工站物理设备 7 态文本（来自 Int16 状态寄存器）。</summary>
+    public static string StationDeviceStateText(StationDeviceState state)
+        => StationDeviceStateRules.DisplayText(state);
+
+    public static string StationDeviceStateText(short? rawCode)
+        => rawCode is { } code
+            ? (StationDeviceStateRules.TryDecode(code, out var state)
+                ? StationDeviceStateRules.DisplayText(state)
+                : $"未知状态({code})")
+            : "未观测";
+
     public static string ProductReworkKindText(ProductReworkKind kind) => kind switch
     {
         ProductReworkKind.Rework => "返工",

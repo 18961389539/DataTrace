@@ -679,4 +679,50 @@ public class StationCardTests
         Assert.Contains("电机过热", cut.Markup);
     }
 
+    [Fact]
+    public void Device_state_chip_renders_seven_states_and_triggers_repaint_on_change()
+    {
+        var ctx = NewContext();
+        var station = Station();
+        station.DeviceStateCode = (short)StationDeviceState.Running;
+        station.DeviceState = StationDeviceState.Running;
+
+        var cut = ctx.Render<StationCard>(p => p.Add(x => x.Station, station));
+        Assert.Contains("设备：自动运行", cut.Markup);
+        var before = cut.RenderCount;
+
+        var next = Station();
+        next.DeviceStateCode = (short)StationDeviceState.EmergencyStop;
+        next.DeviceState = StationDeviceState.EmergencyStop;
+        cut.Render(p => p.Add(x => x.Station, next));
+
+        Assert.True(cut.RenderCount > before);
+        Assert.Contains("设备：急停", cut.Markup);
+    }
+
+    [Fact]
+    public void Live_direct_device_alarm_renders_on_card_and_repaints_on_change()
+    {
+        var ctx = NewContext();
+        var station = Station();
+        station.LiveDeviceAlarms =
+        [
+            new StationLiveDeviceAlarm(1, "电机过热", "M10", Active: false, "False (0)", DateTime.Now)
+        ];
+
+        var cut = ctx.Render<StationCard>(p => p.Add(x => x.Station, station).Add(x => x.Compact, true));
+        Assert.DoesNotContain("设备报警：电机过热", cut.Markup);
+        var before = cut.RenderCount;
+
+        var next = Station();
+        next.LiveDeviceAlarms =
+        [
+            new StationLiveDeviceAlarm(1, "电机过热", "M10", Active: true, "True (1)", DateTime.Now)
+        ];
+        cut.Render(p => p.Add(x => x.Station, next).Add(x => x.Compact, true));
+
+        Assert.True(cut.RenderCount > before);
+        Assert.Contains("设备报警：电机过热", cut.Markup);
+    }
+
 }

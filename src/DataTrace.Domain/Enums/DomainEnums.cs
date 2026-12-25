@@ -237,6 +237,72 @@ public enum StationRuntimeState
 }
 
 /// <summary>
+/// 工站物理设备状态（来自工站配置的 Int16 状态寄存器，如 D100，按 0–6 七态约定）。
+/// </summary>
+public enum StationDeviceState : short
+{
+    /// <summary>0 = 离线 / 未就绪。</summary>
+    Offline = 0,
+
+    /// <summary>1 = 自动运行。</summary>
+    Running = 1,
+
+    /// <summary>2 = 待料 / 堵料（空闲待流转）。</summary>
+    IdleStarvedOrBlocked = 2,
+
+    /// <summary>3 = 换型 / 手动调试。</summary>
+    ChangeoverOrManual = 3,
+
+    /// <summary>4 = 人工暂停。</summary>
+    Paused = 4,
+
+    /// <summary>5 = 设备故障 / 报警。</summary>
+    Fault = 5,
+
+    /// <summary>6 = 急停 / 安全触发。</summary>
+    EmergencyStop = 6
+}
+
+public static class StationDeviceStateRules
+{
+    public static bool TryDecode(short raw, out StationDeviceState state)
+    {
+        if (raw is >= (short)StationDeviceState.Offline and <= (short)StationDeviceState.EmergencyStop)
+        {
+            state = (StationDeviceState)raw;
+            return true;
+        }
+
+        state = default;
+        return false;
+    }
+
+    public static string DisplayText(StationDeviceState state) => state switch
+    {
+        StationDeviceState.Offline => "离线/未就绪",
+        StationDeviceState.Running => "自动运行",
+        StationDeviceState.IdleStarvedOrBlocked => "待料/堵料",
+        StationDeviceState.ChangeoverOrManual => "换型/调试",
+        StationDeviceState.Paused => "人工暂停",
+        StationDeviceState.Fault => "设备故障",
+        StationDeviceState.EmergencyStop => "急停",
+        _ => $"未知状态({(short)state})"
+    };
+
+    public static string FormatCode(short? raw)
+    {
+        if (raw is not { } code)
+        {
+            return "未观测";
+        }
+
+        return TryDecode(code, out var state)
+            ? $"{code} · {DisplayText(state)}"
+            : $"{code} · 未知状态";
+    }
+}
+
+/// <summary>
 /// 点位判定模式：数值范围之外还支持离散码比较与状态码映射。
 /// 枚举值直接落库（Tags.EvaluationMode），改动即破坏兼容；0 保持数值范围，旧配置行为不变。
 /// </summary>

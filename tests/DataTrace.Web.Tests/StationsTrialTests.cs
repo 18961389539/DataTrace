@@ -201,7 +201,7 @@ public class StationsTrialTests : WebTestBase
         var cut = Render([Station(), other]);
         await ClickButtonAsync(cut, "试读一次");
 
-        await cut.FindAll(".station-list-item-select")[1].ClickAsync();
+        await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[1].Click());
 
         Assert.Contains("保存 ST020", cut.Markup);
         Assert.DoesNotContain("试读结果", cut.Markup);
@@ -224,9 +224,9 @@ public class StationsTrialTests : WebTestBase
         var cut = Render([Station(), other], reader.Object);
         var reading = cut.FindAll("button").Single(button => button.TextContent.Contains("试读一次")).ClickAsync();
         reader.Verify(service => service.ReadAsync(It.IsAny<Station>(), It.IsAny<PlcConnection>(), It.IsAny<CancellationToken>()), Times.Once);
-        await cut.FindAll(".station-list-item-select")[1].ClickAsync();
+        await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[1].Click());
         if (switchBack)
-            await cut.FindAll(".station-list-item-select")[0].ClickAsync();
+            await cut.InvokeAsync(() => cut.FindAll(".station-list-item-select")[0].Click());
 
         await cut.InvokeAsync(() => pending.SetResult(Result()));
         await reading;
@@ -287,6 +287,305 @@ public class StationsTrialTests : WebTestBase
         Assert.DoesNotContain("已过期", panel.TextContent);
         Assert.Contains("D2010", panel.TextContent);
         Assert.Contains("D2020", panel.TextContent);
+    }
+
+    [Fact]
+    public async Task Device_state_address_field_validates_bit_address_and_renders_trial_state()
+    {
+        var station = Station();
+        station.DeviceStateAddress = "D100";
+        Trial.Result = Result() with
+        {
+            DeviceStateAddress = "D100",
+            DeviceStateCode = (short)StationDeviceState.Running,
+            DeviceStateRawText = "0x0001",
+            DeviceStateText = "1 · 自动运行"
+        };
+
+        var cut = Render([station]);
+        Assert.Contains("0=离线/未就绪", cut.Markup);
+        Assert.Contains("6=急停", cut.Markup);
+
+        await ClickButtonAsync(cut, "试读一次");
+        var panel = cut.Find(".dt-trial-panel");
+        Assert.Contains("设备状态", panel.TextContent);
+        Assert.Contains("D100", panel.TextContent);
+        Assert.Contains("1 · 自动运行", panel.TextContent);
+
+        // 位地址（M100）必须被实时校验拦截。
+        await cut.InvokeAsync(() => cut.FindComponents<MudTextField<string>>()
+            .Single(field => field.Instance.Label == "设备状态地址（可选）")
+            .Instance.ValueChanged.InvokeAsync("M100"));
+        Assert.Contains("不支持位地址", cut.Markup);
+    }
+
+    [Fact]
+    public async Task Direct_plc_alarm_renders_in_station_tab_trial_panel_and_edit_dialog()
+    {
+        var station = Station();
+        station.Alarms =
+        [
+            new StationAlarmDefinition
+            {
+                Id = 1,
+                StationId = station.Id,
+                Name = "电机过热",
+                Enabled = true,
+                PlcAddress = "M10",
+                TriggerWhenTrue = true,
+                Severity = AlarmSeverity.Critical,
+                SampleIntervalMs = 1000
+            }
+        ];
+        Trial.Result = Result() with
+        {
+            DeviceAlarms =
+            [
+                new StationTrialDeviceAlarm("电机过热", "M10", true, true, "True (1)", null)
+            ]
+        };
+
+        var cut = Render([station]);
+        await cut.InvokeAsync(() => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains("报警")).Click());
+        Assert.Contains("PLC：M10", cut.Markup);
+        Assert.Contains("= True（非0）", cut.Markup);
+        Assert.Contains("紧急", cut.Markup);
+
+        await ClickButtonAsync(cut, "试读一次");
+        var panel = cut.Find(".dt-trial-panel");
+        Assert.Contains("报警 · 电机过热", panel.TextContent);
+        Assert.Contains("M10", panel.TextContent);
+        Assert.Contains("True (1)", panel.TextContent);
+        Assert.Contains("已触发", panel.TextContent);
+    }
+
+    [Fact]
+    public async Task Direct_plc_alarm_edit_dialog_validates_bit_address_and_rejects_invalid_address()
+    {
+        Context.Services.AddSingleton<IDialogService, DialogService>();
+        RenderPopoverHost();
+        var provider = Context.Render<MudDialogProvider>();
+        var dialogs = Context.Services.GetRequiredService<IDialogService>();
+
+        var reference = await dialogs.ShowAsync<DataTrace.Web.Components.Dialogs.StationAlarmEditDialog>("新增报警", new DialogParameters
+        {
+            ["Alarm"] = new StationAlarmDefinition
+            {
+                Name = "电机过热",
+                PlcAddress = "M10",
+                TriggerWhenTrue = true,
+                Severity = AlarmSeverity.Critical,
+                SampleIntervalMs = 1000
+            },
+            ["IsNew"] = true,
+            ["Brand"] = PlcBrand.MitsubishiMc3E
+        });
+        provider.Render();
+
+        Assert.DoesNotContain("地址写法不对", provider.Markup);
+
+        await provider.InvokeAsync(() => provider.FindComponents<MudTextField<string>>()
+            .Single(field => field.Instance.Label == "PLC 报警地址")
+            .Instance.ValueChanged.InvokeAsync("BAD_ADDR"));
+
+        Assert.Contains("地址写法不对", provider.Markup);
+        Assert.False(reference.Result.IsCompleted);
+    }
+
+    [Fact]
+    public async Task Device_state_recommend_button_fills_free_register_and_shows_occupancy_hint()
+    {
+        var station = Station();
+        station.TriggerAddress = "D1000";
+        station.PalletCodeAddress = "D1010";
+        station.PalletCodeLength = 4;
+
+        var cut = Render([station]);
+        await ClickButtonAsync(cut, "推荐空闲地址");
+
+        Assert.False(string.IsNullOrWhiteSpace(station.DeviceStateAddress));
+        Assert.NotEqual("D1000", station.DeviceStateAddress);
+        Assert.Contains("已推荐", cut.Markup);
+        Assert.Contains("个寄存器", cut.Markup);
+    }
+
+    [Fact]
+    public async Task Alarm_edit_dialog_supports_presets_single_bit_probe_and_save_and_next()
+    {
+        Context.Services.AddSingleton<IDialogService, DialogService>();
+        PlcProbe.BitResult = new PlcBitProbeResult(DateTime.Now, 3, "M10", false, "False (0)", false, null);
+        RenderPopoverHost();
+        var provider = Context.Render<MudDialogProvider>();
+        var dialogs = Context.Services.GetRequiredService<IDialogService>();
+
+        var reference = await dialogs.ShowAsync<DataTrace.Web.Components.Dialogs.StationAlarmEditDialog>("新增报警", new DialogParameters
+        {
+            ["Alarm"] = new StationAlarmDefinition
+            {
+                PlcAddress = "M10",
+                TriggerWhenTrue = true,
+                SampleIntervalMs = 2000
+            },
+            ["IsNew"] = true,
+            ["Brand"] = PlcBrand.MitsubishiMc3E,
+            ["Connection"] = Mitsubishi(),
+            ["Station"] = Station()
+        });
+        provider.Render();
+
+        // 点击「安全光栅遮挡」预设：自动填入名称、常闭(False)电平、紧急级别与 500ms 周期
+        await provider.InvokeAsync(() => provider.FindAll(".mud-chip")
+            .First(c => c.TextContent.Contains("安全光栅遮挡"))
+            .Click());
+        Assert.Contains("500", provider.Markup);
+
+        // 点击「试读此地址」：读回 False (0) 与常闭触发结果
+        await provider.InvokeAsync(() => provider.FindAll("button")
+            .First(b => b.TextContent.Contains("试读此地址"))
+            .Click());
+        Assert.Equal(1, PlcProbe.BitCallCount);
+        Assert.Contains("False (0)", provider.Markup);
+        Assert.Contains("报警触发中", provider.Markup);
+
+        // 点击「保存并新增下一条」：返回 StationAlarmSaveAndNextRequest
+        await provider.InvokeAsync(() => provider.FindAll("button")
+            .First(b => b.TextContent.Contains("保存并新增下一条"))
+            .Click());
+        var dialogResult = await reference.Result;
+        var nextReq = Assert.IsType<DataTrace.Web.Services.StationAlarmSaveAndNextRequest>(dialogResult?.Data);
+        Assert.Equal("安全光栅遮挡", nextReq.Alarm.Name);
+        Assert.False(nextReq.Alarm.TriggerWhenTrue);
+        Assert.Equal(AlarmSeverity.Critical, nextReq.Alarm.Severity);
+        Assert.Equal("M10", nextReq.Alarm.PlcAddress);
+    }
+
+    [Fact]
+    public async Task Alarm_batch_dialog_generates_consecutive_free_bit_addresses_and_skips_occupied()
+    {
+        Context.Services.AddSingleton<IDialogService, DialogService>();
+        RenderPopoverHost();
+        var provider = Context.Render<MudDialogProvider>();
+        var dialogs = Context.Services.GetRequiredService<IDialogService>();
+
+        var station = Station();
+        station.Alarms =
+        [
+            new StationAlarmDefinition { Id = 1, StationId = station.Id, Name = "已占M11", Enabled = true, PlcAddress = "M11" }
+        ];
+
+        var reference = await dialogs.ShowAsync<DataTrace.Web.Components.Dialogs.StationAlarmBatchDialog>("批量生成", new DialogParameters
+        {
+            ["Brand"] = PlcBrand.MitsubishiMc3E,
+            ["InitialStartAddress"] = "M10",
+            ["Station"] = station,
+            ["Connection"] = Mitsubishi(),
+            ["Siblings"] = station.Alarms.ToList()
+        });
+        provider.Render();
+
+        await provider.InvokeAsync(() => provider.FindComponents<MudTextField<string>>()
+            .Single(f => f.Instance.Label == "报警名称列表（每行一条）")
+            .Instance.ValueChanged.InvokeAsync("电机过热,紧急,常开\n安全门打开,紧急,常闭"));
+
+        // M10 可用，M11 已被占跳过，第二条自动落到 M12
+        Assert.Contains("M10", provider.Markup);
+        Assert.Contains("M12", provider.Markup);
+
+        await provider.InvokeAsync(() => provider.FindAll("button")
+            .First(b => b.TextContent.Contains("批量创建"))
+            .Click());
+        var dialogResult = await reference.Result;
+        var batch = Assert.IsAssignableFrom<IReadOnlyList<StationAlarmDefinition>>(dialogResult?.Data);
+        Assert.Equal(2, batch.Count);
+        Assert.Equal("M10", batch[0].PlcAddress);
+        Assert.True(batch[0].TriggerWhenTrue);
+        Assert.Equal("M12", batch[1].PlcAddress);
+        Assert.False(batch[1].TriggerWhenTrue);
+    }
+
+    [Fact]
+    public async Task Device_state_single_probe_and_live_alarm_badge_work_in_station_config_page()
+    {
+        var station = Station();
+        station.DeviceStateAddress = "D1050";
+        station.Alarms =
+        [
+            new StationAlarmDefinition
+            {
+                Id = 1,
+                StationId = station.Id,
+                Name = "电机过热",
+                Enabled = true,
+                PlcAddress = "M10",
+                TriggerWhenTrue = true,
+                Severity = AlarmSeverity.Critical
+            }
+        ];
+
+        PlcProbe.Result = new PlcProbeResult(
+            DateTime.Now, 4, "D1050", PlcDataType.Int16, "0x0005", "5", false, null)
+        {
+            Words = [5]
+        };
+
+        RuntimeStatus.UpsertStation(new DataTrace.Application.Realtime.StationRuntimeStatus
+        {
+            StationId = station.Id,
+            StationCode = station.Code,
+            StationName = station.Name,
+            State = StationRuntimeState.Idle,
+            LiveDeviceAlarms =
+            [
+                new DataTrace.Application.Realtime.StationLiveDeviceAlarm(
+                    1, "电机过热", "M10", Active: true, "True (1)", DateTime.Now)
+            ]
+        });
+
+        var cut = Render([station]);
+        await ClickButtonAsync(cut, "试读状态");
+        Assert.Contains("5 · 设备故障", cut.Markup);
+
+        await cut.InvokeAsync(() => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains("报警")).Click());
+        Assert.Contains("实时：报警中 (True (1))", cut.Markup);
+    }
+
+    [Fact]
+    public async Task Alarm_table_inline_probe_and_copy_work_for_direct_plc_alarms()
+    {
+        var station = Station();
+        station.Alarms =
+        [
+            new StationAlarmDefinition
+            {
+                Id = 1,
+                StationId = station.Id,
+                Name = "电机过热",
+                Enabled = true,
+                PlcAddress = "M10",
+                TriggerWhenTrue = true,
+                Severity = AlarmSeverity.Critical
+            }
+        ];
+
+        PlcProbe.BitResult = new PlcBitProbeResult(DateTime.Now, 2, "M10", true, "True (1)", false, null);
+        var cut = Render([station]);
+        await cut.InvokeAsync(() => cut.FindAll(".mud-tab").Single(tab => tab.TextContent.Contains("报警")).Click());
+
+        // 行内单点试读（无运行态数据时显示行内试读结果芯片）
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .First(b => b.GetAttribute("aria-label") == "试读报警 电机过热")
+            .Click());
+        Assert.Contains("试读：触发 (True (1))", cut.Markup);
+
+        // 点击行内「复制」按钮：打开新增对话框，预填「电机过热_复制」与自动推荐的下一位 M11
+        await cut.InvokeAsync(() => cut.FindAll("button")
+            .First(b => b.GetAttribute("aria-label") == "复制报警 电机过热")
+            .Click());
+        var opened = Assert.Single(Dialogs.Shown);
+        Assert.Equal("新增报警", opened.Title);
+        var copied = Assert.IsType<StationAlarmDefinition>(opened.Parameters["Alarm"]);
+        Assert.Equal("电机过热_复制", copied.Name);
+        Assert.Equal("M11", copied.PlcAddress);
     }
 
     private static StationTrialResult Result() => new(

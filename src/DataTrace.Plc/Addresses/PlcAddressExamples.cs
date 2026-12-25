@@ -96,6 +96,68 @@ public static class PlcAddressExamples
     public static string Describe(PlcBrand brand)
         => string.Join("、", For(brand).Select(example => example.Display));
 
+    /// <summary>
+    /// 该品牌适用于 PLC 设备报警（支持位地址或字内位）的示例集合，均经过真实解析器与范围校验。
+    /// </summary>
+    public static IReadOnlyList<PlcAddressExample> ForBits(PlcBrand brand)
+    {
+        (string Area, string Text, string? Note)[] candidates = brand switch
+        {
+            PlcBrand.MitsubishiMc3E =>
+            [
+                ("M", "M10", null),
+                ("D", "D100.3", "字内位"),
+                ("X", "X0", null)
+            ],
+            PlcBrand.Simulator =>
+            [
+                ("M", "M10", null),
+                ("D", "D100.3", "字内位")
+            ],
+            PlcBrand.SiemensS7 =>
+            [
+                ("DB1", "DB1.DBX0.0", null),
+                ("M", "M0.0", null),
+                ("I", "I0.0", null)
+            ],
+            PlcBrand.ModbusTcp =>
+            [
+                ("COIL", "0x00010", "线圈"),
+                ("DISCRETE", "1x00010", "离散输入")
+            ],
+            PlcBrand.OmronFins =>
+            [
+                ("CIO", "CIO0.0", null),
+                ("DM", "D100.0", "字内位"),
+                ("WR", "W0.0", null)
+            ],
+            PlcBrand.KeyenceKv =>
+            [
+                ("MR", "MR100", null),
+                ("DM", "DM100.0", "字内位"),
+                ("R", "R0", null)
+            ],
+            _ => []
+        };
+
+        var parser = AddressParsers.For(brand);
+        var examples = new List<PlcAddressExample>(candidates.Length);
+        foreach (var (area, text, note) in candidates)
+        {
+            if (PlcAddressValidator.TryValidateBitOrWord(brand, text, out var parsed, out _)
+                && string.Equals(parsed.Area, area, StringComparison.OrdinalIgnoreCase))
+            {
+                examples.Add(new PlcAddressExample(text, area, note));
+            }
+        }
+
+        return examples;
+    }
+
+    /// <summary>把该品牌的报警位地址示例拼成一行展示文本：M10、D100.3（字内位）、X0。</summary>
+    public static string DescribeBits(PlcBrand brand)
+        => string.Join("、", ForBits(brand).Select(example => example.Display));
+
     /// <summary>校验报错里使用的品牌简称（西门子请写……）。</summary>
     public static string BrandName(PlcBrand brand) => brand switch
     {

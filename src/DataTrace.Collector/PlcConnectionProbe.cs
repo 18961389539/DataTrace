@@ -65,6 +65,19 @@ public sealed record PlcConnectTestResult(
     public bool Ok => Error is null;
 }
 
+/// <summary>设备报警位/字地址的只读单点试读结果（如 M10 = True）。</summary>
+public sealed record PlcBitProbeResult(
+    DateTime At,
+    long ElapsedMs,
+    string Address,
+    bool? Value,
+    string RawText,
+    bool? UsedCollectorQueue,
+    string? Error)
+{
+    public bool Ok => Error is null && Value is not null;
+}
+
 /// <summary>
 /// 对一条已保存的 PLC 连接做一次只读读取。
 /// </summary>
@@ -81,6 +94,14 @@ public interface IPlcConnectionProbe
         PlcDataType dataType,
         int stringLength,
         CancellationToken cancellationToken = default);
+
+    /// <summary>只读试读一条设备报警位/字地址（支持 M10、D100.3、DB1.DBX0.0 等）。</summary>
+    Task<PlcBitProbeResult> ReadBitAsync(
+        PlcConnection connection,
+        string? address,
+        CancellationToken cancellationToken = default)
+        => Task.FromResult(new PlcBitProbeResult(
+            DateTime.Now, 0, address?.Trim() ?? "", null, "—", null, "当前环境未实现位地址单点试读。"));
 
     /// <summary>连接测试：验证能否连上 PLC，不读地址也不写寄存器。</summary>
     Task<PlcConnectTestResult> TestConnectionAsync(
@@ -325,6 +346,111 @@ public sealed class PlcConnectionProbe : IPlcConnectionProbe
             return FailedConnect(at, sw, usedQueue, ex.Message);
         }
     }
+
+    public async Task<PlcBitProbeResult> ReadBitAsync(
+        PlcConnection connection,
+        string? address,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(connection);
+        var at = DateTime.Now;
+        var sw = Stopwatch.StartNew();
+        var addressText = address?.Trim() ?? "";
+        if (_nonProductionGate.IsThrottled(connection.Id, NonProductionWorkKind.TrialRead, out var throttleReason))
+        {
+            return FailedBit(at, sw, addressText, null, throttleReason ?? "慢工站/积压期间已暂停非生产读取测试。");
+        }
+
+        if (!PlcAddressValidator.TryValidateBitOrWord(connection.Brand, addressText, out var parsed, out var invalid))
+        {
+            return FailedBit(at, sw, addressText, null, invalid ?? "地址无效");
+        }
+
+        var gateKey = TrialRequestGate.PlcKey(connection.Id);
+        if (!_requests.TryEnter(gateKey, out var busyReason))
+        {
+            return FailedBit(at, sw, addressText, null, busyReason ?? TrialRequestGate.BusyMessage);
+        }
+
+        bool? usedQueue = null;
+        using var timeout = new CancellationTokenSource(Timeout);
+        using var linked = CancellationTokenSource.CreateLinkedTokenSource(timeout.Token, cancellationToken);
+        try
+        {
+            bool value;
+            if (_queues.TryGetTrialQueue(connection.Id, out var queue, out _))
+            {
+                usedQueue = true;
+                if (queue.IsCoolingDown)
+                {
+                    return FailedBit(at, sw, addressText, true, "这台 PLC 正在断线冷却，请稍后再试。");
+                }
+
+                value = await queue.ReadBitAsync(parsed, TrialReadPriority, linked.Token).ConfigureAwait(false);
+            }
+            else
+            {
+                usedQueue = false;
+                var driver = _drivers.Create(connection);
+                var shared = connection.Brand == PlcBrand.Simulator;
+                try
+                {
+                    await driver.ConnectAsync(linked.Token).ConfigureAwait(false);
+                    value = await driver.ReadBitAsync(parsed, linked.Token).ConfigureAwait(false);
+                }
+                finally
+                {
+                    if (!shared)
+                    {
+                        try
+                        {
+                            await driver.DisconnectAsync(CancellationToken.None).ConfigureAwait(false);
+                        }
+                        catch (Exception ex)
+                        {
+                            _logger.LogDebug(ex, "位地址试读断开临时连接时失败 {Connection}", connection.Name);
+                        }
+
+                        await driver.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+
+            return new PlcBitProbeResult(
+                at,
+                sw.ElapsedMilliseconds,
+                addressText,
+                value,
+                value ? "True (1)" : "False (0)",
+                usedQueue,
+                null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return FailedBit(at, sw, addressText, usedQueue, "读取超时（超过 10 秒）。");
+        }
+        catch (Exception ex) when (ex is PlcDriverException or InvalidOperationException or TimeoutException or IOException or NotSupportedException)
+        {
+            _logger.LogInformation(ex, "PLC 位地址试读失败 {Connection} {Address}", connection.Name, addressText);
+            return FailedBit(at, sw, addressText, usedQueue, ex.Message);
+        }
+        finally
+        {
+            _requests.Exit(gateKey);
+        }
+    }
+
+    private static PlcBitProbeResult FailedBit(
+        DateTime at,
+        Stopwatch sw,
+        string address,
+        bool? usedQueue,
+        string error)
+        => new(at, sw.ElapsedMilliseconds, address, null, "—", usedQueue, error);
 
     private static PlcConnectTestResult FailedConnect(
         DateTime at,

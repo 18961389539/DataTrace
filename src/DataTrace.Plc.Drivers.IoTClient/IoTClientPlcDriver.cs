@@ -161,6 +161,88 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
             return words;
         }, cancellationToken);
 
+    public Task<bool> ReadBitAsync(PlcAddress address, CancellationToken cancellationToken = default)
+        => ExecuteUnderGateAsync("位读取", async ct =>
+        {
+            ArgumentNullException.ThrowIfNull(address);
+            await EnsureOpenAsync(ct).ConfigureAwait(false);
+
+            var isNativeBit = address.IsBit && (_connection.Brand == PlcBrand.SiemensS7
+                || PlcAddressRanges.For(_connection.Brand, address.Area)?.IsBitArea == true);
+            var target = !address.IsBit || isNativeBit
+                ? address
+                : new PlcAddress(
+                    address.Area,
+                    address.Offset,
+                    -1,
+                    AddressKind.Word,
+                    address.OffsetUnit == OffsetUnit.Byte && address.Area.StartsWith("DB", StringComparison.OrdinalIgnoreCase)
+                        ? $"{address.Area}.{address.Offset}"
+                        : $"{address.Area}{address.Offset}",
+                    address.OffsetUnit);
+
+            var clientAddress = ToClientAddress(target);
+            Result<byte[]> result;
+            try
+            {
+                result = await RunSyncAsync(
+                    "位读取",
+                    PlcMetrics.OpRead,
+                    () => _connection.Brand switch
+                    {
+                        PlcBrand.MitsubishiMc3E => ((MitsubishiClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit),
+                        PlcBrand.SiemensS7 => ((SiemensClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit),
+                        PlcBrand.OmronFins => ((OmronFinsClient)_client!).Read(clientAddress, isNativeBit ? (ushort)1 : (ushort)2, isNativeBit, false),
+                        PlcBrand.ModbusTcp => ReadModbus(target, 1),
+                        _ => throw new PlcDriverException("不支持的品牌")
+                    },
+                    r => r.IsSucceed,
+                    ct).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                throw;
+            }
+            catch (PlcDriverException)
+            {
+                _connected = false;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _connected = false;
+                throw new PlcDriverException($"PLC 位读取失败：{ex.Message}", ex);
+            }
+
+            if (!result.IsSucceed || result.Value is null || result.Value.Length == 0)
+            {
+                _connected = false;
+                throw new PlcDriverException(result.Err ?? "PLC 位读取失败");
+            }
+
+            if (isNativeBit)
+            {
+                return (result.Value[0] & 0x01) != 0;
+            }
+
+            if (result.Value.Length < 2)
+            {
+                _connected = false;
+                throw new PlcDriverException($"PLC 字读取响应长度不足：{clientAddress} 期望 2 字节，实收 {result.Value.Length} 字节");
+            }
+
+            var word = _connection.Brand == PlcBrand.OmronFins
+                ? ToWordsBigEndian(result.Value, 1)[0]
+                : ToWords(result.Value, 1)[0];
+            if (!address.IsBit)
+            {
+                return word != 0;
+            }
+
+            var bitIndex = Math.Clamp(address.BitIndex, 0, 15);
+            return (word & (1 << bitIndex)) != 0;
+        }, cancellationToken);
+
     public Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
         => ExecuteUnderGateAsync<object?>("写入", async ct =>
         {

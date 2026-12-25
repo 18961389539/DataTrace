@@ -63,4 +63,38 @@ public class CsvFieldReaderTests
         Assert.Equal(["force", "temp"], headers.ToArray());
         Assert.Empty(sampleRow);
     }
+
+    [Theory]
+    [InlineData("force,temp\n12\n", 2, 1)]
+    [InlineData("force,temp\n12,34,56\n", 2, 3)]
+    public void Column_count_mismatch_is_rejected_with_expected_and_actual_counts(
+        string csv,
+        int expected,
+        int actual)
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes(csv);
+        Assert.False(CsvFieldReader.TryParse(bytes, out _, out var error));
+        Assert.Contains($"期望 {expected} 列", error);
+        Assert.Contains($"实际 {actual} 列", error);
+    }
+
+    [Fact]
+    public void Trailing_empty_cell_keeps_column_count_and_reads_as_empty_string()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("force,temp\n12,\n");
+        Assert.True(CsvFieldReader.TryParse(bytes, out var row, out var error), error);
+        Assert.Equal(2, row.Count);
+        Assert.Equal("12", row["force"]);
+        Assert.Equal("", row["temp"]);
+        Assert.False(CsvFieldReader.TryReadNumeric(row, "temp", out _));
+    }
+
+    [Fact]
+    public void List_headers_does_not_reject_mismatched_column_count()
+    {
+        var bytes = System.Text.Encoding.UTF8.GetBytes("force,temp\n12,34,56\n");
+        Assert.True(CsvFieldReader.TryListHeaders(bytes, out var headers, out var sampleRow, out var error), error);
+        Assert.Equal(["force", "temp"], headers.ToArray());
+        Assert.Equal(["12", "34", "56"], sampleRow.ToArray());
+    }
 }

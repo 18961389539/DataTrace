@@ -124,6 +124,46 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     public void SetInt16(string address, short value) => SetWord(address, (ushort)value);
 
+    public void SetBit(string address, bool value)
+    {
+        if (!_parser.TryParse(address, out var parsed))
+        {
+            throw new ArgumentException($"非法地址 {address}");
+        }
+
+        var range = PlcAddressRanges.For(PlcBrand.Simulator, parsed.Area);
+        if (!parsed.IsBit || range is { IsBitArea: true })
+        {
+            _words[(parsed.Area, parsed.Offset)] = value ? (ushort)1 : (ushort)0;
+            return;
+        }
+
+        var bitIndex = Math.Clamp(parsed.BitIndex, 0, 15);
+        var mask = (ushort)(1 << bitIndex);
+        _words.AddOrUpdate(
+            (parsed.Area, parsed.Offset),
+            _ => value ? mask : (ushort)0,
+            (_, current) => value ? (ushort)(current | mask) : (ushort)(current & ~mask));
+    }
+
+    public bool GetBit(string address)
+    {
+        if (!_parser.TryParse(address, out var parsed))
+        {
+            throw new ArgumentException($"非法地址 {address}");
+        }
+
+        var word = _words.TryGetValue((parsed.Area, parsed.Offset), out var v) ? v : (ushort)0;
+        var range = PlcAddressRanges.For(PlcBrand.Simulator, parsed.Area);
+        if (!parsed.IsBit || range is { IsBitArea: true })
+        {
+            return word != 0;
+        }
+
+        var bitIndex = Math.Clamp(parsed.BitIndex, 0, 15);
+        return (word & (1 << bitIndex)) != 0;
+    }
+
     /// <summary>按顺序写入多个寄存器字（Int32 2 字、Double 4 字这类多字类型用）。</summary>
     public void SetWords(string address, ushort[] words)
     {
@@ -264,6 +304,28 @@ public sealed class InMemoryPlcDriver : IPlcDriver
         {
             _gate.Release();
         }
+    }
+
+    public async Task<bool> ReadBitAsync(PlcAddress address, CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(address);
+        var range = PlcAddressRanges.For(PlcBrand.Simulator, address.Area);
+        var readAddr = !address.IsBit || range is { IsBitArea: true }
+            ? address
+            : new PlcAddress(address.Area, address.Offset, -1, AddressKind.Word, $"{address.Area}{address.Offset}", address.OffsetUnit);
+        var words = await ReadWordsAsync(readAddr, 1, cancellationToken).ConfigureAwait(false);
+        if (words.Length == 0)
+        {
+            return false;
+        }
+
+        if (!address.IsBit || range is { IsBitArea: true })
+        {
+            return words[0] != 0;
+        }
+
+        var bitIndex = Math.Clamp(address.BitIndex, 0, 15);
+        return (words[0] & (1 << bitIndex)) != 0;
     }
 
     /// <summary>读取类故障：进程退出、随机断线、读取超时、PLC 错误码。</summary>

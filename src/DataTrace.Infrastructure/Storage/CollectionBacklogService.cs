@@ -165,7 +165,20 @@ public sealed class CollectionBacklogService : ICollectionBacklogService
                 foreach (var entry in await _emergencyCache.ListEntriesAsync(cancellationToken).ConfigureAwait(false))
                 {
                     var request = entry.Request;
-                    var manual = request.RequiresManualReviewOnPersistence;
+                    var manual = request.RequiresManualReviewOnPersistence || entry.ReplayManualReviewRequired;
+                    var stage = entry.ReplayManualReviewRequired
+                        ? "emergency_cache_replay_manual_review"
+                        : manual ? "emergency_cache_manual_review" : "emergency_cache";
+                    var repair = entry.ReplayManualReviewRequired
+                        ? $"已落应急缓存（{entry.Tier}），补传连续失败 {entry.FailureAttempts} 次，已转人工核对：{entry.LastError}"
+                        : entry.FailureAttempts > 0
+                            ? $"已落应急缓存（{entry.Tier}），补传失败 {entry.FailureAttempts} 次：{entry.LastError}"
+                            : manual
+                                ? $"已落应急缓存（{entry.Tier}），需人工核对设备事件身份后销账"
+                                : $"已落应急缓存（{entry.Tier}），等待补传";
+                    var reason = !string.IsNullOrWhiteSpace(entry.LastError)
+                        ? entry.LastError
+                        : "月库与本地 spool 同时失败，已转存应急缓存";
                     items.Add(new CollectionBacklogItem(
                         manual ? CollectionBacklogState.ManualReview : CollectionBacklogState.Spooled,
                         entry.StationId,
@@ -175,12 +188,10 @@ public sealed class CollectionBacklogService : ICollectionBacklogService
                         entry.MonthKey,
                         request.Record.Id > 0 ? request.Record.Id : null,
                         request.Record.TriggerTime,
-                        manual ? "emergency_cache_manual_review" : "emergency_cache",
+                        stage,
                         entry.SerialNo,
-                        manual
-                            ? $"已落应急缓存（{entry.Tier}），需人工核对设备事件身份后销账"
-                            : $"已落应急缓存（{entry.Tier}），等待补传",
-                        "月库与本地 spool 同时失败，已转存应急缓存",
+                        repair,
+                        reason,
                         entry.Id,
                         entry.DeviceEventId,
                         entry.EventIdentity));

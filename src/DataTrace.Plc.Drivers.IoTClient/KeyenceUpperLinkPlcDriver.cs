@@ -150,6 +150,77 @@ public sealed class KeyenceUpperLinkPlcDriver : IPlcDriver, IPlcDriverDiagnostic
             }
         }, cancellationToken);
 
+    public Task<bool> ReadBitAsync(PlcAddress address, CancellationToken cancellationToken = default)
+        => ExecuteUnderGateAsync(async ct =>
+        {
+            ArgumentNullException.ThrowIfNull(address);
+            var sw = Stopwatch.StartNew();
+            try
+            {
+                await EnsureOpenAsync(ct).ConfigureAwait(false);
+                var isPureBit = address.IsBit && PlcAddressRanges.For(PlcBrand.KeyenceKv, address.Area)?.IsBitArea == true;
+                if (isPureBit)
+                {
+                    var command = FormattableString.Invariant($"RD {DeviceAddress(address)}\r");
+                    await WriteCommandAsync(command, ct).ConfigureAwait(false);
+                    var response = (await ReadResponseLineAsync(ct).ConfigureAwait(false)).Trim();
+                    if (IsErrorResponse(response))
+                    {
+                        throw new PlcDriverException(FormatErrorResponse(response));
+                    }
+
+                    var words = ParseReadResponse(response, 1);
+                    sw.Stop();
+                    Interlocked.Exchange(ref _lastReadElapsedMs, sw.ElapsedMilliseconds);
+                    PlcMetrics.RecordDriverRead(sw.ElapsedMilliseconds, Brand.ToString(), true);
+                    _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+                    return words[0] != 0;
+                }
+
+                var wordTarget = address.IsBit
+                    ? new PlcAddress(address.Area, address.Offset, -1, AddressKind.Word, $"{address.Area}{address.Offset}", address.OffsetUnit)
+                    : address;
+                ValidateRequest(wordTarget, 1, "位读取");
+                var wordCmd = BuildReadCommand(wordTarget, 1);
+                await WriteCommandAsync(wordCmd, ct).ConfigureAwait(false);
+                var wordResp = await ReadResponseLineAsync(ct).ConfigureAwait(false);
+                var readWords = ParseReadResponse(wordResp, 1);
+                sw.Stop();
+                Interlocked.Exchange(ref _lastReadElapsedMs, sw.ElapsedMilliseconds);
+                PlcMetrics.RecordDriverRead(sw.ElapsedMilliseconds, Brand.ToString(), true);
+                _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+                if (!address.IsBit)
+                {
+                    return readWords[0] != 0;
+                }
+
+                var bitIndex = Math.Clamp(address.BitIndex, 0, 15);
+                return (readWords[0] & (1 << bitIndex)) != 0;
+            }
+            catch (OperationCanceledException) when (ct.IsCancellationRequested)
+            {
+                _connected = false;
+                Close();
+                sw.Stop();
+                Interlocked.Exchange(ref _lastReadElapsedMs, sw.ElapsedMilliseconds);
+                PlcMetrics.RecordDriverRead(sw.ElapsedMilliseconds, Brand.ToString(), false);
+                _lastCancellationOutcome = PlcCancellationOutcome.UnderlyingExited;
+                throw;
+            }
+            catch (Exception ex)
+            {
+                _connected = false;
+                Close();
+                sw.Stop();
+                Interlocked.Exchange(ref _lastReadElapsedMs, sw.ElapsedMilliseconds);
+                PlcMetrics.RecordDriverRead(sw.ElapsedMilliseconds, Brand.ToString(), false);
+                var message = ex is OperationCanceledException
+                    ? $"PLC 位读取超时（{TimeoutMs} ms）"
+                    : ex is PlcDriverException ? ex.Message : $"PLC 位读取失败：{ex.Message}";
+                throw new PlcDriverException(message, ex);
+            }
+        }, cancellationToken);
+
     public Task WriteWordsAsync(PlcAddress start, ushort[] words, CancellationToken cancellationToken = default)
         => ExecuteUnderGateAsync(async ct =>
         {

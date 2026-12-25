@@ -1,0 +1,332 @@
+@using DataTrace.Domain.Entities
+@using DataTrace.Domain.Enums
+@using DataTrace.Plc.Addresses
+
+<MudDialog>
+    <TitleContent>
+        <h2 class="dt-section-title">批量生成 PLC 位报警</h2>
+    </TitleContent>
+    <DialogContent>
+        <MudText Typo="Typo.caption" Class="dt-muted mb-3">
+            输入起始位地址（如 <b>M10</b>、<b>D500.0</b>、<b>DB1.DBX0.0</b>），下方每行写一个报警名称（也支持从 Excel 粘贴「名称 + Tab/逗号 + 紧急/高/提示」或「名称 + 常闭」），系统会自动按品牌规则连续递增并跳过已占用地址。
+        </MudText>
+        <MudGrid>
+            <MudItem xs="12" md="4">
+                <MudTextField @bind-Value="_startAddress" @bind-Value:after="RebuildPreview"
+                              Label="起始 PLC 位地址" Immediate="true" aria-label="批量起始 PLC 位地址"
+                              HelperText="@StartAddressHelper"
+                              Error="@(_startError is not null)" ErrorText="@_startError" />
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudSelect T="bool" Value="_triggerWhenTrue" ValueChanged="OnTriggerChanged" Label="默认触发电平" aria-label="批量默认触发电平">
+                    <MudSelectItem T="bool" Value="true">True / 非 0 时报警（常开）</MudSelectItem>
+                    <MudSelectItem T="bool" Value="false">False / 0 时报警（常闭）</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="3">
+                <MudSelect T="AlarmSeverity" Value="_severity" ValueChanged="OnSeverityChanged" Label="默认级别" aria-label="批量默认严重级别">
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.Critical">紧急（Critical）</MudSelectItem>
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.High">高（High）</MudSelectItem>
+                    <MudSelectItem T="AlarmSeverity" Value="AlarmSeverity.Info">提示（Info）</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="2">
+                <MudNumericField T="int" @bind-Value="_sampleIntervalMs" @bind-Value:after="RebuildPreview"
+                                 Label="周期(ms)" Immediate="true" Min="500" Max="60000" aria-label="批量采样周期" />
+            </MudItem>
+
+            <MudItem xs="12" md="5">
+                <MudTextField @bind-Value="_rawLines" @bind-Value:after="RebuildPreview"
+                              Label="报警名称列表（每行一条）" Lines="8" Immediate="true"
+                              Placeholder="电机过热&#10;伺服驱动报警&#10;气缸动作超时&#10;安全光栅遮挡,紧急,常闭"
+                              aria-label="批量报警名称列表" />
+                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary" Class="mt-1"
+                           OnClick="FillSampleLines">填入常见示例（5条）</MudButton>
+            </MudItem>
+            <MudItem xs="12" md="7">
+                <MudText Typo="Typo.subtitle2" Class="mb-1">生成预览（@_previewRows.Count(r => r.Error is null) 条有效）</MudText>
+                @if (_previewRows.Count == 0)
+                {
+                    <MudText Typo="Typo.body2" Class="dt-muted py-4">在左侧输入报警名称后，这里会实时显示分配好的 PLC 地址。</MudText>
+                }
+                else
+                {
+                    <MudSimpleTable Dense="true" Bordered="false" Hover="true" Style="max-height:240px;overflow-y:auto">
+                        <thead>
+                            <tr>
+                                <th>PLC 地址</th>
+                                <th>名称</th>
+                                <th>电平</th>
+                                <th>级别</th>
+                                <th>校验</th>
+                            </tr>
+                        </thead>
+                        <tbody>
+                            @foreach (var row in _previewRows)
+                            {
+                                <tr>
+                                    <td>@row.Address</td>
+                                    <td>@row.Name</td>
+                                    <td>@(row.TriggerWhenTrue ? "True" : "False")</td>
+                                    <td>@SeverityLabel(row.Severity)</td>
+                                    <td>
+                                        @if (row.Error is null)
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Success">就绪</MudText>
+                                        }
+                                        else
+                                        {
+                                            <MudText Typo="Typo.caption" Color="Color.Error">@row.Error</MudText>
+                                        }
+                                    </td>
+                                </tr>
+                            }
+                        </tbody>
+                    </MudSimpleTable>
+                }
+            </MudItem>
+        </MudGrid>
+    </DialogContent>
+    <DialogActions>
+        <MudButton OnClick="Cancel">取消</MudButton>
+        <MudButton Color="Color.Primary" Variant="Variant.Filled" OnClick="Submit" Disabled="@(!CanSubmit)">
+            批量创建（@_previewRows.Count(r => r.Error is null) 条）
+        </MudButton>
+    </DialogActions>
+</MudDialog>
+
+@code {
+    [CascadingParameter] private MudDialogInstance? MudDialog { get; set; }
+
+    [Parameter] public PlcBrand? Brand { get; set; }
+    [Parameter] public string InitialStartAddress { get; set; } = "";
+    [Parameter] public Station? Station { get; set; }
+    [Parameter] public IReadOnlyList<Station> PeerStations { get; set; } = [];
+    [Parameter] public PlcConnection? Connection { get; set; }
+    [Parameter] public IReadOnlyList<StationAlarmDefinition> Siblings { get; set; } = [];
+    [Parameter] public IReadOnlyList<PlcAddressOccupancy> ReservedOccupancies { get; set; } = [];
+
+    private sealed record PreviewRow(
+        string Address,
+        string Name,
+        bool TriggerWhenTrue,
+        AlarmSeverity Severity,
+        string? Error);
+
+    private string _startAddress = "";
+    private bool _triggerWhenTrue = true;
+    private AlarmSeverity _severity = AlarmSeverity.Critical;
+    private int _sampleIntervalMs = 1000;
+    private string _rawLines = "";
+    private string? _startError;
+    private List<PreviewRow> _previewRows = [];
+
+    private PlcBrand? EffectiveBrand => Connection?.Brand ?? Brand;
+
+    private string StartAddressHelper => EffectiveBrand is { } brand
+        ? $"品牌示例：{PlcAddressExamples.DescribeBits(brand)}"
+        : "支持 M10、D500.0、DB1.DBX0.0 等";
+
+    private bool CanSubmit => _startError is null
+                              && _previewRows.Count > 0
+                              && _previewRows.All(r => r.Error is null);
+
+    protected override void OnParametersSet()
+    {
+        if (string.IsNullOrWhiteSpace(_startAddress))
+        {
+            _startAddress = InitialStartAddress;
+            if (string.IsNullOrWhiteSpace(_startAddress) && EffectiveBrand is { } brand)
+            {
+                _startAddress = PlcAddressExamples.ForBits(brand).FirstOrDefault()?.Text ?? "M10";
+            }
+        }
+
+        RebuildPreview();
+    }
+
+    private void OnTriggerChanged(bool v)
+    {
+        _triggerWhenTrue = v;
+        RebuildPreview();
+    }
+
+    private void OnSeverityChanged(AlarmSeverity s)
+    {
+        _severity = s;
+        RebuildPreview();
+    }
+
+    private void FillSampleLines()
+    {
+        _rawLines = string.Join(Environment.NewLine,
+            "电机过热,紧急,常开",
+            "伺服驱动报警,紧急,常开",
+            "气缸动作超时,高,常开",
+            "安全光栅遮挡,紧急,常闭",
+            "急停按下,紧急,常闭");
+        RebuildPreview();
+    }
+
+    private void RebuildPreview()
+    {
+        _previewRows = [];
+        _startError = null;
+
+        var start = (_startAddress ?? "").Trim();
+        if (start.Length == 0)
+        {
+            _startError = "请填写起始 PLC 位地址";
+            return;
+        }
+
+        if (EffectiveBrand is { } brand
+            && !PlcAddressValidator.TryValidateBitOrWord(brand, start, out _, out var err))
+        {
+            _startError = err;
+            return;
+        }
+
+        var lines = (_rawLines ?? "")
+            .Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)
+            .Select(l => l.Trim())
+            .Where(l => l.Length > 0)
+            .ToList();
+        if (lines.Count == 0)
+        {
+            return;
+        }
+
+        var existingNames = Siblings
+            .Select(s => s.Name?.Trim() ?? "")
+            .Where(n => n.Length > 0)
+            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+
+        var candidateAddr = start;
+        for (var idx = 0; idx < lines.Count; idx++)
+        {
+            var parts = lines[idx].Split([',', '，', '\t'], StringSplitOptions.RemoveEmptyEntries)
+                .Select(p => p.Trim())
+                .ToArray();
+            var name = parts[0];
+            var sev = _severity;
+            var trig = _triggerWhenTrue;
+
+            for (var p = 1; p < parts.Length; p++)
+            {
+                var token = parts[p];
+                if (token.Contains("紧急", StringComparison.OrdinalIgnoreCase) || token.Contains("Critical", StringComparison.OrdinalIgnoreCase))
+                    sev = AlarmSeverity.Critical;
+                else if (token.Contains("高", StringComparison.OrdinalIgnoreCase) || token.Contains("High", StringComparison.OrdinalIgnoreCase))
+                    sev = AlarmSeverity.High;
+                else if (token.Contains("提示", StringComparison.OrdinalIgnoreCase) || token.Contains("Info", StringComparison.OrdinalIgnoreCase))
+                    sev = AlarmSeverity.Info;
+                else if (token.Contains("常闭", StringComparison.OrdinalIgnoreCase) || token.Contains("False", StringComparison.OrdinalIgnoreCase))
+                    trig = false;
+                else if (token.Contains("常开", StringComparison.OrdinalIgnoreCase) || token.Contains("True", StringComparison.OrdinalIgnoreCase))
+                    trig = true;
+            }
+
+            string? rowErr = null;
+            if (name.Length > 64)
+            {
+                rowErr = "名称超过 64 字符";
+            }
+            else if (!existingNames.Add(name))
+            {
+                rowErr = "名称与已有/同批报警重复";
+            }
+
+            if (rowErr is null && EffectiveBrand is { } b)
+            {
+                // 自动跳过已有占用或保留区，寻找可用地址（首条也校验冲突并顺延）。
+                var resolved = FindFreeBitFrom(b, candidateAddr);
+                if (resolved is null)
+                {
+                    rowErr = "地址空间不足或无法递增";
+                }
+                else
+                {
+                    candidateAddr = resolved;
+                }
+            }
+
+            _previewRows.Add(new PreviewRow(candidateAddr, name, trig, sev, rowErr));
+
+            if (EffectiveBrand is { } brandNext)
+            {
+                if (!PlcAddressRecommender.TryAdvanceAlarmAddress(brandNext, candidateAddr, out var nextAddr))
+                {
+                    candidateAddr = "";
+                }
+                else
+                {
+                    candidateAddr = nextAddr;
+                }
+            }
+        }
+    }
+
+    private string? FindFreeBitFrom(PlcBrand brand, string startAddr)
+    {
+        var curr = startAddr;
+        for (var i = 0; i < 256 && !string.IsNullOrWhiteSpace(curr); i++)
+        {
+            if (!PlcAddressValidator.TryValidateBitOrWord(brand, curr, out _, out _)
+                || !PlcAddressOccupancy.TryComputeBitOrWord(brand, curr, out var occ, out _))
+            {
+                return null;
+            }
+
+            var reservedHit = ReservedOccupancies.Any(r => r.Overlaps(occ));
+            var conflicts = Station is null
+                ? []
+                : PlcAddressConflictAnalyzer.AnalyzeAlarm(brand, curr, null, null, Station, PeerStations, Connection);
+            if (!reservedHit && conflicts.Count == 0)
+            {
+                return curr;
+            }
+
+            if (!PlcAddressRecommender.TryAdvanceAlarmAddress(brand, curr, out curr))
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    private static string SeverityLabel(AlarmSeverity s) => s switch
+    {
+        AlarmSeverity.Critical => "紧急",
+        AlarmSeverity.High => "高",
+        _ => "提示"
+    };
+
+    private void Cancel() => MudDialog?.Cancel();
+
+    private void Submit()
+    {
+        RebuildPreview();
+        if (!CanSubmit)
+        {
+            return;
+        }
+
+        var interval = Math.Clamp(_sampleIntervalMs, 500, 60000);
+        var list = _previewRows
+            .Select(r => new StationAlarmDefinition
+            {
+                StationId = Station?.Id ?? 0,
+                Name = r.Name,
+                Enabled = true,
+                PlcAddress = r.Address,
+                TriggerWhenTrue = r.TriggerWhenTrue,
+                Severity = r.Severity,
+                Compare = StationAlarmCompare.Above,
+                SampleIntervalMs = interval
+            })
+            .ToList();
+        MudDialog?.Close(DialogResult.Ok<IReadOnlyList<StationAlarmDefinition>>(list));
+    }
+}

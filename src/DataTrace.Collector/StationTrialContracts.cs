@@ -91,6 +91,15 @@ public sealed record StationTrialCurve(
         new Dictionary<string, double[]>(StringComparer.OrdinalIgnoreCase);
 }
 
+/// <summary>单条直接绑定 PLC 地址的设备报警试读结果（如 M10 = True）。</summary>
+public sealed record StationTrialDeviceAlarm(
+    string Name,
+    string Address,
+    bool TriggerWhenTrue,
+    bool? Active,
+    string RawText,
+    string? Error);
+
 /// <summary>
 /// 一次工站试读的结果。
 /// </summary>
@@ -129,6 +138,16 @@ public sealed record StationTrialResult(
 
     /// <summary>逐点读与块读不一致的项数。</summary>
     public int PointVsBlockMismatchCount => BlockComparisons.Count(c => !c.Match);
+
+    /// <summary>可选设备状态寄存器地址与试读结果（7 态 Int16）。</summary>
+    public string? DeviceStateAddress { get; init; }
+    public short? DeviceStateCode { get; init; }
+    public string? DeviceStateRawText { get; init; }
+    public string? DeviceStateText { get; init; }
+    public string? DeviceStateError { get; init; }
+
+    /// <summary>可选直接 PLC 设备报警（如 M10 = True）的试读结果。</summary>
+    public IReadOnlyList<StationTrialDeviceAlarm> DeviceAlarms { get; init; } = [];
 
     /// <summary>构造一次失败的试读结果（PLC 未就绪/读取失败/策略读取失败时使用）。</summary>
     public static StationTrialResult Failed(string error, DateTime? at = null)

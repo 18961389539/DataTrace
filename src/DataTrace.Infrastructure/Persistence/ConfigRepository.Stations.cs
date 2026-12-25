@@ -480,7 +480,60 @@ partial class ConfigRepository
             alarm.SampleIntervalMs = 60000;
         }
 
-        if (alarm.TagDefinitionId is not null && alarm.Limit is null)
+        alarm.PlcAddress = string.IsNullOrWhiteSpace(alarm.PlcAddress) ? null : alarm.PlcAddress.Trim();
+        if (alarm.PlcAddress is { Length: > 64 })
+        {
+            throw new InvalidOperationException("PLC 报警地址不能超过 64 个字符");
+        }
+
+        if (alarm.PlcAddress is not null)
+        {
+            alarm.TagDefinitionId = null;
+            alarm.Limit = null;
+            var plcId = await _db.Stations.AsNoTracking()
+                .Where(x => x.Id == alarm.StationId)
+                .Select(x => (int?)x.PlcConnectionId)
+                .FirstOrDefaultAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (plcId is { } id)
+            {
+                var brand = await _db.PlcConnections.AsNoTracking()
+                    .Where(x => x.Id == id)
+                    .Select(x => (PlcBrand?)x.Brand)
+                    .FirstOrDefaultAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                if (brand is { } plcBrand
+                    && !Plc.Addresses.PlcAddressValidator.TryValidateBitOrWord(plcBrand, alarm.PlcAddress, out var parsedNew, out var addrErr))
+                {
+                    throw new InvalidOperationException($"报警 {alarm.Name} 的 PLC 地址无效：{addrErr}");
+                }
+                else if (brand is { } validBrand
+                         && alarm.Enabled
+                         && Plc.Addresses.PlcAddressValidator.TryValidateBitOrWord(validBrand, alarm.PlcAddress, out var parsedSelf, out _))
+                {
+                    var peerAlarms = await _db.StationAlarms.AsNoTracking()
+                        .Where(x => x.StationId == alarm.StationId && x.Id != alarm.Id && x.Enabled && x.PlcAddress != null)
+                        .Select(x => new { x.Name, x.PlcAddress })
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    foreach (var peer in peerAlarms)
+                    {
+                        if (!string.IsNullOrWhiteSpace(peer.PlcAddress)
+                            && Plc.Addresses.PlcAddressValidator.TryValidateBitOrWord(validBrand, peer.PlcAddress, out var parsedPeer, out _)
+                            && string.Equals(parsedSelf.Area, parsedPeer.Area, StringComparison.OrdinalIgnoreCase)
+                            && parsedSelf.OffsetUnit == parsedPeer.OffsetUnit
+                            && parsedSelf.Offset == parsedPeer.Offset
+                            && parsedSelf.IsBit == parsedPeer.IsBit
+                            && (!parsedSelf.IsBit || parsedSelf.BitIndex == parsedPeer.BitIndex))
+                        {
+                            throw new InvalidOperationException(
+                                $"报警 {alarm.Name} 的地址「{alarm.PlcAddress}」已被同工站启用报警「{peer.Name}」使用");
+                        }
+                    }
+                }
+            }
+        }
+        else if (alarm.TagDefinitionId is not null && alarm.Limit is null)
         {
             throw new InvalidOperationException($"报警 {alarm.Name} 已关联点位，必须填写限值");
         }

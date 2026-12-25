@@ -68,6 +68,12 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             // 采集途中把"上次回写重试 3 次"抹成 0，等于让人以为链路一直很健康。
             LastWriteBackAttempts = writeBackAttempts ?? previous?.LastWriteBackAttempts ?? 0,
             LastWriteBackOk = writeBackOk ?? previous?.LastWriteBackOk ?? false,
+            DeviceStateCode = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceStateCode : null,
+            DeviceState = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceState : null,
+            DeviceStateUpdatedAt = !string.IsNullOrWhiteSpace(station.DeviceStateAddress) ? previous?.DeviceStateUpdatedAt : null,
+            LiveDeviceAlarms = station.Alarms.Any(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress))
+                ? (previous?.LiveDeviceAlarms ?? [])
+                : [],
             LastTags = tags ?? previous?.LastTags ?? [],
             LastCurves = curves ?? previous?.LastCurves ?? []
         });

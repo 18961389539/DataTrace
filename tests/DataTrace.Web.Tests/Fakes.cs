@@ -629,6 +629,38 @@ public sealed class DialogSpy
                 return Task.FromResult(reference.Object);
             });
 
+        Mock.Setup(d => d.ShowAsync<StationAlarmEditDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Shown)
+                {
+                    Shown.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
+                return Task.FromResult(reference.Object);
+            });
+
+        Mock.Setup(d => d.ShowAsync<StationAlarmBatchDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Shown)
+                {
+                    Shown.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
+                return Task.FromResult(reference.Object);
+            });
+
         // 工单编辑对话框：页面把它当"表单入口"，用例断言默认值与提交后的写入。
         Mock.Setup(d => d.ShowAsync<WorkOrderEditDialog>(
                 It.IsAny<string>(),
@@ -901,7 +933,11 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
 
     public PlcConnectTestResult? ConnectResult { get; set; }
 
+    public PlcBitProbeResult? BitResult { get; set; }
+
     public int ConnectCallCount { get; private set; }
+
+    public int BitCallCount { get; private set; }
 
     public Task<PlcProbeResult> ReadAsync(
         PlcConnection connection,
@@ -919,6 +955,17 @@ public sealed class FakePlcConnectionProbe : IPlcConnectionProbe
 
         return Task.FromResult(Result ?? new PlcProbeResult(
             DateTime.Now, 1, address?.Trim() ?? "", dataType, "0001", "1", false, null));
+    }
+
+    public Task<PlcBitProbeResult> ReadBitAsync(
+        PlcConnection connection,
+        string? address,
+        CancellationToken cancellationToken = default)
+    {
+        BitCallCount++;
+        LastAddress = address;
+        return Task.FromResult(BitResult ?? new PlcBitProbeResult(
+            DateTime.Now, 2, address?.Trim() ?? "", true, "True (1)", false, null));
     }
 
     public Task<PlcConnectTestResult> TestConnectionAsync(
