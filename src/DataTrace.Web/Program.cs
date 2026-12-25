@@ -1087,34 +1087,38 @@ app.MapPost("/api/ai/chat", async (
         }
     }
 
-    var emittedToolLine = false;
+    var statusLines = new System.Text.StringBuilder();
     var streamedAnyDelta = false;
     var streamAnswer = await assistant.AskStreamAsync(
         chatRequest,
         async toolName =>
         {
-            emittedToolLine = true;
-            await WriteSseAsync(new { text = $"> ⏳ 正在调用只读工具：`{toolName}`…\n" });
+            statusLines.AppendLine($"> ⏳ 正在调用只读工具：`{toolName}`…");
+            await WriteSseAsync(new { text = statusLines.ToString(), overwrite = true });
         },
         cancellationToken,
         async delta =>
         {
-            if (!streamedAnyDelta && emittedToolLine)
+            if (!streamedAnyDelta)
             {
-                await WriteSseAsync(new { text = "\n" });
+                streamedAnyDelta = true;
+                // 第一段真实回答到来时替换掉临时进度提示，最终工具清单统一留在「证据（可追溯）」中。
+                await WriteSseAsync(new { text = delta, overwrite = statusLines.Length > 0 });
             }
-
-            streamedAnyDelta = true;
-            await WriteSseAsync(new { text = delta });
+            else
+            {
+                await WriteSseAsync(new { text = delta });
+            }
         });
 
     var tailText = streamedAnyDelta
         ? FormatAiAnswerTail(streamAnswer)
-        : (emittedToolLine ? "\n" : "") + FormatAiAnswerMarkdown(streamAnswer);
+        : FormatAiAnswerMarkdown(streamAnswer);
 
     await WriteSseAsync(new
     {
         text = tailText,
+        overwrite = !streamedAnyDelta && statusLines.Length > 0,
         charts = streamAnswer.Charts,
         proposals = streamAnswer.Proposals
     });

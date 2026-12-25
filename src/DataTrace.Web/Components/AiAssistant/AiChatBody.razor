@@ -16,32 +16,79 @@
 @inject DtToast Toast
 @inject AiConversationStore ConversationStore
 
-@if (UiState.ContextPage.SuggestedQuestions.Count > 0 && UiState.Messages.Count == 0)
+@if (UiState.ContextPage.SuggestedQuestions.Count > 0)
 {
     <div class="dt-ai-suggestions" aria-label="推荐问题">
-        <MudText Typo="Typo.overline" Class="dt-muted">本页可问</MudText>
-        @foreach (var suggestion in UiState.ContextPage.SuggestedQuestions)
+        <div class="d-flex align-center justify-space-between w-100">
+            <MudText Typo="Typo.overline" Class="dt-muted">快捷指令</MudText>
+            <div class="d-flex align-center gap-1">
+                @if (UiState.Messages.Any(m => m.Role == AiChatMessage.RoleAssistant))
+                {
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                               StartIcon="@Icons.Material.Filled.ContentCopy"
+                               OnClick="CopyLastReplyAsync">
+                        复制最新回答
+                    </MudButton>
+                }
+                <MudIconButton Icon="@(_suggestionsExpanded ? Icons.Material.Filled.ExpandLess : Icons.Material.Filled.ExpandMore)"
+                               Size="Size.Small" aria-label="展开或收起快捷指令"
+                               OnClick="@(() => _suggestionsExpanded = !_suggestionsExpanded)" />
+            </div>
+        </div>
+        @if (_suggestionsExpanded)
         {
-            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
-                       Class="dt-ai-chip" FullWidth="false"
-                       OnClick="@(() => AskSuggestionAsync(suggestion))">
-                @suggestion
-            </MudButton>
+            @foreach (var suggestion in UiState.ContextPage.SuggestedQuestions)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Default"
+                           Class="dt-ai-chip" FullWidth="false"
+                           OnClick="@(() => AskSuggestionAsync(suggestion))">
+                    @suggestion
+                </MudButton>
+            }
         }
     </div>
 }
 
 @if (UiState.LatestCharts.Count > 0)
 {
-    <div class="dt-ai-charts">
-        @for (var i = 0; i < UiState.LatestCharts.Count; i++)
+    <div class="dt-ai-charts-wrap">
+        <div class="d-flex align-center justify-space-between px-3 py-1">
+            <MudText Typo="Typo.overline" Class="dt-muted">数据图表（@UiState.LatestCharts.Count）</MudText>
+            <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                       OnClick="@(() => { _chartsExpanded = !_chartsExpanded; _chartsDirty = _chartsExpanded; })">
+                @(_chartsExpanded ? "收起图表" : "展开图表")
+            </MudButton>
+        </div>
+        @if (_chartsExpanded)
         {
-            var chart = UiState.LatestCharts[i];
-            <div class="dt-ai-chart-card">
-                <MudText Typo="Typo.caption" Class="dt-muted mb-1">@chart.Title</MudText>
-                <div id="@($"dt-ai-chart-{i}")" class="dt-ai-chart-canvas"></div>
+            <div class="dt-ai-charts">
+                @for (var i = 0; i < UiState.LatestCharts.Count; i++)
+                {
+                    var chart = UiState.LatestCharts[i];
+                    <div class="dt-ai-chart-card">
+                        <div class="d-flex align-center justify-space-between mb-1">
+                            <MudText Typo="Typo.caption" Class="dt-muted">@chart.Title</MudText>
+                            <MudIconButton Icon="@Icons.Material.Filled.ZoomOutMap" Size="Size.Small"
+                                           aria-label="放大图表" OnClick="@(() => OpenZoomChartAsync(chart))" />
+                        </div>
+                        <div id="@($"dt-ai-chart-{i}")" class="dt-ai-chart-canvas"></div>
+                    </div>
+                }
             </div>
         }
+    </div>
+}
+
+@if (_zoomedChart is { } zoomed)
+{
+    <div class="dt-ai-chart-zoom-backdrop" @onclick="@(() => _zoomedChart = null)">
+        <MudPaper Elevation="6" Class="dt-ai-chart-zoom-modal" @onclick:stopPropagation="true">
+            <div class="d-flex align-center justify-space-between mb-2">
+                <MudText Typo="Typo.subtitle1">@zoomed.Title</MudText>
+                <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small" OnClick="@(() => _zoomedChart = null)" />
+            </div>
+            <div id="dt-ai-chart-zoom" style="width: 100%; height: 380px;"></div>
+        </MudPaper>
     </div>
 }
 
@@ -76,8 +123,12 @@
     private DotNetObjectReference<AiChatBody>? _selfRef;
     private string? _lastRoute;
     private string? _lastEffort;
-    private int _lastMessageCount;
+    private int _lastRevision;
     private bool _chartsDirty;
+    private bool _chartsExpanded = true;
+    private bool _suggestionsExpanded = true;
+    private AiChartSpec? _zoomedChart;
+    private bool _zoomChartDirty;
     private string _userName = "default";
 
     protected override async Task OnInitializedAsync()
@@ -91,11 +142,11 @@
         _userName = auth.User.Identity?.Name ?? "default";
         if (!UiState.HistoryLoaded)
         {
-            var saved = await ConversationStore.LoadAsync(_userName);
-            UiState.SetLoadedHistory(saved);
+            var saved = await ConversationStore.LoadSessionsAsync(_userName);
+            UiState.SetLoadedSessions(saved);
         }
 
-        _lastMessageCount = UiState.Messages.Count;
+        _lastRevision = UiState.SessionRevision;
     }
 
     protected override async Task OnAfterRenderAsync(bool firstRender)
@@ -154,39 +205,77 @@
             }
         }
 
-        if (_lastMessageCount > 0 && UiState.Messages.Count == 0)
+        if (_lastRevision != UiState.SessionRevision)
         {
-            _lastMessageCount = 0;
-            ConversationStore.Clear(_userName);
+            _lastRevision = UiState.SessionRevision;
+            await ConversationStore.SaveSessionsAsync(_userName, UiState.Sessions);
+            var history = UiState.Messages
+                .Select(m => new { role = m.Role == AiChatMessage.RoleUser ? "user" : "ai", text = m.Content })
+                .ToArray();
+            var introText = $"当前上下文：**{UiState.ContextPage.Describe()}**\n\n点击上方快捷指令或直接输入提问。";
             try
             {
-                await Js.InvokeVoidAsync("dtDeepChat.clear", _deepChatEl);
+                await Js.InvokeVoidAsync("dtDeepChat.setHistory", _deepChatEl, history, introText);
             }
             catch (JSException)
             {
             }
         }
 
-        if (_chartsDirty && UiState.LatestCharts.Count > 0)
+        if (_chartsDirty && _chartsExpanded && UiState.LatestCharts.Count > 0)
         {
             _chartsDirty = false;
             await RenderChartsAsync();
         }
+
+        if (_zoomChartDirty && _zoomedChart is not null)
+        {
+            _zoomChartDirty = false;
+            try
+            {
+                await Js.InvokeVoidAsync("dtAiChart.renderSingle", "dt-ai-chart-zoom", ToChartPayload(_zoomedChart));
+            }
+            catch (JSException)
+            {
+            }
+        }
     }
+
+    private static object ToChartPayload(AiChartSpec c) => new
+    {
+        title = c.Title,
+        chartType = c.ChartType,
+        labels = c.Labels,
+        unit = c.Unit,
+        series = c.Series.Select(s => new { name = s.Name, values = s.Values })
+    };
 
     private async Task RenderChartsAsync()
     {
         try
         {
-            var payload = UiState.LatestCharts.Select(c => new
-            {
-                title = c.Title,
-                chartType = c.ChartType,
-                labels = c.Labels,
-                unit = c.Unit,
-                series = c.Series.Select(s => new { name = s.Name, values = s.Values })
-            }).ToArray();
+            var payload = UiState.LatestCharts.Select(ToChartPayload).ToArray();
             await Js.InvokeVoidAsync("dtAiChart.renderAll", (object)payload);
+        }
+        catch (JSException)
+        {
+        }
+    }
+
+    private void OpenZoomChartAsync(AiChartSpec chart)
+    {
+        _zoomedChart = chart;
+        _zoomChartDirty = true;
+    }
+
+    private async Task CopyLastReplyAsync()
+    {
+        var last = UiState.Messages.LastOrDefault(m => m.Role == AiChatMessage.RoleAssistant);
+        if (last is null) return;
+        try
+        {
+            var ok = await Js.InvokeAsync<bool>("dtCopy", last.Content);
+            Toast.Add(ok ? "已复制最新 AI 回答" : "复制失败", ok ? Severity.Success : Severity.Warning);
         }
         catch (JSException)
         {
@@ -199,10 +288,8 @@
         var mappedRole = string.Equals(role, "user", StringComparison.OrdinalIgnoreCase)
             ? AiChatMessage.RoleUser
             : AiChatMessage.RoleAssistant;
-        UiState.Messages.Add(new AiChatMessage(mappedRole, text, DateTime.Now));
-        _lastMessageCount = UiState.Messages.Count;
-        UiState.Notify();
-        await ConversationStore.SaveAsync(_userName, UiState.Messages);
+        UiState.AppendMessage(new AiChatMessage(mappedRole, text, DateTime.Now));
+        await ConversationStore.SaveSessionsAsync(_userName, UiState.Sessions);
         await InvokeAsync(StateHasChanged);
     }
 

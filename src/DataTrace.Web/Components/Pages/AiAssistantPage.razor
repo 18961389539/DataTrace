@@ -8,6 +8,8 @@
 @inject AiAssistantUiState UiState
 @inject NavigationManager Nav
 @inject AiShiftBriefingHostedService BriefingService
+@inject IJSRuntime Js
+@inject DtToast Toast
 
 <PageTitle>AI 助手工作台 - DataTrace</PageTitle>
 
@@ -26,57 +28,97 @@
             </MudExpansionPanel>
         </MudExpansionPanels>
     }
-    <MudPaper Elevation="1" Class="dt-ai-workbench-card">
-        <div class="dt-ai-panel-head">
-            <div class="d-flex align-center gap-2 flex-wrap">
-                <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Color="Color.Primary" />
-                <MudText Typo="Typo.h6">AI 产线助手工作台</MudText>
-                <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
-                    @Assistant.ModeDisplay
-                </MudChip>
-            </div>
-            <div class="d-flex align-center gap-1">
-                <select class="dt-ai-effort-select"
-                        aria-label="思考深度"
-                        title="思考深度 (reasoning.effort)"
-                        value="@UiState.ReasoningEffort"
-                        @onchange="@(e => UiState.SetReasoningEffort(e.Value?.ToString()))">
-                    <option value="">默认</option>
-                    <option value="minimal">极速 (minimal)</option>
-                    <option value="low">低 (low)</option>
-                    <option value="medium">中 (medium)</option>
-                    <option value="high">高 (high)</option>
-                    <option value="xhigh">极高 (xhigh)</option>
-                    <option value="max">最大 (max)</option>
-                </select>
-                @if (!string.IsNullOrWhiteSpace(UiState.ContextPage.Route) && UiState.ContextPage.Route != "/")
-                {
-                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
-                               StartIcon="@Icons.Material.Filled.ArrowBack"
-                               OnClick="@(() => Nav.NavigateTo(UiState.ContextPage.Route))">
-                        返回来源页
-                    </MudButton>
-                }
-                <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
-                           StartIcon="@Icons.Material.Filled.DeleteSweep"
-                           Disabled="@(UiState.Messages.Count == 0)"
-                           OnClick="@(() => UiState.ClearMessages())">
-                    清空对话
+    <div class="dt-ai-workbench-layout">
+        <MudPaper Elevation="1" Class="dt-ai-sessions-sidebar">
+            <div class="dt-ai-sidebar-head">
+                <MudText Typo="Typo.subtitle2">历史会话</MudText>
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
+                           StartIcon="@Icons.Material.Filled.Add"
+                           OnClick="@(() => UiState.NewSession())">
+                    新对话
                 </MudButton>
             </div>
-        </div>
+            <div class="dt-ai-session-list">
+                @foreach (var session in UiState.Sessions)
+                {
+                    var isActive = session.Id == UiState.ActiveSessionId;
+                    <div class="@(isActive ? "dt-ai-session-item dt-ai-session-item--active" : "dt-ai-session-item")"
+                         @onclick="@(() => UiState.SwitchSession(session.Id))">
+                        <div class="dt-ai-session-title" title="@session.Title">@session.Title</div>
+                        <div class="d-flex align-center justify-space-between">
+                            <MudText Typo="Typo.caption" Class="dt-muted">@session.UpdatedAt.ToString("MM-dd HH:mm")</MudText>
+                            @if (UiState.Sessions.Count > 1)
+                            {
+                                <span @onclick:stopPropagation="true">
+                                    <MudIconButton Icon="@Icons.Material.Filled.Close" Size="Size.Small"
+                                                   aria-label="删除会话"
+                                                   OnClick="@(() => UiState.DeleteSession(session.Id))" />
+                                </span>
+                            }
+                        </div>
+                    </div>
+                }
+            </div>
+        </MudPaper>
 
-        <div class="dt-ai-panel-meta">
-            <MudText Typo="Typo.caption" Class="dt-muted">
-                来源上下文：@UiState.ContextPage.Describe()
-            </MudText>
-            <MudText Typo="Typo.caption" Class="dt-muted">
-                只读分析 · 不写 PLC · 不改判定 · 不放行
-            </MudText>
-        </div>
+        <MudPaper Elevation="1" Class="dt-ai-workbench-card">
+            <div class="dt-ai-panel-head">
+                <div class="d-flex align-center gap-2 flex-wrap">
+                    <MudIcon Icon="@Icons.Material.Filled.AutoAwesome" Color="Color.Primary" />
+                    <MudText Typo="Typo.h6">AI 产线助手工作台</MudText>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary">
+                        @Assistant.ModeDisplay
+                    </MudChip>
+                </div>
+                <div class="d-flex align-center gap-1 flex-wrap">
+                    <select class="dt-ai-effort-select"
+                            aria-label="思考深度"
+                            title="思考深度 (reasoning.effort)"
+                            value="@UiState.ReasoningEffort"
+                            @onchange="@(e => UiState.SetReasoningEffort(e.Value?.ToString()))">
+                        <option value="">默认</option>
+                        <option value="minimal">极速 (minimal)</option>
+                        <option value="low">低 (low)</option>
+                        <option value="medium">中 (medium)</option>
+                        <option value="high">高 (high)</option>
+                        <option value="xhigh">极高 (xhigh)</option>
+                        <option value="max">最大 (max)</option>
+                    </select>
+                    @if (!string.IsNullOrWhiteSpace(UiState.ContextPage.Route) && UiState.ContextPage.Route != "/")
+                    {
+                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                                   StartIcon="@Icons.Material.Filled.ArrowBack"
+                                   OnClick="@(() => Nav.NavigateTo(UiState.ContextPage.Route))">
+                            返回来源页
+                        </MudButton>
+                    }
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                               StartIcon="@Icons.Material.Filled.Download"
+                               Disabled="@(UiState.Messages.Count == 0)"
+                               OnClick="ExportMarkdownAsync">
+                        导出纪要
+                    </MudButton>
+                    <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"
+                               StartIcon="@Icons.Material.Filled.DeleteSweep"
+                               Disabled="@(UiState.Messages.Count == 0)"
+                               OnClick="@(() => UiState.ClearMessages())">
+                        清空对话
+                    </MudButton>
+                </div>
+            </div>
 
-        <AiChatBody />
-    </MudPaper>
+            <div class="dt-ai-panel-meta">
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    来源上下文：@UiState.ContextPage.Describe()
+                </MudText>
+                <MudText Typo="Typo.caption" Class="dt-muted">
+                    只读分析 · 不写 PLC · 不改判定 · 不放行
+                </MudText>
+            </div>
+
+            <AiChatBody />
+        </MudPaper>
+    </div>
 </div>
 
 @code {
@@ -98,6 +140,21 @@
         finally
         {
             _refreshingBriefing = false;
+        }
+    }
+
+    private async Task ExportMarkdownAsync()
+    {
+        var md = UiState.ExportActiveSessionMarkdown();
+        var base64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(md));
+        var fileName = $"datatrace-ai-{DateTime.Now:yyyyMMdd-HHmm}.md";
+        try
+        {
+            await Js.InvokeVoidAsync("dtDownload", fileName, base64, "text/markdown;charset=utf-8");
+            Toast.Add("已导出 Markdown 排障纪要", Severity.Success);
+        }
+        catch (JSException)
+        {
         }
     }
 
