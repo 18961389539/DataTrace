@@ -328,4 +328,45 @@ public sealed class DefectCauseAnalysisPageTests : WebTestBase
             ]
         };
     }
+
+    [Fact]
+    public void Page_supports_url_query_table_filters_dimension_drilldown_and_reset()
+    {
+        var requests = new List<DefectCauseAnalysisRequest>();
+        _analysis.Setup(service => service.AnalyzeAsync(It.IsAny<DefectCauseAnalysisRequest>(), It.IsAny<CancellationToken>()))
+            .Callback<DefectCauseAnalysisRequest, CancellationToken>((request, _) => requests.Add(request))
+            .ReturnsAsync(BuildReport());
+        Context.Services.AddSingleton(_analysis.Object);
+        RenderPopoverHost();
+
+        var nav = Context.Services.GetRequiredService<Microsoft.AspNetCore.Components.NavigationManager>();
+        nav.NavigateTo("/quality/defect-analysis?days=14&station=ST030&recipe=A01");
+
+        var cut = Context.Render<DefectCauseAnalysis>();
+        cut.WaitForAssertion(() => Assert.Single(requests));
+        Assert.Equal(14, (requests[0].To - requests[0].From).TotalDays, 3);
+        Assert.Equal("ST030", requests[0].StationCode);
+        Assert.Equal("A01", requests[0].RecipeCode);
+
+        // 高优先级线索提供发起质量异常入口
+        Assert.Contains("发起质量异常", cut.Markup);
+        // 包含停用型号选项
+        Assert.Contains(cut.FindComponents<MudSelectItem<string>>(), item => item.Instance.Value == "A02");
+
+        // 点击维度覆盖按钮筛选下方线索表
+        cut.Find("[data-dimension='Shift'][data-coverage-status]").Click();
+        cut.WaitForAssertion(() =>
+        {
+            var rows = cut.FindAll("[data-testid=defect-finding-row]");
+            Assert.Single(rows);
+            Assert.Equal("Shift", rows[0].GetAttribute("data-dimension"));
+        });
+
+        // 重置恢复默认 30 天并清空筛选
+        ClickButton(cut, "重置");
+        cut.WaitForAssertion(() => Assert.Equal(2, requests.Count));
+        Assert.Equal(30, (requests[1].To - requests[1].From).TotalDays, 3);
+        Assert.Null(requests[1].StationCode);
+        Assert.Null(requests[1].RecipeCode);
+    }
 }

@@ -1,12 +1,17 @@
 @page "/quality/defect-analysis"
 @attribute [Authorize]
+@implements IDisposable
 @using System.Globalization
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Quality
+@using DataTrace.Export
 @using DataTrace.Globalization
 @inject IDefectCauseAnalysisService Analysis
 @inject IConfigRepository Config
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
+@inject NavigationManager Nav
+@inject IJSRuntime Js
+@inject DtToast Toast
 
 @* 智能不良原因分析：按多个维度比较当前组与同期其余样本的不良率。
    全程只读；页面把统计关联与已关闭质量异常单里的已验证根因严格分开展示。 *@
@@ -37,6 +42,13 @@
         </MudButton>
         <MudButton Size="Size.Small" Variant="Variant.Text" StartIcon="@Icons.Material.Filled.Rule"
                    Href="/quality/incidents">异常处置台</MudButton>
+        @if (_report is { Findings.Count: > 0 })
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.FileDownload"
+                       Disabled="@(_busy || _exporting)" OnClick="ExportCsvAsync">
+                @(_exporting ? "导出中…" : "导出 CSV")
+            </MudButton>
+        }
         <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary"
                    StartIcon="@Icons.Material.Filled.AutoAwesome"
                    Disabled="@_busy" OnClick="AnalyzeAsync">开始分析</MudButton>
@@ -79,6 +91,8 @@
             <MudSelectItem T="string" Value="@recipe.Code">@recipe.Label</MudSelectItem>
         }
     </MudSelect>
+    <MudButton Size="Size.Small" Variant="Variant.Outlined" StartIcon="@Icons.Material.Filled.RestartAlt"
+               Disabled="@_busy" OnClick="ResetFiltersAsync">重置</MudButton>
     <MudSpacer />
     @if (_report is not null)
     {
@@ -91,6 +105,13 @@
 @if (_busy && _report is null)
 {
     <MudProgressLinear Indeterminate="true" Color="Color.Primary" Class="mb-3" />
+}
+
+@if (!string.IsNullOrWhiteSpace(_configWarning))
+{
+    <MudAlert Severity="Severity.Warning" Variant="Variant.Outlined" Dense="true" Class="mb-3">
+        @_configWarning
+    </MudAlert>
 }
 
 @if (!string.IsNullOrWhiteSpace(_error))
@@ -176,12 +197,16 @@ else
         <div class="dt-defect-coverage">
             @foreach (var item in _report.DimensionCoverage)
             {
-                <span class="dt-defect-coverage-item @CoverageClass(item.Status)"
-                      data-dimension="@item.Dimension" data-coverage-status="@item.Status"
-                      title="@item.Note">
+                var selected = _dimensionFilter == item.Dimension;
+                <button type="button"
+                        class="dt-defect-coverage-item @CoverageClass(item.Status) @(selected ? "mud-border-primary" : null)"
+                        data-dimension="@item.Dimension" data-coverage-status="@item.Status"
+                        aria-pressed="@(selected ? "true" : "false")"
+                        title="@($"{item.Note}（点击筛选该维度）")"
+                        @onclick="() => ToggleDimensionFilter(item.Dimension)">
                     <strong>@item.DimensionName</strong> · @item.Status
                     <small>@item.Note</small>
-                </span>
+                </button>
             }
         </div>
     </MudPaper>
@@ -205,6 +230,55 @@ else
         }
         else
         {
+            var visibleFindings = FilteredFindings;
+            <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-2" data-testid="findings-filter-bar">
+                <MudStack Row="true" Spacing="1" Class="flex-wrap align-center">
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(_priorityFilter is null ? Color.Primary : Color.Default)"
+                             Variant="@(_priorityFilter is null ? Variant.Filled : Variant.Outlined)"
+                             OnClick="() => _priorityFilter = null">
+                        全部 (@_report.Findings.Count)
+                    </MudChip>
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(_priorityFilter == DefectRiskPriority.High ? Color.Error : Color.Default)"
+                             Variant="@(_priorityFilter == DefectRiskPriority.High ? Variant.Filled : Variant.Outlined)"
+                             OnClick="() => TogglePriorityFilter(DefectRiskPriority.High)">
+                        高 (@_report.HighPriorityCount)
+                    </MudChip>
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(_priorityFilter == DefectRiskPriority.Medium ? Color.Warning : Color.Default)"
+                             Variant="@(_priorityFilter == DefectRiskPriority.Medium ? Variant.Filled : Variant.Outlined)"
+                             OnClick="() => TogglePriorityFilter(DefectRiskPriority.Medium)">
+                        中 (@_report.MediumPriorityCount)
+                    </MudChip>
+                    <MudChip T="string" Size="Size.Small"
+                             Color="@(_priorityFilter == DefectRiskPriority.Low ? Color.Info : Color.Default)"
+                             Variant="@(_priorityFilter == DefectRiskPriority.Low ? Variant.Filled : Variant.Outlined)"
+                             OnClick="() => TogglePriorityFilter(DefectRiskPriority.Low)">
+                        低 (@_report.LowPriorityCount)
+                    </MudChip>
+                    @if (_dimensionFilter is { } dim)
+                    {
+                        <MudChip T="string" Size="Size.Small" Color="Color.Primary" Variant="Variant.Outlined"
+                                 OnClick="() => _dimensionFilter = null">
+                            维度：@dim.Name() ×
+                        </MudChip>
+                    }
+                    <MudSwitch T="bool" @bind-Value="_significantOnly" Color="Color.Primary" Size="Size.Small" Label="仅看差异显著" />
+                </MudStack>
+                <MudTextField T="string" @bind-Value="_findingSearch" Immediate="true" Clearable="true"
+                              Placeholder="筛选特征或建议" Variant="Variant.Outlined" Margin="Margin.Dense"
+                              Adornment="Adornment.Start" AdornmentIcon="@Icons.Material.Filled.Search" />
+            </div>
+            @if (visibleFindings.Count == 0)
+            {
+                <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true">
+                    当前表内筛选条件没有匹配的线索。
+                    <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="ClearFindingFilters">清空表内筛选</MudButton>
+                </MudAlert>
+            }
+            else
+            {
             <div class="dt-defect-table-wrap">
                 <table class="dt-defect-table" data-testid="defect-findings">
                     <thead>
@@ -222,7 +296,7 @@ else
                         </tr>
                     </thead>
                     <tbody>
-                        @foreach (var finding in _report.Findings)
+                        @foreach (var finding in visibleFindings)
                         {
                             <tr data-testid="defect-finding-row"
                                 data-dimension="@finding.Dimension"
@@ -280,12 +354,21 @@ else
                                 <td>
                                     <div>@finding.SuggestedAction</div>
                                     <div class="dt-defect-rationale">@finding.PriorityRationale</div>
+                                    @if (finding.Priority == DefectRiskPriority.High)
+                                    {
+                                        <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Warning"
+                                                   StartIcon="@Icons.Material.Filled.ReportProblem"
+                                                   Href="@BuildCreateIncidentUrl(finding)">
+                                            发起质量异常
+                                        </MudButton>
+                                    }
                                 </td>
                             </tr>
                         }
                     </tbody>
                 </table>
             </div>
+            }
         }
     </MudPaper>
 
@@ -341,35 +424,108 @@ else
 }
 
 @code {
+    [SupplyParameterFromQuery(Name = "days")] public int? DaysQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "station")] public string? StationQuery { get; set; }
+    [SupplyParameterFromQuery(Name = "recipe")] public string? RecipeQuery { get; set; }
+
     private DefectCauseAnalysisReport? _report;
     private IReadOnlyList<(string Code, string Label)> _stations = [];
     private IReadOnlyList<(string Code, string Label)> _recipes = [];
     private int _windowDays = 30;
     private string _stationFilter = "";
     private string _recipeFilter = "";
+    private DefectRiskPriority? _priorityFilter;
+    private DefectAnalysisDimension? _dimensionFilter;
+    private bool _significantOnly;
+    private string _findingSearch = "";
     private bool _busy;
+    private bool _exporting;
     private string? _error;
+    private string? _configWarning;
+    private CancellationTokenSource? _analyzeCts;
+    private bool _disposed;
+
+    private IReadOnlyList<DefectFinding> FilteredFindings
+    {
+        get
+        {
+            if (_report is null)
+            {
+                return [];
+            }
+
+            IEnumerable<DefectFinding> items = _report.Findings;
+            if (_priorityFilter is { } priority)
+            {
+                items = items.Where(f => f.Priority == priority);
+            }
+
+            if (_dimensionFilter is { } dimension)
+            {
+                items = items.Where(f => f.Dimension == dimension);
+            }
+
+            if (_significantOnly)
+            {
+                items = items.Where(f => f.IsStatisticallySignificant);
+            }
+
+            if (!string.IsNullOrWhiteSpace(_findingSearch))
+            {
+                var term = _findingSearch.Trim();
+                items = items.Where(f =>
+                    f.GroupLabel.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || f.DimensionName.Contains(term, StringComparison.OrdinalIgnoreCase)
+                    || f.SuggestedAction.Contains(term, StringComparison.OrdinalIgnoreCase));
+            }
+
+            return items.ToList();
+        }
+    }
 
     protected override async Task OnInitializedAsync()
     {
+        if (DaysQuery is 7 or 14 or 30 or 90)
+        {
+            _windowDays = DaysQuery.Value;
+        }
+        if (!string.IsNullOrWhiteSpace(StationQuery))
+        {
+            _stationFilter = StationQuery.Trim();
+        }
+        if (!string.IsNullOrWhiteSpace(RecipeQuery))
+        {
+            _recipeFilter = RecipeQuery.Trim();
+        }
+
         try
         {
             var snapshot = await Config.GetSnapshotAsync();
             _stations = snapshot.Stations
-                .Where(station => station.Enabled && !string.IsNullOrWhiteSpace(station.Code))
-                .OrderBy(station => station.Sequence)
+                .Where(station => !string.IsNullOrWhiteSpace(station.Code))
+                .OrderByDescending(station => station.Enabled)
+                .ThenBy(station => station.Sequence)
                 .ThenBy(station => station.Code)
-                .Select(station => (station.Code, string.IsNullOrWhiteSpace(station.Name) ? station.Code : $"{station.Code} {station.Name}"))
+                .Select(station =>
+                {
+                    var name = string.IsNullOrWhiteSpace(station.Name) ? station.Code : $"{station.Code} {station.Name}";
+                    return (station.Code, station.Enabled ? name : $"{name}（已停用）");
+                })
                 .ToList();
             _recipes = snapshot.Recipes
-                .Where(recipe => recipe.Enabled && !string.IsNullOrWhiteSpace(recipe.Code))
-                .OrderBy(recipe => recipe.Code)
-                .Select(recipe => (recipe.Code, string.IsNullOrWhiteSpace(recipe.Name) ? recipe.Code : $"{recipe.Code} {recipe.Name}"))
+                .Where(recipe => !string.IsNullOrWhiteSpace(recipe.Code))
+                .OrderByDescending(recipe => recipe.Enabled)
+                .ThenBy(recipe => recipe.Code)
+                .Select(recipe =>
+                {
+                    var name = string.IsNullOrWhiteSpace(recipe.Name) ? recipe.Code : $"{recipe.Code} {recipe.Name}";
+                    return (recipe.Code, recipe.Enabled ? name : $"{name}（已停用）");
+                })
                 .ToList();
         }
-        catch
+        catch (Exception ex)
         {
-            // 筛选项加载失败不阻止分析；数据源仍会按时间窗口读取。
+            _configWarning = $"工站与型号筛选列表加载失败：{ErrorMessages.ToUserMessage(ex)}";
             _stations = [];
             _recipes = [];
         }
@@ -379,10 +535,10 @@ else
 
     private async Task AnalyzeAsync()
     {
-        if (_busy)
-        {
-            return;
-        }
+        _analyzeCts?.Cancel();
+        _analyzeCts?.Dispose();
+        _analyzeCts = new CancellationTokenSource();
+        var ct = _analyzeCts.Token;
 
         _busy = true;
         _error = null;
@@ -390,13 +546,24 @@ else
         {
             var to = DateTime.Now;
             var from = to.AddDays(-Math.Max(1, _windowDays));
-            _report = await Analysis.AnalyzeAsync(new DefectCauseAnalysisRequest
+            var report = await Analysis.AnalyzeAsync(new DefectCauseAnalysisRequest
             {
                 From = from,
                 To = to,
                 StationCode = string.IsNullOrWhiteSpace(_stationFilter) ? null : _stationFilter,
                 RecipeCode = string.IsNullOrWhiteSpace(_recipeFilter) ? null : _recipeFilter
-            });
+            }, ct);
+            if (_disposed || ct.IsCancellationRequested)
+            {
+                return;
+            }
+
+            _report = report;
+            SyncUrl();
+        }
+        catch (OperationCanceledException)
+        {
+            // 被新分析或页面销毁取消
         }
         catch (Exception ex)
         {
@@ -407,6 +574,117 @@ else
             _busy = false;
             StateHasChanged();
         }
+    }
+
+    private async Task ResetFiltersAsync()
+    {
+        _windowDays = 30;
+        _stationFilter = "";
+        _recipeFilter = "";
+        ClearFindingFilters();
+        await AnalyzeAsync();
+    }
+
+    private void TogglePriorityFilter(DefectRiskPriority priority)
+        => _priorityFilter = _priorityFilter == priority ? null : priority;
+
+    private void ToggleDimensionFilter(DefectAnalysisDimension dimension)
+        => _dimensionFilter = _dimensionFilter == dimension ? null : dimension;
+
+    private void ClearFindingFilters()
+    {
+        _priorityFilter = null;
+        _dimensionFilter = null;
+        _significantOnly = false;
+        _findingSearch = "";
+    }
+
+    private void SyncUrl()
+    {
+        var parts = new List<string>();
+        if (_windowDays != 30)
+        {
+            parts.Add($"days={_windowDays}");
+        }
+        if (!string.IsNullOrWhiteSpace(_stationFilter))
+        {
+            parts.Add($"station={Uri.EscapeDataString(_stationFilter)}");
+        }
+        if (!string.IsNullOrWhiteSpace(_recipeFilter))
+        {
+            parts.Add($"recipe={Uri.EscapeDataString(_recipeFilter)}");
+        }
+
+        var target = parts.Count == 0
+            ? "quality/defect-analysis"
+            : $"quality/defect-analysis?{string.Join("&", parts)}";
+        if (!string.Equals(Nav.ToBaseRelativePath(Nav.Uri), target, StringComparison.Ordinal))
+        {
+            Nav.NavigateTo(target, replace: true);
+        }
+    }
+
+    private static string BuildCreateIncidentUrl(DefectFinding finding)
+    {
+        var title = Uri.EscapeDataString($"[{finding.DimensionName}] {finding.GroupLabel} 不良率偏高（{Pct(finding.CurrentRate)}）");
+        var desc = Uri.EscapeDataString(finding.SuggestedAction);
+        return $"/quality/incidents/new?title={title}&description={desc}";
+    }
+
+    private async Task ExportCsvAsync()
+    {
+        if (_report is null || _exporting)
+        {
+            return;
+        }
+
+        _exporting = true;
+        try
+        {
+            var rows = FilteredFindings;
+            var filterText = $"days={_windowDays};station={_stationFilter};recipe={_recipeFilter}";
+            var metadata = await CsvExportMetadataFactory.CreateAsync(
+                Config,
+                DateTime.Now,
+                $"{_report.From:yyyy-MM-dd HH:mm} ~ {_report.To:yyyy-MM-dd HH:mm}",
+                filterText,
+                "排查优先级 降序",
+                string.IsNullOrWhiteSpace(_recipeFilter) ? "全部" : _recipeFilter,
+                _report.Findings.Count,
+                rows.Count,
+                rows.Count < _report.Findings.Count);
+            var csv = CsvExporter.BuildWithMetadata(
+                metadata,
+                ["优先级", "分析维度", "当前组/特征", "当前不良率", "对照组不良率", "当前样本", "对照样本", "Z值", "核查建议"],
+                rows.Select(f => (IEnumerable<string?>)[
+                    f.Priority.Name(),
+                    f.DimensionName,
+                    f.GroupLabel,
+                    Pct(f.CurrentRate),
+                    Pct(f.ControlRate),
+                    $"{f.DefectCount}/{f.SampleSize}",
+                    $"{f.ControlDefectCount}/{f.ControlSampleSize}",
+                    f.ZScore.ToString("0.00", CultureInfo.InvariantCulture),
+                    f.SuggestedAction
+                ]));
+            await Js.InvokeVoidAsync("dtDownload", CsvExporter.FileName("defect_cause_analysis"), CsvExporter.ToBase64(csv));
+            Toast.Add($"已导出分析线索 {rows.Count} 条", Severity.Success);
+        }
+        catch (Exception ex)
+        {
+            Toast.Add(ErrorMessages.ExportFailed(ErrorMessages.ToUserMessage(ex)), Severity.Error);
+        }
+        finally
+        {
+            _exporting = false;
+        }
+    }
+
+    public void Dispose()
+    {
+        _disposed = true;
+        _analyzeCts?.Cancel();
+        _analyzeCts?.Dispose();
     }
 
     private static string Pct(double rate)
