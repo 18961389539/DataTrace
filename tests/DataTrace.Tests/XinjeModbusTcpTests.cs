@@ -94,14 +94,14 @@ public class XinjeModbusTcpTests
     }
 
     [Fact]
-    public void Compatibility_matrix_and_driver_factory_support_XinjeModbusTcp()
+    public async Task Compatibility_matrix_and_driver_factory_support_XinjeModbusTcp()
     {
         Assert.Empty(PlcDriverCompatibilityMatrix.Validate());
 
         var factory = new IoTClientDriverFactory();
         Assert.True(factory.CanCreate(PlcBrand.XinjeModbusTcp));
 
-        using var driver = factory.Create(new PlcConnection
+        await using var driver = factory.Create(new PlcConnection
         {
             Name = "Xinje",
             Brand = PlcBrand.XinjeModbusTcp,

@@ -16,6 +16,7 @@
 @inject NavigationManager Nav
 @inject IDialogService Dialogs
 @inject DataTrace.Web.Services.AiAssistantUiState AiUi
+@inject DataTrace.Web.Services.AiAlarmPreDiagnosisHostedService PreDiagnosis
 
 <PageHeader Title="@PageTitles.Alarms" HelpRoute="alarms" Busy="@_refreshing"
             Description="@PageDescriptions.Alarms">
@@ -413,7 +414,7 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind dt-alarm-kind--device">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div>@if (PreDiagnosis.TryGetPreDiagnosis(context.Id) is { } pre) { <MudText Typo="Typo.caption" Color="Color.Info" Class="mt-1">💡 AI 预诊断：@pre</MudText> }</div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }
@@ -622,7 +623,7 @@ else
                         <MudTd DataLabel="优先级"><MudChip T="string" Size="Size.Small" Variant="Variant.Filled" Color="@PriorityColor(context.Kind)" Class="dt-alarm-priority">@PriorityText(context.Kind)</MudChip></MudTd>
                         <MudTd DataLabel="发生"><span class="dt-alarm-time" title="@When(context.RaisedAt)">@WhenRelative(context.RaisedAt)</span></MudTd>
                         <MudTd DataLabel="持续"><span class="@DurationClass(context)">@DurationText(context, _now)</span></MudTd>
-                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div></div></MudTd>
+                        <MudTd DataLabel="报警"><div class="dt-alarm-incident"><span class="dt-alarm-message">@context.Message</span><span class="dt-alarm-kind">@KindText(context.Kind)</span><div class="dt-alarm-association"><span>工站：@StationSectionTitle(StationOf(context))</span><span>托盘：@PalletOf(context)</span><span>发生 @OccurrenceCount(context) 次</span></div>@if (PreDiagnosis.TryGetPreDiagnosis(context.Id) is { } pre) { <MudText Typo="Typo.caption" Color="Color.Info" Class="mt-1">💡 AI 预诊断：@pre</MudText> }</div></MudTd>
                         <MudTd DataLabel="状态"><MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@StatusColor(context)" Class="dt-alarm-status">@StatusText(context)</MudChip></MudTd>
                         <MudTd DataLabel="定位">
                             @{ var action = ActionFor(context); }

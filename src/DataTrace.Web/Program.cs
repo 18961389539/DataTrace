@@ -77,18 +77,24 @@ builder.Services.AddScoped<DataTrace.Application.AiAssistant.IAiAssistantService
 builder.Services.AddScoped<DataTrace.Web.Services.AiAssistantUiState>();
 builder.Services.AddSingleton<DataTrace.Web.Services.AiShiftBriefingHostedService>();
 builder.Services.AddHostedService(sp => sp.GetRequiredService<DataTrace.Web.Services.AiShiftBriefingHostedService>());
+builder.Services.AddSingleton<DataTrace.Web.Services.AiAlarmPreDiagnosisHostedService>();
+builder.Services.AddHostedService(sp => sp.GetRequiredService<DataTrace.Web.Services.AiAlarmPreDiagnosisHostedService>());
 
 var mcpPath = McpAuthentication.Path;
 if (string.IsNullOrWhiteSpace(dataRoot))
 {
     dataRoot = Path.Combine(AppContext.BaseDirectory, "data");
 }
-builder.Services.AddSingleton(new DataTrace.Web.Services.AiConversationStore(dataRoot));
 
 if (!Path.IsPathRooted(dataRoot))
 {
     dataRoot = Path.Combine(AppContext.BaseDirectory, dataRoot);
 }
+
+var aiOptionsStore = new DataTrace.Web.Services.AiOptionsStore(dataRoot);
+aiOptionsStore.ApplyPersistedOverrides(aiOptions);
+builder.Services.AddSingleton(aiOptionsStore);
+builder.Services.AddSingleton(new DataTrace.Web.Services.AiConversationStore(dataRoot));
 
 // 控制台与文件共用一份模板：两边长相不同时，照着控制台的说法去文件里搜会搜不到。
 const string LogOutputTemplate =
@@ -194,37 +200,52 @@ if (mcpOptions.Enabled)
     builder.Services.AddAuthentication()
         .AddScheme<McpTokenAuthenticationOptions, McpTokenAuthenticationHandler>(
             McpAuthentication.Scheme, _ => { });
+}
 
-    builder.Services.AddRateLimiter(options =>
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
     {
-        options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
-        options.OnRejected = async (context, cancellationToken) =>
+        context.HttpContext.Response.Headers.RetryAfter = "60";
+        try
         {
-            context.HttpContext.Response.Headers.RetryAfter = "60";
-            try
+            var audit = context.HttpContext.RequestServices.GetService<IAuditLogger>();
+            if (audit is not null)
             {
-                var audit = context.HttpContext.RequestServices.GetService<IAuditLogger>();
-                if (audit is not null)
-                {
-                    await audit.WriteAsync(
-                        context.HttpContext.User.Identity?.Name ?? "anonymous",
-                        "mcp.rate_limited",
-                        "MCP",
-                        "rate_limit",
-                        null,
-                        null,
-                        CancellationToken.None,
-                        outcome: "Denied",
-                        source: "MCP",
-                        sourceIp: context.HttpContext.Connection.RemoteIpAddress?.ToString(),
-                        correlationId: context.HttpContext.TraceIdentifier);
-                }
+                await audit.WriteAsync(
+                    context.HttpContext.User.Identity?.Name ?? "anonymous",
+                    "api.rate_limited",
+                    "RateLimit",
+                    context.HttpContext.Request.Path,
+                    null,
+                    null,
+                    CancellationToken.None,
+                    outcome: "Denied",
+                    source: "WebAPI",
+                    sourceIp: context.HttpContext.Connection.RemoteIpAddress?.ToString(),
+                    correlationId: context.HttpContext.TraceIdentifier);
             }
-            catch
+        }
+        catch
+        {
+            // 限流拒绝优先，审计失败不影响 429 响应。
+        }
+    };
+    options.AddPolicy("ai-chat", context =>
+        RateLimitPartition.GetFixedWindowLimiter(
+            context.User.Identity?.Name
+                ?? context.Connection.RemoteIpAddress?.ToString()
+                ?? "anonymous",
+            _ => new FixedWindowRateLimiterOptions
             {
-                // 限流拒绝优先，审计失败不影响 429 响应。
-            }
-        };
+                PermitLimit = 20,
+                Window = TimeSpan.FromMinutes(1),
+                QueueLimit = 0,
+                AutoReplenishment = true
+            }));
+    if (mcpOptions.Enabled)
+    {
         options.AddPolicy("mcp", context =>
             RateLimitPartition.GetFixedWindowLimiter(
                 context.User.FindFirst(McpAuthentication.TokenIdClaim)?.Value
@@ -237,8 +258,8 @@ if (mcpOptions.Enabled)
                     QueueLimit = 0,
                     AutoReplenishment = true
                 }));
-    });
-}
+    }
+});
 builder.Services.AddHttpClient("alarm", client => client.Timeout = TimeSpan.FromSeconds(5));
 builder.Services.AddSingleton<DataTrace.Web.Services.LineAlarmBoard>();
 builder.Services.AddSingleton<DataTrace.Application.Alarms.ILineAlarmBoard>(sp => sp.GetRequiredService<DataTrace.Web.Services.LineAlarmBoard>());
@@ -585,9 +606,9 @@ app.Use(async (context, next) =>
 });
 
 app.UseAuthorization();
+app.UseRateLimiter();
 if (mcpOptions.Enabled)
 {
-    app.UseRateLimiter();
     app.UseMiddleware<McpConcurrencyMiddleware>();
 }
 app.UseAntiforgery();
@@ -947,10 +968,11 @@ app.MapPost("/api/files/json-upload", async (HttpContext http, JsonUploadService
     });
 }).RequireAuthorization("Config").DisableAntiforgery();
 
-// 内置 AI 助手对话接口（供 deep-chat 控件调用，支持图片上传与真实上游 Token 级 SSE 流式输出）。
+// 内置 AI 助手对话接口（供 deep-chat 控件调用，支持图片上传、限流审计与真实上游 Token 级 SSE 流式输出）。
 app.MapPost("/api/ai/chat", async (
     HttpContext http,
     DataTrace.Application.AiAssistant.IAiAssistantService assistant,
+    IAuditLogger audit,
     CancellationToken cancellationToken) =>
 {
     List<AiChatApiMessage> incoming = [];
@@ -1055,6 +1077,25 @@ app.MapPost("/api/ai/chat", async (
     var wantsStream = http.Request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
                       || string.Equals(http.Request.Query["stream"], "true", StringComparison.OrdinalIgnoreCase);
 
+    try
+    {
+        var qSummary = question.Length <= 120 ? question : question[..120] + "…";
+        await audit.WriteAsync(
+            http.User.Identity?.Name ?? "anonymous",
+            "ai.chat",
+            "AiAssistant",
+            page.Route,
+            null,
+            qSummary,
+            CancellationToken.None,
+            source: "AI Assistant",
+            sourceIp: http.Connection.RemoteIpAddress?.ToString(),
+            correlationId: http.TraceIdentifier);
+    }
+    catch
+    {
+    }
+
     if (!wantsStream)
     {
         var answer = await assistant.AskAsync(chatRequest, cancellationToken);
@@ -1124,7 +1165,7 @@ app.MapPost("/api/ai/chat", async (
     });
 
     return Results.Empty;
-}).RequireAuthorization().DisableAntiforgery();
+}).RequireAuthorization().RequireRateLimiting("ai-chat").DisableAntiforgery();
 
 // 导出即拿即用，留一天足够应付下载失败重试；再久的基本都是崩溃残留。
 static void SweepStaleAuditExports(string tempDirectory)

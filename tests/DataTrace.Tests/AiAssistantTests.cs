@@ -291,6 +291,64 @@ public class AiAssistantTests
         Assert.Equal("ChatCompletions 回复", reply);
     }
 
+    [Fact]
+    public async Task OpenAiCompatibleChatClient_Sends_ReasoningEffort_When_Configured()
+    {
+        string? capturedBody = null;
+        var handler = new StubHttpMessageHandler((req, ct) =>
+        {
+            capturedBody = req.Content!.ReadAsStringAsync(ct).GetAwaiter().GetResult();
+            const string json = """{"output_text":"已按 low 深度回答"}""";
+            return new HttpResponseMessage(System.Net.HttpStatusCode.OK)
+            {
+                Content = new StringContent(json, System.Text.Encoding.UTF8, "application/json")
+            };
+        });
+
+        using var http = new HttpClient(handler);
+        var options = new AiAssistantOptions
+        {
+            Mode = AiAssistantMode.Cloud,
+            ApiProtocol = AiApiProtocol.Responses,
+            BaseUrl = "https://example.invalid/v1/responses",
+            Model = "qwen4-35b-a3b-public",
+            ReasoningEffort = "medium"
+        };
+
+        var client = new OpenAiCompatibleChatClient(
+            http,
+            options,
+            Microsoft.Extensions.Logging.Abstractions.NullLogger<OpenAiCompatibleChatClient>.Instance);
+
+        var (text, _) = await client.CompleteWithToolsAsync(
+            [("user", "hi")],
+            null,
+            CancellationToken.None,
+            reasoningEffort: "low");
+
+        Assert.Equal("已按 low 深度回答", text);
+        Assert.NotNull(capturedBody);
+        Assert.Contains("\"reasoning\":{\"effort\":\"low\"}", capturedBody);
+    }
+
+    [Fact]
+    public async Task AiToolExecutor_Blocks_Write_Tools_And_Generates_Proposals()
+    {
+        var executor = new AiToolExecutor(null!, null!);
+
+        var (deniedJson, deniedTrace) = await executor.ExecuteAsync("write_plc", "{}");
+        var deniedErr = System.Text.Json.JsonDocument.Parse(deniedJson).RootElement.GetProperty("error").GetString();
+        Assert.Contains("已拒绝", deniedErr);
+        Assert.Contains("拦截", deniedTrace.Summary);
+
+        var (draftJson, draftTrace) = await executor.ExecuteAsync(
+            "propose_config_draft",
+            """{"stationId":9,"tagId":12,"field":"Scale","suggestedValue":"0.1","reason":"倍率偏差10倍"}""");
+        Assert.Contains("draft_created", draftJson);
+        Assert.NotNull(draftTrace.Proposal);
+        Assert.Equal("/config/stations?stationId=9&tagId=12", draftTrace.Proposal!.Link);
+    }
+
     private sealed class StubHttpMessageHandler : HttpMessageHandler
     {
         private readonly Func<HttpRequestMessage, CancellationToken, HttpResponseMessage> _handler;

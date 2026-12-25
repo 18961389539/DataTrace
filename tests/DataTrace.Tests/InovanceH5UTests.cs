@@ -93,14 +93,14 @@ public class InovanceH5UTests
     }
 
     [Fact]
-    public void Compatibility_matrix_and_driver_factory_support_InovanceH5U()
+    public async Task Compatibility_matrix_and_driver_factory_support_InovanceH5U()
     {
         Assert.Empty(PlcDriverCompatibilityMatrix.Validate());
 
         var factory = new IoTClientDriverFactory();
         Assert.True(factory.CanCreate(PlcBrand.InovanceH5U));
 
-        using var driver = factory.Create(new PlcConnection
+        await using var driver = factory.Create(new PlcConnection
         {
             Name = "H5U",
             Brand = PlcBrand.InovanceH5U,
