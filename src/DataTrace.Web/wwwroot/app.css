@@ -8115,6 +8115,17 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     gap: 6px;
 }
 
+.dt-ai-effort-select {
+    height: 28px;
+    padding: 2px 6px;
+    border-radius: 4px;
+    border: 1px solid var(--mud-palette-lines-default);
+    background: var(--mud-palette-surface);
+    color: var(--mud-palette-text-primary);
+    font-size: 0.78rem;
+    cursor: pointer;
+}
+
 .dt-ai-panel-head {
     display: flex;
     align-items: center;

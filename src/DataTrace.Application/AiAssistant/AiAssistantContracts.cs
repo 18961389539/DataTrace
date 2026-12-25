@@ -201,7 +201,8 @@ public sealed record AiChatRequest(
     IReadOnlyList<AiChatMessage> History,
     string? UserName = null,
     IReadOnlyList<string>? Roles = null,
-    IReadOnlyList<AiImageAttachment>? Images = null);
+    IReadOnlyList<AiImageAttachment>? Images = null,
+    string? ReasoningEffort = null);
 
 /// <summary>
 /// AI 权限边界（产品硬约束，单测卡死）：
@@ -316,6 +317,9 @@ public sealed class AiAssistantOptions
 
     /// <summary>请求超时（秒）。</summary>
     public int TimeoutSeconds { get; set; } = 60;
+
+    /// <summary>思考深度（Responses API reasoning.effort）：minimal / low / medium / high / xhigh / max；留空使用服务端默认。</summary>
+    public string? ReasoningEffort { get; set; }
 
     /// <summary>面板是否默认展开。</summary>
     public bool DefaultExpanded { get; set; }

@@ -75,6 +75,7 @@
     private ElementReference _deepChatEl;
     private DotNetObjectReference<AiChatBody>? _selfRef;
     private string? _lastRoute;
+    private string? _lastEffort;
     private int _lastMessageCount;
     private bool _chartsDirty;
     private string _userName = "default";
@@ -82,6 +83,7 @@
     protected override async Task OnInitializedAsync()
     {
         _lastRoute = UiState.ContextPage.Route;
+        _lastEffort = UiState.ReasoningEffort;
         _chartsDirty = UiState.LatestCharts.Count > 0;
         UiState.Changed += OnUiStateChanged;
 
@@ -111,6 +113,7 @@
                 await Js.InvokeVoidAsync("dtDeepChat.init", _deepChatEl, _selfRef, new
                 {
                     pageUri = UiState.ContextPage.Route,
+                    reasoningEffort = UiState.ReasoningEffort,
                     introText,
                     history
                 });
@@ -137,12 +140,14 @@
             await AskSuggestionAsync(nextPending);
         }
 
-        if (!string.Equals(_lastRoute, UiState.ContextPage.Route, StringComparison.OrdinalIgnoreCase))
+        if (!string.Equals(_lastRoute, UiState.ContextPage.Route, StringComparison.OrdinalIgnoreCase)
+            || !string.Equals(_lastEffort, UiState.ReasoningEffort, StringComparison.OrdinalIgnoreCase))
         {
             _lastRoute = UiState.ContextPage.Route;
+            _lastEffort = UiState.ReasoningEffort;
             try
             {
-                await Js.InvokeVoidAsync("dtDeepChat.updateContext", _deepChatEl, _lastRoute);
+                await Js.InvokeVoidAsync("dtDeepChat.updateContext", _deepChatEl, _lastRoute, _lastEffort);
             }
             catch (JSException)
             {

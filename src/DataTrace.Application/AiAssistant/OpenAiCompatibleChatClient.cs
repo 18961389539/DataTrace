@@ -21,7 +21,8 @@ public interface IAiChatClient
         CancellationToken cancellationToken = default,
         Func<string, Task>? onToolStatus = null,
         Func<string, Task>? onTextDelta = null,
-        IReadOnlyList<AiImageAttachment>? images = null)
+        IReadOnlyList<AiImageAttachment>? images = null,
+        string? reasoningEffort = null)
         => CompleteAsync(messages, cancellationToken)
             .ContinueWith(t => (t.GetAwaiter().GetResult(), (IReadOnlyList<AiToolTrace>)[]), cancellationToken);
 }
@@ -51,7 +52,7 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
     public Task<string> CompleteAsync(
         IReadOnlyList<(string Role, string Content)> messages,
         CancellationToken cancellationToken = default)
-        => CompleteWithToolsAsync(messages, null, cancellationToken, null, null, null)
+        => CompleteWithToolsAsync(messages, null, cancellationToken, null, null, null, null)
             .ContinueWith(t => t.GetAwaiter().GetResult().Text, cancellationToken);
 
     public async Task<(string Text, IReadOnlyList<AiToolTrace> Traces)> CompleteWithToolsAsync(
@@ -60,7 +61,8 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         CancellationToken cancellationToken = default,
         Func<string, Task>? onToolStatus = null,
         Func<string, Task>? onTextDelta = null,
-        IReadOnlyList<AiImageAttachment>? images = null)
+        IReadOnlyList<AiImageAttachment>? images = null,
+        string? reasoningEffort = null)
     {
         if (!IsAvailable)
         {
@@ -77,6 +79,13 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
         if (protocol == AiApiProtocol.Responses)
         {
+            var effectiveEffort = !string.IsNullOrWhiteSpace(reasoningEffort)
+                ? reasoningEffort.Trim()
+                : _options.ReasoningEffort?.Trim();
+            var reasoningDto = !string.IsNullOrWhiteSpace(effectiveEffort)
+                ? new ResponsesReasoningDto { Effort = effectiveEffort }
+                : null;
+
             var (instructions, inputItems) = PrepareResponsesInput(messages, images);
             var toolDtos = tools.Count > 0
                 ? tools.Select(t => new ResponsesToolDto
@@ -96,6 +105,7 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
                     Instructions = instructions,
                     Input = inputItems,
                     Tools = round < maxToolRounds ? toolDtos : null,
+                    Reasoning = reasoningDto,
                     Stream = useStream ? true : null,
                     MaxOutputTokens = _options.MaxTokens,
                     Temperature = _options.Temperature
@@ -713,6 +723,9 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
         [JsonPropertyName("tools")]
         public List<ResponsesToolDto>? Tools { get; set; }
 
+        [JsonPropertyName("reasoning")]
+        public ResponsesReasoningDto? Reasoning { get; set; }
+
         [JsonPropertyName("stream")]
         public bool? Stream { get; set; }
 
@@ -721,6 +734,12 @@ public sealed class OpenAiCompatibleChatClient : IAiChatClient
 
         [JsonPropertyName("temperature")]
         public double Temperature { get; set; }
+    }
+
+    private sealed class ResponsesReasoningDto
+    {
+        [JsonPropertyName("effort")]
+        public string Effort { get; set; } = "medium";
     }
 
     private sealed class ResponsesToolDto

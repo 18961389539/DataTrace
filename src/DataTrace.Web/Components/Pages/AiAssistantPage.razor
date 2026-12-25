@@ -36,6 +36,19 @@
                 </MudChip>
             </div>
             <div class="d-flex align-center gap-1">
+                <select class="dt-ai-effort-select"
+                        aria-label="思考深度"
+                        title="思考深度 (reasoning.effort)"
+                        value="@UiState.ReasoningEffort"
+                        @onchange="@(e => UiState.SetReasoningEffort(e.Value?.ToString()))">
+                    <option value="">默认</option>
+                    <option value="minimal">极速 (minimal)</option>
+                    <option value="low">低 (low)</option>
+                    <option value="medium">中 (medium)</option>
+                    <option value="high">高 (high)</option>
+                    <option value="xhigh">极高 (xhigh)</option>
+                    <option value="max">最大 (max)</option>
+                </select>
                 @if (!string.IsNullOrWhiteSpace(UiState.ContextPage.Route) && UiState.ContextPage.Route != "/")
                 {
                     <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Default"

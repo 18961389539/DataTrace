@@ -955,12 +955,14 @@ app.MapPost("/api/ai/chat", async (
 {
     List<AiChatApiMessage> incoming = [];
     string? pageUri = null;
+    string? reasoningEffort = null;
     var images = new List<DataTrace.Application.AiAssistant.AiImageAttachment>();
 
     if (http.Request.HasFormContentType)
     {
         var form = await http.Request.ReadFormAsync(cancellationToken);
         pageUri = form["pageUri"].FirstOrDefault();
+        reasoningEffort = form["reasoningEffort"].FirstOrDefault();
         foreach (var msgField in form["message1"].Concat(form["messages"]))
         {
             if (string.IsNullOrWhiteSpace(msgField)) continue;
@@ -1007,6 +1009,7 @@ app.MapPost("/api/ai/chat", async (
 
         incoming = body?.Messages ?? [];
         pageUri = body?.PageUri;
+        reasoningEffort = body?.ReasoningEffort;
     }
 
     var lastUser = incoming.LastOrDefault(m => string.Equals(m.Role, "user", StringComparison.OrdinalIgnoreCase));
@@ -1046,7 +1049,8 @@ app.MapPost("/api/ai/chat", async (
         History: history,
         UserName: http.User.Identity?.Name,
         Roles: roles,
-        Images: images.Count > 0 ? images : null);
+        Images: images.Count > 0 ? images : null,
+        ReasoningEffort: reasoningEffort);
 
     var wantsStream = http.Request.Headers.Accept.ToString().Contains("text/event-stream", StringComparison.OrdinalIgnoreCase)
                       || string.Equals(http.Request.Query["stream"], "true", StringComparison.OrdinalIgnoreCase);
@@ -1252,4 +1256,4 @@ static string FormatAiAnswerTail(DataTrace.Application.AiAssistant.AiAnswer answ
 
 internal sealed record AiChatApiMessage(string Role, string? Text);
 
-internal sealed record AiChatApiRequest(List<AiChatApiMessage>? Messages, string? PageUri);
+internal sealed record AiChatApiRequest(List<AiChatApiMessage>? Messages, string? PageUri, string? ReasoningEffort = null);

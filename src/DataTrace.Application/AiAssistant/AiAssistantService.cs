@@ -379,6 +379,6 @@ public sealed class AiAssistantService : IAiAssistantService
 
         messages.Add(("user", request.Question));
 
-        return await _chat.CompleteWithToolsAsync(messages, _toolExecutor, cancellationToken, onToolStatus, onTextDelta, request.Images).ConfigureAwait(false);
+        return await _chat.CompleteWithToolsAsync(messages, _toolExecutor, cancellationToken, onToolStatus, onTextDelta, request.Images, request.ReasoningEffort).ConfigureAwait(false);
     }
 }

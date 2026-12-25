@@ -560,6 +560,8 @@ window.dtDeepChat = {
         var isDark = document.documentElement.classList.contains('dt-dark')
             || (window.dtTheme && window.dtTheme.get && window.dtTheme.get());
 
+        el.__dtPageUri = options.pageUri || '/';
+        el.__dtReasoningEffort = options.reasoningEffort || '';
         el.chatStyle = {
             width: '100%',
             height: '100%',
@@ -570,8 +572,19 @@ window.dtDeepChat = {
             url: '/api/ai/chat',
             method: 'POST',
             stream: true,
-            credentials: 'same-origin',
-            additionalBodyProps: { pageUri: options.pageUri || '/' }
+            credentials: 'same-origin'
+        };
+        el.requestInterceptor = function (details) {
+            if (details && details.body) {
+                if (typeof FormData !== 'undefined' && details.body instanceof FormData) {
+                    details.body.set('pageUri', el.__dtPageUri || '/');
+                    details.body.set('reasoningEffort', el.__dtReasoningEffort || '');
+                } else if (typeof details.body === 'object') {
+                    details.body.pageUri = el.__dtPageUri || '/';
+                    details.body.reasoningEffort = el.__dtReasoningEffort || '';
+                }
+            }
+            return details;
         };
         el.responseInterceptor = function (response) {
             if (response && (Array.isArray(response.charts) || Array.isArray(response.proposals)) && dotNetRef) {
@@ -638,11 +651,10 @@ window.dtDeepChat = {
             });
         }
     },
-    updateContext: function (el, pageUri) {
-        if (!el || !el.connect) return;
-        el.connect = Object.assign({}, el.connect, {
-            additionalBodyProps: { pageUri: pageUri || '/' }
-        });
+    updateContext: function (el, pageUri, reasoningEffort) {
+        if (!el) return;
+        el.__dtPageUri = pageUri || '/';
+        el.__dtReasoningEffort = reasoningEffort || '';
     },
     submitText: function (el, text) {
         if (!el || !text) return;

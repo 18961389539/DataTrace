@@ -10,9 +10,12 @@ public sealed class AiAssistantUiState
     public AiAssistantUiState(AiAssistantOptions options)
     {
         IsOpen = options.DefaultExpanded;
+        ReasoningEffort = options.ReasoningEffort?.Trim() ?? "";
     }
 
     public bool IsOpen { get; private set; }
+
+    public string ReasoningEffort { get; private set; }
 
     public AiPageContext ContextPage { get; private set; } = AiPageContext.Unknown("/");
 
@@ -123,6 +126,18 @@ public sealed class AiAssistantUiState
             LatestProposals.AddRange(proposals);
         }
 
+        Notify();
+    }
+
+    public void SetReasoningEffort(string? effort)
+    {
+        var next = effort?.Trim() ?? "";
+        if (string.Equals(ReasoningEffort, next, StringComparison.OrdinalIgnoreCase))
+        {
+            return;
+        }
+
+        ReasoningEffort = next;
         Notify();
     }
 
