@@ -126,6 +126,17 @@ public static class PlcDriverCompatibilityMatrix
             ["KV-8000-1.0", "KV-5000-1.0"],
             ["上位链路只接受字地址采集，位设备需在 PLC 侧转为字", "单次读写上限 160 字", "默认端口 8501，命令以 CR 结束"],
             "DM100 / EM100 / W100 / D100",
+            VerifiedOnHardware: false),
+        new(
+            PlcBrand.InovanceH5U,
+            "H5U 系列 (Modbus TCP)",
+            "Modbus TCP (H5U 默认映射)",
+            "IoTClient 1.x",
+            NumericAndString,
+            PlcCapabilities.Standard,
+            ["H5U-1.0"],
+            ["D/R 映射到保持寄存器（D0→0，R0→12288）", "M/X/Y 为位地址（X/Y 八进制编号，X 只读）", "单次读写上限 125/123 字"],
+            "D100 / R100 / M100 / X0 / Y0",
             VerifiedOnHardware: false)
     ];
 

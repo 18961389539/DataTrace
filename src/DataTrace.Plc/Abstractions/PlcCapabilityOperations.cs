@@ -207,10 +207,11 @@ public sealed class PlcCapabilityOperations : IPlcCapabilityOperations
             throw new PlcCapabilityNotSupportedException(Brand, PlcCapability.WriteBit, "驱动声明不支持位地址");
         }
 
-        if (Brand == PlcBrand.ModbusTcp && address.Area is "INPUT" or "DISCRETE")
+        if ((Brand == PlcBrand.ModbusTcp && address.Area is "INPUT" or "DISCRETE")
+            || (Brand == PlcBrand.InovanceH5U && address.Area.Equals("X", StringComparison.OrdinalIgnoreCase)))
         {
             throw new PlcCapabilityNotSupportedException(Brand, PlcCapability.WriteBit,
-                $"{address.Area} 区只读，请改写 COIL/HOLDING 区");
+                $"{address.Area} 区只读，不可写入");
         }
 
         var step = address.OffsetUnit == OffsetUnit.Byte ? 2 : 1;

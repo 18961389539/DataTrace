@@ -7,7 +7,8 @@ public enum PlcBrand
     SiemensS7 = 2,
     ModbusTcp = 3,
     OmronFins = 4,
-    KeyenceKv = 5
+    KeyenceKv = 5,
+    InovanceH5U = 6
 }
 
 public enum PlcDataType

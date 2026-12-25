@@ -307,10 +307,5 @@ public sealed class FileUnprovenDeviceEventStore : IUnprovenDeviceEventStore
     }
 
     private static string SafeFileName(string id)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = id.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
-        var cleaned = new string(chars).Trim();
-        return string.IsNullOrWhiteSpace(cleaned) ? Guid.NewGuid().ToString("N") : cleaned;
-    }
+        => FileNameSanitizer.Clean(id, Guid.NewGuid().ToString("N"));
 }

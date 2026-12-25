@@ -1,6 +1,7 @@
 using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using DataTrace.Application.Runtime;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using Microsoft.Extensions.Logging;
@@ -491,10 +492,5 @@ public sealed class FileSourceReader
     }
 
     private static string SafeToken(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = (value ?? "").Select(ch => invalid.Contains(ch) || ch == '/' || ch == '\\' ? '_' : ch).ToArray();
-        var text = new string(chars).Trim();
-        return text.Length == 0 ? "unknown" : text;
-    }
+        => FileNameSanitizer.Clean(value, "unknown");
 }

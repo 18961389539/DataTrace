@@ -772,18 +772,7 @@ public sealed class FileEmergencyCacheStore : IEmergencyCacheStore
         }
 
         private static string Sanitize(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-            {
-                return "nosn";
-            }
-
-            var invalid = Path.GetInvalidFileNameChars();
-            var chars = value.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
-            return new string(chars).Trim() is { Length: > 0 } cleaned
-                ? cleaned[..Math.Min(cleaned.Length, 48)]
-                : "nosn";
-        }
+            => FileNameSanitizer.Clean(value, "nosn", maxLength: 48);
 
         private sealed record LiveEntry(
             string Id,

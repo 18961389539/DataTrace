@@ -76,6 +76,11 @@ public static class PlcAddressExamples
                 ("W", $"W{SampleOffset}", null),
                 ("FM", $"FM{SampleOffset}", null)
             ],
+            PlcBrand.InovanceH5U =>
+            [
+                ("D", $"D{SampleOffset}", null),
+                ("R", $"R{SampleOffset}", null)
+            ],
             _ => []
         };
 
@@ -137,6 +142,13 @@ public static class PlcAddressExamples
                 ("DM", "DM100.0", "字内位"),
                 ("R", "R0", null)
             ],
+            PlcBrand.InovanceH5U =>
+            [
+                ("M", "M10", null),
+                ("D", "D100.3", "字内位"),
+                ("X", "X0", null),
+                ("Y", "Y0", null)
+            ],
             _ => []
         };
 
@@ -167,6 +179,7 @@ public static class PlcAddressExamples
         PlcBrand.ModbusTcp => "Modbus",
         PlcBrand.OmronFins => "欧姆龙",
         PlcBrand.KeyenceKv => "基恩士 KV",
+        PlcBrand.InovanceH5U => "汇川 H5U",
         _ => brand.ToString()
     };
 

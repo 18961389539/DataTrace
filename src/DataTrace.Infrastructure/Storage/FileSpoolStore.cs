@@ -831,11 +831,7 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
         => value.Length <= maxLength ? value : value[..maxLength];
 
     private static string Sanitize(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = value.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
-        return new string(chars).Trim();
-    }
+        => FileNameSanitizer.ReplaceInvalid(value).Trim();
 
     private static DateTime CreatedAt(string path)
     {

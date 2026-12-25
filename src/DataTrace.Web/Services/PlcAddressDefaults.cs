@@ -35,6 +35,7 @@ public static class PlcAddressDefaults
             PlcBrand.ModbusTcp => (40001 + wordOffset).ToString(),
             PlcBrand.OmronFins => $"D{wordOffset}",
             PlcBrand.KeyenceKv => $"DM{wordOffset}",
+            PlcBrand.InovanceH5U => $"D{wordOffset}",
             _ => $"D{wordOffset}"
         };
 }

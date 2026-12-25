@@ -1,4 +1,5 @@
 using System.Text;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Entities;
 using DataTrace.Plc.Addresses;
 
@@ -164,12 +165,7 @@ public static class PlcAddressMapCsv
     public static string FileName(PlcConnection connection, DateTime? now = null)
     {
         ArgumentNullException.ThrowIfNull(connection);
-        var unsafeChars = Path.GetInvalidFileNameChars();
-        var name = new string((connection.Name ?? "").Select(ch => unsafeChars.Contains(ch) ? '_' : ch).ToArray()).Trim();
-        if (name.Length == 0)
-        {
-            name = $"PLC{connection.Id}";
-        }
+        var name = FileNameSanitizer.Clean(connection.Name, $"PLC{connection.Id}");
 
         return $"PLC地址分配表_{name}_{(now ?? DateTime.Now):yyyyMMdd_HHmmss}.csv";
     }

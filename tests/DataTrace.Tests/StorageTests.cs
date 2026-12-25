@@ -222,6 +222,9 @@ public class CurveFileStoreTests
         Assert.Equal(4, relative.Split('/').Length);
         Assert.DoesNotContain(":", relative);
         Assert.DoesNotContain("\\", relative);
+        Assert.DoesNotContain("?", relative);
+        Assert.Contains("P_000_1", relative);
+        Assert.Contains("ST_030_PD", relative);
         Assert.EndsWith(".curve", relative);
     }
 

@@ -63,19 +63,28 @@ public sealed class FileSourceOwnershipTests
         using var workspace = new TempWorkspace();
         var path = workspace.Path("device", "result.json");
         Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        var station = NewStation(path, DataFileFormat.Json);
+        // 稳定窗口必须足够长，让后台持续写入能覆盖等待期限；这样 Unix 上即使
+        // FileShare 不阻止并发读取，也仍会按"尚未写完"拒绝，而不是解析半截 JSON。
+        var station = NewStation(path, DataFileFormat.Json, stabilityWindowMs: 300);
 
         await using (var writer = new FileStream(path, FileMode.Create, FileAccess.Write, FileShare.ReadWrite))
         {
             await writer.WriteAsync(Encoding.UTF8.GetBytes("""{"force": 12"""));
             await writer.FlushAsync();
 
-            var read = await NewReader(workspace.Path("store"))
+            var reading = NewReader(workspace.Path("store"))
                 .ReadAsync(station, DateTime.Now, "P0001", CancellationToken.None);
+            while (!reading.IsCompleted)
+            {
+                await writer.WriteAsync(Encoding.UTF8.GetBytes(" "));
+                await writer.FlushAsync();
+                await Task.Delay(50);
+            }
 
-            Assert.NotEqual(FileSourceReadStatus.Ok, read.Status);
+            var read = await reading;
+
             Assert.Equal(FileSourceReadStatus.Unstable, read.Status);
-            Assert.Contains("写入", read.Error);
+            Assert.Contains("尚未写完", read.Error);
             Assert.Empty(Directory.Exists(workspace.Path("store", "archive"))
                 ? Directory.GetFiles(workspace.Path("store", "archive"), "*.*", SearchOption.AllDirectories)
                     .Where(file => !file.EndsWith(".meta", StringComparison.OrdinalIgnoreCase))

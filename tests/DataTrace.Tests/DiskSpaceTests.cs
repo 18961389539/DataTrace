@@ -23,6 +23,14 @@ public class DiskSpaceTests
     [Fact]
     public void Unknown_volume_reads_as_null_instead_of_a_large_number()
     {
+        if (!OperatingSystem.IsWindows())
+        {
+            // Unix 没有盘符；任何绝对路径都归到根卷。用带 NUL 的非法路径验证读取失败时
+            // 返回 null，而不是回落到根卷剩余空间。
+            Assert.Null(DiskSpace.FreeMegabytesOf("/tmp/datatrace\0not-a-real-volume"));
+            return;
+        }
+
         // 挑一个本机不存在的盘符，避免 CI 上正好有 Z: 这类巧合。
         char? missing = null;
         foreach (var letter in "ZYXWVUTSRQPONMLKJIHGFEDCBA")

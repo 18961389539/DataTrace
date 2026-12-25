@@ -387,11 +387,7 @@ public sealed class CurveFileStore : ICurveFileStore, IStorageUsageStore
         => value.Length <= maxLength ? value : value[..maxLength];
 
     private static string Sanitize(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = value.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
-        return new string(chars);
-    }
+        => FileNameSanitizer.ReplaceInvalid(value);
 
     /// <summary>
     /// 把写过的每个字节喂给 CRC32 与 SHA-256。与 Crc32.HashToUInt32（对整个文件内容）同值：

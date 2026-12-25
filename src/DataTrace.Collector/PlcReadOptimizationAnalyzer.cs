@@ -44,6 +44,7 @@ public static class PlcBrandCommunicationLimits
                 AddIfMissing(limitations, "偏移单位为字节，ReadPlanBuilder 不做跨请求合簇，调整合并间隙通常不会减少读取块数。");
                 break;
             case PlcBrand.ModbusTcp:
+            case PlcBrand.InovanceH5U:
                 AddIfMissing(limitations, "只读离散/输入区；单次最多 125 字，合并时应避免跨越不连续区或超出从站响应预算。");
                 break;
             case PlcBrand.OmronFins:
@@ -82,6 +83,7 @@ public static class PlcBrandCommunicationLimits
         PlcBrand.MitsubishiMc3E => "三菱 MC 3E",
         PlcBrand.SiemensS7 => "西门子 S7",
         PlcBrand.ModbusTcp => "Modbus TCP",
+        PlcBrand.InovanceH5U => "汇川 H5U (Modbus TCP)",
         PlcBrand.OmronFins => "欧姆龙 FINS",
         PlcBrand.KeyenceKv => "基恩士 KV 上位链路",
         _ => brand.ToString()
@@ -586,6 +588,7 @@ public static class PlcReadOptimizationAnalyzer
     {
         PlcBrand.SiemensS7 => "西门子 S7：字节偏移语义，读计划不做跨请求合簇，合并间隙候选主要用于对比读取字数与分块拆分。",
         PlcBrand.ModbusTcp => "Modbus TCP：单次读取硬上限 125 字，候选计划不会超过该上限。",
+        PlcBrand.InovanceH5U => "汇川 H5U (Modbus TCP)：单次读取硬上限 125 字，候选计划不会超过该上限。",
         PlcBrand.KeyenceKv => "基恩士 KV 上位链路：单次读取硬上限 160 字，ASCII 命令逐条响应。",
         PlcBrand.MitsubishiMc3E => "三菱 MC 3E：单次读取硬上限 960 字，大块读取需关注单次响应耗时。",
         PlcBrand.OmronFins => "欧姆龙 FINS：单次读取硬上限 999 字，大块读取需现场实测确认响应时间。",

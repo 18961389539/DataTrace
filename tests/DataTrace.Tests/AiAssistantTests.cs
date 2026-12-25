@@ -60,6 +60,16 @@ public class AiAssistantTests
     }
 
     [Fact]
+    public void Resolver_Keeps_Relative_Route_Query_On_Every_Platform()
+    {
+        var ctx = AiPageContextResolver.Resolve("/alarms?station=1#latest");
+
+        Assert.Equal(AiPageKind.Alarms, ctx.Page);
+        Assert.Equal("/alarms", ctx.Route);
+        Assert.Equal(1, ctx.StationId);
+    }
+
+    [Fact]
     public void PageContext_Offers_Suggested_Questions()
     {
         var dashboard = AiPageContextResolver.Resolve("/dashboard");

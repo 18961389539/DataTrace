@@ -1,6 +1,7 @@
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using DataTrace.Application.Acquisition;
+using DataTrace.Application.Storage;
 using DataTrace.Domain.Acquisition;
 
 namespace DataTrace.Infrastructure.Storage;
@@ -153,14 +154,5 @@ public sealed class FileAcquisitionCaptureStore : IAcquisitionCaptureStore
     }
 
     private static string SanitizeId(string? id)
-    {
-        if (string.IsNullOrWhiteSpace(id))
-        {
-            return Guid.NewGuid().ToString("N");
-        }
-
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = id.Trim().Where(c => !invalid.Contains(c) && c is not '/' and not '\\').ToArray();
-        return chars.Length == 0 ? Guid.NewGuid().ToString("N") : new string(chars);
-    }
+        => FileNameSanitizer.Clean(id, Guid.NewGuid().ToString("N"));
 }

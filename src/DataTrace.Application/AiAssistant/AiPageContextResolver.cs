@@ -78,13 +78,30 @@ public static class AiPageContextResolver
 
     private static (string Path, string Query) Split(string uri)
     {
-        if (Uri.TryCreate(uri, UriKind.Absolute, out var absolute))
+        // .NET 在 Unix 上会把 "/alarms?station=1" 解析成 file: URI，查询串会丢在
+        // AbsolutePath 之外，因此只有真正的 HTTP(S) 地址才交给 Uri 解析。
+        if (Uri.TryCreate(uri, UriKind.Absolute, out var absolute)
+            && absolute.Scheme is Uri.UriSchemeHttp or Uri.UriSchemeHttps)
         {
             return (absolute.AbsolutePath, absolute.Query.TrimStart('?'));
         }
 
         var idx = uri.IndexOf('?', StringComparison.Ordinal);
-        return idx < 0 ? (uri, string.Empty) : (uri[..idx], uri[(idx + 1)..]);
+        var path = idx < 0 ? uri : uri[..idx];
+        var query = idx < 0 ? string.Empty : uri[(idx + 1)..];
+        var fragment = query.IndexOf('#', StringComparison.Ordinal);
+        if (fragment >= 0)
+        {
+            query = query[..fragment];
+        }
+
+        var pathFragment = path.IndexOf('#', StringComparison.Ordinal);
+        if (pathFragment >= 0)
+        {
+            path = path[..pathFragment];
+        }
+
+        return (path, query);
     }
 
     private static string NormalizePath(string path)

@@ -30,6 +30,11 @@ public static class PlcAddressRanges
     private static readonly PlcAddressRange OmronBit = new(0, WordMax, OffsetUnit.Word, 15, true);
     private static readonly PlcAddressRange KeyenceWord = new(0, WordMax, OffsetUnit.Word, -1, false);
     private static readonly PlcAddressRange KeyenceBit = new(0, WordMax, OffsetUnit.Word, 15, true);
+    private static readonly PlcAddressRange InovanceDWord = new(0, 7999, OffsetUnit.Word, -1, false);
+    private static readonly PlcAddressRange InovanceRWord = new(0, 32767, OffsetUnit.Word, -1, false);
+    private static readonly PlcAddressRange InovanceMBit = new(0, 7999, OffsetUnit.Word, 0, true);
+    private static readonly PlcAddressRange InovanceXYBit = new(0, 255, OffsetUnit.Word, 0, true);
+    private static readonly PlcAddressRange InovanceWordBit = new(0, 32767, OffsetUnit.Word, 15, true);
 
     private static readonly HashSet<string> MitsubishiBitAreas = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -55,6 +60,7 @@ public static class PlcAddressRanges
         PlcBrand.ModbusTcp => ["HOLDING", "INPUT", "COIL", "DISCRETE"],
         PlcBrand.OmronFins => ["DM", "WR", "HR", "AR", "CIO"],
         PlcBrand.KeyenceKv => ["DM", "EM", "FM", "SM", "SD", "W", "Z"],
+        PlcBrand.InovanceH5U => ["D", "R"],
         _ => []
     };
 
@@ -269,6 +275,16 @@ public static class PlcAddressRanges
             case PlcBrand.KeyenceKv:
                 return KeyenceBitAreas.Contains(area) ? KeyenceBit : KeyenceWord;
 
+            case PlcBrand.InovanceH5U:
+                return area.ToUpperInvariant() switch
+                {
+                    "D" => InovanceDWord,
+                    "R" => InovanceRWord,
+                    "M" => InovanceMBit,
+                    "X" or "Y" => InovanceXYBit,
+                    _ => null
+                };
+
             default:
                 return null;
         }
@@ -280,6 +296,7 @@ public static class PlcAddressRanges
         PlcBrand.SiemensS7 => SiemensBit,
         PlcBrand.OmronFins => OmronBit,
         PlcBrand.KeyenceKv => KeyenceBit,
+        PlcBrand.InovanceH5U => InovanceWordBit,
         _ => null
     };
 

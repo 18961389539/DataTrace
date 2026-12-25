@@ -234,6 +234,7 @@ public static class PlcConnectionCapabilityTable
         switch (connection.Brand)
         {
             case PlcBrand.ModbusTcp:
+            case PlcBrand.InovanceH5U:
                 {
                     var station = byte.TryParse(extra, out var parsed) ? parsed : (byte)1;
                     return ($"站号 {station}", station, null, null);

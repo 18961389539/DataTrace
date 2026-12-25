@@ -248,12 +248,7 @@ public sealed class CollectArchiveFileStore : ICollectArchiveStore, IStorageUsag
     }
 
     private static string Sanitize(string value)
-    {
-        var invalid = Path.GetInvalidFileNameChars();
-        var chars = value.Select(ch => invalid.Contains(ch) ? '_' : ch).ToArray();
-        var text = new string(chars).Trim();
-        return text.Length == 0 ? "nopallet" : text;
-    }
+        => FileNameSanitizer.Clean(value, "nopallet");
 
     private static string Truncate(string value, int maxLength)
         => value.Length <= maxLength ? value : value[..maxLength];
