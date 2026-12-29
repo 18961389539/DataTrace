@@ -189,6 +189,85 @@ public class QualityIncidentStoreTests
             store.AddWorkNoteAsync(id, new QualityIncidentActionCommand { ActionTaken = "过期版本写入" }, 6, operatorActor));
     }
 
+    [Fact]
+    public async Task CreateAsync_Covers_CrossMonth_DuplicateClick_CleanedRecord_And_PermissionRevocation()
+    {
+        await using var context = await InfrastructureContext.CreateAsync();
+        var prevMonth = "202611";
+        var crossMonthRecord = Record(77, "20261125-000077", Judgement.Ng);
+        var collectQuery = new FakeCollectQuery
+        {
+            Records = { [(prevMonth, crossMonthRecord.Id)] = crossMonthRecord }
+        };
+
+        var factory = context.Scope.ServiceProvider.GetRequiredService<IDbContextFactory<ConfigDbContext>>();
+        var validator = new ToggleableIdentityValidator { AllowCreate = true };
+        var store = new QualityIncidentStore(factory, collectQuery, new EmptyUserAdministration(), validator: validator);
+        var actor = new QualityIncidentActor("engineer", [AppRoles.Engineer]);
+
+        // 1. Cross-month record (yyyyMM = 202611) + 2. Duplicate click (same RequestId)
+        var reqId = Guid.NewGuid();
+        var req = new CreateQualityIncidentRequest
+        {
+            RequestId = reqId,
+            MonthKey = prevMonth,
+            RecordId = crossMonthRecord.Id,
+            Title = "跨月异常单",
+            Description = "上月记录异常",
+            Severity = QualityIncidentSeverity.Medium
+        };
+        var id1 = await store.CreateAsync(req, actor);
+        var id2 = await store.CreateAsync(req, actor);
+        Assert.Equal(id1, id2);
+
+        // 3. Cleaned-up source record
+        collectQuery.Records.Remove((prevMonth, crossMonthRecord.Id));
+        await Assert.ThrowsAsync<QualityIncidentOperationException>(() =>
+            store.CreateAsync(new CreateQualityIncidentRequest
+            {
+                RequestId = Guid.NewGuid(),
+                MonthKey = prevMonth,
+                RecordId = crossMonthRecord.Id,
+                Title = "跨月异常单",
+                Description = "上月记录异常",
+                Severity = QualityIncidentSeverity.Medium
+            }, actor));
+
+        // 4. Permission revoked
+        collectQuery.Records[(prevMonth, crossMonthRecord.Id)] = crossMonthRecord;
+        validator.AllowCreate = false;
+        await Assert.ThrowsAsync<QualityIncidentOperationException>(() =>
+            store.CreateAsync(new CreateQualityIncidentRequest
+            {
+                RequestId = Guid.NewGuid(),
+                MonthKey = prevMonth,
+                RecordId = crossMonthRecord.Id,
+                Title = "跨月异常单",
+                Description = "上月记录异常",
+                Severity = QualityIncidentSeverity.Medium
+            }, actor));
+    }
+
+    private sealed class ToggleableIdentityValidator : IIdentitySessionValidator
+    {
+        public bool AllowCreate { get; set; } = true;
+
+        public Task<IdentitySessionValidationResult> ValidateAsync(
+            System.Security.Claims.ClaimsPrincipal principal,
+            IReadOnlyCollection<string>? allowedRoles = null,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(IdentitySessionValidationResult.Valid([AppRoles.Engineer], 1));
+
+        public Task<IdentitySessionValidationResult> ValidateActorAsync(
+            string actor,
+            AppPermission? permission = null,
+            CancellationToken cancellationToken = default)
+            => Task.FromResult(
+                permission == AppPermission.QualityIncidentCreate && !AllowCreate
+                    ? IdentitySessionValidationResult.Fail(IdentitySessionState.NotAuthorized, "权限已撤回")
+                    : IdentitySessionValidationResult.Valid([AppRoles.Engineer], 1));
+    }
+
     private static CollectRecord Record(long id, string serial, Judgement judgement)
         => new()
         {

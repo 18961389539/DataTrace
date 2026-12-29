@@ -1379,7 +1379,7 @@ static string FormatAiAnswerTail(DataTrace.Application.AiAssistant.AiAnswer answ
     {
         sb.AppendLine($"- 查询条件：{answer.QueryCriteria}");
     }
-    sb.AppendLine($"- 置信度：{answer.ConfidenceLabel}（{answer.Confidence:P0}）");
+    sb.AppendLine($"- 证据状态：{answer.EvidenceStatusLabel}（{answer.EvidenceStatusDescription}）");
     if (answer.Basis is { Count: > 0 })
     {
         sb.AppendLine($"- 输出依据：{string.Join("；", answer.Basis.Take(4))}");

@@ -324,6 +324,18 @@
             return;
         }
 
+        if (proposal.Kind == "create_quality_incident")
+        {
+            var targetUrl = BuildNewIncidentUrl(proposal);
+            if (OnNavigated.HasDelegate)
+            {
+                await OnNavigated.InvokeAsync();
+            }
+
+            Nav.NavigateTo(targetUrl);
+            return;
+        }
+
         var confirmed = await DialogService.ShowMessageBox(
             title: proposal.Label,
             message: $"{proposal.Description}\n\n确认执行该操作吗？（将写入业务记录与审计日志）",
@@ -360,27 +372,67 @@
                     Toast.Add($"已接手报警 #{alarmId}", Severity.Success);
                 }
             }
-            else if (proposal.Kind == "create_quality_incident")
-            {
-                var incidentId = await QualityIncidents.CreateAsync(
-                    new CreateQualityIncidentRequest
-                    {
-                        RequestId = Guid.NewGuid(),
-                        MonthKey = DateTime.Now.ToString("yyyy-MM"),
-                        Title = proposal.DraftTitle ?? proposal.Label,
-                        Description = proposal.DraftDescription ?? proposal.Description,
-                        StationId = proposal.StationId,
-                        SourceAlarmId = proposal.AlarmId,
-                        Severity = QualityIncidentSeverity.Medium
-                    },
-                    new QualityIncidentActor(userName, roles));
-                Toast.Add($"已创建质量异常单 #{incidentId}", Severity.Success);
-            }
         }
         catch (Exception ex)
         {
             Toast.Add($"执行失败：{ErrorMessages.ToUserMessage(ex)}", Severity.Error);
         }
+    }
+
+    private static string BuildNewIncidentUrl(AiActionProposal proposal)
+    {
+        if (!string.IsNullOrWhiteSpace(proposal.Link)
+            && proposal.Link.StartsWith("/quality/incidents/new", StringComparison.OrdinalIgnoreCase))
+        {
+            return proposal.Link;
+        }
+
+        var query = new List<string>();
+        if (!string.IsNullOrWhiteSpace(proposal.MonthKey) && proposal.RecordId is > 0)
+        {
+            var month = proposal.MonthKey.Trim();
+            if (month.Length == 7 && month[4] == '-')
+            {
+                month = $"{month[..4]}{month[5..]}";
+            }
+
+            if (month.Length == 6 && month.All(char.IsDigit))
+            {
+                query.Add($"month={Uri.EscapeDataString(month)}");
+                query.Add($"recordId={proposal.RecordId.Value}");
+            }
+        }
+
+        if (proposal.AlarmId is > 0)
+        {
+            query.Add($"alarmId={proposal.AlarmId.Value}");
+        }
+
+        if (proposal.StationId is > 0)
+        {
+            query.Add($"stationId={proposal.StationId.Value}");
+        }
+
+        if (!string.IsNullOrWhiteSpace(proposal.SerialNo))
+        {
+            query.Add($"serialNo={Uri.EscapeDataString(proposal.SerialNo)}");
+        }
+
+        var title = proposal.DraftTitle ?? proposal.Label;
+        if (!string.IsNullOrWhiteSpace(title))
+        {
+            query.Add($"title={Uri.EscapeDataString(title)}");
+        }
+
+        var description = proposal.DraftDescription ?? proposal.Description;
+        if (!string.IsNullOrWhiteSpace(description))
+        {
+            query.Add($"description={Uri.EscapeDataString(description)}");
+        }
+
+        return query.Count == 0
+            ? "/quality/incidents/new"
+            : $"/quality/incidents/new?{string.Join("&", query)}";
     }
 
     private async Task AskSuggestionAsync(string suggestion)

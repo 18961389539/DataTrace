@@ -158,7 +158,10 @@ public sealed record AiActionProposal(
     int? StationId = null,
     string? DraftTitle = null,
     string? DraftDescription = null,
-    string? Link = null);
+    string? Link = null,
+    string? MonthKey = null,
+    long? RecordId = null,
+    string? SerialNo = null);
 
 /// <summary>一键查看原始数据链接。</summary>
 public sealed record AiRawDataLink(
@@ -166,7 +169,23 @@ public sealed record AiRawDataLink(
     string Url,
     string Source);
 
-/// <summary>一条助手回答（含可追溯证据、模式/模型版本、Prompt 版本、时间范围、置信度与人工确认边界）。</summary>
+/// <summary>证据可信度状态：防止 AI 将推测原因描述为已确认事实，且不因失败/重复查询虚增。</summary>
+public enum AiEvidenceStatus
+{
+    /// <summary>⚪ 数据不足：无数据、样本不足或查询失败。</summary>
+    InsufficientData = 0,
+
+    /// <summary>🟡 待验证：存在合理推测，但缺少直接证据。</summary>
+    PendingVerification = 1,
+
+    /// <summary>🔵 统计关联：有足够的历史样本和对照数据。</summary>
+    Statistical = 2,
+
+    /// <summary>🟢 已核实：原始记录能够直接证明。</summary>
+    Verified = 3
+}
+
+/// <summary>一条助手回答（含可追溯证据、模式/模型版本、Prompt 版本、时间范围、证据状态与人工确认边界）。</summary>
 public sealed record AiAnswer(
     string Text,
     IReadOnlyList<AiEvidence> Evidence,
@@ -186,9 +205,32 @@ public sealed record AiAnswer(
     bool FallbackFromModel = false,
     double Confidence = 0.0,
     IReadOnlyList<AiRawDataLink>? RawDataLinks = null,
-    bool RequiresHumanConfirmation = true)
+    bool RequiresHumanConfirmation = true,
+    AiEvidenceStatus EvidenceStatus = AiEvidenceStatus.PendingVerification)
 {
-    public string ConfidenceLabel => Confidence >= 0.8 ? "高" : (Confidence >= 0.5 ? "中" : "低");
+    public string EvidenceStatusLabel => EvidenceStatus switch
+    {
+        AiEvidenceStatus.Verified => "🟢 已核实",
+        AiEvidenceStatus.Statistical => "🔵 统计关联",
+        AiEvidenceStatus.PendingVerification => "🟡 待验证",
+        _ => "⚪ 数据不足"
+    };
+
+    public string EvidenceStatusDescription => EvidenceStatus switch
+    {
+        AiEvidenceStatus.Verified => "原始记录能够直接证明",
+        AiEvidenceStatus.Statistical => "有足够的历史样本和对照数据",
+        AiEvidenceStatus.PendingVerification => "存在合理推测，但缺少直接证据",
+        _ => "无数据、样本不足或查询失败"
+    };
+
+    public string ConfidenceLabel => EvidenceStatus switch
+    {
+        AiEvidenceStatus.Verified => "已核实",
+        AiEvidenceStatus.Statistical => "统计关联",
+        AiEvidenceStatus.PendingVerification => "待验证",
+        _ => "数据不足"
+    };
 
     /// <summary>权限与安全提示，界面固定展示。</summary>
     public string SafetyNote
@@ -257,6 +299,7 @@ public static class AiPermissionPolicy
         "list_work_orders",
         "get_operational_config",
         "get_mes_outbox_status",
+        "reconcile_mes_pieces",
         "get_collection_diagnostics",
         "list_quality_incidents",
         "get_quality_incident",
@@ -273,6 +316,27 @@ public static class AiPermissionPolicy
         "get_line_status",
         "trace_product",
         "search_fault_kb",
+        "analyze_alarm_root_cause",
+        "analyze_work_order_capacity",
+        "analyze_quality_trend_and_8d",
+        "generate_shift_handover_report",
+        "backtest_config_change",
+        "explain_product_ng",
+        "get_piece_yield",
+        "analyze_tag_configuration",
+        "suggest_tag_scale",
+        "backtest_configuration",
+        "analyze_alarm_cluster",
+        "diagnose_station",
+        "get_mes_differences",
+        "get_work_order_progress",
+        "analyze_production_loss",
+        "analyze_defect_causes",
+        "get_trend_prediction",
+        "generate_8d_draft",
+        "get_shift_handover",
+        "get_data_quality_report",
+        "compare_config_versions",
         "propose_config_draft",
         "propose_action"
     ];

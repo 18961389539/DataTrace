@@ -33,6 +33,16 @@ public sealed record AiDataSnapshot
 
     public double? YesterdayOutput { get; init; }
 
+    public int? TodayOk { get; init; }
+
+    public int? TodayNg { get; init; }
+
+    public int? TodayQualityNg { get; init; }
+
+    public int? TodayCollectNg { get; init; }
+
+    public int? TodayNone { get; init; }
+
     public double? FirstPassYield { get; init; }
 
     public IReadOnlyList<string> TopStationsByAlarm { get; init; } = [];
@@ -44,7 +54,55 @@ public sealed record AiDataSnapshot
     public DateTime? DataRangeTo { get; init; }
 
     public string? QueryCriteria { get; init; }
+
+    public AiProductDiagnostic? ProductDiagnostic { get; init; }
+
+    public AiAlarmCorrelationSummary? AlarmCorrelation { get; init; }
+
+    public AiMesReconciliationSummary? MesReconciliation { get; init; }
 }
+
+public sealed record AiMesReconciliationSummary(
+    int LocalOutput,
+    int Booked,
+    int TotalGap,
+    IReadOnlyList<(string Reason, int Count)> Breakdown);
+
+public sealed record AiAlarmCorrelationSummary(
+    int ClusterCount,
+    int MergedOccurrences,
+    string? FirstAlarmText,
+    string? PrimaryRootAlarmText,
+    int SubordinateCount);
+
+public sealed record AiProductParameterRow(
+    string TagName,
+    string ValueText,
+    string LimitText,
+    bool IsOutOfLimit,
+    string? ExceedText);
+
+public sealed record AiProductDiagnostic(
+    string SerialNo,
+    string RecipeCode,
+    string FirstPassText,
+    string FinalText,
+    int ReworkCount,
+    int RetestCount,
+    string JudgementExplanation,
+    string? FirstNgStationCode,
+    string? FirstNgStationName,
+    string? FirstNgMonthKey,
+    long? FirstNgRecordId,
+    IReadOnlyList<AiProductParameterRow> FirstNgParameters,
+    int SameRecipeSampleCount,
+    int SameTagNgCount,
+    int AlarmCount,
+    int QualityIncidentCount,
+    string MesStatusText,
+    int? IntegrityScore,
+    string? IntegrityGrade,
+    bool HasCurves);
 
 /// <summary>意图分类：把用户问题映射到取证与回答模板。</summary>
 public enum AiIntent
@@ -147,7 +205,7 @@ public static class AiRuleEngine
     public static AiAnswer Answer(AiIntent intent, AiDataSnapshot data, AiPageContext page)
     {
         var evidence = BuildEvidence(intent, data);
-        var actions = BuildActions(intent, page);
+        var actions = BuildActions(intent, page, data);
         var text = BuildText(intent, data, page);
         var caution = BuildCaution(intent, data);
         var from = data.DataRangeFrom ?? data.GeneratedAt.Date.AddDays(-1);
@@ -156,7 +214,8 @@ public static class AiRuleEngine
         var queryCriteria = string.IsNullOrWhiteSpace(data.QueryCriteria) ? page.Describe() : data.QueryCriteria;
         var basis = evidence.Select(e => $"[{e.Source}] {e.Title}：{e.Summary}").ToList();
         var rawLinks = BuildRawDataLinks(evidence, actions);
-        var confidence = ComputeRuleConfidence(evidence, data);
+        var evidenceStatus = ComputeRuleEvidenceStatus(intent, data);
+        var confidence = ConfidenceForStatus(evidenceStatus);
         var requiresConfirm = intent is AiIntent.ScaleIssue or AiIntent.StationConfig or AiIntent.AlarmCorrelation or AiIntent.PriorityIssues;
 
         return new AiAnswer(
@@ -176,8 +235,17 @@ public static class AiRuleEngine
             FallbackFromModel: false,
             Confidence: confidence,
             RawDataLinks: rawLinks,
-            RequiresHumanConfirmation: requiresConfirm);
+            RequiresHumanConfirmation: requiresConfirm,
+            EvidenceStatus: evidenceStatus);
     }
+
+    public static double ConfidenceForStatus(AiEvidenceStatus status) => status switch
+    {
+        AiEvidenceStatus.Verified => 0.92,
+        AiEvidenceStatus.Statistical => 0.78,
+        AiEvidenceStatus.PendingVerification => 0.50,
+        _ => 0.25
+    };
 
     public static IReadOnlyList<AiRawDataLink> BuildRawDataLinks(
         IReadOnlyList<AiEvidence> evidence,
@@ -204,15 +272,26 @@ public static class AiRuleEngine
         return links;
     }
 
-    private static double ComputeRuleConfidence(IReadOnlyList<AiEvidence> evidence, AiDataSnapshot data)
+    private static AiEvidenceStatus ComputeRuleEvidenceStatus(AiIntent intent, AiDataSnapshot data)
     {
-        var score = 0.65 + Math.Min(0.25, evidence.Count * 0.05);
-        if (data.Notes.Any(n => n.Contains("失败", StringComparison.Ordinal) || n.Contains("未返回", StringComparison.Ordinal)))
+        var hasErrors = data.Notes.Any(n => n.Contains("失败", StringComparison.Ordinal) || n.Contains("未返回", StringComparison.Ordinal));
+        var hasOutputData = (data.TodayOutput ?? 0) > 0 || (data.YesterdayOutput ?? 0) > 0;
+        if (hasErrors && !hasOutputData && data.StationCount == 0)
         {
-            score -= 0.15;
+            return AiEvidenceStatus.InsufficientData;
         }
 
-        return Math.Round(Math.Clamp(score, 0.25, 0.95), 2);
+        return intent switch
+        {
+            AiIntent.ProductNg when data.ProductDiagnostic is not null => AiEvidenceStatus.Verified,
+            AiIntent.ProductionDrop or AiIntent.QualityTrend => hasOutputData
+                ? AiEvidenceStatus.Statistical
+                : AiEvidenceStatus.InsufficientData,
+            AiIntent.AlarmCorrelation or AiIntent.MesUpload => (data.AlarmCount > 0 || data.MesPendingCount > 0 || data.MesDeadLetterCount > 0)
+                ? AiEvidenceStatus.Verified
+                : AiEvidenceStatus.Statistical,
+            _ => AiEvidenceStatus.PendingVerification
+        };
     }
 
     private static string BuildText(AiIntent intent, AiDataSnapshot data, AiPageContext page)
@@ -221,19 +300,19 @@ public static class AiRuleEngine
         switch (intent)
         {
             case AiIntent.ProductionDrop:
-                sb.AppendLine("产量变化可以从三处核实（以下为真实计数，不是估算）：");
+                sb.AppendLine("产量变化可以从三处核实（以下为整件真实计数，不是估算）：");
                 if (data.TodayOutput is { } today && data.YesterdayOutput is { } yesterday)
                 {
                     var delta = today - yesterday;
                     var pct = Math.Abs(yesterday) < 1e-9 ? 0 : delta / yesterday * 100;
-                    sb.AppendLine($"1. 产量：今日 {today:0}，昨日 {yesterday:0}，差 {delta:0}（{pct:0.0}%）");
+                    sb.AppendLine($"1. 整件产量：今日 {today:0} 件，昨日 {yesterday:0} 件，差 {delta:0} 件（{pct:0.0}%）");
                 }
                 else
                 {
                     sb.AppendLine("1. 产量对比：区间数据未返回，请到「报表」选今天与昨天。");
                 }
 
-                sb.AppendLine($"2. 直通率：{(data.FirstPassYield is { } fp ? fp.ToString("P1") : "未返回")}；采集失败率 {data.CollectFailureRate:P1}（失败件不算质量不良，但会掉产量）。");
+                sb.AppendLine($"2. 整件直通率：{(data.FirstPassYield is { } fp ? fp.ToString("P1") : "未返回")}{FormatBreakdown(data)}；采集失败率 {data.CollectFailureRate:P1}（采集失败不算质量不良，但会掉产量）。");
                 sb.AppendLine($"3. 报警集中在：{(data.TopStationsByAlarm.Count > 0 ? string.Join("、", data.TopStationsByAlarm.Take(3)) : "无集中站")}；未接手 {data.UnacknowledgedAlarmCount} 条。");
                 sb.AppendLine("建议顺序：先看采集失败与停线，再看某站报警，最后看不良 Top。");
                 break;
@@ -277,20 +356,68 @@ public static class AiRuleEngine
 
             case AiIntent.AlarmCorrelation:
                 sb.AppendLine($"报警共 {data.AlarmCount} 条，未接手 {data.UnacknowledgedAlarmCount} 条。");
-                sb.AppendLine(data.TopStationsByAlarm.Count > 0
-                    ? $"集中在：{string.Join("、", data.TopStationsByAlarm.Take(5))}。"
-                    : "未见明显集中工站。");
-                sb.AppendLine("判断共同原因时对齐时间窗：先看同站设备报警，再看采集逾期/心跳，最后看质量异常单是否同一时间段。");
+                if (data.AlarmCorrelation is { } corr)
+                {
+                    sb.AppendLine($"- 聚类与合并：归为 {corr.ClusterCount} 个故障簇（累计触发 {corr.MergedOccurrences} 次，含从属报警 {corr.SubordinateCount} 条）。");
+                    if (!string.IsNullOrWhiteSpace(corr.FirstAlarmText))
+                    {
+                        sb.AppendLine($"- 首发报警：{corr.FirstAlarmText}");
+                    }
+
+                    if (!string.IsNullOrWhiteSpace(corr.PrimaryRootAlarmText))
+                    {
+                        sb.AppendLine($"- 主根因报警：{corr.PrimaryRootAlarmText}");
+                    }
+                }
+                else
+                {
+                    sb.AppendLine(data.TopStationsByAlarm.Count > 0
+                        ? $"集中在：{string.Join("、", data.TopStationsByAlarm.Take(5))}。"
+                        : "未见明显集中工站。");
+                }
+
+                sb.AppendLine("推荐排查顺序：1. 主根因报警（PLC通信/采集超时优先） → 2. 故障前配置变更 → 3. 采集与 MES 积压 → 4. 恢复后核对最近记录与质量指标。");
                 break;
 
             case AiIntent.ProductNg:
-                sb.AppendLine("产品不合格排查（结论必须落到原始记录）：");
-                sb.AppendLine("1. 记录明细里看「判定解释」与超限点位（含采集当时限值快照）。");
-                sb.AppendLine("2. 对比同型号历史：是单件尖峰还是整段漂移。");
-                sb.AppendLine($"3. 未关闭质量异常 {data.QualityIncidentOpenCount} 件，可对照是否同一工站/点位。");
-                if (page.SerialNo is not null)
+                if (data.ProductDiagnostic is { } diag)
                 {
-                    sb.AppendLine($"当前产品：{page.SerialNo}。");
+                    sb.AppendLine($"**产品 {diag.SerialNo}（型号 {(string.IsNullOrWhiteSpace(diag.RecipeCode) ? "未指定" : diag.RecipeCode)}）单件深度诊断：**");
+                    sb.AppendLine($"- 判定履历：首次 {diag.FirstPassText}，最终 {diag.FinalText}（返工 {diag.ReworkCount} 次，复测 {diag.RetestCount} 次）；{diag.JudgementExplanation}");
+                    if (!string.IsNullOrWhiteSpace(diag.FirstNgStationCode))
+                    {
+                        sb.AppendLine($"- 首次异常工站：{diag.FirstNgStationCode} {diag.FirstNgStationName}");
+                    }
+
+                    if (diag.FirstNgParameters.Count > 0)
+                    {
+                        sb.AppendLine("- 关键参数对比：");
+                        foreach (var p in diag.FirstNgParameters.Take(8))
+                        {
+                            var flag = p.IsOutOfLimit ? $"NG（{p.ExceedText ?? "超限"}）" : "OK";
+                            sb.AppendLine($"  · {p.TagName}：实测 {p.ValueText}，规格 {p.LimitText} → {flag}");
+                        }
+                    }
+
+                    if (diag.SameRecipeSampleCount > 0)
+                    {
+                        sb.AppendLine($"- 同型号历史分布：近 {diag.SameRecipeSampleCount} 件中，有 {diag.SameTagNgCount} 件出现相同异常。");
+                    }
+
+                    sb.AppendLine($"- 关联与状态：报警 {diag.AlarmCount} 条，质量异常单 {diag.QualityIncidentCount} 个，MES 上传：{diag.MesStatusText}" +
+                                  (diag.IntegrityScore is { } score ? $"，追溯完整性 {score} 分（{diag.IntegrityGrade}）" : "") + "。");
+                    sb.AppendLine("具体物理原因仍需现场验证。");
+                }
+                else
+                {
+                    sb.AppendLine("产品不合格排查（结论必须落到原始记录）：");
+                    sb.AppendLine("1. 记录明细里看「判定解释」与超限点位（含采集当时限值快照）。");
+                    sb.AppendLine("2. 对比同型号历史：是单件尖峰还是整段漂移。");
+                    sb.AppendLine($"3. 未关闭质量异常 {data.QualityIncidentOpenCount} 件，可对照是否同一工站/点位。");
+                    if (page.SerialNo is not null)
+                    {
+                        sb.AppendLine($"当前产品：{page.SerialNo}。");
+                    }
                 }
 
                 break;
@@ -304,15 +431,24 @@ public static class AiRuleEngine
 
             case AiIntent.QualityTrend:
                 sb.AppendLine("看参数是否恶化：");
-                sb.AppendLine($"1. 直通率 {(data.FirstPassYield is { } y ? y.ToString("P1") : "未返回")}，采集失败率 {data.CollectFailureRate:P1}。");
+                sb.AppendLine($"1. 整件直通率 {(data.FirstPassYield is { } y ? y.ToString("P1") : "未返回")}{FormatBreakdown(data)}，采集失败率 {data.CollectFailureRate:P1}。");
                 sb.AppendLine("2. 「报表」→ 趋势 / 过程能力：关注均值漂移、Cpk 下降、预警带占比。");
                 sb.AppendLine("3. 限值变更会打断趋势，解释 Cpk 时先对齐型号与限值版本。");
                 break;
 
             case AiIntent.MesUpload:
                 sb.AppendLine($"MES 出站：待推送 {data.MesPendingCount}，死信 {data.MesDeadLetterCount}。");
+                if (data.MesReconciliation is { } recon)
+                {
+                    sb.AppendLine($"逐件对账（近 24 小时）：本地产出 {recon.LocalOutput} 件，MES 已入账 {recon.Booked} 件，差异 {recon.TotalGap} 件。");
+                    if (recon.Breakdown.Count > 0)
+                    {
+                        sb.AppendLine("差异原因分布：" + string.Join("、", recon.Breakdown.Select(b => $"{b.Reason} {b.Count} 件")) + "。");
+                    }
+                }
+
                 sb.AppendLine("未成功上传的常见原因：网络/超时、4xx 参数错误、结构化回执拒收、需人工核对。");
-                sb.AppendLine("到「MES 对账」按状态筛选死信与人工核对，导出明细后逐条看 CustomerReceiptNo / 错误码。");
+                sb.AppendLine("到「MES 对账」可按 SN、工单、回执状态、失败原因及下次重试时间逐件核查。");
                 break;
 
             case AiIntent.PriorityIssues:
@@ -350,8 +486,8 @@ public static class AiRuleEngine
 
         if (intent is AiIntent.ProductionDrop or AiIntent.QualityTrend or AiIntent.General)
         {
-            list.Add(new AiEvidence("get_report", "产量与直通率",
-                $"今日 {data.TodayOutput?.ToString("0") ?? "—"} / 昨日 {data.YesterdayOutput?.ToString("0") ?? "—"}，直通率 {(data.FirstPassYield is { } y ? y.ToString("P1") : "—")}",
+            list.Add(new AiEvidence("get_report", "整件产量与直通率",
+                $"今日 {data.TodayOutput?.ToString("0") ?? "—"} 件 / 昨日 {data.YesterdayOutput?.ToString("0") ?? "—"} 件，直通率 {(data.FirstPassYield is { } y ? y.ToString("P1") : "—")}{FormatBreakdown(data)}",
                 "/reports"));
         }
 
@@ -386,8 +522,58 @@ public static class AiRuleEngine
         return list;
     }
 
-    private static IReadOnlyList<AiSuggestedAction> BuildActions(AiIntent intent, AiPageContext page)
+    private static string FormatBreakdown(AiDataSnapshot data)
     {
+        if (data.TodayOk is not { } ok || data.TodayNg is not { } ng)
+        {
+            return "";
+        }
+
+        var parts = new List<string> { $"OK {ok} 件" };
+        if (data.TodayQualityNg is { } qNg && data.TodayCollectNg is { } cNg)
+        {
+            parts.Add($"质量 NG {qNg} 件");
+            parts.Add($"采集失败 {cNg} 件");
+        }
+        else
+        {
+            parts.Add($"NG {ng} 件");
+        }
+
+        if (data.TodayNone is { } none && none > 0)
+        {
+            parts.Add($"未判定 {none} 件");
+        }
+
+        return $"（{string.Join("、", parts)}）";
+    }
+
+    private static IReadOnlyList<AiSuggestedAction> BuildActions(AiIntent intent, AiPageContext page, AiDataSnapshot data)
+    {
+        if (intent == AiIntent.ProductNg && data.ProductDiagnostic is { } diag)
+        {
+            var list = new List<AiSuggestedAction>();
+            if (!string.IsNullOrWhiteSpace(diag.FirstNgMonthKey) && diag.FirstNgRecordId is > 0)
+            {
+                list.Add(new AiSuggestedAction("查看原始记录", "navigate", $"/query/{diag.FirstNgMonthKey}/{diag.FirstNgRecordId}"));
+                if (diag.HasCurves)
+                {
+                    list.Add(new AiSuggestedAction("对比正常曲线", "navigate", "/curve-analysis"));
+                }
+
+                list.Add(new AiSuggestedAction(
+                    "创建异常单草稿",
+                    "navigate",
+                    $"/quality/incidents/new?month={diag.FirstNgMonthKey}&recordId={diag.FirstNgRecordId}&serialNo={Uri.EscapeDataString(diag.SerialNo)}"));
+            }
+            else
+            {
+                list.Add(new AiSuggestedAction("打开产品追溯", "navigate", $"/product-trace?sn={Uri.EscapeDataString(diag.SerialNo)}"));
+            }
+
+            return list;
+        }
+
         return intent switch
         {
             AiIntent.ProductionDrop =>

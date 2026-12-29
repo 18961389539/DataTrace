@@ -1,0 +1,111 @@
+@namespace DataTrace.Web.Components.Dialogs
+
+@using DataTrace.Application.Diagnostics
+
+<section class="dt-tag-editor-card" aria-label="AI 点位配置助手">
+    <div class="d-flex align-center justify-space-between flex-wrap gap-2 mb-2">
+        <h3 class="dt-tag-editor-card-title mb-0">AI 点位配置助手</h3>
+        @if (Owner._aiAdvice is { } advice)
+        {
+            <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined">@advice.EvidenceStatusLabel</MudChip>
+        }
+    </div>
+
+    <MudStack Row="true" Spacing="1" Class="flex-wrap mb-2">
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="@Owner._aiBusy"
+                   OnClick="Owner.RunAiCheckCurrentConfig">AI检查当前配置</MudButton>
+        @if (!Owner.IsComputed)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="@Owner._aiBusy"
+                       OnClick="Owner.RunAiAnalyzeTrialReadAsync">AI分析试读结果</MudButton>
+        }
+        @if (!Owner.IsFileSource && Owner.IsNumeric && !Owner.IsComputed)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="@Owner._aiBusy"
+                       OnClick="Owner.RunAiRecommendScaleAsync">AI推荐倍率</MudButton>
+        }
+        @if (!Owner.IsFileSource && !Owner.IsComputed)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="@Owner._aiBusy"
+                       OnClick="Owner.RunAiCheckAddressConflict">AI检查地址冲突</MudButton>
+        }
+        @if (Owner.ShowSpecLimits)
+        {
+            <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Primary" Disabled="@Owner._aiBusy"
+                       OnClick="Owner.RunAiCheckLimits">AI检查限值</MudButton>
+        }
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary" Disabled="@Owner._aiBusy"
+                   OnClick="Owner.ToggleTagTableImporter">AI识别点表</MudButton>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Secondary" Disabled="@Owner._aiBusy"
+                   OnClick="Owner.RunAiBacktestAsync">AI历史回测</MudButton>
+    </MudStack>
+
+    @if (Owner._showTagTableImporter)
+    {
+        <MudPaper Outlined="true" Class="pa-3 mb-2">
+            <MudTextField T="string" @bind-Value="Owner._tagTableRawText" Lines="3" Variant="Variant.Outlined" Margin="Margin.Dense"
+                          Label="粘贴点表文本（支持逗号/Tab/空格分隔：名称, 地址, 类型, 倍率, 单位, 下限, 上限）" />
+            @if (!string.IsNullOrWhiteSpace(Owner._tagTableParseError))
+            {
+                <MudText Typo="Typo.caption" Color="Color.Error" Class="d-block mt-1">@Owner._tagTableParseError</MudText>
+            }
+            <MudStack Row="true" Spacing="1" Class="mt-2">
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" OnClick="Owner.ApplyTagTableDraft">填入当前草稿</MudButton>
+                <MudButton Size="Size.Small" Variant="Variant.Text" OnClick="Owner.ToggleTagTableImporter">收起</MudButton>
+            </MudStack>
+        </MudPaper>
+    }
+
+    @if (Owner._aiAdvice is { } result)
+    {
+        <MudAlert Severity="Severity.Info" Variant="Variant.Outlined" Dense="true" Class="mt-1">
+            <MudText Typo="Typo.subtitle2">@result.ActionTitle：@result.Summary</MudText>
+            @if (result.Findings.Count > 0)
+            {
+                <ul class="mt-1 mb-1 pl-4">
+                    @foreach (var item in result.Findings)
+                    {
+                        <li>@item</li>
+                    }
+                </ul>
+            }
+            @if (result.ComparisonRows.Count > 0)
+            {
+                <MudSimpleTable Dense="true" Bordered="true" Class="mt-2 mb-1">
+                    <thead>
+                        <tr>
+                            <th>项目</th>
+                            <th>当前配置</th>
+                            <th>AI 候选建议</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        @foreach (var row in result.ComparisonRows)
+                        {
+                            <tr>
+                                <td>@row.Item</td>
+                                <td>@row.CurrentValue</td>
+                                <td>@row.SuggestedValue</td>
+                            </tr>
+                        }
+                    </tbody>
+                </MudSimpleTable>
+            }
+            @if (result.SuggestedScale is { } recScale)
+            {
+                <MudButton Size="Size.Small" Variant="Variant.Filled" Color="Color.Primary" Class="mt-1"
+                           OnClick="@(() => Owner.ApplySuggestedScale(recScale))">
+                    应用候选倍率 @recScale.ToString("0.######") 到草稿
+                </MudButton>
+            }
+            @if (!string.IsNullOrWhiteSpace(result.Caution))
+            {
+                <MudText Typo="Typo.caption" Class="d-block dt-muted mt-1">@result.Caution</MudText>
+            }
+        </MudAlert>
+    }
+</section>
+
+@code {
+    [Parameter, EditorRequired] public TagEditDialog Owner { get; set; } = default!;
+}

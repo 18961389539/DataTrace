@@ -296,6 +296,18 @@ else
     [SupplyParameterFromQuery(Name = "alarmId")]
     public long? AlarmId { get; set; }
 
+    [SupplyParameterFromQuery(Name = "stationId")]
+    public int? InitialStationId { get; set; }
+
+    [SupplyParameterFromQuery(Name = "serialNo")]
+    public string? InitialSerialNo { get; set; }
+
+    [SupplyParameterFromQuery(Name = "title")]
+    public string? InitialTitle { get; set; }
+
+    [SupplyParameterFromQuery(Name = "description")]
+    public string? InitialDescription { get; set; }
+
     private CollectRecord? _source;
     private AlarmIncidentDraft? _sourceAlarm;
     private bool _loaded;
@@ -404,6 +416,16 @@ else
         {
             _workOrders = [];
         }
+        if (InitialStationId is > 0 && _searchStationId is null)
+        {
+            _searchStationId = InitialStationId;
+        }
+
+        if (!string.IsNullOrWhiteSpace(InitialSerialNo) && string.IsNullOrWhiteSpace(_searchSerial))
+        {
+            _searchSerial = InitialSerialNo.Trim();
+        }
+
         if (AlarmId is > 0)
         {
             await LoadQualityAlarmAsync(AlarmId.Value);
@@ -641,8 +663,23 @@ else
             await RefreshCanWorkAsync();
             if (string.IsNullOrWhiteSpace(_title))
             {
-                _title = $"{_source.StationCode}质量异常";
+                if (!string.IsNullOrWhiteSpace(InitialTitle))
+                {
+                    var trimmedTitle = InitialTitle.Trim();
+                    _title = trimmedTitle.Length > 120 ? trimmedTitle[..120] : trimmedTitle;
+                }
+                else
+                {
+                    _title = $"{_source.StationCode}质量异常";
+                }
             }
+
+            if (string.IsNullOrWhiteSpace(_description) && !string.IsNullOrWhiteSpace(InitialDescription))
+            {
+                var trimmedDesc = InitialDescription.Trim();
+                _description = trimmedDesc.Length > 2000 ? trimmedDesc[..2000] : trimmedDesc;
+            }
+
             _initialTitle = $"{_source.StationCode}质量异常";
             _draftSnapshot ??= DefaultDraftSnapshot();
             await RestoreDraftAsync();

@@ -1789,9 +1789,23 @@ private async Task OnStationChanged(int? stationId)
                     var aiService = Services.GetService<DataTrace.Application.AiAssistant.IAiAssistantService>();
                     if (aiService is not null)
                     {
+                        var totalPieces = _fpy.Sum(x => x.Total);
+                        var totalOk = _fpy.Sum(x => x.Ok);
+                        var totalQualityNg = _fpy.Sum(x => x.QualityNg);
+                        var totalCollectNg = _fpy.Sum(x => x.CollectNg);
+                        var totalNone = _fpy.Sum(x => x.None);
+                        var stationCode = _stationId is { } sid
+                            ? _stations.FirstOrDefault(s => s.Id == sid)?.Code
+                            : null;
+                        var pageCtx = DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve("/reports") with
+                        {
+                            StationId = _stationId,
+                            StationCode = stationCode,
+                            RecipeCode = _recipeFilter
+                        };
                         var aiAnswer = await aiService.AskAsync(new DataTrace.Application.AiAssistant.AiChatRequest(
-                            Question: $"请为区间 {DateRangeFilter.Format(_from, _to)}（合计 {_fpy.Sum(x => x.Total)} 条，OK {_fpy.Sum(x => x.Ok)} 条）生成不超过 220 字的纯文本质量管理摘要，包含产能、直通率、主要异常与建议。",
-                            Page: DataTrace.Application.AiAssistant.AiPageContextResolver.Resolve("/reports"),
+                            Question: $"请为区间 {DateRangeFilter.Format(_from, _to)}（整件合计 {totalPieces} 件，OK {totalOk} 件，质量 NG {totalQualityNg} 件，采集失败 {totalCollectNg} 件，未判定 {totalNone} 件）生成不超过 220 字的纯文本质量管理摘要，包含产能、直通率、主要异常与建议。",
+                            Page: pageCtx,
                             History: []));
                         model = model with { AiSummary = aiAnswer.Text };
                     }
