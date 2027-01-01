@@ -138,7 +138,8 @@ public sealed record ProductMeasurementItem(
     string? LimitSource,
     string? RuleVersion,
     string? Quality,
-    string? QualityReason)
+    string? QualityReason,
+    TagPurpose? Purpose = null)
 {
     public string DisplayValue => NumericValue is { } numeric
         ? $"{numeric:0.####}{(string.IsNullOrWhiteSpace(Unit) ? "" : " " + Unit)}"

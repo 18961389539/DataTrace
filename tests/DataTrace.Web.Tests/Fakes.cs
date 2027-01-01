@@ -584,6 +584,22 @@ public sealed class DialogSpy
                 return Task.FromResult(PromptResult);
             });
 
+        Mock.Setup(d => d.ShowAsync<QualityIncidentUnsavedDialog>(
+                It.IsAny<string>(),
+                It.IsAny<DialogParameters>(),
+                It.IsAny<DialogOptions>()))
+            .Returns((string title, DialogParameters parameters, DialogOptions _) =>
+            {
+                lock (Shown)
+                {
+                    Shown.Add((title, parameters));
+                }
+
+                var reference = new Mock<IDialogReference>();
+                reference.SetupGet(r => r.Result).Returns(() => Task.FromResult(DialogResult));
+                return Task.FromResult(reference.Object);
+            });
+
         Mock.Setup(d => d.ShowAsync<PlcReadTestDialog>(
                 It.IsAny<string>(),
                 It.IsAny<DialogParameters>(),

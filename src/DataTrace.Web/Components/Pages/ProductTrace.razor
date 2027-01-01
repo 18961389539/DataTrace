@@ -304,6 +304,21 @@ else if (_dossier is { } dossier)
                 <MudText Typo="Typo.caption" Class="dt-muted">生成于 @dossier.GeneratedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudText>
             </MudStack>
             <MudText Typo="Typo.body2" Class="dt-muted mt-2">@dossier.BasicInfo.Judgement.Explanation</MudText>
+            @{
+                var coverage = BuildDossierCoverage(dossier);
+            }
+            <div class="mt-2" data-testid="dossier-ok-boundary">
+                <MudText Typo="Typo.caption"><span class="dt-muted">工序完成度</span> @coverage.ProcessText</MudText>
+                <MudText Typo="Typo.caption"><span class="dt-muted">参与判定的检查范围</span> @coverage.JudgementScopeText</MudText>
+                <MudText Typo="Typo.caption"><span class="dt-muted">未判定原因</span> @coverage.UnjudgedReasonText</MudText>
+                @if (dossier.BasicInfo.Judgement.Final == Judgement.Ok)
+                {
+                    <MudText Typo="Typo.body2" Class="mt-1" data-testid="dossier-ok-boundary-text">@coverage.OkBoundaryText</MudText>
+                }
+                <MudText Typo="Typo.caption" Class="d-block">标识字段 @coverage.IdentityFieldCount 项：仅用于识别追溯，不参与质量判定。</MudText>
+                <MudText Typo="Typo.caption" Class="d-block">非质量字段 @coverage.NonQualityFieldCount 项：诊断或状态信息，不参与质量判定。</MudText>
+                <MudText Typo="Typo.caption" Class="d-block">应判定但缺失 @coverage.MissingJudgementFieldCount 项：已配置检查项，但采集值为空。</MudText>
+            </div>
         </MudPaper>
 
         @if (dossier.IntegrityScore is { } integrity)

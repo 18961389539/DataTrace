@@ -10,7 +10,7 @@
     </DialogContent>
     <DialogActions>
         <MudButton OnClick="@(() => Close("continue"))">继续编辑</MudButton>
-        <MudButton Color="Color.Warning" OnClick="@(() => Close("discard"))">放弃修改</MudButton>
+        <MudButton Color="Color.Warning" OnClick="@(() => Close("discard"))">放弃</MudButton>
         <MudButton Color="Color.Primary" Variant="Variant.Filled" Disabled="@(!CanSave)"
                    OnClick="@(() => Close("draft"))">@SaveText</MudButton>
     </DialogActions>

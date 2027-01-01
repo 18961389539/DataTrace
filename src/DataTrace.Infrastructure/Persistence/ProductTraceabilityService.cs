@@ -881,7 +881,8 @@ public sealed class ProductTraceabilityService : IProductTraceabilityService
             tag.LimitSource,
             tag.RuleVersion,
             tag.Quality.ToString(),
-            tag.QualityReason);
+            tag.QualityReason,
+            tag.PurposeSnapshot);
 
     private static List<ProductProcessSnapshotItem> BuildProcessSnapshots(
         IReadOnlyList<CollectSessionTrace> traces,
