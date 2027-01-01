@@ -361,19 +361,35 @@ function Get-PathRelativeToRoot([string]$Root, [string]$Path) {
     return $fullPath.Substring($prefix.Length)
 }
 
+function Get-ManifestPropValue($Obj, [string]$Name) {
+    # backup-now.ps1 签名时 files 条目是 OrderedDictionary；PSObject.Properties 读不到键，
+    # 摘要会把文件行写成空字段。校验时 ConvertFrom-Json 得到 PSCustomObject，两边必须读到同一套值。
+    if ($null -eq $Obj) { return $null }
+    if ($Obj -is [System.Collections.IDictionary]) {
+        if ($Obj.Contains($Name)) { return $Obj[$Name] }
+        return $null
+    }
+    $prop = $Obj.PSObject.Properties[$Name]
+    if ($null -eq $prop) { return $null }
+    return $prop.Value
+}
+
 function Get-ManifestPropString($Obj, [string]$Name, [string]$Default = '') {
-    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
-    return [string]$Obj.$Name
+    $value = Get-ManifestPropValue $Obj $Name
+    if ($null -eq $value) { return $Default }
+    return [string]$value
 }
 
 function Get-ManifestPropBool($Obj, [string]$Name, [bool]$Default = $false) {
-    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
-    return [bool]$Obj.$Name
+    $value = Get-ManifestPropValue $Obj $Name
+    if ($null -eq $value) { return $Default }
+    return [bool]$value
 }
 
 function Get-ManifestPropLong($Obj, [string]$Name, [long]$Default = 0) {
-    if ($null -eq $Obj -or -not $Obj.PSObject.Properties[$Name] -or $null -eq $Obj.$Name) { return $Default }
-    return [long]$Obj.$Name
+    $value = Get-ManifestPropValue $Obj $Name
+    if ($null -eq $value) { return $Default }
+    return [long]$value
 }
 
 function Get-BackupManifestCanonicalString($Manifest) {
@@ -563,7 +579,7 @@ function Test-BackupManifestSignature($Manifest, [string]$InstallDir) {
     } finally { $sha.Dispose() }
 
     if ($actualSha -cne $claimedSha) {
-        throw "Backup manifest canonical digest mismatch (manifest.json may have been tampered with)"
+        throw "Backup manifest canonical digest mismatch (manifest.json may have been tampered with); claimed=$claimedSha actual=$actualSha"
     }
 
     if ($alg -eq 'hmac-sha256') {
