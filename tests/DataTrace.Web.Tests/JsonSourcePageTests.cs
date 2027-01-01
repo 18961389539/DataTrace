@@ -93,7 +93,10 @@ public class JsonSourcePageTests : WebTestBase
 
     /// <summary>点位清单在「点位」页签里：MudTabs 默认只渲染当前页签的内容。</summary>
     private static void OpenTagTab(IRenderedFragment cut)
-        => cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
+    {
+        ClickStationTab(cut, "点位");
+        cut.WaitForAssertion(() => Assert.Contains("新增点位", cut.Markup));
+    }
 
     /// <summary>
     /// 点某一行的按钮。
@@ -104,9 +107,17 @@ public class JsonSourcePageTests : WebTestBase
     /// </remarks>
     private static void ClickByAriaLabel(IRenderedFragment cut, string ariaLabel)
     {
-        var buttons = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
-        Assert.Single(buttons);
-        buttons[0].Click();
+        cut.WaitForAssertion(() =>
+        {
+            var found = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
+            Assert.Single(found);
+        });
+        cut.InvokeAsync(() =>
+        {
+            var buttons = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
+            Assert.Single(buttons);
+            buttons[0].Click();
+        }).GetAwaiter().GetResult();
     }
 
     [Fact]
@@ -140,7 +151,7 @@ public class JsonSourcePageTests : WebTestBase
         var cut = RenderStations();
         OpenTagTab(cut);
 
-        ClickButton(cut, "新增点位");
+        ClickStationButton(cut, "新增点位");
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("新增点位", title);
@@ -248,9 +259,12 @@ public class JsonSourcePageTests : WebTestBase
         OpenTagTab(cut);
 
         // 列表里第一列开关就是该点位的启用状态（最常改的一个字段，不值得为它开对话框）。
+        cut.WaitForAssertion(() =>
+            Assert.Contains(cut.FindAll("input[type=checkbox]"), i => i.GetAttribute("aria-label")?.Contains("压力") == true));
         var toggle = cut.FindAll("input[type=checkbox]").First(i => i.GetAttribute("aria-label")?.Contains("压力") == true);
         toggle.Change(false);
 
+        cut.WaitForAssertion(() => Assert.Single(Config.SavedTags));
         var saved = Assert.Single(Config.SavedTags);
         Assert.False(saved.Enabled);
         Assert.Equal(31, saved.Id);
@@ -304,7 +318,7 @@ public class JsonSourcePageTests : WebTestBase
 
         // 有文件源点位却没有路径 = 采集每周期都失败（结果码 9），保存前就拦住。
         Assert.Contains("数据文件路径不能为空", cut.Markup);
-        ClickButton(cut, "保存");
+        ClickStationButton(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -324,8 +338,8 @@ public class JsonSourcePageTests : WebTestBase
         // 整站都从 PLC 读的工站不该被一条用不上的配置拦住。
         Assert.DoesNotContain("数据文件路径不能为空", cut.Markup);
         Assert.Contains("全部从 PLC 寄存器读", cut.Markup);
-        ClickButton(cut, "保存");
-        Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
+        ClickStationButton(cut, "保存");
+        cut.WaitForAssertion(() => Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls));
     }
 
     [Fact]
@@ -349,7 +363,7 @@ public class JsonSourcePageTests : WebTestBase
     {
         var cut = RenderStations();
 
-        ClickButton(cut, "保存");
+        ClickStationButton(cut, "保存");
 
         var saved = Assert.Single(Config.SavedStations);
         Assert.Equal("D:/data/result.json", saved.DataFilePath);
@@ -365,7 +379,7 @@ public class JsonSourcePageTests : WebTestBase
         OpenTagTab(cut);
 
         Assert.Contains("现在没有文件", cut.Markup);
-        ClickButton(cut, "保存");
+        ClickStationButton(cut, "保存");
         Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -386,7 +400,7 @@ public class JsonSourcePageTests : WebTestBase
         // 回归：PLC 源点位照旧按 PLC 地址解释，也不受"没配数据文件"影响。
         Assert.Contains("PLC 寄存器", cut.Markup);
         Assert.Contains("单精度浮点", cut.Markup);
-        ClickButton(cut, "新增点位");
+        ClickStationButton(cut, "新增点位");
         var (_, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("", parameters.Get<string>("DataFilePath"));
     }
@@ -398,6 +412,7 @@ public class JsonSourcePageTests : WebTestBase
         station.DataFileFormat = DataFileFormat.Csv;
         var cut = RenderStations(station);
         OpenTagTab(cut);
+        cut.WaitForAssertion(() => Assert.Contains("表头列名，只认一行数据", cut.Markup));
         FileDialog.Result = @"D:\device\result.csv";
 
         ClickByAriaLabel(cut, "选择数据文件");
@@ -406,7 +421,8 @@ public class JsonSourcePageTests : WebTestBase
         Assert.Contains(@"D:\device\result.csv", cut.Markup);
         Assert.Contains("取自 CSV 文件", cut.Markup);
 
-        ClickButton(cut, "保存");
+        ClickStationButton(cut, "保存");
+        cut.WaitForAssertion(() => Assert.Single(Config.SavedStations));
         var saved = Assert.Single(Config.SavedStations);
         Assert.Equal(DataFileFormat.Csv, saved.DataFileFormat);
         Assert.Equal(@"D:\device\result.csv", saved.DataFilePath);

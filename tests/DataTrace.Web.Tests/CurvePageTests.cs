@@ -77,7 +77,9 @@ public class CurvePageTests : WebTestBase
 
     private static async Task OpenCurveTabAsync(IRenderedFragment cut)
     {
-        await cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线")).ClickAsync();
+        WaitForStationEditor(cut);
+        await cut.InvokeAsync(async () =>
+            await cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线")).ClickAsync());
         cut.WaitForAssertion(() => Assert.Contains("新增曲线", cut.Markup));
     }
 
@@ -203,7 +205,13 @@ public class CurvePageTests : WebTestBase
         var cut = RenderStations();
         await OpenCurveTabAsync(cut);
 
-        await ClickButtonAsync(cut, "波形判据");
+        WaitForStationEditor(cut);
+        await cut.InvokeAsync(async () =>
+        {
+            var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains("波形判据"));
+            Assert.NotNull(button);
+            await button.ClickAsync();
+        });
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Contains("波形判据", title);
