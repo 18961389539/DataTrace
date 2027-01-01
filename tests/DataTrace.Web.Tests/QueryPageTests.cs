@@ -929,7 +929,7 @@ public class QueryPageTests : WebTestBase
         Assert.Contains("配方号", cut.Markup);
         Assert.Contains("未配置判定", cut.Markup);
         Assert.Contains("力值", cut.Markup);
-        Assert.Contains("缺数据", cut.Markup);
+        Assert.Contains("无数据", cut.Markup);
     }
 
     [Fact]
