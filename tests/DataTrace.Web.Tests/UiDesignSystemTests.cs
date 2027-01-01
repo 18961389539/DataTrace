@@ -116,6 +116,11 @@ public class UiDesignSystemTests
         var css = File.ReadAllText(FindRepoFile("src", "DataTrace.Web", "wwwroot", "app.css"));
 
         Assert.Contains("--dt-touch-min: 44px", css);
+        Assert.Contains(".mud-dialog .mud-button-root", css);
+        Assert.Contains(".mud-dialog .mud-input-numeric-spin button", css);
+        Assert.Contains(".dt-recipe-limit-matrix .mud-input-control.mud-input-number-control .mud-input-numeric-spin", css);
+        Assert.Contains(".mud-dialog .dt-recipe-limit-filter", css);
+        Assert.Contains("min-width: 148px", css);
         Assert.Contains("--dt-table-head-min-height", css);
         Assert.Contains("--dt-card-gap", css);
         Assert.Contains(".dt-section-title", css);

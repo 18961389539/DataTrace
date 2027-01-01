@@ -535,16 +535,16 @@ public class ChartUtilTests
     [Theory]
     [InlineData(
         AppRoles.Administrator,
-        "可查看全部页面并导出；可接手报警、创建/处置/复核质量异常；可配置并管理用户。")]
+        "可查看全部页面；可导出；可接手报警；可建单、处置并复核质量异常；可配置；可管理用户。")]
     [InlineData(
         AppRoles.Engineer,
-        "可查看业务与诊断页面并导出；可接手报警、创建/处置/复核质量异常；可配置，不可管理用户。")]
+        "可查看业务与诊断页面；可导出；可接手报警；可建单、处置并复核质量异常；可配置；不可管理用户。")]
     [InlineData(
         AppRoles.Operator,
-        "可查看看板、报警、查询、报表和质量异常；可接手报警、创建/处置质量异常；不可导出、复核或配置。")]
+        "可查看看板、报警、查询、追溯、报表和质量异常等业务页面；不可导出；可接手报警；可建单并处置质量异常；不可复核；不可配置；不可管理用户。")]
     [InlineData(
         AppRoles.Viewer,
-        "只读查看看板、报警、查询、报表、质量异常和波形；不可导出、接手报警、创建/处置/复核异常或配置。")]
+        "可只读查看看板、报警、查询、追溯、报表和质量异常等业务页面；不可导出；不可接手报警；不可建单、处置或复核质量异常；不可配置；不可管理用户。")]
     public void RoleHint_matches_the_existing_permission_matrix(string role, string expected)
         => Assert.Equal(expected, DisplayLabels.RoleHint(role));
 }

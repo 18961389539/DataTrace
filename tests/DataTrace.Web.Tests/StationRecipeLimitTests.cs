@@ -172,6 +172,45 @@ public class StationRecipeLimitTests : WebTestBase
     }
 
     [Fact]
+    public async Task Edit_matrix_inputs_include_station_tag_and_field_in_accessible_name()
+    {
+        var station = SampleStation();
+        var recipe = new Recipe
+        {
+            Id = 1,
+            Code = "R-A",
+            Name = "型号A",
+            Enabled = true
+        };
+        Config.Snapshot = new AppConfigurationSnapshot
+        {
+            Stations = [station],
+            Recipes = [recipe],
+            ActiveRecipe = recipe
+        };
+
+        var (provider, dialogs) = RenderDialogHost();
+        await dialogs.ShowAsync<StationRecipeLimitsDialog>("型号限值覆盖", new DialogParameters
+        {
+            ["Station"] = station
+        });
+
+        provider.WaitForAssertion(() => Assert.Contains("按型号编辑覆写", provider.Markup));
+        provider.FindAll(".mud-tab").Single(t => t.TextContent.Contains("按型号编辑覆写")).Click();
+        provider.WaitForAssertion(() => Assert.Contains("保存本型号覆写", provider.Markup));
+
+        var names = provider.FindAll("input[aria-label]")
+            .Select(input => input.GetAttribute("aria-label"))
+            .Where(name => name is not null)
+            .ToArray();
+        Assert.Contains("OP10 压力 规格上限", names);
+        Assert.Contains("OP10 压力 规格下限", names);
+        Assert.Contains("OP10 压力 预警下限", names);
+        Assert.Contains("OP10 压力 预警上限", names);
+        Assert.Contains("OP10 压力 目标值", names);
+    }
+
+    [Fact]
     public void Stations_page_shows_recipe_limit_button_in_tags_tab()
     {
         var plc = new PlcConnection { Id = 1, Name = "PLC", Brand = PlcBrand.MitsubishiMc3E, Enabled = true };
