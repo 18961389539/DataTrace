@@ -802,6 +802,102 @@ public class QueryPageTests : WebTestBase
     }
 
     [Fact]
+    public void Trace_final_ok_explains_process_coverage_and_unjudged_field_reasons_without_expanding_stations()
+    {
+        const string serial = "20261012-002061";
+        var stations = Enumerable.Range(1, 9)
+            .Select(id => new Station { Id = id, Code = $"ST{id:000}", Name = $"工站{id}", Sequence = id, Enabled = true })
+            .ToList();
+        Config.Snapshot = new AppConfigurationSnapshot { Stations = stations };
+        var start = new DateTime(2026, 10, 12, 10, 0, 0);
+        var records = stations.Select((station, index) =>
+        {
+            var judged = index == 0;
+            return new CollectRecord
+            {
+                Id = index + 1,
+                PalletSessionId = 7,
+                SerialNo = serial,
+                StationId = station.Id,
+                StationCode = station.Code,
+                TriggerTime = start.AddSeconds(index),
+                CompleteTime = start.AddSeconds(index + 1),
+                ResultCode = ResultCodes.Success,
+                Judgement = judged ? Judgement.Ok : Judgement.None,
+                TagValues = judged
+                    ?
+                    [
+                        new TagValue
+                        {
+                            TagName = "压力",
+                            NumericValue = 5,
+                            LowerLimit = 0,
+                            UpperLimit = 10,
+                            PurposeSnapshot = TagPurpose.QualityMeasurement
+                        },
+                        new TagValue
+                        {
+                            TagName = "位移",
+                            NumericValue = null,
+                            LowerLimit = 0,
+                            UpperLimit = 8,
+                            PurposeSnapshot = TagPurpose.QualityMeasurement
+                        }
+                    ]
+                    :
+                    [
+                        new TagValue
+                        {
+                            TagName = "配方号",
+                            NumericValue = 12,
+                            PurposeSnapshot = TagPurpose.Identity
+                        },
+                        new TagValue
+                        {
+                            TagName = "设备状态",
+                            NumericValue = 1,
+                            PurposeSnapshot = TagPurpose.Diagnostic
+                        }
+                    ]
+            };
+        }).ToList();
+        var trace = new CollectSessionTrace
+        {
+            MonthKey = "202610",
+            SessionId = 7,
+            Session = new PalletSession
+            {
+                Id = 7,
+                SerialNo = serial,
+                StartTime = start,
+                EndTime = start.AddMinutes(1),
+                Status = SessionStatus.Closed,
+                Judgement = Judgement.Ok,
+                RouteSnapshot = TraceRouteSnapshotJson.Serialize(stations.Select(item =>
+                    new TraceRouteStation(item.Id, item.Code, item.Name, item.Sequence)))
+            },
+            Records = records
+        };
+
+        var cut = RenderTrace(trace, serial);
+        var boundary = cut.Find("[data-testid=trace-ok-boundary]");
+
+        Assert.Contains("工序完成度", boundary.TextContent);
+        Assert.Contains("9/9", cut.Markup);
+        Assert.Contains("参与判定的检查范围", boundary.TextContent);
+        Assert.Contains("1 站参与判定（ST001）", boundary.TextContent);
+        Assert.Contains("未判定原因", boundary.TextContent);
+        Assert.Contains("8 站仅采集", boundary.TextContent);
+        Assert.Contains("ST002", boundary.TextContent);
+        Assert.Contains("ST009", boundary.TextContent);
+        Assert.Contains("按已配置检查项合格；8 站仅采集", cut.Find("[data-testid=trace-ok-boundary-text]").TextContent);
+        Assert.Contains("标识字段 8 项", boundary.TextContent);
+        Assert.Contains("非质量字段 8 项", boundary.TextContent);
+        Assert.Contains("应判定但缺失 1 项", boundary.TextContent);
+        Assert.DoesNotContain("展开", boundary.TextContent);
+    }
+
+    [Fact]
     public void Record_detail_names_normal_unconfigured_and_missing_tag_judgements()
     {
         var record = new CollectRecord

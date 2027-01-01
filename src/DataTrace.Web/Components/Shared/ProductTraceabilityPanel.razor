@@ -170,6 +170,25 @@ else if (_traces.Count > 0 && SelectedTrace is { } trace)
                 </MudText>
             }
         </MudStack>
+        @{
+            var coverage = BuildCoverageView(trace);
+        }
+        <div class="dt-trace-ok-boundary mt-2" data-testid="trace-ok-boundary">
+            <MudText Typo="Typo.caption"><span class="dt-muted">工序完成度</span> @coverage.ProcessText</MudText>
+            <MudText Typo="Typo.caption"><span class="dt-muted">参与判定的检查范围</span> @coverage.JudgementScopeText</MudText>
+            <MudText Typo="Typo.caption"><span class="dt-muted">未判定原因</span> @coverage.UnjudgedReasonText</MudText>
+            @if (FinalJudgementValue(trace) == Judgement.Ok)
+            {
+                <MudText Typo="Typo.body2" Class="mt-1" data-testid="trace-ok-boundary-text">@coverage.OkBoundaryText</MudText>
+            }
+            <MudText Typo="Typo.caption" Class="d-block">标识字段 @coverage.IdentityFieldCount 项：仅用于识别追溯，不参与质量判定。</MudText>
+            <MudText Typo="Typo.caption" Class="d-block">非质量字段 @coverage.NonQualityFieldCount 项：诊断或状态信息，不参与质量判定。</MudText>
+            <MudText Typo="Typo.caption" Class="d-block">应判定但缺失 @coverage.MissingJudgementFieldCount 项：已配置检查项，但采集值为空。</MudText>
+            @if (coverage.UnconfiguredFieldCount > 0)
+            {
+                <MudText Typo="Typo.caption" Class="d-block">未配置检查项 @coverage.UnconfiguredFieldCount 项：质量点位没有判定限值，按仅采集处理。</MudText>
+            }
+        </div>
     </MudPaper>
 
     @if (trace.Session is null)
@@ -741,6 +760,133 @@ else
 
     private static bool HasSpecificationSnapshot(TagValue tag)
         => tag.LowerLimit is not null || tag.UpperLimit is not null;
+
+    private TraceCoverageView BuildCoverageView(CollectSessionTrace trace)
+    {
+        var assessment = RouteAssessment(trace);
+        var processText = StationCoverageText(trace);
+        if (assessment is { Route.CanJudgeCoverage: false } || assessment is null && _stations.Count == 0)
+        {
+            return new TraceCoverageView(
+                processText,
+                JudgementCoverageText(trace),
+                "历史路线无法确认，不能据此判断哪些工站只采集、未判定。",
+                "最终结论只覆盖当前已采集记录中的已配置检查项。",
+                0, 0, 0, 0);
+        }
+
+        var routeStationIds = assessment?.Route.Stations.Select(station => station.Id).ToList()
+                              ?? _stations.Select(station => station.Id).ToList();
+        var routeSet = routeStationIds.ToHashSet();
+        var latestByStation = trace.Records
+            .Where(record => routeSet.Contains(record.StationId))
+            .GroupBy(record => record.StationId)
+            .Select(group => group.OrderBy(record => record.TriggerTime).ThenBy(record => record.Id).Last())
+            .ToList();
+        var judged = latestByStation.Where(HasApplicableJudgement).ToList();
+        var collectOnly = latestByStation
+            .Where(record => !HasApplicableJudgement(record))
+            .Select(record => string.IsNullOrWhiteSpace(record.StationCode) ? $"工站{record.StationId}" : record.StationCode)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var missingStations = Math.Max(0, routeStationIds.Count - latestByStation.Count);
+        var fields = latestByStation.SelectMany(record => record.TagValues).ToList();
+        var identity = fields.Count(tag => tag.PurposeSnapshot == TagPurpose.Identity);
+        var nonQuality = fields.Count(tag => tag.PurposeSnapshot == TagPurpose.Diagnostic);
+        var missingJudgement = fields.Count(IsMissingRequiredJudgement);
+        var unconfigured = fields.Count(IsUnconfiguredQualityField);
+
+        var judgedCodes = judged
+            .Select(record => string.IsNullOrWhiteSpace(record.StationCode) ? $"工站{record.StationId}" : record.StationCode)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+        var scopeText = judged.Count == 0
+            ? "没有工站参与质量判定"
+            : $"{judged.Count} 站参与判定（{string.Join("、", judgedCodes)}）";
+        var reasonParts = new List<string>();
+        if (collectOnly.Count > 0)
+        {
+            reasonParts.Add($"{collectOnly.Count} 站仅采集（{string.Join("、", collectOnly)}）");
+        }
+
+        if (missingStations > 0)
+        {
+            reasonParts.Add($"缺记录 {missingStations} 站");
+        }
+
+        if (missingJudgement > 0)
+        {
+            reasonParts.Add($"应判定但缺失 {missingJudgement} 项");
+        }
+
+        if (identity > 0)
+        {
+            reasonParts.Add($"标识字段 {identity} 项不参与判定");
+        }
+
+        if (nonQuality > 0)
+        {
+            reasonParts.Add($"非质量字段 {nonQuality} 项不参与判定");
+        }
+
+        if (unconfigured > 0)
+        {
+            reasonParts.Add($"未配置检查项 {unconfigured} 项");
+        }
+
+        var reasonText = reasonParts.Count == 0 ? "没有仅采集或未判定缺口" : string.Join("；", reasonParts);
+        var okBoundary = collectOnly.Count == 0 && missingStations == 0 && missingJudgement == 0
+            ? "按已配置检查项合格；已过站工站均纳入判定覆盖。"
+            : $"按已配置检查项合格；{collectOnly.Count} 站仅采集" +
+              (collectOnly.Count == 0 ? "" : $"（{string.Join("、", collectOnly)}）") +
+              (missingJudgement > 0 ? $"；应判定但缺失 {missingJudgement} 项" : "") +
+              "。";
+
+        return new TraceCoverageView(
+            processText,
+            scopeText,
+            reasonText,
+            okBoundary,
+            identity,
+            nonQuality,
+            missingJudgement,
+            unconfigured);
+    }
+
+    private static bool IsMissingRequiredJudgement(TagValue tag)
+    {
+        if (tag.PurposeSnapshot is TagPurpose.Identity or TagPurpose.Diagnostic)
+        {
+            return false;
+        }
+
+        var shouldJudge = tag.PurposeSnapshot is TagPurpose.QualityMeasurement or TagPurpose.DiscreteResult
+                          || HasSpecificationSnapshot(tag);
+        if (!shouldJudge)
+        {
+            return false;
+        }
+
+        var hasValue = tag.NumericValue is not null
+                       || !string.IsNullOrWhiteSpace(tag.TextValue)
+                       || !string.IsNullOrWhiteSpace(tag.VerdictSnapshot);
+        return !hasValue;
+    }
+
+    private static bool IsUnconfiguredQualityField(TagValue tag)
+        => tag.PurposeSnapshot is null or TagPurpose.QualityMeasurement or TagPurpose.DiscreteResult
+           && !HasSpecificationSnapshot(tag)
+           && string.IsNullOrWhiteSpace(tag.VerdictSnapshot);
+
+    private sealed record TraceCoverageView(
+        string ProcessText,
+        string JudgementScopeText,
+        string UnjudgedReasonText,
+        string OkBoundaryText,
+        int IdentityFieldCount,
+        int NonQualityFieldCount,
+        int MissingJudgementFieldCount,
+        int UnconfiguredFieldCount);
 
     private int MissingStationCount(CollectSessionTrace trace)
     {

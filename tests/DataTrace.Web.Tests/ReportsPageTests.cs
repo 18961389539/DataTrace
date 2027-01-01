@@ -386,6 +386,43 @@ public class ReportsPageTests : WebTestBase
     }
 
     [Fact]
+    public void Trend_panel_mean_min_max_and_range_match_the_same_sample_batch()
+    {
+        var first = new DateTime(2026, 9, 19, 8, 0, 0);
+        var middle = new DateTime(2026, 9, 19, 9, 30, 0);
+        var last = new DateTime(2026, 9, 19, 11, 15, 0);
+        _reports
+            .Setup(r => r.GetTrendAsync(It.IsAny<DateTime>(), It.IsAny<DateTime>(), It.IsAny<int>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(
+            [
+                new TrendPoint { Time = first, Value = 10, PalletCode = "P0001" },
+                new TrendPoint { Time = middle, Value = 20, PalletCode = "P0002" },
+                new TrendPoint { Time = last, Value = 30, PalletCode = "P0003" }
+            ]);
+
+        var cut = Render("2026-09-19", "2026-09-19");
+        OpenTrendTab(cut);
+
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("均值 20", cut.Markup);
+            Assert.Contains("最小 10", cut.Markup);
+            Assert.Contains("最大 30", cut.Markup);
+            Assert.Contains("09-19 08:00 ~ 09-19 11:15", cut.Markup);
+        });
+
+        var chart = cut.FindComponent<LineChart>().Instance;
+        Assert.Equal("09-19 08:00", chart.XStartText);
+        Assert.Equal("09-19 11:15", chart.XEndText);
+        Assert.DoesNotContain("_trendAverage", cut.Markup);
+        Assert.DoesNotContain("_trendMin", cut.Markup);
+        Assert.DoesNotContain("_trendMax", cut.Markup);
+        Assert.DoesNotContain("_trendRangeText", cut.Markup);
+        Assert.DoesNotContain("_trendFromText", cut.Markup);
+        Assert.DoesNotContain("_trendToText", cut.Markup);
+    }
+
+    [Fact]
     public void Discrete_integer_results_render_as_events_without_continuous_statistics()
     {
         Config.Snapshot = new AppConfigurationSnapshot

@@ -669,6 +669,101 @@ public partial class ProductTrace
     private static string ValueOrDash(string? value)
         => string.IsNullOrWhiteSpace(value) ? "—" : value;
 
+    private static DossierCoverageView BuildDossierCoverage(ProductDigitalDossier dossier)
+    {
+        var expected = dossier.IntegrityScore?.ExpectedStationCount
+                       ?? dossier.SessionRoutes.SelectMany(route => route.Stations).Select(station => station.Code)
+                           .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        var completed = dossier.IntegrityScore?.CompletedStationCount
+                        ?? dossier.StationHistory.Select(item => item.StationCode)
+                            .Where(code => !string.IsNullOrWhiteSpace(code))
+                            .Distinct(StringComparer.OrdinalIgnoreCase).Count();
+        if (expected == 0)
+        {
+            expected = completed;
+        }
+
+        var judgedCodes = dossier.IntegrityScore?.JudgedStationCodes
+                          ?? dossier.StationHistory
+                              .Where(item => item.Judgement != Judgement.None)
+                              .Select(item => item.StationCode)
+                              .Distinct(StringComparer.OrdinalIgnoreCase)
+                              .ToList();
+        var collectOnly = dossier.IntegrityScore?.CollectOnlyStationCodes
+                          ?? dossier.StationHistory
+                              .GroupBy(item => item.StationCode, StringComparer.OrdinalIgnoreCase)
+                              .Where(group => group.All(item => item.Judgement == Judgement.None))
+                              .Select(group => group.Key)
+                              .ToList();
+        var identity = dossier.Measurements.Count(item => item.Purpose == TagPurpose.Identity);
+        var nonQuality = dossier.Measurements.Count(item => item.Purpose == TagPurpose.Diagnostic);
+        var missing = dossier.Measurements.Count(IsMissingRequiredJudgement);
+        var processText = expected == 0
+            ? "工序完成度未知"
+            : $"{completed}/{expected} 站已完成";
+        var scopeText = judgedCodes.Count == 0
+            ? "没有工站参与质量判定"
+            : $"{judgedCodes.Count} 站参与判定（{string.Join("、", judgedCodes)}）";
+        var reasonParts = new List<string>();
+        if (collectOnly.Count > 0)
+        {
+            reasonParts.Add($"{collectOnly.Count} 站仅采集（{string.Join("、", collectOnly)}）");
+        }
+
+        if (missing > 0)
+        {
+            reasonParts.Add($"应判定但缺失 {missing} 项");
+        }
+
+        if (identity > 0)
+        {
+            reasonParts.Add($"标识字段 {identity} 项不参与判定");
+        }
+
+        if (nonQuality > 0)
+        {
+            reasonParts.Add($"非质量字段 {nonQuality} 项不参与判定");
+        }
+
+        var reasonText = reasonParts.Count == 0 ? "没有仅采集或未判定缺口" : string.Join("；", reasonParts);
+        var okBoundary = collectOnly.Count == 0 && missing == 0
+            ? "按已配置检查项合格；已过站工站均纳入判定覆盖。"
+            : $"按已配置检查项合格；{collectOnly.Count} 站仅采集" +
+              (collectOnly.Count == 0 ? "" : $"（{string.Join("、", collectOnly)}）") +
+              (missing > 0 ? $"；应判定但缺失 {missing} 项" : "") +
+              "。";
+        return new DossierCoverageView(processText, scopeText, reasonText, okBoundary, identity, nonQuality, missing);
+    }
+
+    private static bool IsMissingRequiredJudgement(ProductMeasurementItem item)
+    {
+        if (item.Purpose is TagPurpose.Identity or TagPurpose.Diagnostic)
+        {
+            return false;
+        }
+
+        var shouldJudge = item.Purpose is TagPurpose.QualityMeasurement or TagPurpose.DiscreteResult
+                          || item.LowerLimit is not null
+                          || item.UpperLimit is not null;
+        if (!shouldJudge)
+        {
+            return false;
+        }
+
+        return item.NumericValue is null
+               && string.IsNullOrWhiteSpace(item.TextValue)
+               && string.IsNullOrWhiteSpace(item.VerdictSnapshot);
+    }
+
+    private sealed record DossierCoverageView(
+        string ProcessText,
+        string JudgementScopeText,
+        string UnjudgedReasonText,
+        string OkBoundaryText,
+        int IdentityFieldCount,
+        int NonQualityFieldCount,
+        int MissingJudgementFieldCount);
+
     private static string FormatLimit(ProductMeasurementItem item)
     {
         if (item.LowerLimit is null && item.UpperLimit is null) return "—";

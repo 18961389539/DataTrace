@@ -6,8 +6,10 @@ using DataTrace.Application.Runtime;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
+using DataTrace.Web.Components.Dialogs;
 using DataTrace.Web.Components.Pages;
 using Microsoft.AspNetCore.Components;
+using Microsoft.AspNetCore.Components.Routing;
 using Microsoft.Extensions.DependencyInjection;
 using Moq;
 
@@ -70,6 +72,7 @@ public class QualityIncidentPageTests : WebTestBase
         Assert.Equal(visible, cut.FindAll("a[href='/quality/incidents/new']").Count == 1);
         Assert.Contains("QI-20261008-000007", cut.Markup);
         Assert.Contains("压力超限", cut.Markup);
+        Assert.DoesNotContain("请从采集记录明细进入", cut.Markup);
     }
 
     [Fact]
@@ -745,6 +748,200 @@ public class QualityIncidentPageTests : WebTestBase
         Assert.Equal("恢复标题", InputForLabel(cut, "异常标题").GetAttribute("value"));
         Assert.Equal("恢复描述", InputForLabel(cut, "异常描述").GetAttribute("value"));
         Assert.Contains("草稿已保存于", cut.Markup);
+    }
+
+    [Fact]
+    public void List_and_detail_create_entries_land_on_the_same_completable_new_page()
+    {
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        var list = Context.Render<QualityIncidents>();
+        var create = Assert.Single(list.FindAll("a[href='/quality/incidents/new']"));
+        Assert.Contains("新建异常单", create.TextContent);
+
+        var blank = Context.Render<QualityIncidentNew>();
+        Assert.Contains("第一步：选择源采集记录", blank.Markup);
+        Assert.Contains("搜索记录", blank.Markup);
+
+        const string monthKey = "202610";
+        const long recordId = 83;
+        _collect.Setup(query => query.GetRecordAsync(monthKey, recordId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CollectRecord
+            {
+                Id = recordId,
+                SerialNo = "SN-83",
+                PalletCode = "PALLET-83",
+                StationId = 2,
+                StationCode = "ST020",
+                TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0),
+                Judgement = Judgement.Ng
+            });
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var fromDetail = Context.Render<QualityIncidentNew>();
+        fromDetail.WaitForAssertion(() => Assert.Contains("已选择源记录：SN-83", fromDetail.Markup));
+        Assert.Contains("创建异常单", fromDetail.Markup);
+        Assert.Contains("保存草稿", fromDetail.Markup);
+    }
+
+    [Fact]
+    public void Unsaved_dialog_offers_continue_discard_and_save_draft()
+    {
+        Context.Services.AddSingleton<IDialogService, DialogService>();
+        RenderPopoverHost();
+        var provider = Context.Render<MudDialogProvider>();
+        _ = Context.Services.GetRequiredService<IDialogService>().ShowAsync<QualityIncidentUnsavedDialog>(
+            "未提交的异常内容",
+            new DialogParameters<QualityIncidentUnsavedDialog>
+            {
+                { dialog => dialog.Message, "离开前提示" },
+                { dialog => dialog.SaveText, "保存草稿" },
+                { dialog => dialog.CanSave, true }
+            });
+        provider.Render();
+
+        Assert.Contains("继续编辑", provider.Markup);
+        Assert.Contains("放弃", provider.Markup);
+        Assert.Contains("保存草稿", provider.Markup);
+        Assert.DoesNotContain("放弃修改", provider.Markup);
+    }
+
+    [Fact]
+    public async Task Create_page_leave_protection_covers_internal_navigation_and_refresh_flag()
+    {
+        const string monthKey = "202610";
+        const long recordId = 85;
+        _collect.Setup(query => query.GetRecordAsync(monthKey, recordId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CollectRecord
+            {
+                Id = recordId,
+                SerialNo = "SN-85",
+                PalletCode = "PALLET-85",
+                StationId = 2,
+                StationCode = "ST020",
+                TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0),
+                Judgement = Judgement.Ng
+            });
+        Context.JSInterop.Setup<bool>("dtIncidentDraft.set", _ => true).SetResult(true);
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var cut = Context.Render<QualityIncidentNew>();
+        cut.WaitForAssertion(() => Assert.Contains("已选择源记录：SN-85", cut.Markup));
+        var navigationLock = cut.FindComponent<NavigationLock>().Instance;
+        Assert.False(navigationLock.ConfirmExternalNavigation);
+
+        TypeInto(cut, "异常描述", "尚未提交的异常描述");
+        cut.WaitForAssertion(() => Assert.True(cut.FindComponent<NavigationLock>().Instance.ConfirmExternalNavigation));
+
+        Dialogs.DialogResult = DialogResult.Ok("continue");
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        await cut.InvokeAsync(() => nav.NavigateTo("/query"));
+        Assert.Contains(Dialogs.Shown, item => item.Title == "未提交的异常内容");
+        Assert.Contains("/quality/incidents/new", nav.Uri);
+
+        Dialogs.DialogResult = DialogResult.Ok("draft");
+        await cut.InvokeAsync(() => nav.NavigateTo("/query"));
+        cut.WaitForAssertion(() => Assert.Contains("草稿已保存到本机浏览器", Toast.Messages));
+        _incidents.Verify(service => service.CreateAsync(
+            It.IsAny<CreateQualityIncidentRequest>(), It.IsAny<QualityIncidentActor>(), It.IsAny<CancellationToken>()), Times.Never);
+        Assert.Contains("/query", nav.Uri);
+    }
+
+    [Fact]
+    public async Task Create_page_discard_allows_leave_and_successful_submit_releases_protection()
+    {
+        const string monthKey = "202610";
+        const long recordId = 86;
+        _collect.Setup(query => query.GetRecordAsync(monthKey, recordId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new CollectRecord
+            {
+                Id = recordId,
+                SerialNo = "SN-86",
+                PalletCode = "PALLET-86",
+                StationId = 2,
+                StationCode = "ST020",
+                TriggerTime = new DateTime(2026, 10, 8, 10, 0, 0),
+                Judgement = Judgement.Ng
+            });
+        _incidents.Setup(service => service.CreateAsync(It.IsAny<CreateQualityIncidentRequest>(), It.IsAny<QualityIncidentActor>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(42);
+        Context.JSInterop.Setup<bool>("dtIncidentDraft.remove", _ => true).SetResult(true);
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        var cut = Context.Render<QualityIncidentNew>();
+        cut.WaitForAssertion(() => Assert.Contains("已选择源记录：SN-86", cut.Markup));
+        TypeInto(cut, "异常描述", "准备放弃的描述");
+        Dialogs.DialogResult = DialogResult.Ok("discard");
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        await cut.InvokeAsync(() => nav.NavigateTo("/quality/incidents"));
+        Assert.Contains("/quality/incidents", nav.Uri);
+
+        NavigateToNewIncident($"month={monthKey}&recordId={recordId}");
+        cut = Context.Render<QualityIncidentNew>();
+        cut.WaitForAssertion(() => Assert.Contains("已选择源记录：SN-86", cut.Markup));
+        TypeInto(cut, "异常标题", "正式异常单");
+        TypeInto(cut, "异常描述", "提交后应解除离开保护");
+        cut.Find("form").TriggerEvent("onsubmit", new EventArgs());
+        cut.WaitForAssertion(() => Assert.Contains("/quality/incidents/42", nav.Uri));
+        _incidents.Verify(service => service.CreateAsync(
+            It.IsAny<CreateQualityIncidentRequest>(), It.IsAny<QualityIncidentActor>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    [Fact]
+    public async Task Detail_handling_form_leave_protection_prompts_before_losing_unsubmitted_measures()
+    {
+        const long incidentId = 41;
+        _incidents.Setup(service => service.GetAsync(incidentId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new QualityIncidentDetails
+            {
+                Incident = new QualityIncident
+                {
+                    Id = incidentId,
+                    IncidentNumber = "QI-20261008-000041",
+                    Title = "处置草稿保护",
+                    Description = "详情页离开保护",
+                    Status = QualityIncidentStatus.InProgress,
+                    WorkflowStep = QualityWorkflowStep.TemporaryMeasures,
+                    Owner = "admin",
+                    CreatedBy = "admin",
+                    CreatedAt = new DateTime(2026, 10, 8, 10, 0, 0),
+                    UpdatedAt = new DateTime(2026, 10, 8, 10, 5, 0),
+                    Version = 1
+                },
+                Evidence = [],
+                Activities = []
+            });
+        _role = AppRoles.Operator;
+        RegisterServices();
+        UseRole(AppRoles.Operator);
+        RenderPopoverHost();
+
+        var cut = Context.Render<QualityIncidentDetail>(parameters => parameters.Add(page => page.Id, incidentId));
+        cut.WaitForAssertion(() => Assert.Contains("本次处置措施", cut.Markup));
+        Assert.False(cut.FindComponent<NavigationLock>().Instance.ConfirmExternalNavigation);
+
+        TypeInto(cut, "本次处置措施", "隔离问题批次");
+        cut.WaitForAssertion(() => Assert.True(cut.FindComponent<NavigationLock>().Instance.ConfirmExternalNavigation));
+
+        Dialogs.DialogResult = DialogResult.Ok("continue");
+        var nav = Context.Services.GetRequiredService<NavigationManager>();
+        await cut.InvokeAsync(() => nav.NavigateTo("/query"));
+        Assert.Contains(Dialogs.Shown, item => item.Title == "未提交的处置内容");
+        Assert.DoesNotContain("/query", nav.Uri);
+
+        Dialogs.DialogResult = DialogResult.Ok("discard");
+        await cut.InvokeAsync(() => nav.NavigateTo("/query"));
+        Assert.Contains("/query", nav.Uri);
+        _incidents.Verify(service => service.AddWorkNoteAsync(
+            It.IsAny<long>(), It.IsAny<QualityIncidentActionCommand>(), It.IsAny<int>(),
+            It.IsAny<QualityIncidentActor>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
     [Fact]

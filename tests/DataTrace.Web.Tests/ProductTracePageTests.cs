@@ -276,6 +276,22 @@ public class ProductTracePageTests : WebTestBase
     }
 
     [Fact]
+    public async Task Dossier_final_ok_separates_process_completion_from_judgement_coverage()
+    {
+        var (cut, html) = await RenderWithDossierAsync();
+        var boundary = cut.Find("[data-testid=dossier-ok-boundary]");
+
+        Assert.Contains("最终判定 OK", html);
+        Assert.Contains("工序完成度", boundary.TextContent);
+        Assert.Contains("参与判定的检查范围", boundary.TextContent);
+        Assert.Contains("未判定原因", boundary.TextContent);
+        Assert.Contains("按已配置检查项合格", cut.Find("[data-testid=dossier-ok-boundary-text]").TextContent);
+        Assert.Contains("标识字段", boundary.TextContent);
+        Assert.Contains("非质量字段", boundary.TextContent);
+        Assert.Contains("应判定但缺失", boundary.TextContent);
+    }
+
+    [Fact]
     public async Task Dossier_shows_route_statuses_and_judgement_change_history()
     {
         var (cut, html) = await RenderWithDossierAsync();
