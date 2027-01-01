@@ -113,11 +113,14 @@ public partial class TagEditDialogTests : WebTestBase
     {
         var (provider, reference) = await OpenAsync(Tag());
 
+        // 勾选框改值会走异步 ToggleRuleAsync。先等到规则出现，改值前重新查找，再等到面板计数更新。
+        provider.WaitForAssertion(() =>
+            Assert.Contains(provider.FindAll("label"), l => l.TextContent.Contains("规则 4")));
         var label = provider.FindAll("label").First(l => l.TextContent.Contains("规则 4"));
         var box = label.QuerySelector("input[type=checkbox]");
         Assert.NotNull(box);
         box.Change(false);
-        Assert.Contains("SPC 判异规则 · 已启用 4/5", provider.Markup);
+        provider.WaitForAssertion(() => Assert.Contains("SPC 判异规则 · 已启用 4/5", provider.Markup));
 
         ClickDialogButton(provider, "保存并下发");
 

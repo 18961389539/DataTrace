@@ -60,7 +60,9 @@ public static class PlcAddressExamples
             PlcBrand.ModbusTcp =>
             [
                 ("HOLDING", "40001", "保持寄存器"),
-                ("INPUT", "30001", "输入寄存器")
+                ("INPUT", "30001", "输入寄存器"),
+                ("MW", "MW5000", "汇川中型 PLC 保持寄存器"),
+                ("D", "D3000", "汇川 Easy 系列保持寄存器")
             ],
             PlcBrand.OmronFins =>
             [

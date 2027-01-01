@@ -55,8 +55,14 @@ public static class CanonicalAddressFormatter
             "INPUT" => 30001,
             "DISCRETE" => 10001,
             "COIL" => 1,
+            "MW" or "D" => -1,
             _ => 0
         };
+        if (baseAddress < 0)
+        {
+            return $"{a.Area}{a.Offset.ToString(CultureInfo.InvariantCulture)}";
+        }
+
         return (baseAddress + a.Offset).ToString("D5", CultureInfo.InvariantCulture);
     }
 

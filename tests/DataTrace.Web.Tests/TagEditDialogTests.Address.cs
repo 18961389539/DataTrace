@@ -42,7 +42,7 @@ public partial class TagEditDialogTests : WebTestBase
     [Theory]
     [InlineData(PlcBrand.MitsubishiMc3E, "D100", "示例：D100、W100、R100、ZR100")]
     [InlineData(PlcBrand.SiemensS7, "DB1.DBW100", "示例：DB1.DBW100、DB1.DBD100、MW100")]
-    [InlineData(PlcBrand.ModbusTcp, "40001", "示例：40001（保持寄存器）、30001（输入寄存器）")]
+    [InlineData(PlcBrand.ModbusTcp, "40001", "示例：40001（保持寄存器）、30001（输入寄存器）、MW5000（汇川中型 PLC 保持寄存器）、D3000（汇川 Easy 系列保持寄存器）")]
     [InlineData(PlcBrand.OmronFins, "D100", "示例：D100、CIO100、W100、H100")]
     [InlineData(PlcBrand.Simulator, "MW100", "示例：D100、W100、R100、ZR100、MD100、MW100")]
     public async Task Plc_source_address_helper_shows_examples_generated_for_the_brand(

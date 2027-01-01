@@ -64,7 +64,9 @@ public sealed class StatusTools(IRuntimeStatusHub hub, McpCallContext call, Tool
                 s.LastCurves.Select(c => new LiveCurveDto(
                     c.Name, c.Judgement?.ToString(), c.JudgementReason)).ToList(),
                 s.DeviceStateCode,
-                s.DeviceStateCode is { } dsCode ? StationDeviceStateRules.FormatCode(dsCode) : null,
+                s.DeviceState is { } mapped
+                    ? $"{s.DeviceStateCode} · {StationDeviceStateRules.DisplayText(mapped)}"
+                    : s.DeviceStateCode is { } dsCode ? $"{dsCode} · 未知状态" : null,
                 s.LiveDeviceAlarms.Select(a => new LiveDeviceAlarmDto(
                     a.Name, a.Address, a.Active, a.RawValue, a.ObservedAt)).ToList())).ToList(),
             hub.Plcs.Select(p => new PlcStatusDto(

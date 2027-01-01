@@ -18,7 +18,8 @@ public sealed record SavePlcConnectionCommand(
     SaveHeartbeatCommand? Heartbeat,
     string? SwitchPortRemark = null,
     string? ClockAddress = null,
-    string? ClockFormat = null)
+    string? ClockFormat = null,
+    HandshakeAckMode HandshakeAckMode = HandshakeAckMode.ResultCode)
 {
     public static SavePlcConnectionCommand From(PlcConnection connection) => new(
         connection.Id,
@@ -35,7 +36,8 @@ public sealed record SavePlcConnectionCommand(
         connection.Heartbeat is null ? null : SaveHeartbeatCommand.From(connection.Heartbeat),
         connection.SwitchPortRemark,
         connection.ClockAddress,
-        connection.ClockFormat);
+        connection.ClockFormat,
+        connection.HandshakeAckMode);
 
     public PlcConnection ToEntity()
     {
@@ -55,6 +57,7 @@ public sealed record SavePlcConnectionCommand(
             SwitchPortRemark = string.IsNullOrWhiteSpace(SwitchPortRemark) ? null : SwitchPortRemark.Trim(),
             ClockAddress = string.IsNullOrWhiteSpace(ClockAddress) ? null : ClockAddress.Trim(),
             ClockFormat = string.IsNullOrWhiteSpace(ClockFormat) ? null : ClockFormat.Trim(),
+            HandshakeAckMode = HandshakeAckMode,
             Heartbeat = Heartbeat?.ToEntity()
         };
         if (connection.Heartbeat is not null)
@@ -135,7 +138,8 @@ public sealed record SaveStationCommand(
     int DataFileStabilityWindowMs = 200,
     int DataFileMaxAgeMs = 300000,
     string AcquisitionStrategyJson = "",
-    string DeviceStateAddress = "")
+    string DeviceStateAddress = "",
+    string DeviceStateMapJson = "")
 {
     public static SaveStationCommand From(Station station) => new(
         station.Id,
@@ -162,7 +166,8 @@ public sealed record SaveStationCommand(
         station.DataFileStabilityWindowMs,
         station.DataFileMaxAgeMs,
         station.AcquisitionStrategyJson ?? "",
-        station.DeviceStateAddress ?? "");
+        station.DeviceStateAddress ?? "",
+        station.DeviceStateMapJson ?? "");
 
     public Station ToEntity() => new()
     {
@@ -176,6 +181,7 @@ public sealed record SaveStationCommand(
         TriggerAddress = TriggerAddress,
         TriggerValue = TriggerValue,
         DeviceStateAddress = DeviceStateAddress,
+        DeviceStateMapJson = DeviceStateMapJson,
         EventIdAddress = EventIdAddress,
         ConfirmationRequestAddress = ConfirmationRequestAddress,
         ConfirmationAckAddress = ConfirmationAckAddress,

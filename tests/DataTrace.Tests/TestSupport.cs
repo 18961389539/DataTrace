@@ -252,7 +252,11 @@ internal sealed class CollectHarness : IAsyncDisposable
 
     /// <summary>刷新配置快照（改了设置后重新读取）。</summary>
     public async Task RefreshSnapshotAsync()
-        => Snapshot = await ConfigRepository.GetSnapshotAsync();
+    {
+        Snapshot = await ConfigRepository.GetSnapshotAsync();
+        Plc = Snapshot.PlcConnections.Single();
+        Stations = Snapshot.Stations.OrderBy(s => s.Sequence).ToList();
+    }
 
     public async ValueTask DisposeAsync()
     {

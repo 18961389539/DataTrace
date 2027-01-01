@@ -53,6 +53,24 @@ public class ConfigPagesTests : WebTestBase
     private static ConfigurationRevisionSummary PublishedRevision(int version) => new(
         1, version, DateTime.Now, "admin", "seed", "Publish", "Snapshot", null, "Passed", null, "{}");
 
+    /// <summary>OnInitializedAsync 选中工站之前，保存、草稿和删除都会直接返回或点到过期节点。</summary>
+    private static void WaitForStationEditor(IRenderedFragment cut, string code = "ST010")
+    {
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains($"保存 {code}", cut.Markup);
+            Assert.Contains("删除工站", cut.Markup);
+        });
+    }
+
+    /// <summary>按可见文字点击当前渲染树里的按钮，点击前重新查找。</summary>
+    private static void ClickFreshButton(IRenderedFragment cut, string text)
+    {
+        cut.WaitForAssertion(() =>
+            Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains(text)));
+        cut.FindAll("button").First(b => b.TextContent.Contains(text)).Click();
+    }
+
     [Fact]
     public void Plc_save_shows_change_summary_with_stop_collection_reasons()
     {
@@ -136,12 +154,14 @@ public class ConfigPagesTests : WebTestBase
         Dialogs.SummaryConfirmed = false;
         RenderPopoverHost();
         var cut = Context.Render<Stations>();
+        WaitForStationEditor(cut);
 
         Assert.Contains("已发布 v4", cut.Markup);
         TypeIntoAriaLabel(cut, "工站编码", "ST099");
         cut.WaitForAssertion(() => Assert.Contains("草稿：有未发布改动", cut.Markup));
 
-        ClickButton(cut, "保存");
+        ClickFreshButton(cut, "保存");
+        cut.WaitForAssertion(() => Assert.Single(Dialogs.Summaries));
 
         var summary = Assert.Single(Dialogs.Summaries);
         Assert.Equal("保存工站 ST099", summary.Title);
@@ -163,11 +183,11 @@ public class ConfigPagesTests : WebTestBase
         };
         RenderPopoverHost();
         var cut = Context.Render<Stations>();
+        WaitForStationEditor(cut);
 
         WaitForStationEditor(cut);
         TypeIntoAriaLabel(cut, "工站名称", "草稿工站名");
-        ClickStationButton(cut, "存为草稿");
-
+        ClickFreshButton(cut, "存为草稿");
         cut.WaitForAssertion(() => Assert.Contains("station:10", drafts.Values.Keys));
         Assert.Contains("草稿已保存于", cut.Markup);
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
@@ -221,9 +241,9 @@ public class ConfigPagesTests : WebTestBase
         };
         RenderPopoverHost();
         var cut = Context.Render<Stations>();
+        WaitForStationEditor(cut);
 
-        ClickStationButton(cut, "删除工站");
-
+        ClickFreshButton(cut, "删除工站");
         cut.WaitForAssertion(() => Assert.Single(Dialogs.MessageBoxes));
         var confirm = Assert.Single(Dialogs.MessageBoxes);
         Assert.Contains("影响范围：1 个点位、1 条曲线、1 个报警条目", confirm.Message);

@@ -492,10 +492,11 @@
 
                         <MudDivider Class="my-3" />
 
-                        <MudText Typo="Typo.subtitle2">设备状态（可选 · Int16 七态）</MudText>
+                        <MudText Typo="Typo.subtitle2">设备状态（可选 · Int16）</MudText>
                         <MudText Typo="Typo.caption" Class="dt-muted mb-2">
                             配置工站物理设备状态寄存器（Int16 字地址，如 D100），采集循环将随触发扫描周期读取并展示到看板；留空表示不读取。
-                            七态约定：<b>0=离线/未就绪 · 1=自动运行 · 2=待料/堵料 · 3=换型/调试 · 4=人工暂停 · 5=设备故障 · 6=急停</b>。
+                            软件七态：<b>0=离线/未就绪 · 1=自动运行 · 2=待料/堵料 · 3=换型/调试 · 4=人工暂停 · 5=设备故障 · 6=急停</b>。
+                            映射留空时，PLC 原始码按上述 0–6 直接解释；现场码不同时可改成自定义映射。
                         </MudText>
                         <MudGrid>
                             <MudItem xs="12" md="6">
@@ -553,6 +554,59 @@
                                 </MudItem>
                             }
                         </MudGrid>
+                        <MudButton Variant="@(_customDeviceStateMap ? Variant.Filled : Variant.Outlined)"
+                                   Color="Color.Primary" Class="mt-2" Disabled="_busy"
+                                   OnClick="ToggleCustomDeviceStateMap"
+                                   aria-pressed="@(_customDeviceStateMap ? "true" : "false")">
+                            自定义 PLC 码到软件七态的映射
+                        </MudButton>
+                        @if (_customDeviceStateMap)
+                        {
+                            <MudStack Row="true" Spacing="1" Class="mt-1 mb-2 flex-wrap">
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy" OnClick="FillIdentityDeviceStateMap">填入标准七态</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy" OnClick="FillEs2tDeviceStateMap">填入 1运行/2停止/3报警/4初始化</MudButton>
+                                <MudButton Size="Size.Small" Variant="Variant.Text" Disabled="_busy" OnClick="AddDeviceStateMapRow">添加一行</MudButton>
+                            </MudStack>
+                            <MudSimpleTable Dense="true" Hover="false" Class="mb-2">
+                                <thead>
+                                    <tr><th>PLC 原始码</th><th>软件状态</th><th></th></tr>
+                                </thead>
+                                <tbody>
+                                @for (var i = 0; i < _deviceStateMapRows.Count; i++)
+                                {
+                                    var index = i;
+                                    var row = _deviceStateMapRows[index];
+                                    <tr>
+                                        <td>
+                                            <MudNumericField T="short" Value="row.Raw" ValueChanged="@(v => OnDeviceStateMapRawChanged(index, v))"
+                                                             Immediate="true" Margin="Margin.Dense" HideSpinButtons="true"
+                                                             aria-label="@($"设备状态映射 PLC 码 {index + 1}")" />
+                                        </td>
+                                        <td>
+                                            <MudSelect T="StationDeviceState" Value="row.State" ValueChanged="@(v => OnDeviceStateMapStateChanged(index, v))"
+                                                       Dense="true" Margin="Margin.Dense" ToStringFunc="@DeviceStateOptionText"
+                                                       aria-label="@($"设备状态映射软件状态 {index + 1}")">
+                                                @foreach (var state in DeviceStateOptions)
+                                                {
+                                                    <MudSelectItem T="StationDeviceState" Value="state">@DeviceStateOptionText(state)</MudSelectItem>
+                                                }
+                                            </MudSelect>
+                                        </td>
+                                        <td>
+                                            <MudIconButton Icon="@Icons.Material.Filled.Delete" Size="Size.Small" Disabled="_busy"
+                                                           aria-label="@($"删除设备状态映射 {index + 1}")"
+                                                           OnClick="@(() => RemoveDeviceStateMapRow(index))" />
+                                        </td>
+                                    </tr>
+                                }
+                                </tbody>
+                            </MudSimpleTable>
+                            @if (_deviceStateMapError is { } mapError)
+                            {
+                                <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="mb-2"
+                                          data-dt-validation="deviceStateMap">@mapError</MudAlert>
+                            }
+                        }
 
                         <MudDivider Class="my-3" />
 
@@ -1561,6 +1615,15 @@
     private string? _triggerError;
     private string? _triggerValueError;
     private string? _deviceStateError;
+    private string? _deviceStateMapError;
+    private bool _customDeviceStateMap;
+    private List<DeviceStateMapRow> _deviceStateMapRows = [];
+    private static readonly StationDeviceState[] DeviceStateOptions = Enum.GetValues<StationDeviceState>();
+    private sealed class DeviceStateMapRow
+    {
+        public short Raw { get; set; }
+        public StationDeviceState State { get; set; }
+    }
     private string? _deviceStateRecommendNote;
     private bool _probingDeviceState;
     private string? _deviceStateProbeNote;
@@ -1596,11 +1659,11 @@
             if (res.Words.Length > 0)
             {
                 var code = (short)res.Words[0];
-                var defined = StationDeviceStateRules.TryDecode(code, out _);
+                var defined = StationDeviceStateRules.TryDecode(code, _current.DeviceStateMapJson, out _);
                 _deviceStateProbeOk = defined;
                 _deviceStateProbeNote = defined
-                    ? $"当前读值：{StationDeviceStateRules.FormatCode(code)}（原始字 {res.RawText}，耗时 {res.ElapsedMs} ms）"
-                    : $"当前读值：{StationDeviceStateRules.FormatCode(code)}（原始字 {res.RawText}），不在 0–6 七态约定内";
+                    ? $"当前读值：{StationDeviceStateRules.FormatCode(code, _current.DeviceStateMapJson)}（原始字 {res.RawText}，耗时 {res.ElapsedMs} ms）"
+                    : $"当前读值：{StationDeviceStateRules.FormatCode(code, _current.DeviceStateMapJson)}（原始字 {res.RawText}），不在本站映射内";
             }
             else
             {
@@ -1671,6 +1734,121 @@
         ValidateStation();
     }
 
+    private static string DeviceStateOptionText(StationDeviceState state)
+        => $"{(short)state} · {StationDeviceStateRules.DisplayText(state)}";
+
+    private void LoadDeviceStateMapEditor()
+    {
+        if (_current is null || StationDeviceStateMap.IsDefault(_current.DeviceStateMapJson))
+        {
+            _customDeviceStateMap = false;
+            _deviceStateMapRows = [];
+            return;
+        }
+
+        _customDeviceStateMap = true;
+        _deviceStateMapRows = StationDeviceStateMap.Parse(_current.DeviceStateMapJson)
+            .Select(entry => new DeviceStateMapRow { Raw = entry.Raw, State = entry.State })
+            .ToList();
+    }
+
+    private void PersistDeviceStateMap()
+    {
+        if (_current is null)
+        {
+            return;
+        }
+
+        _current.DeviceStateMapJson = _customDeviceStateMap
+            ? StationDeviceStateMap.Serialize(_deviceStateMapRows.Select(row => new StationDeviceStateMapEntry(row.Raw, row.State)))
+            : "";
+        _deviceStateProbeNote = null;
+        ValidateStation();
+    }
+
+    private void ToggleCustomDeviceStateMap()
+        => OnCustomDeviceStateMapChanged(!_customDeviceStateMap);
+
+    private void OnCustomDeviceStateMapChanged(bool enabled)
+    {
+        _customDeviceStateMap = enabled;
+        if (enabled && _deviceStateMapRows.Count == 0)
+        {
+            FillIdentityDeviceStateMap();
+            return;
+        }
+
+        PersistDeviceStateMap();
+    }
+
+    private void FillIdentityDeviceStateMap()
+    {
+        _customDeviceStateMap = true;
+        _deviceStateMapRows = StationDeviceStateMap.Identity()
+            .Select(entry => new DeviceStateMapRow { Raw = entry.Raw, State = entry.State })
+            .ToList();
+        PersistDeviceStateMap();
+    }
+
+    private void FillEs2tDeviceStateMap()
+    {
+        _customDeviceStateMap = true;
+        _deviceStateMapRows = StationDeviceStateMap.Es2tPreset()
+            .Select(entry => new DeviceStateMapRow { Raw = entry.Raw, State = entry.State })
+            .ToList();
+        PersistDeviceStateMap();
+    }
+
+    private void AddDeviceStateMapRow()
+    {
+        var next = _deviceStateMapRows.Count == 0
+            ? (short)0
+            : (short)(_deviceStateMapRows.Max(row => row.Raw) + 1);
+        _deviceStateMapRows.Add(new DeviceStateMapRow { Raw = next, State = StationDeviceState.Offline });
+        PersistDeviceStateMap();
+    }
+
+    private void RemoveDeviceStateMapRow(int index)
+    {
+        if (index < 0 || index >= _deviceStateMapRows.Count)
+        {
+            return;
+        }
+
+        _deviceStateMapRows.RemoveAt(index);
+        PersistDeviceStateMap();
+    }
+
+    private void OnDeviceStateMapRawChanged(int index, short raw)
+    {
+        if (index < 0 || index >= _deviceStateMapRows.Count)
+        {
+            return;
+        }
+
+        _deviceStateMapRows[index].Raw = raw;
+        PersistDeviceStateMap();
+    }
+
+    private void OnDeviceStateMapStateChanged(int index, StationDeviceState state)
+    {
+        if (index < 0 || index >= _deviceStateMapRows.Count)
+        {
+            return;
+        }
+
+        _deviceStateMapRows[index].State = state;
+        PersistDeviceStateMap();
+    }
+
+    private string? DuplicateDeviceStateMapError()
+    {
+        var duplicate = _deviceStateMapRows
+            .GroupBy(row => row.Raw)
+            .FirstOrDefault(group => group.Count() > 1);
+        return duplicate is null ? null : $"设备状态映射里 PLC 码 {duplicate.Key} 重复";
+    }
+
     private void RecommendDeviceStateAddress()
     {
         if (_current is null || CurrentPlc?.Brand is not { } brand)
@@ -1734,6 +1912,7 @@
         ("plc", "所属 PLC", _plcError, -1), ("sequence", "产线顺序", _sequenceError, -1),
         ("trigger", "触发 / 回写地址", _triggerError, 0), ("triggerValue", "触发值", _triggerValueError, 0),
         ("deviceState", "设备状态地址", _deviceStateError, 0),
+        ("deviceStateMap", "设备状态映射", _deviceStateMapError, 0),
         ("pallet", "托盘码地址", _palletError, 0), ("palletLength", "托盘码长度", _palletLengthError, 0),
         ("occupied", "有料地址", _occupiedError, 0), ("first", "首站", _firstError, 0),
         ("last", "末站", _lastError, 0), ("strategy", "采集策略", _strategyError, 0),
@@ -2078,6 +2257,11 @@
         _deviceStateError = string.IsNullOrWhiteSpace(_current.DeviceStateAddress)
             ? null
             : AddressError(_current.DeviceStateAddress, "设备状态地址不能为空", PlcDataType.Int16, 0);
+        _deviceStateMapError = _customDeviceStateMap
+            ? (_deviceStateMapRows.Count == 0
+                ? "自定义映射至少需要一行"
+                : StationDeviceStateMap.Validate(_current.DeviceStateMapJson) ?? DuplicateDeviceStateMapError())
+            : StationDeviceStateMap.Validate(_current.DeviceStateMapJson);
         _occupiedError = string.IsNullOrWhiteSpace(_occupiedAddress)
             ? null
             : AddressError(_occupiedAddress, "有料地址不能为空", PlcDataType.Int16, 0);
@@ -2231,7 +2415,7 @@
             ValidateStation();
             return _codeError is null && _nameError is null && _plcError is null
                    && _sequenceError is null && _triggerError is null && _triggerValueError is null
-                   && _deviceStateError is null
+                   && _deviceStateError is null && _deviceStateMapError is null
                    && _palletError is null && _palletLengthError is null && _occupiedError is null
                    && _strategyError is null && _dataPathError is null
                    && _firstError is null && _lastError is null;
@@ -3040,6 +3224,7 @@
             _occupiedAddress = payload.OccupiedAddress;
             _draftSavedAt = _localDraft.SavedAt;
             _localDraft = null;
+            LoadDeviceStateMapEditor();
             ValidateStation();
             Toast.Add($"已恢复工站 {_current.Code} 的本机草稿（尚未发布）", Severity.Info);
         }
@@ -3121,6 +3306,7 @@
             _occupiedAddress = _current?.Positions.FirstOrDefault()?.OccupiedAddress ?? "";
             _loadedOccupiedAddress = _occupiedAddress;
             _loadedSnapshot = _current is null ? null : Snapshot(_current);
+            LoadDeviceStateMapEditor();
             ValidateStation();
             if (_current is not null)
             {
@@ -3183,7 +3369,7 @@
         _showValidationSummary = false;
         _pendingFocus = null;
         _codeError = _nameError = _plcError = _sequenceError = null;
-        _triggerError = _triggerValueError = _deviceStateError = _palletError = _palletLengthError = _occupiedError = null;
+        _triggerError = _triggerValueError = _deviceStateError = _deviceStateMapError = _palletError = _palletLengthError = _occupiedError = null;
         _dataPathError = _dataPathWarning = null;
         _firstError = _lastError = null;
     }
@@ -3329,10 +3515,10 @@
 
         var before = _stations.FirstOrDefault(s => s.Id == _current.Id);
         var oldSnap = before is null ? null
-            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; deviceState={before.DeviceStateAddress}; enabled={before.Enabled}; strategy={DescribeStrategy(before)}";
+            : $"{before.Name}; plc={before.PlcConnectionId}; trigger={before.TriggerAddress}; deviceState={before.DeviceStateAddress}; deviceStateMap={StationDeviceStateMap.Describe(before.DeviceStateMapJson)}; enabled={before.Enabled}; strategy={DescribeStrategy(before)}";
         var audit = await AuditOf(
             "Save", "Station", _current.Code, oldSnap,
-            $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; deviceState={_current.DeviceStateAddress}; " +
+            $"{_current.Name}; plc={_current.PlcConnectionId}; trigger={_current.TriggerAddress}; deviceState={_current.DeviceStateAddress}; deviceStateMap={StationDeviceStateMap.Describe(_current.DeviceStateMapJson)}; " +
             $"dataFile={_current.DataFilePath}; format={_current.DataFileFormat}; strategy={DescribeStrategy(_current)}; " +
             $"occupied={position?.OccupiedAddress ?? "-"}; enabled={_current.Enabled}");
         try

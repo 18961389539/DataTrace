@@ -141,7 +141,8 @@ public sealed record PlcConnectionSnapshot(
     int MergeGapWords,
     bool Enabled,
     string? Extra,
-    HeartbeatSnapshot? Heartbeat);
+    HeartbeatSnapshot? Heartbeat,
+    HandshakeAckMode HandshakeAckMode = HandshakeAckMode.ResultCode);
 
 public sealed record HeartbeatSnapshot(
     string Address,
@@ -179,7 +180,8 @@ public sealed record StationSnapshot(
     int DataFileStabilityWindowMs = 200,
     int DataFileMaxAgeMs = 300000,
     string AcquisitionStrategyJson = "",
-    string DeviceStateAddress = "");
+    string DeviceStateAddress = "",
+    string DeviceStateMapJson = "");
 
 public sealed record ProductPositionSnapshot(
     int Id,
@@ -463,7 +465,8 @@ public static class ConfigurationSnapshotComponents
             p.Extra,
             p.Heartbeat is { } h
                 ? new HeartbeatSnapshot(h.Address, h.IntervalMs, h.Mode, h.Enabled)
-                : null);
+                : null,
+            p.HandshakeAckMode);
 
     private static StationSnapshot ToStation(Station s)
         => new(
@@ -500,7 +503,8 @@ public static class ConfigurationSnapshotComponents
             s.DataFileStabilityWindowMs,
             s.DataFileMaxAgeMs,
             s.AcquisitionStrategyJson ?? "",
-            s.DeviceStateAddress ?? "");
+            s.DeviceStateAddress ?? "",
+            s.DeviceStateMapJson ?? "");
 
     private static TagPointSnapshot ToTag(TagDefinition t)
         => new(

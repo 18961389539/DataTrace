@@ -410,6 +410,29 @@ public class StationTrialTests
         Assert.Contains(expectedText, result.DeviceStateText);
         Assert.True(StationDeviceStateRules.TryDecode(result.DeviceStateCode!.Value, out var decoded));
         Assert.Equal(expectedState, decoded);
+        Assert.Equal(expectedState, result.DeviceState);
+        Assert.Equal(0, driver.WriteCount);
+    }
+
+    [Fact]
+    public async Task Trial_read_applies_station_device_state_map()
+    {
+        var driver = new TrialDriver();
+        driver.Set(100, 1);
+        driver.Set(150, 2);
+        driver.Set(200, ValueCodec.EncodeAscii("PLT1", 4, highByteFirst: true));
+
+        await using var queue = new PlcRequestQueue(driver);
+        var station = StationWith();
+        station.DeviceStateAddress = "D150";
+        station.DeviceStateMapJson = StationDeviceStateMap.Serialize(StationDeviceStateMap.Es2tPreset());
+
+        var result = await Reader(new TrialQueueAccess { Queue = queue }).ReadAsync(station, Connection());
+
+        Assert.Null(result.Error);
+        Assert.Equal((short)2, result.DeviceStateCode);
+        Assert.Equal(StationDeviceState.Paused, result.DeviceState);
+        Assert.Contains("人工暂停", result.DeviceStateText);
         Assert.Equal(0, driver.WriteCount);
     }
 

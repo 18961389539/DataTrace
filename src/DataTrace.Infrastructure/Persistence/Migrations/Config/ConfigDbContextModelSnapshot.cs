@@ -2139,6 +2139,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int>("FloatWordOrder")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("HandshakeAckMode")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Host")
                         .IsRequired()
                         .HasColumnType("TEXT");
@@ -3101,6 +3104,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                         .HasColumnType("INTEGER");
 
                     b.Property<string>("DeviceStateAddress")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
+                    b.Property<string>("DeviceStateMapJson")
                         .IsRequired()
                         .HasColumnType("TEXT");
 

@@ -4,6 +4,7 @@ using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain;
 using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
@@ -391,7 +392,11 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
             }
 
             var confirmationCode = DeviceEventProtocol.Enabled(station) ? outcome?.ConfirmationResultCode ?? resultCode : resultCode;
-            if (outcome?.Spooled == true)
+            if (HandshakeAck.ClearsToZero(connection))
+            {
+                confirmationCode = HandshakeAck.Cleared;
+            }
+            else if (outcome?.Spooled == true)
             {
                 var proposed = confirmationCode;
                 confirmationCode = PlcHandshakeContractTable.ResolveSpoolResultCode(connection.Brand, station, proposed);

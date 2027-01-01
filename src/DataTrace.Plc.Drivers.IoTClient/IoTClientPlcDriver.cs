@@ -489,11 +489,13 @@ public sealed class IoTClientPlcDriver : IPlcDriver, IPlcDriverDiagnostics
             };
         }
 
-        var function = start.Area switch
+        var function = start.Area.ToUpperInvariant() switch
         {
             "COIL" => (byte)1,
             "DISCRETE" => (byte)2,
             "INPUT" => (byte)4,
+            // 汇川 MW / D 与保持寄存器同一编号：MW5000、D3000 都走功能码 03，偏移等于软元件号。
+            "MW" or "D" or "HOLDING" => (byte)3,
             _ => (byte)3
         };
         return (function, start.Offset);

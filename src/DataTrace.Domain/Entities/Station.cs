@@ -24,10 +24,17 @@ public class Station
     public short TriggerValue { get; set; } = 1;
 
     /// <summary>
-    /// 可选：工站物理设备状态 Int16 字地址（如 D100），按 0–6 七态定义：
+    /// 可选：工站物理设备状态 Int16 字地址（如 D100）。原始码经 <see cref="DeviceStateMapJson"/>
+    /// 翻译成软件七态；映射留空时按 0–6 标准约定：
     /// 0=离线/未就绪、1=自动运行、2=待料/堵料、3=换型/调试、4=人工暂停、5=设备故障、6=急停。
     /// </summary>
     public string DeviceStateAddress { get; set; } = "";
+
+    /// <summary>
+    /// 可选：设备状态码映射 JSON。空字符串表示沿用标准七态；非空时为
+    /// <c>[{"raw":1,"state":1},...]</c>，把 PLC 原始码映射到软件七态。
+    /// </summary>
+    public string DeviceStateMapJson { get; set; } = "";
 
     /// <summary>可选条件确认协议：PLC 持久、不可复用的 UInt64 事件号（低字在前，4 字）。</summary>
     public string EventIdAddress { get; set; } = "";

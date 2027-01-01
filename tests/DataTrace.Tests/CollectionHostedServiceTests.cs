@@ -387,14 +387,18 @@ public class CollectionHostedServiceTests
 
         // 1) 保存、重读与快照包含 DeviceStateAddress（例如 D100）。
         station.DeviceStateAddress = "D100";
+        station.DeviceStateMapJson = StationDeviceStateMap.Serialize(StationDeviceStateMap.Es2tPreset());
         await repo.SaveStationAsync(SaveStationCommand.From(station));
         var reloaded = await repo.GetStationAsync(station.Id);
         Assert.NotNull(reloaded);
         Assert.Equal("D100", reloaded!.DeviceStateAddress);
+        Assert.Contains("\"raw\":2", reloaded.DeviceStateMapJson);
+        Assert.Contains("\"state\":4", reloaded.DeviceStateMapJson);
 
         var updatedSnapshot = await repo.GetSnapshotAsync();
         var bundle = ConfigurationSnapshotComponents.Build(updatedSnapshot);
         Assert.Equal("D100", bundle.Stations.Stations.Single(s => s.Id == station.Id).DeviceStateAddress);
+        Assert.Equal(reloaded.DeviceStateMapJson, bundle.Stations.Stations.Single(s => s.Id == station.Id).DeviceStateMapJson);
 
         // 2) 地址合法性（拒绝位地址）与地址冲突分析（检测点位重复使用 D100）。
         var bitStation = SaveStationCommand.From(reloaded).ToEntity();
@@ -407,9 +411,9 @@ public class CollectionHostedServiceTests
             reloaded.Tags.ToList(), reloaded, [], plc);
         Assert.Contains(conflicts, c => c.Category == "设备状态地址");
 
-        // 3) 周期扫描在无触发情况下仍能读取并推送 7 态 Int16 设备状态。
+        // 3) 周期扫描按工站映射把 PLC 原始码翻译成软件七态。
         var driver = new InMemoryPlcDriver();
-        driver.SetInt16("D100", (short)StationDeviceState.Running);
+        driver.SetInt16("D100", 1);
         var hub = ctx.Provider.GetRequiredService<IRuntimeStatusHub>();
         var service = CreateService(ctx, new FixedDriverFactory(driver));
 
@@ -419,20 +423,20 @@ public class CollectionHostedServiceTests
         {
             await WaitUntilAsync(() => hub.Stations.Any(s =>
                 s.StationId == station.Id
-                && s.DeviceStateCode == (short)StationDeviceState.Running
+                && s.DeviceStateCode == 1
                 && s.DeviceState == StationDeviceState.Running));
 
-            driver.SetInt16("D100", (short)StationDeviceState.Fault);
+            driver.SetInt16("D100", 2);
             await WaitUntilAsync(() => hub.Stations.Any(s =>
                 s.StationId == station.Id
-                && s.DeviceStateCode == (short)StationDeviceState.Fault
-                && s.DeviceState == StationDeviceState.Fault));
+                && s.DeviceStateCode == 2
+                && s.DeviceState == StationDeviceState.Paused));
 
-            driver.SetInt16("D100", (short)StationDeviceState.EmergencyStop);
+            driver.SetInt16("D100", 3);
             await WaitUntilAsync(() => hub.Stations.Any(s =>
                 s.StationId == station.Id
-                && s.DeviceStateCode == (short)StationDeviceState.EmergencyStop
-                && s.DeviceState == StationDeviceState.EmergencyStop));
+                && s.DeviceStateCode == 3
+                && s.DeviceState == StationDeviceState.Fault));
         }
         finally
         {

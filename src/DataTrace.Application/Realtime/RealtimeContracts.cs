@@ -38,10 +38,10 @@ public sealed class StationRuntimeStatus
     /// <summary>最近一次响应码回写是否成功。false 时工站会被标成故障。</summary>
     public bool LastWriteBackOk { get; set; }
 
-    /// <summary>工站设备状态寄存器（Int16）最近一次观测到的原始码（0–6 对应七态）。</summary>
+    /// <summary>工站设备状态寄存器（Int16）最近一次观测到的原始码。</summary>
     public short? DeviceStateCode { get; set; }
 
-    /// <summary>已识别的七态设备物理状态；未观测或不在 0–6 范围内时为 null。</summary>
+    /// <summary>按工站映射识别出的七态设备物理状态；未观测或原始码未映射时为 null。</summary>
     public StationDeviceState? DeviceState { get; set; }
 
     /// <summary>设备状态最近一次观测时间。</summary>

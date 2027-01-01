@@ -1096,8 +1096,8 @@ public static class StationHealthInspector
                 StationHealthCheckKeys.Basic,
                 StationHealthGrade.Unverified,
                 "设备状态地址待试读验证",
-                $"已配置 7 态设备状态地址「{target.DeviceStateAddress.Trim()}」（Int16），尚未通过试读确认能否正常读回状态码。",
-                "点击「试读一次」确认读回的寄存器值在 0–6 约定范围内。",
+                $"已配置设备状态地址「{target.DeviceStateAddress.Trim()}」（Int16，{StationDeviceStateMap.Describe(target.DeviceStateMapJson)}），尚未通过试读确认能否正常读回状态码。",
+                "点击「试读一次」确认读回的寄存器值能按本站映射解释。",
                 [
                     new StationHealthAction("试读验证", StationHealthActionKinds.TrialRead, "trial", 0),
                     new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0)
@@ -1123,14 +1123,14 @@ public static class StationHealthInspector
                     new StationHealthAction("重新试读", StationHealthActionKinds.TrialRead, "trial", 0)
                 ]));
         }
-        else if (trial.DeviceStateCode is { } code && !StationDeviceStateRules.TryDecode(code, out _))
+        else if (trial.DeviceStateCode is { } code && !StationDeviceStateRules.TryDecode(code, target.DeviceStateMapJson, out _))
         {
             AddFinding(findings, new StationHealthFinding(
                 StationHealthCheckKeys.Basic,
                 StationHealthGrade.Suggestion,
                 $"设备状态寄存器读到未定义状态码 {code}",
-                $"当前设备状态地址「{target.DeviceStateAddress.Trim()}」读回值为 {code}（{trial.DeviceStateRawText}），不在 0–6 七态约定内。",
-                "请与 PLC 程序核对状态码定义（0=离线、1=自动运行、2=待料/堵料、3=换型/调试、4=人工暂停、5=设备故障、6=急停），或确认地址是否指错寄存器。",
+                $"当前设备状态地址「{target.DeviceStateAddress.Trim()}」读回值为 {code}（{trial.DeviceStateRawText}），不在本站映射（{StationDeviceStateMap.Describe(target.DeviceStateMapJson)}）内。",
+                "请在工站配置里补上该 PLC 码的映射，或与 PLC 程序核对状态码定义。",
                 [new StationHealthAction("定位设备状态地址", StationHealthActionKinds.LocateField, "deviceState", 0)]));
         }
     }
