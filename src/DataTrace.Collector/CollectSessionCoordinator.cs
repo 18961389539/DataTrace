@@ -893,6 +893,8 @@ public sealed class CollectSessionCoordinator
                         .ConfigureAwait(false);
                 }
 
+                await RecordCollectSideEffectsAsync(scope.ServiceProvider, plan, save, cancellationToken)
+                    .ConfigureAwait(false);
                 return CollectCommitOutcome.Committed(result, save, receipt);
             }
 
@@ -904,6 +906,8 @@ public sealed class CollectSessionCoordinator
                     .ConfigureAwait(false);
             }
 
+            await RecordCollectSideEffectsAsync(scope.ServiceProvider, plan, save, cancellationToken)
+                .ConfigureAwait(false);
             return CollectCommitOutcome.Committed(result, save, receipt: null);
         }
         catch (PostCommitStateUpdateException ex)
@@ -1598,12 +1602,16 @@ public sealed class CollectSessionCoordinator
         CancellationToken cancellationToken)
     {
         var previous = new Dictionary<int, string>();
+        var serialTime = businessTriggerTime;
+        var sessionCavityCount = station.PositionCount;
         if (existingSessionId > 0 && !string.IsNullOrWhiteSpace(monthKey))
         {
             var history = await query.GetSessionRecordsAsync(monthKey, existingSessionId, cancellationToken)
                 .ConfigureAwait(false);
-            foreach (var record in history)
+            CollectRecord? first = null;
+            foreach (var record in history.OrderBy(item => item.TriggerTime).ThenBy(item => item.Id))
             {
+                first ??= record;
                 foreach (var product in record.Products)
                 {
                     if (!string.IsNullOrWhiteSpace(product.SerialNo))
@@ -1612,23 +1620,87 @@ public sealed class CollectSessionCoordinator
                     }
                 }
             }
+
+            if (first is not null)
+            {
+                var utc = first.TriggerTimeUtc ?? first.TriggerTime;
+                serialTime = first.UtcOffsetMinutes is { } offset
+                    ? utc.AddMinutes(offset)
+                    : utc;
+                sessionCavityCount = Math.Max(sessionCavityCount, first.Products.Count);
+            }
         }
 
+        var multiPiece = sessionCavityCount > 1 || previous.Count > 1 || station.PositionCount > 1;
         foreach (var product in products)
         {
             if (previous.TryGetValue(product.PositionIndex, out var existingSerial))
             {
                 product.SerialNo = existingSerial;
             }
-            else if (station.PositionCount > 1)
+            else if (multiPiece)
             {
                 product.SerialNo = CavityLayout.PieceSerial(
-                    businessTriggerTime, palletCode, product.PositionIndex, station.PositionCount);
+                    serialTime, palletCode, product.PositionIndex, Math.Max(station.PositionCount, sessionCavityCount));
             }
             else
             {
                 product.SerialNo = traySerial;
             }
+        }
+    }
+
+    private async Task RecordCollectSideEffectsAsync(
+        IServiceProvider services,
+        CollectRecordPlan plan,
+        CollectSaveRequest save,
+        CancellationToken cancellationToken)
+    {
+        var store = services.GetService<ILineRecordStore>();
+        if (store is null)
+        {
+            return;
+        }
+
+        try
+        {
+            var hits = StationNgStatistics.Detect(save.Record.TagValues);
+            if (hits.Count > 0)
+            {
+                await store.RecordNgHitsAsync(
+                        plan.Station.Id,
+                        plan.Station.Code,
+                        hits,
+                        save.Record.CompleteTime,
+                        save.Record.PalletCode,
+                        save.Record.Products.FirstOrDefault(p => p.Occupied)?.SerialNo ?? save.Record.SerialNo,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+
+            foreach (var tag in plan.Station.Tags.Where(PlcParameterWatch.ShouldTrack))
+            {
+                var value = save.Record.TagValues.FirstOrDefault(item => item.TagId == tag.Id);
+                if (value is null)
+                {
+                    continue;
+                }
+
+                await store.ObserveParameterAsync(
+                        plan.Station.Id,
+                        plan.Station.Code,
+                        tag.Id,
+                        tag.Name,
+                        tag.Address,
+                        PlcParameterWatch.FormatValue(value.NumericValue, value.TextValue),
+                        save.Record.CompleteTime,
+                        cancellationToken)
+                    .ConfigureAwait(false);
+            }
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "工站 {Station} 采集后汇总履历/NG 失败", plan.Station.Code);
         }
     }
 

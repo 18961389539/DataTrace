@@ -1,0 +1,128 @@
+@page "/line-records"
+@attribute [Authorize]
+@using DataTrace.Application.Runtime
+@using DataTrace.Domain.Entities
+@inject ILineRecordStore Records
+
+<PageHeader Title="@PageTitles.LineRecords" HelpRoute="line-records" Busy="_loading">
+    <Actions>
+        <MudButton Size="Size.Small" Variant="Variant.Outlined" OnClick="ReloadAsync" Disabled="_loading">刷新</MudButton>
+    </Actions>
+</PageHeader>
+
+<p class="dt-page-hint">
+    PLC 上下限和工艺参数变更、设备报警四项、夹爪/压装 NG 统计都由数采汇总。软件里改配方限值仍看配置修订历史，不是本页。
+</p>
+
+@if (_error is { } error)
+{
+    <MudAlert Severity="Severity.Error" Dense="true" Class="mb-3">@error</MudAlert>
+}
+
+<MudText Typo="Typo.subtitle1" Class="mt-2 mb-2">PLC 参数变更履历</MudText>
+<MudTable Items="_changes" Dense="true" Hover="true" Class="mb-4">
+    <HeaderContent>
+        <MudTh>时间</MudTh>
+        <MudTh>工站</MudTh>
+        <MudTh>内容</MudTh>
+        <MudTh>A → B</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd>@context.ChangedAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+        <MudTd>@context.StationCode</MudTd>
+        <MudTd>@context.TagName</MudTd>
+        <MudTd>@context.OldValue → @context.NewValue</MudTd>
+    </RowTemplate>
+</MudTable>
+
+<MudText Typo="Typo.subtitle1" Class="mb-2">设备报警汇总</MudText>
+<MudTable Items="_alarms" Dense="true" Hover="true" Class="mb-4">
+    <HeaderContent>
+        <MudTh>工站</MudTh>
+        <MudTh>报警时间</MudTh>
+        <MudTh>原因</MudTh>
+        <MudTh>复机时间</MudTh>
+        <MudTh>持续时间</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd>@context.StationCode</MudTd>
+        <MudTd>@context.AlarmAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+        <MudTd>@context.Reason</MudTd>
+        <MudTd>@(context.RecoveredAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "未复机")</MudTd>
+        <MudTd>@FormatDuration(context)</MudTd>
+    </RowTemplate>
+</MudTable>
+
+<MudText Typo="Typo.subtitle1" Class="mb-2">夹爪 / 压装 NG 统计</MudText>
+<MudTable Items="_counters" Dense="true" Hover="true" Class="mb-4">
+    <HeaderContent>
+        <MudTh>工站</MudTh>
+        <MudTh>项目</MudTh>
+        <MudTh>次数</MudTh>
+        <MudTh>最近一次</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd>@context.StationCode</MudTd>
+        <MudTd>@context.Category</MudTd>
+        <MudTd>@context.Count</MudTd>
+        <MudTd>@(context.LastOccurredAt?.ToString("yyyy-MM-dd HH:mm:ss") ?? "—")</MudTd>
+    </RowTemplate>
+</MudTable>
+
+<MudText Typo="Typo.subtitle1" Class="mb-2">拍照 NG 时间</MudText>
+<MudTable Items="_photoTimes" Dense="true" Hover="true">
+    <HeaderContent>
+        <MudTh>时间</MudTh>
+        <MudTh>工站</MudTh>
+        <MudTh>托盘</MudTh>
+        <MudTh>流水</MudTh>
+    </HeaderContent>
+    <RowTemplate>
+        <MudTd>@context.OccurredAt.ToString("yyyy-MM-dd HH:mm:ss")</MudTd>
+        <MudTd>@context.StationCode</MudTd>
+        <MudTd>@(context.PalletCode ?? "—")</MudTd>
+        <MudTd>@(context.SerialNo ?? "—")</MudTd>
+    </RowTemplate>
+</MudTable>
+
+@code {
+    private bool _loading = true;
+    private string? _error;
+    private IReadOnlyList<PlcParameterChange> _changes = [];
+    private IReadOnlyList<StationAlarmEpisode> _alarms = [];
+    private IReadOnlyList<StationNgCounter> _counters = [];
+    private IReadOnlyList<StationNgEvent> _photoTimes = [];
+
+    protected override Task OnInitializedAsync() => ReloadAsync();
+
+    private async Task ReloadAsync()
+    {
+        _loading = true;
+        _error = null;
+        try
+        {
+            _changes = await Records.ListParameterChangesAsync();
+            _alarms = await Records.ListAlarmEpisodesAsync();
+            _counters = await Records.ListNgCountersAsync();
+            var events = await Records.ListNgEventsAsync();
+            _photoTimes = events.Where(item => item.Category == DataTrace.Domain.StationNgStatistics.PhotoNgTimeCategory).ToList();
+        }
+        catch (Exception ex)
+        {
+            _error = ex.Message;
+        }
+        finally
+        {
+            _loading = false;
+        }
+    }
+
+    private static string FormatDuration(StationAlarmEpisode episode)
+    {
+        var ms = episode.DurationMs
+                 ?? (episode.RecoveredAt is null
+                     ? (int)Math.Max(0, (DateTime.Now - episode.AlarmAt).TotalMilliseconds)
+                     : 0);
+        return ms < 1000 ? $"{ms} ms" : $"{ms / 1000.0:0.###} s";
+    }
+}

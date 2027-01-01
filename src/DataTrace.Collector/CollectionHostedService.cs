@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Diagnostics;
+using DataTrace.Domain;
 using DataTrace.Domain.Acquisition;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
@@ -460,7 +461,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         }
 
         var desired = snapshot.PlcConnections.Where(x => x.Enabled).ToList();
-        var signatures = desired.ToDictionary(p => p.Id, PlcConnectionSignature.Of);
+        var signatures = desired.ToDictionary(p => p.Id, p => PlcConnectionSignature.GroupOf(desired, p));
 
         WarnLineTopology(snapshot);
 
@@ -478,11 +479,12 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         }
 
         // 只重建需要换的连接：其余连接保持原样，不会因为"改了一个点位"就全体断线重连。
+        var retiredQueues = new HashSet<PlcRequestQueue>();
         foreach (var id in obsolete)
         {
             if (_queues.TryRemove(id, out var queue))
             {
-                await queue.DisposeAsync().ConfigureAwait(false);
+                retiredQueues.Add(queue);
             }
 
             _heartbeats.TryRemove(id, out _);
@@ -491,6 +493,16 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             // 连接没了就把它的流水一起撤掉，否则诊断页会一直挂着一台已经不存在的 PLC。
             _diagnostics.ForgetPlc(id);
             _health.Remove(id);
+        }
+
+        foreach (var queue in retiredQueues)
+        {
+            if (_queues.Values.Any(existing => ReferenceEquals(existing, queue)))
+            {
+                continue;
+            }
+
+            await queue.DisposeAsync().ConfigureAwait(false);
         }
 
         // 需要新建的：还没有队列的连接。签名已记录说明上一轮建过（可能失败），不重复重试。
@@ -511,8 +523,21 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             return;
         }
 
-        foreach (var plc in pending)
+        foreach (var plc in pending.OrderBy(p => p.Id))
         {
+            var primaryId = PlcPhysicalEndpoint.PrimaryId(desired, plc);
+            if (primaryId != plc.Id && _queues.TryGetValue(primaryId, out var shared))
+            {
+                _queues[plc.Id] = shared;
+                var sharedHealth = _health.Register(plc.Id, plc.Name);
+                PublishPlcHealth(sharedHealth);
+                _signatures[plc.Id] = signatures[plc.Id];
+                _logger.LogInformation(
+                    "PLC {Name}（{Host}:{Port}）与连接 {PrimaryId} 共用同一条物理连接",
+                    plc.Name, plc.Host, plc.Port, primaryId);
+                continue;
+            }
+
             try
             {
                 var innerDriver = _driverFactory.Create(plc);
@@ -819,13 +844,21 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         var pending = new List<Task>();
         foreach (var plc in enabledPlcs)
         {
+            if (!PlcPhysicalEndpoint.IsPrimary(enabledPlcs, plc))
+            {
+                continue;
+            }
+
             if (!_queues.TryGetValue(plc.Id, out var queue))
             {
                 observations.Add((plc.Name, 0, 0, 0, stationsByPlc.GetValueOrDefault(plc.Id)?.Count ?? 0, "PLC 连接未建立"));
                 continue;
             }
 
-            var stations = stationsByPlc.GetValueOrDefault(plc.Id) ?? [];
+            var sharedIds = PlcPhysicalEndpoint.SharedIds(enabledPlcs, plc.Id).ToHashSet();
+            var stations = snapshot.Stations
+                .Where(x => x.Enabled && sharedIds.Contains(x.PlcConnectionId) && AcquisitionStrategyConfig.RequiresPlcTrigger(x))
+                .ToList();
             pending.Add(ObservePlcStateAsync(plc, queue, stations, observations, cancellationToken));
         }
 
@@ -1053,6 +1086,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             }
 
             if (!_queues.ContainsKey(plc.Id) || cancellationToken.IsCancellationRequested) continue;
+            if (!PlcPhysicalEndpoint.IsPrimary(snapshot.PlcConnections, plc)) continue;
 
             // 登记先于启动（审计 Q04 统一顺序）：先把稳定句柄写入表，再交给调度器 ——
             // 快速完成的轮次不可能在句柄落表前结束；停止令牌不传给调度器，
@@ -1152,8 +1186,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 // 把整条扫描循环拖到远慢于 ScanIntervalMs，其他工站跟着一起慢。
                 // 冷却只属于这一台 PLC：其它连接的轮次照常跑（每 PLC 独立熔断/退避）。
                 coolingDown++;
+                var coolingIds = PlcPhysicalEndpoint.SharedIds(snapshot.PlcConnections, plc.Id).ToHashSet();
                 var coolingStations = snapshot.Stations.Count(s =>
-                    s.Enabled && s.PlcConnectionId == plc.Id && AcquisitionStrategyConfig.RequiresPlcTrigger(s));
+                    s.Enabled && coolingIds.Contains(s.PlcConnectionId) && AcquisitionStrategyConfig.RequiresPlcTrigger(s));
                 CountSkip("cooling_down", missedTrigger: true, count: coolingStations);
                 PublishPlcHealth(_health.ReportCoolingDown(
                     plc.Id, plc.Name, queue.Breaker.FailureStreak,
@@ -1162,14 +1197,15 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 continue;
             }
 
+            var sharedPlcIds = PlcPhysicalEndpoint.SharedIds(snapshot.PlcConnections, plc.Id).ToHashSet();
             var stations = snapshot.Stations
-                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id && AcquisitionStrategyConfig.RequiresPlcTrigger(s))
+                .Where(s => s.Enabled && sharedPlcIds.Contains(s.PlcConnectionId) && AcquisitionStrategyConfig.RequiresPlcTrigger(s))
                 .ToList();
             var deviceStateStations = snapshot.Stations
-                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id && !string.IsNullOrWhiteSpace(s.DeviceStateAddress))
+                .Where(s => s.Enabled && sharedPlcIds.Contains(s.PlcConnectionId) && !string.IsNullOrWhiteSpace(s.DeviceStateAddress))
                 .ToList();
             var directAlarmStations = snapshot.Stations
-                .Where(s => s.Enabled && s.PlcConnectionId == plc.Id
+                .Where(s => s.Enabled && sharedPlcIds.Contains(s.PlcConnectionId)
                             && s.Alarms.Any(a => a.Enabled && !string.IsNullOrWhiteSpace(a.PlcAddress)))
                 .ToList();
             if (stations.Count == 0 && deviceStateStations.Count == 0 && directAlarmStations.Count == 0)
@@ -1370,6 +1406,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                     }
                 }
 
+                await ObserveTrackedParametersAsync(snapshot, plc, queue, sharedPlcIds, cancellationToken)
+                    .ConfigureAwait(false);
+
                 if (plan is null)
                 {
                     continue;
@@ -1403,7 +1442,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
                     if (observedTrigger != station.TriggerValue && !DeviceEventProtocol.Enabled(station))
                     {
-                        ObserveStartupTrigger(station, plc, observedTrigger, out _);
+                        ObserveStartupTrigger(station, ConnectionOf(snapshot, station, plc), observedTrigger, out _);
                         continue;
                     }
 
@@ -1488,7 +1527,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
                         if (!StartStationWork(station.Id, async ct =>
                         {
-                            await _pipeline.RetryPendingConfirmationAsync(station, plc, snapshot, queue, pending, ct).ConfigureAwait(false);
+                            await _pipeline.RetryPendingConfirmationAsync(station, ConnectionOf(snapshot, station, plc), snapshot, queue, pending, ct).ConfigureAwait(false);
                         }, cancellationToken, out var pendingSkipReason))
                         {
                             CountSkip(pendingSkipReason ?? "busy", missedTrigger: true);
@@ -1503,11 +1542,11 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
                     if (observedTrigger != station.TriggerValue)
                     {
-                        ObserveStartupTrigger(station, plc, observedTrigger, out _);
+                        ObserveStartupTrigger(station, ConnectionOf(snapshot, station, plc), observedTrigger, out _);
                         continue;
                     }
 
-                    if (ObserveStartupTrigger(station, plc, observedTrigger, out var firstActiveObservation))
+                    if (ObserveStartupTrigger(station, ConnectionOf(snapshot, station, plc), observedTrigger, out var firstActiveObservation))
                     {
                         if (firstActiveObservation)
                         {
@@ -1522,7 +1561,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
                     if (!StartStationWork(station.Id, async ct =>
                     {
-                        await _pipeline.ExecuteAsync(station, plc, snapshot, queue, ct).ConfigureAwait(false);
+                        await _pipeline.ExecuteAsync(station, ConnectionOf(snapshot, station, plc), snapshot, queue, ct).ConfigureAwait(false);
                     }, cancellationToken, out var skipReason))
                     {
                         // 触发已到达但本周期无法读取：保留触发进入明确积压状态，不能静默丢弃。
@@ -1615,8 +1654,9 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
 
     private void MarkPlcOfflineDeviceStates(AppConfigurationSnapshot snapshot, int plcId)
     {
+        var sharedIds = PlcPhysicalEndpoint.SharedIds(snapshot.PlcConnections, plcId).ToHashSet();
         foreach (var station in snapshot.Stations.Where(s =>
-                     s.Enabled && s.PlcConnectionId == plcId && !string.IsNullOrWhiteSpace(s.DeviceStateAddress)))
+                     s.Enabled && sharedIds.Contains(s.PlcConnectionId) && !string.IsNullOrWhiteSpace(s.DeviceStateAddress)))
         {
             ObserveStationDeviceState(station, (short)StationDeviceState.Offline, StationDeviceState.Offline);
         }
@@ -1660,6 +1700,14 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             LastTags = previous?.LastTags ?? [],
             LastCurves = previous?.LastCurves ?? []
         });
+
+        var alarming = decoded is StationDeviceState.Fault or StationDeviceState.EmergencyStop;
+        var reason = previous?.LiveDeviceAlarms is { Count: > 0 } alarms
+            ? string.Join("、", alarms.Select(item => item.Name))
+            : decoded is { } stateValue
+                ? StationDeviceStateRules.DisplayText(stateValue)
+                : $"设备状态码 {rawCode}";
+        _ = RecordDeviceAlarmEpisodeAsync(station, alarming, reason);
     }
 
     private void MarkStationBacklog(Station station, string skipReason)
@@ -1705,9 +1753,155 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         });
     }
 
+    private static PlcConnection ConnectionOf(AppConfigurationSnapshot snapshot, Station station, PlcConnection fallback)
+        => snapshot.PlcConnections.FirstOrDefault(item => item.Id == station.PlcConnectionId) ?? fallback;
+
+    private async Task RecordDeviceAlarmEpisodeAsync(Station station, bool alarming, string reason)
+    {
+        try
+        {
+            await using var scope = _scopeFactory.CreateAsyncScope();
+            var store = scope.ServiceProvider.GetService<ILineRecordStore>();
+            if (store is null)
+            {
+                return;
+            }
+
+            await store.ObserveDeviceStateAsync(
+                station.Id, station.Code, alarming, reason, DateTime.Now).ConfigureAwait(false);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "工站 {Station} 设备报警汇总写入失败", station.Code);
+        }
+    }
+
+    private async Task ObserveTrackedParametersAsync(
+        AppConfigurationSnapshot snapshot,
+        PlcConnection plc,
+        PlcRequestQueue queue,
+        HashSet<int> sharedPlcIds,
+        CancellationToken cancellationToken)
+    {
+        await using var scope = _scopeFactory.CreateAsyncScope();
+        var store = scope.ServiceProvider.GetService<ILineRecordStore>();
+        if (store is null)
+        {
+            return;
+        }
+
+        foreach (var station in snapshot.Stations.Where(s => s.Enabled && sharedPlcIds.Contains(s.PlcConnectionId)))
+        {
+            foreach (var tag in station.Tags.Where(PlcParameterWatch.ShouldTrack))
+            {
+                if (!queue.Driver.TryParseAddress(tag.Address, out var address) || address.IsBit)
+                {
+                    continue;
+                }
+
+                try
+                {
+                    var words = await queue.ReadWordsAsync(
+                            address,
+                            ValueCodec.WordCountOf(tag.DataType, tag.Length),
+                            cancellationToken)
+                        .ConfigureAwait(false);
+                    string value;
+                    if (tag.DataType == PlcDataType.String)
+                    {
+                        value = ValueCodec.DecodeAscii(words, tag.Length, plc.StringHighByteFirst);
+                    }
+                    else
+                    {
+                        var numeric = ValueCodec.DecodeNumeric(
+                            words, tag.DataType, plc.FloatWordOrder, tag.Scale, tag.Offset);
+                        value = PlcParameterWatch.FormatValue(numeric, null);
+                    }
+
+                    await store.ObserveParameterAsync(
+                            station.Id, station.Code, tag.Id, tag.Name, tag.Address, value, DateTime.Now, cancellationToken)
+                        .ConfigureAwait(false);
+                }
+                catch (Exception ex) when (ex is not OperationCanceledException)
+                {
+                    _logger.LogDebug(ex, "工站 {Station} 参数 {Tag} 变更观测失败", station.Code, tag.Name);
+                }
+            }
+        }
+    }
+
+    private async Task WriteStationHeartbeatsAsync(
+        AppConfigurationSnapshot snapshot,
+        IReadOnlyList<int> sharedIds,
+        CancellationToken cancellationToken)
+    {
+        foreach (var station in snapshot.Stations.Where(s =>
+                     s.Enabled && sharedIds.Contains(s.PlcConnectionId) && !string.IsNullOrWhiteSpace(s.HeartbeatAddress)))
+        {
+            var plc = snapshot.PlcConnections.FirstOrDefault(item => item.Id == station.PlcConnectionId);
+            if (plc is null || !_queues.TryGetValue(plc.Id, out var queue) || queue.IsCoolingDown)
+            {
+                continue;
+            }
+
+            var key = $"station-hb-{station.Id}";
+            if (!_heartbeats.TryGetValue(station.Id + 1_000_000, out var state))
+            {
+                state = new HeartbeatState();
+                _heartbeats[station.Id + 1_000_000] = state;
+            }
+
+            var interval = plc.Heartbeat?.IntervalMs ?? 5000;
+            if (_clock.GetUtcNow().UtcDateTime - state.LastWrite < TimeSpan.FromMilliseconds(Math.Max(200, interval)))
+            {
+                continue;
+            }
+
+            if (!queue.Driver.TryParseAddress(station.HeartbeatAddress, out var addr) || addr.IsBit)
+            {
+                WarnSkipped($"hb_station_{station.Id}",
+                    $"工站 {station.Code} 的心跳地址「{station.HeartbeatAddress}」无效，心跳未写入");
+                continue;
+            }
+
+            try
+            {
+                var mode = plc.Heartbeat?.Mode ?? HeartbeatMode.PlcPulseMesClear;
+                short value;
+                if (mode == HeartbeatMode.PlcPulseMesClear)
+                {
+                    value = 0;
+                    state.Value = 0;
+                }
+                else if (mode == HeartbeatMode.Toggle)
+                {
+                    state.Value = state.Value == 0 ? (short)1 : (short)0;
+                    value = state.Value;
+                }
+                else
+                {
+                    state.Value++;
+                    value = state.Value;
+                }
+
+                await queue.WriteWordsAsync(addr, ValueCodec.EncodeInt16(value), PlcQueuePriority.Low, cancellationToken)
+                    .ConfigureAwait(false);
+            }
+            catch (Exception ex)
+            {
+                _logger.LogWarning(ex, "工站 {Station} 心跳写入失败 {Key}", station.Code, key);
+            }
+            finally
+            {
+                state.LastWrite = _clock.GetUtcNow().UtcDateTime;
+            }
+        }
+    }
+
     private async Task WriteHeartbeatsAsync(AppConfigurationSnapshot snapshot, int plcConnectionId, CancellationToken cancellationToken)
     {
-        foreach (var plc in snapshot.PlcConnections.Where(x => x.Enabled && x.Id == plcConnectionId && x.Heartbeat is { Enabled: true }))
+        var sharedIds = PlcPhysicalEndpoint.SharedIds(snapshot.PlcConnections, plcConnectionId);
+        foreach (var plc in snapshot.PlcConnections.Where(x => x.Enabled && sharedIds.Contains(x.Id) && x.Heartbeat is { Enabled: true }))
         {
             if (!_queues.TryGetValue(plc.Id, out var queue) || plc.Heartbeat is null)
             {
@@ -1813,6 +2007,8 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
                 state.LastWrite = _clock.GetUtcNow().UtcDateTime;
             }
         }
+
+        await WriteStationHeartbeatsAsync(snapshot, sharedIds, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -2061,7 +2257,7 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
     /// <summary>阶段 5：停止PLC读取 —— 释放全部 PLC 队列，此后不再有任何 PLC IO。</summary>
     private async Task StopPlcReadingStepAsync(CancellationToken budgetToken)
     {
-        foreach (var queue in _queues.Values)
+        foreach (var queue in _queues.Values.Distinct())
         {
             try
             {

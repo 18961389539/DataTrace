@@ -79,6 +79,7 @@ public static class StationWriteNormalizer
         station.AcquisitionStrategyJson = (station.AcquisitionStrategyJson ?? "").Trim();
         station.DeviceStateAddress = (station.DeviceStateAddress ?? "").Trim();
         station.DeviceStateMapJson = StationDeviceStateMap.Normalize(station.DeviceStateMapJson);
+        station.HeartbeatAddress = (station.HeartbeatAddress ?? "").Trim();
         station.EventIdAddress = (station.EventIdAddress ?? "").Trim();
         station.ConfirmationRequestAddress = (station.ConfirmationRequestAddress ?? "").Trim();
         station.ConfirmationAckAddress = (station.ConfirmationAckAddress ?? "").Trim();

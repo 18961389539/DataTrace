@@ -15,6 +15,7 @@ public static class PageTitles
     public const string QueryDetail = "数据查询 / 记录明细";
     public const string ProductTrace = "产品数字档案";
     public const string Reports = "报表";
+    public const string LineRecords = "产线汇总履历";
     public const string Oee = "OEE 与生产效率";
     public const string Simulate = "PLC 仿真";
     public const string CurveBaseline = "波形基线";
@@ -81,6 +82,7 @@ public static class PageTitles
             "trace" => ProductTrace,
             "lookup" or "unified-query" => UniversalLookup,
             "reports" => Reports,
+            "line-records" => LineRecords,
             "simulate" => Simulate,
             "curve-baseline" => CurveBaseline,
             "curve-analysis" => CurveAnalysis,

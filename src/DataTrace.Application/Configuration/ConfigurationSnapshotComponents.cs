@@ -181,7 +181,8 @@ public sealed record StationSnapshot(
     int DataFileMaxAgeMs = 300000,
     string AcquisitionStrategyJson = "",
     string DeviceStateAddress = "",
-    string DeviceStateMapJson = "");
+    string DeviceStateMapJson = "",
+    string HeartbeatAddress = "");
 
 public sealed record ProductPositionSnapshot(
     int Id,
@@ -504,7 +505,8 @@ public static class ConfigurationSnapshotComponents
             s.DataFileMaxAgeMs,
             s.AcquisitionStrategyJson ?? "",
             s.DeviceStateAddress ?? "",
-            s.DeviceStateMapJson ?? "");
+            s.DeviceStateMapJson ?? "",
+            s.HeartbeatAddress ?? "");
 
     private static TagPointSnapshot ToTag(TagDefinition t)
         => new(

@@ -90,7 +90,13 @@ public static class PersistenceBoundary
         "DataQualityIssues",
         // Webhook 订阅与投递出站
         "WebhookSubscriptions",
-        "WebhookDeliveryOutbox"
+        "WebhookDeliveryOutbox",
+        // 产线数采汇总：PLC 参数变更、设备报警四项、夹爪/压装 NG
+        "PlcParameterChanges",
+        "PlcParameterCurrents",
+        "StationAlarmEpisodes",
+        "StationNgEvents",
+        "StationNgCounters"
     };
 
     /// <summary>运行库（每个月度库）拥有的表。</summary>

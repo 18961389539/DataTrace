@@ -35,4 +35,16 @@ public static class PlcConnectionSignature
             .Append(heartbeat)
             .ToString();
     }
+
+    /// <summary>同一物理端点上全部逻辑连接的签名。任一成员参数变化都要重建共用连接。</summary>
+    public static string GroupOf(IEnumerable<PlcConnection> connections, PlcConnection plc)
+    {
+        var members = DataTrace.Domain.PlcPhysicalEndpoint.GroupMembers(connections, plc);
+        if (members.Count == 0)
+        {
+            return Of(plc);
+        }
+
+        return string.Join("||", members.Select(Of));
+    }
 }

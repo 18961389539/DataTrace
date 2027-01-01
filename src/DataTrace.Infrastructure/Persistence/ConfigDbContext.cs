@@ -66,6 +66,11 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
     public DbSet<DataQualityIssue> DataQualityIssues => Set<DataQualityIssue>();
     public DbSet<WebhookSubscription> WebhookSubscriptions => Set<WebhookSubscription>();
     public DbSet<WebhookDeliveryOutbox> WebhookDeliveryOutbox => Set<WebhookDeliveryOutbox>();
+    public DbSet<PlcParameterChange> PlcParameterChanges => Set<PlcParameterChange>();
+    public DbSet<PlcParameterCurrent> PlcParameterCurrents => Set<PlcParameterCurrent>();
+    public DbSet<StationAlarmEpisode> StationAlarmEpisodes => Set<StationAlarmEpisode>();
+    public DbSet<StationNgEvent> StationNgEvents => Set<StationNgEvent>();
+    public DbSet<StationNgCounter> StationNgCounters => Set<StationNgCounter>();
 
     protected override void ConfigureConventions(ModelConfigurationBuilder configurationBuilder)
     {
@@ -91,6 +96,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.HasIndex(x => x.Code).IsUnique();
             e.Property(x => x.LineName).HasMaxLength(64);
             e.Property(x => x.DeviceStateMapJson).IsRequired();
+            e.Property(x => x.HeartbeatAddress).IsRequired();
             e.HasOne(x => x.PlcConnection)
                 .WithMany(x => x.Stations)
                 .HasForeignKey(x => x.PlcConnectionId)
@@ -648,6 +654,48 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
             e.Property(x => x.CreatedBy).HasMaxLength(128);
             e.Property(x => x.LastDeliveryStatus).HasMaxLength(64);
             e.HasIndex(x => x.Enabled);
+        });
+
+        builder.Entity<PlcParameterCurrent>(e =>
+        {
+            e.HasKey(x => x.TagId);
+            e.Property(x => x.TagId).ValueGeneratedNever();
+            e.Property(x => x.Value).HasMaxLength(128).IsRequired();
+        });
+
+        builder.Entity<PlcParameterChange>(e =>
+        {
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.TagName).HasMaxLength(128).IsRequired();
+            e.Property(x => x.Address).HasMaxLength(64);
+            e.Property(x => x.OldValue).HasMaxLength(128);
+            e.Property(x => x.NewValue).HasMaxLength(128);
+            e.Property(x => x.Summary).HasMaxLength(300);
+            e.HasIndex(x => new { x.TagId, x.ChangedAt });
+            e.HasIndex(x => x.ChangedAt);
+        });
+
+        builder.Entity<StationAlarmEpisode>(e =>
+        {
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Reason).HasMaxLength(300).IsRequired();
+            e.HasIndex(x => new { x.StationId, x.AlarmAt });
+            e.HasIndex(x => x.RecoveredAt);
+        });
+
+        builder.Entity<StationNgEvent>(e =>
+        {
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Category).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Detail).HasMaxLength(200);
+            e.HasIndex(x => new { x.StationId, x.OccurredAt });
+        });
+
+        builder.Entity<StationNgCounter>(e =>
+        {
+            e.Property(x => x.StationCode).HasMaxLength(64).IsRequired();
+            e.Property(x => x.Category).HasMaxLength(64).IsRequired();
+            e.HasIndex(x => new { x.StationId, x.Category }).IsUnique();
         });
 
         builder.Entity<WebhookDeliveryOutbox>(e =>
