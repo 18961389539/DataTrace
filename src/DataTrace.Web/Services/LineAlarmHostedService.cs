@@ -238,7 +238,8 @@ public sealed class LineAlarmHostedService : BackgroundService
             .Select(item => new LineAlarm(
                 item.Key,
                 item.Kind,
-                item.StillActive ? item.Message : item.Message + "（已恢复，仍待接手）"))
+                item.StillActive ? item.Message : item.Message + "（已恢复，仍待接手）",
+                item.StationId))
             .ToList();
         _board.Replace(new LineAlarmSnapshot(calling));
 

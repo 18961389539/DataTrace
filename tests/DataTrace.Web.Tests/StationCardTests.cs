@@ -235,6 +235,7 @@ public class StationCardTests
 
         Assert.Contains("采集中", cut.Markup);
         Assert.Contains("上次 NG", cut.Markup);
+        Assert.Contains("质量风险", cut.Markup);
         Assert.Contains("最近完成", cut.Markup);
         Assert.Contains("dash-station detail busy", cut.Markup);
         Assert.DoesNotContain("dash-station detail ng", cut.Markup);

@@ -103,6 +103,11 @@
                              Icon="@OutcomeIcon" Class="@OutcomeChipClass">@OutcomeLabel</MudChip>
                 </MudTooltip>
             }
+            @if (HasQualityRisk)
+            {
+                <MudChip T="string" Size="Size.Small" Color="Color.Warning" Variant="Variant.Outlined"
+                         Class="dt-station-quality-risk">质量风险</MudChip>
+            }
             <span class="dt-data-state dt-data-state--@DataStateClass"
                   aria-label="@($"数据状态：{DataStateLabel}")">@DataStateLabel</span>
             @if (OpenAlarmCount > 0)
@@ -147,6 +152,14 @@
                     @if (Station.LastJudgement == Judgement.Ng)
                     {
                         <span class="dt-overview-issue dt-overview-ng">最近产品 NG</span>
+                    }
+                    @if (HasQualityRisk)
+                    {
+                        <span class="dt-overview-issue dt-overview-quality">质量风险</span>
+                    }
+                    @if (HasUnconfiguredJudgement)
+                    {
+                        <span class="dt-overview-issue dt-overview-unconfigured">未配置判定</span>
                     }
                     @if (!HasLastOutcome)
                     {
@@ -604,6 +617,12 @@
     private int WarningCount => Station.LastTags.Count(t => t.Warning && !t.OutOfLimit);
     private int NoDataCount => Station.LastTags.Count(IsNoData);
     private int UnjudgedCount => Station.LastTags.Count(t => IsUnjudged(t) && !IsNoData(t));
+    private bool HasUnconfiguredJudgement => UnjudgedCount > 0;
+    private bool HasQualityRisk
+        => Station.LastJudgement == Judgement.Ng
+           || OutOfLimitCount > 0
+           || WarningCount > 0
+           || HasUnconfiguredJudgement;
 
     /// <summary>
     /// 参数汇总：总数 + 非零异常类计数。无数据与未配置判定单独列出 ——
