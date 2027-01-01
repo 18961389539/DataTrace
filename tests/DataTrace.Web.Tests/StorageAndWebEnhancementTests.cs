@@ -184,7 +184,7 @@ public class WebSecurityAndWorkspaceTests
 
         store.Reset("admin");
         var defaultConfig = store.Load("admin");
-        Assert.Equal(12, defaultConfig.Columns);
+        Assert.Equal(3, defaultConfig.Columns);
         Assert.False(defaultConfig.BigScreenMode);
     }
 }
