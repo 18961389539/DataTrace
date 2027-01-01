@@ -155,7 +155,18 @@ public enum Judgement
 public enum HeartbeatMode
 {
     Increment = 0,
-    Toggle = 1
+    Toggle = 1,
+    /// <summary>PLC 周期写 1，MES 按间隔把心跳寄存器清 0。</summary>
+    PlcPulseMesClear = 2
+}
+
+/// <summary>采集完成后写回触发寄存器的方式。</summary>
+public enum HandshakeAckMode
+{
+    /// <summary>写回 2 / 11 等结果码。</summary>
+    ResultCode = 0,
+    /// <summary>写回 0，表示 MES 已处理完本次请求。</summary>
+    ClearToZero = 1
 }
 
 /// <summary>

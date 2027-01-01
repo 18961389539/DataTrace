@@ -350,6 +350,8 @@ public sealed record PlcAddressOccupancy(
         "INPUT" => (30001 + offset).ToString(CultureInfo.InvariantCulture),
         "DISCRETE" => (10001 + offset).ToString(CultureInfo.InvariantCulture),
         "COIL" => (1 + offset).ToString(CultureInfo.InvariantCulture),
+        "MW" => $"MW{offset.ToString(CultureInfo.InvariantCulture)}",
+        "D" => $"D{offset.ToString(CultureInfo.InvariantCulture)}",
         _ => offset.ToString(CultureInfo.InvariantCulture)
     };
 

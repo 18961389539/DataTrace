@@ -16,6 +16,9 @@ public class PlcConnection
     public bool Enabled { get; set; } = true;
     public string? Extra { get; set; }
 
+    /// <summary>采集完成后写回触发寄存器：默认结果码；ClearToZero 时写 0。</summary>
+    public HandshakeAckMode HandshakeAckMode { get; set; } = HandshakeAckMode.ResultCode;
+
     /// <summary>现场交换机与端口备注（例如：SW-LINE1-02 / Gi1/0/8）。</summary>
     public string? SwitchPortRemark { get; set; }
 

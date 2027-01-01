@@ -2139,6 +2139,9 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
                     b.Property<int>("FloatWordOrder")
                         .HasColumnType("INTEGER");
 
+                    b.Property<int>("HandshakeAckMode")
+                        .HasColumnType("INTEGER");
+
                     b.Property<string>("Host")
                         .IsRequired()
                         .HasColumnType("TEXT");

@@ -54,7 +54,10 @@ public class PlcAddressValidatorTests
         Assert.Contains("D100", mitsubishi);
         Assert.Contains("W100", mitsubishi);
 
-        Assert.False(PlcAddressValidator.TryValidate(PlcBrand.ModbusTcp, "D100", out _, out var modbus));
+        Assert.True(PlcAddressValidator.TryValidate(PlcBrand.ModbusTcp, "D100", out var modbusD, out _));
+        Assert.Equal("D", modbusD.Area);
+        Assert.Equal(100, modbusD.Offset);
+        Assert.False(PlcAddressValidator.TryValidate(PlcBrand.ModbusTcp, "DB1.DBW0", out _, out var modbus));
         Assert.Contains("40001", modbus);
 
         Assert.False(PlcAddressValidator.TryValidate(PlcBrand.OmronFins, "D1A", out _, out var omron));

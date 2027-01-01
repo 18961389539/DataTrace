@@ -4,6 +4,7 @@ using DataTrace.Application.Evaluation;
 using DataTrace.Application.Mes;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -415,7 +416,8 @@ public sealed partial class StationCollectPipeline : IMemoryHoldSource
                 return new WriteBackOutcome(0, false, "触发地址是位地址");
             }
 
-            var words = ValueCodec.EncodeInt16(resultCode);
+            var plcAck = HandshakeAck.PlcValue(connection, resultCode);
+            var words = ValueCodec.EncodeInt16(plcAck);
             var legacyGuard = _writeGuards.GetOrCreate(
                 connection, station, PlcWritePurpose.ResultConfirmation, guardFingerprint,
                 expectedTargetFingerprint: guardTargetFingerprint);

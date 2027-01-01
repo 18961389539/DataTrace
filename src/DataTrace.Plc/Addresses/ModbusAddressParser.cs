@@ -2,11 +2,19 @@ using System.Text.RegularExpressions;
 
 namespace DataTrace.Plc.Addresses;
 
-/// <summary>Modbus：00001/10001/30001/40001，或 0x/1x/3x/4x 前缀。</summary>
+/// <summary>
+/// Modbus：00001/10001/30001/40001，或 0x/1x/3x/4x 前缀。
+/// 另接受汇川写法：中型 PLC 的 MW、Easy/H5U 的 D，均映射到保持寄存器，编号等于软元件号。
+/// </summary>
 public sealed class ModbusAddressParser : IAddressParser
 {
     private static readonly Regex PrefixPattern = new(
         @"^(?<prefix>[0134])x(?<offset>\d{1,5})$",
+        RegexOptions.Compiled | RegexOptions.IgnoreCase);
+
+    /// <summary>汇川 MW（AM/AC 中型）与 D（Easy 系列）：保持寄存器，偏移=软元件号。</summary>
+    private static readonly Regex InovanceWordPattern = new(
+        @"^(?<area>MW|D)(?<offset>\d{1,5})$",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
     public bool TryParse(string text, out PlcAddress address)
@@ -18,6 +26,15 @@ public sealed class ModbusAddressParser : IAddressParser
         }
 
         var raw = text.Trim().ToUpperInvariant().Replace(" ", "");
+        var inovance = InovanceWordPattern.Match(raw);
+        if (inovance.Success)
+        {
+            var area = inovance.Groups["area"].Value.ToUpperInvariant();
+            var offset = int.Parse(inovance.Groups["offset"].Value);
+            address = new PlcAddress(area, offset, -1, AddressKind.Word, $"{area}{offset}") with { RawInput = text };
+            return true;
+        }
+
         var prefixed = PrefixPattern.Match(raw);
         if (prefixed.Success)
         {
