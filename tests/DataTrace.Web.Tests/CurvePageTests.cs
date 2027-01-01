@@ -75,10 +75,17 @@ public class CurvePageTests : WebTestBase
         return Context.Render<Stations>();
     }
 
-    private static async Task OpenCurveTabAsync(IRenderedFragment cut)
+    private static Task OpenCurveTabAsync(IRenderedFragment cut)
     {
-        await cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线")).ClickAsync();
-        cut.WaitForAssertion(() => Assert.Contains("新增曲线", cut.Markup));
+        // 页面初始化会重绘页签。等到工站页就绪后再重新查找并点击，避免点到已经离开渲染树的旧节点。
+        cut.WaitForAssertion(() => Assert.Contains("保存 ST010", cut.Markup));
+        cut.WaitForAssertion(() =>
+        {
+            var tab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线"));
+            tab.Click();
+            Assert.Contains("新增曲线", cut.Markup);
+        });
+        return Task.CompletedTask;
     }
 
     [Fact]
