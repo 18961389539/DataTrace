@@ -169,6 +169,9 @@ public partial class TagEditDialogTests : WebTestBase
 
     private static void ClickDialogButton(IRenderedFragment provider, string text)
     {
+        // 对话框重绘后旧按钮会离开渲染树。等待目标出现后立刻重新查找再点击。
+        provider.WaitForAssertion(() =>
+            Assert.Contains(provider.FindAll("button"), b => b.TextContent.Contains(text)));
         var button = provider.FindAll("button").FirstOrDefault(b => b.TextContent.Contains(text));
         Assert.NotNull(button);
         button.Click();

@@ -315,6 +315,7 @@ public partial class TagEditDialogTests : WebTestBase
 
         ClickDialogButton(provider, "填入示例");
 
+        provider.WaitForAssertion(() => Assert.Equal(6, provider.FindAll("tr[data-dt-status-code]").Count));
         var rows = provider.FindAll("tr[data-dt-status-code]");
         Assert.Equal(6, rows.Count);
         var codes = rows.Select(row => row.GetAttribute("data-dt-status-code")).ToArray();
