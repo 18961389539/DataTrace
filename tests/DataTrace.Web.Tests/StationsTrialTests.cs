@@ -307,6 +307,10 @@ public class StationsTrialTests : WebTestBase
         Assert.Contains("0=离线/未就绪", cut.Markup);
         Assert.Contains("6=急停", cut.Markup);
         Assert.Contains("自定义 PLC 码到软件七态的映射", cut.Markup);
+        Assert.DoesNotContain("填入标准七态", cut.Markup);
+        await ClickButtonAsync(cut, "自定义 PLC 码到软件七态的映射");
+        Assert.Contains("填入标准七态", cut.Markup);
+        Assert.Contains("填入 1运行/2停止/3报警/4初始化", cut.Markup);
 
         await ClickButtonAsync(cut, "试读一次");
         var panel = cut.Find(".dt-trial-panel");

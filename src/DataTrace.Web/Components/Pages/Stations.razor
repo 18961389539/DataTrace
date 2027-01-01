@@ -548,9 +548,12 @@
                                 </MudItem>
                             }
                         </MudGrid>
-                        <MudSwitch T="bool" Value="_customDeviceStateMap" ValueChanged="OnCustomDeviceStateMapChanged"
-                                   Color="Color.Primary" Class="mt-2" Label="自定义 PLC 码到软件七态的映射"
-                                   Disabled="_busy" />
+                        <MudButton Variant="@(_customDeviceStateMap ? Variant.Filled : Variant.Outlined)"
+                                   Color="Color.Primary" Class="mt-2" Disabled="_busy"
+                                   OnClick="ToggleCustomDeviceStateMap"
+                                   aria-pressed="@(_customDeviceStateMap ? "true" : "false")">
+                            自定义 PLC 码到软件七态的映射
+                        </MudButton>
                         @if (_customDeviceStateMap)
                         {
                             <MudStack Row="true" Spacing="1" Class="mt-1 mb-2 flex-wrap">
@@ -1756,6 +1759,9 @@
         _deviceStateProbeNote = null;
         ValidateStation();
     }
+
+    private void ToggleCustomDeviceStateMap()
+        => OnCustomDeviceStateMapChanged(!_customDeviceStateMap);
 
     private void OnCustomDeviceStateMapChanged(bool enabled)
     {
