@@ -10,6 +10,7 @@ using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
 using DataTrace.Export;
 using DataTrace.Globalization;
+using DataTrace.Infrastructure.Persistence;
 using DataTrace.Web.Components.Shared;
 using DataTrace.Web.Services;
 using Microsoft.AspNetCore.Components;
@@ -282,13 +283,15 @@ public partial class Query
             return;
         }
 
-        var request = BuildRequest(0, SystemDefaults.ExportRowLimit, includeTagValues: wide);
+        var request = BuildRequest(0, RuntimeQueryService.MaxSafePageSize, includeTagValues: wide);
         var auditKey = $"{request.From:yyyy-MM-dd HH:mm:ss.fffffff}~{request.To:yyyy-MM-dd HH:mm:ss.fffffff}";
         var auditFilters = ExportFilterSummary() + $";wide={(wide ? "是" : "否")}";
         _exporting = true;
         try
         {
-            var result = await Store.QueryAsync(request);
+            // 存储层单页上限是 500，单次导出上限是 10,000。一次 Take=10000 会被守卫拒绝，
+            // 页面就会把这次拒绝显示成导出失败。这里按游标翻页，凑满导出上限再停。
+            var result = await QueryExportRowsAsync(wide);
             if (result.Items.Count == 0)
             {
                 Toast.Add("没有可导出的记录", Severity.Warning);
@@ -324,6 +327,47 @@ public partial class Query
             }
         }
     }
+    /// <summary>按存储层允许的页大小翻页，最多取到单次导出上限。</summary>
+    private async Task<CollectQueryResult> QueryExportRowsAsync(bool wide)
+    {
+        var items = new List<CollectRecordListItem>();
+        string? cursor = null;
+        var total = 0;
+        IReadOnlyList<string> unavailable = [];
+
+        while (items.Count < SystemDefaults.ExportRowLimit)
+        {
+            var take = Math.Min(RuntimeQueryService.MaxSafePageSize, SystemDefaults.ExportRowLimit - items.Count);
+            var page = await Store.QueryAsync(BuildRequest(0, take, cursor, includeTagValues: wide));
+            total = page.Total;
+            unavailable = page.UnavailableMonths;
+            if (page.Items.Count == 0)
+            {
+                break;
+            }
+
+            items.AddRange(page.Items);
+            if (string.IsNullOrWhiteSpace(page.NextCursor))
+            {
+                break;
+            }
+
+            if (string.Equals(page.NextCursor, cursor, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException("查询游标未推进，已终止导出以避免死循环。");
+            }
+
+            cursor = page.NextCursor;
+        }
+
+        return new CollectQueryResult
+        {
+            Total = total,
+            Items = items,
+            UnavailableMonths = unavailable
+        };
+    }
+
     private async Task DownloadMonthlyExportAsync()
     {
         if (_monthlyJob is not { DownloadUrl: { } url, DownloadName: { } name })

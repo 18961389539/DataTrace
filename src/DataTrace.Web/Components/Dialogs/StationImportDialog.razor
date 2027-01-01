@@ -225,7 +225,7 @@
         {
             _rawJson = null;
             _preview = null;
-            _error = $"读取文件失败：{ex.Message}";
+            _error = $"读取文件失败：{ErrorMessages.ToUserMessage(ex)}";
         }
     }
 
@@ -278,7 +278,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"导入失败：{ex.Message}";
+            _error = $"导入失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

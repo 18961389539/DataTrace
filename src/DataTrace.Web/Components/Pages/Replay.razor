@@ -428,7 +428,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = ErrorMessages.ToUserMessage(ex);
         }
         finally
         {
@@ -452,7 +452,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Error($"开启录制失败：{ex.Message}");
+            Toast.Error($"开启录制失败：{ErrorMessages.ToUserMessage(ex)}");
         }
     }
 
@@ -471,7 +471,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Error($"停止录制失败：{ex.Message}");
+            Toast.Error($"停止录制失败：{ErrorMessages.ToUserMessage(ex)}");
         }
     }
 
@@ -521,8 +521,8 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
-            Toast.Error($"回放失败：{ex.Message}");
+            _error = ErrorMessages.ToUserMessage(ex);
+            Toast.Error($"回放失败：{ErrorMessages.ToUserMessage(ex)}");
         }
         finally
         {

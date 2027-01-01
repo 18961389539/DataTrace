@@ -996,6 +996,16 @@ public class AlarmsPageTests : WebTestBase
             Assert.Contains("平均响应：", cut.Markup);
             Assert.Contains("平均恢复：", cut.Markup);
             Assert.Contains("重复报警：2 次", cut.Markup);
+        });
+
+        // 有待接手设备报警时，系统规则区默认折叠，根因徽标在展开后才进入列表。
+        if (cut.Markup.Contains("已折叠系统规则区"))
+        {
+            cut.FindAll("button").First(button => button.TextContent.Contains("展开")).Click();
+        }
+
+        cut.WaitForAssertion(() =>
+        {
             Assert.Contains("根因（连带 1 条）", cut.Markup);
             Assert.Contains("从属 → #10", cut.Markup);
         });

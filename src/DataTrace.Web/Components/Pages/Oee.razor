@@ -444,7 +444,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Error($"OEE 计算失败：{ex.Message}");
+            Toast.Error($"OEE 计算失败：{ErrorMessages.ToUserMessage(ex)}");
         }
         finally
         {

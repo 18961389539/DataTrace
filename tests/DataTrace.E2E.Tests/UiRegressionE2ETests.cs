@@ -275,14 +275,42 @@ public class UiRegressionE2ETests : E2ETestBase
             var page = await touch.NewPageAsync();
             await page.GotoAsync(App.BaseUrl + "/alarms");
             await page.WaitForFunctionAsync("() => document.activeElement === document.querySelector('.dt-page-title')");
-            var row = page.Locator("tr").Filter(new() { HasText = marker });
-            var take = row.GetByRole(AriaRole.Button, new() { Name = "接手", Exact = true });
-            var rect = await take.BoundingBoxAsync();
+            // 连续 NG 属于系统规则报警。有待接手设备报警时该区默认折叠；窄屏表格也会改成卡片，不再保留可见 tr。
+            await page.GetByLabel("关键字").FillAsync(marker);
+            var systemRegion = page.Locator("[aria-label='系统规则报警']");
+            var expand = systemRegion.GetByRole(AriaRole.Button, new() { Name = "展开", Exact = true });
+            if (await expand.CountAsync() > 0)
+            {
+                await expand.TapAsync();
+            }
+
+            await page.WaitForFunctionAsync("marker => document.body.innerText.includes(marker)", marker);
+            var take = systemRegion.Locator("tr, .mud-table-row").Filter(new() { HasText = marker })
+                .GetByRole(AriaRole.Button, new() { Name = "接手", Exact = true });
+            if (await take.CountAsync() == 0)
+            {
+                take = systemRegion.GetByRole(AriaRole.Button, new() { Name = "接手", Exact = true });
+            }
+
+            await take.First.WaitForAsync();
+            var rect = await take.First.BoundingBoxAsync();
             Assert.NotNull(rect);
             Assert.True(rect.Width >= 44 && rect.Height >= 44);
-            await take.TapAsync();
-            await page.WaitForFunctionAsync("marker => [...document.querySelectorAll('tr')].some(row => row.textContent.includes(marker) && row.textContent.includes('admin'))", marker);
-            await db.Entry(incident).ReloadAsync();
+            await take.First.TapAsync();
+            // 顶栏本来就显示当前账号，不能拿整页是否出现 admin 当作接手完成。
+            var acknowledged = false;
+            for (var attempt = 0; attempt < 25 && !acknowledged; attempt++)
+            {
+                await db.Entry(incident).ReloadAsync();
+                acknowledged = string.Equals(incident.AcknowledgedBy, "admin", StringComparison.Ordinal)
+                    && incident.AcknowledgedAt is not null;
+                if (!acknowledged)
+                {
+                    await Task.Delay(200);
+                }
+            }
+
+            Assert.True(acknowledged, "接手后没有把当前账号写成报警接手人。");
             Assert.Equal("admin", incident.AcknowledgedBy);
             Assert.NotNull(incident.AcknowledgedAt);
             await TouchScreenshotAsync(page, $"touch-{width}-alarm-taken.png");
@@ -550,7 +578,7 @@ public class UiRegressionE2ETests : E2ETestBase
         await WaitForAsync(".dt-page-title");
         await Page.WaitForFunctionAsync("""
             () => [...document.querySelectorAll('button')]
-                .some(button => button.textContent.trim() === '未接手'
+                .some(button => button.textContent.includes('待接手')
                     && button.getAttribute('aria-pressed') === 'true')
             """);
         Assert.Contains("每页 50 张", await Page.InnerTextAsync("body"));
@@ -598,10 +626,14 @@ public class UiRegressionE2ETests : E2ETestBase
         await input.FillAsync(serial);
         await input.PressAsync("Enter");
 
-        await Page.WaitForURLAsync(new System.Text.RegularExpressions.Regex(@"\?serial="));
-        Assert.Equal(serial, await Page.Locator(".dt-query-core-inputs input").First.InputValueAsync());
+        // 顶栏快速查找现在走统一查询：唯一命中的流水号直接打开产品数字档案。
+        await Page.WaitForURLAsync(new System.Text.RegularExpressions.Regex(@"/trace\?sn="));
+        Assert.Contains(serial, await Page.InnerTextAsync("body"));
+        await Page.GetByRole(AriaRole.Button, new() { Name = "扫码或流水号快速查找" }).ClickAsync();
+        var nextInput = Page.Locator(".mud-dialog input");
+        await nextInput.WaitForAsync();
         await Page.WaitForFunctionAsync(
-            "() => document.activeElement === document.querySelector('.dt-query-core-inputs input')");
+            "() => document.activeElement === document.querySelector('.mud-dialog input')");
     }
 
     [Fact]
@@ -835,8 +867,13 @@ public class UiRegressionE2ETests : E2ETestBase
             await WaitForAsync("text=未保存");
 
             // 页面已处于交互状态。ClickAsync 会重复等初始标题焦点信号，输入框操作后焦点已不在标题上。
-            await Page.GetByRole(AriaRole.Button, new() { Name = "保存" }).ClickAsync();
-            await WaitBodyContainsAsync("已保存并下发采集端");
+            // 同页还有「保存 AI 配置」，必须精确匹配设置保存按钮。
+            await Page.GetByRole(AriaRole.Button, new() { Name = "保存", Exact = true }).ClickAsync();
+            // 扫描间隔属于高影响设置：启用双人审核后提交审核，而不是直接下发。
+            await Page.WaitForFunctionAsync("""
+                () => document.body.innerText.includes('已保存并下发采集端')
+                    || document.body.innerText.includes('已提交双人审核')
+                """, arg: null, new() { Timeout = 10000 });
 
             // 胶囊是标题的兄弟节点而不是子孙，所以按文字等它消失。
             await Page.WaitForFunctionAsync("""
@@ -850,7 +887,7 @@ public class UiRegressionE2ETests : E2ETestBase
             await scanInterval.ClickAsync();
             await scanInterval.FillAsync(original);
             await scanInterval.PressAsync("Tab");
-            await Page.GetByRole(AriaRole.Button, new() { Name = "保存" }).ClickAsync();
+            await Page.GetByRole(AriaRole.Button, new() { Name = "保存", Exact = true }).ClickAsync();
         }
     }
 

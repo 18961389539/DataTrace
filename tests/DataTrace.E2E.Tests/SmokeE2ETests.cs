@@ -19,7 +19,8 @@ public class SmokeE2ETests : E2ETestBase
 
         // 夹具跑在 Development 下，中间件会把未登录请求自动登成 admin，
         // 所以首页直接渲染看板而不是登录页（生产环境必须走 /login）。
-        Assert.Contains("实时看板", home);
+        // Blazor 预渲染会把中文写成 HTML 实体，验收仍要求首页就是实时看板。
+        Assert.Contains("实时看板", System.Net.WebUtility.HtmlDecode(home));
     }
 
     [Fact]
@@ -29,7 +30,7 @@ public class SmokeE2ETests : E2ETestBase
 
         // 工站计数只有 SignalR circuit 建好、拿到运行时状态后才会出现。
         await WaitForAsync("text=实时看板");
-        await WaitForAsync("text=9 台工站");
+        await WaitForAsync("text=12 台工站");
 
         Assert.Contains("点胶外观检测", await Page.InnerTextAsync("body"));
         Assert.Contains("OP30", await Page.InnerTextAsync("body"));

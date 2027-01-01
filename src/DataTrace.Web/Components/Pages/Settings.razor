@@ -1018,7 +1018,7 @@ else
         catch (Exception ex)
         {
             _aiTestOk = false;
-            _aiTestStatus = $"连通失败：{ex.Message}";
+            _aiTestStatus = $"连通失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -1687,6 +1687,12 @@ else
                     else if (saved.Failure is { } failure)
                     {
                         settingsErr = failure;
+                    }
+                    else if (saved.ReviewId is { } reviewId)
+                    {
+                        Toast.Add($"高影响变更已提交双人审核 #{reviewId}，等待另一账号审核发布", Severity.Info);
+                        await Reload();
+                        settingsBlocked = true;
                     }
                     else if (saved.Saved is { } snapshot)
                     {

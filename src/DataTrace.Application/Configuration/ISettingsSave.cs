@@ -12,6 +12,9 @@ public sealed class SettingsSaveResult
     public string? ValidationMessage { get; init; }
 
     public string? Failure { get; init; }
+
+    /// <summary>高影响设置已提交双人审核、尚未写入在线配置时的审核编号。</summary>
+    public long? ReviewId { get; init; }
 }
 
 /// <summary>

@@ -80,10 +80,12 @@ else if (_source is null)
                 <MudAutocomplete T="string" Value="_searchWorkOrderCode" ValueChanged="OnWorkOrderChanged" Label="工单号"
                                  Dense="true" Clearable="true" ResetValueOnEmptyText="true"
                                  SearchFunc="SearchWorkOrdersAsync" CoerceText="false" CoerceValue="true"
+                                 AdornmentAriaLabel="打开工单号列表"
                                  HelperText="按工单型号与生产时间窗估算" />
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
-                <MudSelect T="int?" @bind-Value="_searchStationId" Label="工站" Clearable="true" Dense="true">
+                <MudSelect T="int?" @bind-Value="_searchStationId" Label="工站" Clearable="true" Dense="true"
+                           AdornmentAriaLabel="打开工站列表">
                     @foreach (var station in _stations)
                     {
                         <MudSelectItem T="int?" Value="@((int?)station.Id)">@station.Code</MudSelectItem>
@@ -91,10 +93,10 @@ else if (_source is null)
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
-                <MudDatePicker @bind-Date="_searchFrom" Label="开始日期" />
+                <MudDatePicker @bind-Date="_searchFrom" Label="开始日期" AdornmentAriaLabel="打开开始日期选择器" />
             </MudItem>
             <MudItem xs="12" sm="6" md="2">
-                <MudDatePicker @bind-Date="_searchTo" Label="结束日期" />
+                <MudDatePicker @bind-Date="_searchTo" Label="结束日期" AdornmentAriaLabel="打开结束日期选择器" />
             </MudItem>
         </MudGrid>
         @if (_searchWorkOrder is not null)
@@ -205,13 +207,13 @@ else
                     </MudText>
                     <MudGrid Class="dt-filters">
                         <MudItem xs="12" sm="6" md="3">
-                            <MudDatePicker @bind-Date="_scopeFromDate" Label="排查开始日期" />
+                            <MudDatePicker @bind-Date="_scopeFromDate" Label="排查开始日期" AdornmentAriaLabel="打开排查开始日期选择器" />
                         </MudItem>
                         <MudItem xs="12" sm="6" md="3">
                             <MudTimePicker @bind-Time="_scopeFromTime" Label="排查开始时间" />
                         </MudItem>
                         <MudItem xs="12" sm="6" md="3">
-                            <MudDatePicker @bind-Date="_scopeToDate" Label="排查结束日期" />
+                            <MudDatePicker @bind-Date="_scopeToDate" Label="排查结束日期" AdornmentAriaLabel="打开排查结束日期选择器" />
                         </MudItem>
                         <MudItem xs="12" sm="6" md="3">
                             <MudTimePicker @bind-Time="_scopeToTime" Label="排查结束时间" />

@@ -183,7 +183,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"保存失败：{ex.Message}";
+            _error = $"保存失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

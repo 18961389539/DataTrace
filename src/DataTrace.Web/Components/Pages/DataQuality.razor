@@ -380,7 +380,7 @@
         }
         catch (Exception ex)
         {
-            Toast.Error($"扫描失败：{ex.Message}");
+            Toast.Error($"扫描失败：{ErrorMessages.ToUserMessage(ex)}");
         }
         finally
         {

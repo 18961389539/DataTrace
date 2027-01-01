@@ -126,7 +126,7 @@
         }
         catch (Exception ex)
         {
-            _parseError = $"读取 CSV 失败：{ex.Message}";
+            _parseError = $"读取 CSV 失败：{ErrorMessages.ToUserMessage(ex)}";
         }
     }
 

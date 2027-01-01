@@ -45,6 +45,32 @@ public class MudAccessibilityLocalizationTests : WebTestBase
         Assert.DoesNotContain("Decrement", cut.Markup);
     }
 
+    private System.Globalization.CultureInfo? _previousCulture;
+    private System.Globalization.CultureInfo? _previousUiCulture;
+
     private void UseChineseLocalization()
-        => Context.Services.AddTransient<MudLocalizer, DataTraceMudLocalizer>();
+    {
+        // 产品进程把界面文化固定为 zh-CN；MudBlazor 只在非英文文化下才会采用自定义 MudLocalizer。
+        _previousCulture = System.Globalization.CultureInfo.CurrentCulture;
+        _previousUiCulture = System.Globalization.CultureInfo.CurrentUICulture;
+        var culture = new System.Globalization.CultureInfo("zh-CN");
+        System.Globalization.CultureInfo.CurrentCulture = culture;
+        System.Globalization.CultureInfo.CurrentUICulture = culture;
+        Context.Services.AddTransient<MudLocalizer, DataTraceMudLocalizer>();
+    }
+
+    public override async Task DisposeAsync()
+    {
+        if (_previousCulture is not null)
+        {
+            System.Globalization.CultureInfo.CurrentCulture = _previousCulture;
+        }
+
+        if (_previousUiCulture is not null)
+        {
+            System.Globalization.CultureInfo.CurrentUICulture = _previousUiCulture;
+        }
+
+        await base.DisposeAsync();
+    }
 }
