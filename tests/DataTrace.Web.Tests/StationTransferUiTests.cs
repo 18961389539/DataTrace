@@ -140,8 +140,7 @@ public class StationTransferUiTests : WebTestBase
             Assert.Contains("导入配置", cut.Markup);
         });
 
-        var tagsTab = cut.FindAll(".mud-tab").Single(t => t.TextContent.Contains("点位"));
-        tagsTab.Click();
+        ClickStationTab(cut, "点位");
 
         cut.WaitForAssertion(() =>
         {

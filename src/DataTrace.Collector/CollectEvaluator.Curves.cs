@@ -187,7 +187,13 @@ public static class CurveProcessor
             var slot = state.Positions[pos];
             if (pos > 0 && !slot.Occupied)
             {
-                products.Add(new ProductRecord { PositionIndex = pos, Occupied = false, Judgement = Judgement.None });
+                products.Add(new ProductRecord
+                {
+                    PositionIndex = pos,
+                    Occupied = false,
+                    Judgement = Judgement.None,
+                    NgReason = station.PositionCount > 1 ? "已剔除" : null
+                });
                 continue;
             }
 

@@ -78,6 +78,7 @@ public class CurvePageTests : WebTestBase
     private static Task OpenCurveTabAsync(IRenderedFragment cut)
     {
         // 页面初始化会重绘页签。等到工站页就绪后再重新查找并点击，避免点到已经离开渲染树的旧节点。
+        WaitForStationEditor(cut);
         cut.WaitForAssertion(() => Assert.Contains("保存 ST010", cut.Markup));
         cut.WaitForAssertion(() =>
         {
@@ -210,7 +211,13 @@ public class CurvePageTests : WebTestBase
         var cut = RenderStations();
         await OpenCurveTabAsync(cut);
 
-        await ClickButtonAsync(cut, "波形判据");
+        WaitForStationEditor(cut);
+        await cut.InvokeAsync(async () =>
+        {
+            var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains("波形判据"));
+            Assert.NotNull(button);
+            await button.ClickAsync();
+        });
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Contains("波形判据", title);

@@ -95,7 +95,12 @@ public partial class TagEditDialogTests : WebTestBase
     private static void SelectFieldAndWait(IRenderedFragment provider, string fieldPath)
     {
         ClickFieldButton(provider, fieldPath);
-        provider.WaitForAssertion(() => Assert.Contains("正式采集解析器复核", provider.Markup));
+        // 「正在用正式采集解析器复核字段」也含这段字，必须等到成功或失败结果出来。
+        provider.WaitForAssertion(() =>
+            Assert.True(
+                provider.Markup.Contains("已用正式采集解析器复核")
+                || provider.Markup.Contains("正式采集解析器复核未通过"),
+                "等待正式采集解析器复核完成"));
     }
 
     [Fact]

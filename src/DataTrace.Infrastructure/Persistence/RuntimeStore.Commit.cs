@@ -296,6 +296,7 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                         })
                         .ToListAsync(cancellationToken)
                         .ConfigureAwait(false);
+                    // 会话仍按"任一站/任一件 NG 即 NG"。部分 NG 只放行托盘，不把整盘改成 OK。
                     session.Judgement = CombineSessionJudgements(records.Select(record => record.Judgement).ToList());
 
                     // 判定是"任一站 NG 即 NG"，光有这个判定，事后只知道废了、不知道从哪一站开始废。

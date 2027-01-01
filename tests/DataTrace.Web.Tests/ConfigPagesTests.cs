@@ -185,11 +185,10 @@ public class ConfigPagesTests : WebTestBase
         var cut = Context.Render<Stations>();
         WaitForStationEditor(cut);
 
+        WaitForStationEditor(cut);
         TypeIntoAriaLabel(cut, "工站名称", "草稿工站名");
         ClickFreshButton(cut, "存为草稿");
         cut.WaitForAssertion(() => Assert.Contains("station:10", drafts.Values.Keys));
-
-        Assert.Contains("station:10", drafts.Values.Keys);
         Assert.Contains("草稿已保存于", cut.Markup);
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
@@ -246,7 +245,6 @@ public class ConfigPagesTests : WebTestBase
 
         ClickFreshButton(cut, "删除工站");
         cut.WaitForAssertion(() => Assert.Single(Dialogs.MessageBoxes));
-
         var confirm = Assert.Single(Dialogs.MessageBoxes);
         Assert.Contains("影响范围：1 个点位、1 条曲线、1 个报警条目", confirm.Message);
         Assert.Contains("型号限值覆盖：1 项（涉及型号：A100）", confirm.Message);

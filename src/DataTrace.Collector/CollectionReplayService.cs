@@ -583,8 +583,10 @@ public sealed class CollectionReplayService : ICollectionSessionReplayService
         var overall = allJudgements.Count > 0
             ? LimitEvaluator.Combine(allJudgements)
             : assessment.QualityRejected ? Judgement.Ng : Judgement.Ok;
+        var occupied = assessment.Products.Where(p => p.Occupied).ToList();
+        var anyOk = occupied.Any(p => p.Judgement == Judgement.Ok);
         var code = assessment.ValidationError ? ResultCodes.DataValidationFailed
-            : overall == Judgement.Ng ? ResultCodes.QualityRejected
+            : overall == Judgement.Ng && !(occupied.Count > 1 && anyOk) ? ResultCodes.QualityRejected
             : ResultCodes.Success;
 
         return new SingleConfigEvalResult(false, overall, code, sw.Elapsed.TotalMilliseconds, tagMap, curveReasons, alarmMessages);

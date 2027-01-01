@@ -1,3 +1,4 @@
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 
@@ -23,8 +24,9 @@ public static class ConfigurationWriteExtensions
     public static async Task SaveTagAsync(this IConfigRepository repository, TagDefinition tag, CancellationToken cancellationToken = default)
     {
         tag.Id = await repository.SaveTagAsync(SaveTagCommand.From(tag), cancellationToken).ConfigureAwait(false);
-        tag.PositionIndex = 1;
         tag.Name = (tag.Name ?? "").Trim();
+        var tagStation = await repository.GetStationAsync(tag.StationId, cancellationToken).ConfigureAwait(false);
+        tag.PositionIndex = CavityLayout.NormalizeIndex(tag.PositionIndex, tagStation?.PositionCount ?? 1);
     }
 
     public static async Task SaveStationAlarmAsync(this IConfigRepository repository, StationAlarmDefinition alarm, CancellationToken cancellationToken = default)
@@ -36,8 +38,9 @@ public static class ConfigurationWriteExtensions
     public static async Task SaveCurveAsync(this IConfigRepository repository, CurveDefinition curve, CancellationToken cancellationToken = default)
     {
         curve.Id = await repository.SaveCurveAsync(SaveCurveCommand.From(curve), cancellationToken).ConfigureAwait(false);
-        curve.PositionIndex = 1;
         curve.Code = curve.Code.Trim();
+        var curveStation = await repository.GetStationAsync(curve.StationId, cancellationToken).ConfigureAwait(false);
+        curve.PositionIndex = CavityLayout.NormalizeIndex(curve.PositionIndex, curveStation?.PositionCount ?? 1);
     }
 
     public static Task SaveCurveCriteriaAsync(this IConfigRepository repository, int curveId, IReadOnlyList<CurveCriterion> criteria, CancellationToken cancellationToken = default)
@@ -79,24 +82,25 @@ public static class StationWriteNormalizer
         station.EventIdAddress = (station.EventIdAddress ?? "").Trim();
         station.ConfirmationRequestAddress = (station.ConfirmationRequestAddress ?? "").Trim();
         station.ConfirmationAckAddress = (station.ConfirmationAckAddress ?? "").Trim();
-        station.PositionCount = 1;
-        var keep = station.Positions.OrderBy(x => x.Index).FirstOrDefault(x => x.Index == 1)
-                   ?? station.Positions.OrderBy(x => x.Index).FirstOrDefault();
+        station.PositionCount = CavityLayout.NormalizeCount(station.PositionCount);
+        var existing = station.Positions
+            .Where(x => x.Index >= 1)
+            .GroupBy(x => x.Index)
+            .ToDictionary(g => g.Key, g => g.First());
         station.Positions.Clear();
-        if (keep is null)
+        for (var index = 1; index <= station.PositionCount; index++)
         {
-            keep = new ProductPositionDefinition { Index = 1, Name = "产品" };
-        }
-        else
-        {
-            keep.Index = 1;
-            // 有料地址要原样保留：采集端仍按它做空位判定。
-            if (string.IsNullOrWhiteSpace(keep.Name) || keep.Name.StartsWith("产品位", StringComparison.Ordinal))
+            existing.TryGetValue(index, out var keep);
+            keep ??= new ProductPositionDefinition { Index = index };
+            keep.Index = index;
+            if (string.IsNullOrWhiteSpace(keep.Name)
+                || keep.Name.StartsWith("产品位", StringComparison.Ordinal)
+                || keep.Name == "产品")
             {
-                keep.Name = "产品";
+                keep.Name = CavityLayout.DefaultName(index, station.PositionCount);
             }
-        }
 
-        station.Positions.Add(keep);
+            station.Positions.Add(keep);
+        }
     }
 }

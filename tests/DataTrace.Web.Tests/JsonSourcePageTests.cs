@@ -102,6 +102,7 @@ public class JsonSourcePageTests : WebTestBase
     private static void OpenTagTab(IRenderedFragment cut)
     {
         // 页面初始化会重绘页签。每次点击前重新查找，避免点到已经离开渲染树的旧节点。
+        WaitForStationEditor(cut);
         cut.WaitForAssertion(() =>
         {
             var tab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位"));
@@ -128,8 +129,16 @@ public class JsonSourcePageTests : WebTestBase
     private static void ClickByAriaLabel(IRenderedFragment cut, string ariaLabel)
     {
         cut.WaitForAssertion(() =>
-            Assert.Single(cut.FindAll("button"), b => b.GetAttribute("aria-label") == ariaLabel));
-        Assert.Single(cut.FindAll("button"), b => b.GetAttribute("aria-label") == ariaLabel).Click();
+        {
+            var found = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
+            Assert.Single(found);
+        });
+        cut.InvokeAsync(() =>
+        {
+            var buttons = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
+            Assert.Single(buttons);
+            buttons[0].Click();
+        }).GetAwaiter().GetResult();
     }
 
     /// <summary>拨动列表里的启用开关。等待节点出现后立刻重新查找再改值。</summary>
@@ -294,7 +303,7 @@ public class JsonSourcePageTests : WebTestBase
         // 列表里第一列开关就是该点位的启用状态（最常改的一个字段，不值得为它开对话框）。
         DisablePressure(cut);
         WaitForSavedTag(cut);
-
+        cut.WaitForAssertion(() => Assert.Single(Config.SavedTags));
         var saved = Assert.Single(Config.SavedTags);
         Assert.False(saved.Enabled);
         Assert.Equal(31, saved.Id);
@@ -447,6 +456,7 @@ public class JsonSourcePageTests : WebTestBase
         station.DataFileFormat = DataFileFormat.Csv;
         var cut = RenderStations(station);
         OpenTagTab(cut);
+        cut.WaitForAssertion(() => Assert.Contains("表头列名，只认一行数据", cut.Markup));
         FileDialog.Result = @"D:\device\result.csv";
 
         ClickByAriaLabel(cut, "选择数据文件");

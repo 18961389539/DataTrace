@@ -316,7 +316,7 @@ public partial class TagEditDialog
             Offset = 0,
             IsRequired = true,
             Enabled = true,
-            PositionIndex = 1,
+            PositionIndex = previous.PositionIndex > 0 ? previous.PositionIndex : 1,
             Source = TagDataSource.Plc,
             Purpose = TagPurpose.QualityMeasurement,
             ConfigVersion = 1

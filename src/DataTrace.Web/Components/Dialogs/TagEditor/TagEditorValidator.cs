@@ -3,6 +3,7 @@ using System.Text;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Collector;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -225,7 +226,7 @@ public partial class TagEditDialog
         copy.Id = 0;
         copy.StationId = Station?.Id ?? _tag.StationId;
         copy.Name = NextCopyName(sourceName);
-        copy.PositionIndex = 1;
+        copy.PositionIndex = CavityLayout.NormalizeIndex(copy.PositionIndex, Station?.PositionCount ?? 1);
 
         StopContinuousCore();
         ClearSample();

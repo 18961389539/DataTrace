@@ -3,6 +3,7 @@
 @using DataTrace.Application.Runtime
 @using DataTrace.Application.Reporting
 @using DataTrace.Application.Traceability
+@using DataTrace.Domain
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Enums
@@ -308,6 +309,28 @@ else if (_traces.Count > 0 && SelectedTrace is { } trace)
                                                Href="@DetailUrl(trace, detailRecord)">
                                         @(stepRecords.Count > 1 ? $"{detailRecord.TriggerTime:HH:mm:ss} 明细" : "查看明细")
                                     </MudButton>
+                                }
+                                @if (summaryRecord.Products.Count > 0)
+                                {
+                                    <MudSimpleTable Dense="true" Hover="true" Class="mt-1">
+                                        <thead>
+                                            <tr>
+                                                <th>流水号</th>
+                                                <th>穴位</th>
+                                                <th>判定</th>
+                                            </tr>
+                                        </thead>
+                                        <tbody>
+                                            @foreach (var product in summaryRecord.Products.OrderBy(p => p.PositionIndex))
+                                            {
+                                                <tr>
+                                                    <td>@(string.IsNullOrWhiteSpace(product.SerialNo) ? "—" : product.SerialNo)</td>
+                                                    <td>@CavityLayout.Label(product.PositionIndex, Math.Max(summaryRecord.Products.Count, product.PositionIndex))</td>
+                                                    <td>@(product.Occupied ? DisplayLabels.JudgementText(product.Judgement) : (product.NgReason ?? "已剔除"))</td>
+                                                </tr>
+                                            }
+                                        </tbody>
+                                    </MudSimpleTable>
                                 }
                             </div>
                         }

@@ -228,7 +228,8 @@ partial class RuntimeStore
 
         if (!string.IsNullOrWhiteSpace(request.SerialNo))
         {
-            query = query.Where(x => x.SerialNo.Contains(request.SerialNo));
+            query = query.Where(x => x.SerialNo.Contains(request.SerialNo)
+                                     || x.Records.Any(record => record.Products.Any(product => product.SerialNo.Contains(request.SerialNo))));
         }
 
         if (request.Status is { } status)
@@ -304,7 +305,8 @@ partial class RuntimeStore
 
         if (!string.IsNullOrWhiteSpace(request.SerialNo))
         {
-            query = query.Where(x => x.SerialNo.Contains(request.SerialNo));
+            query = query.Where(x => x.SerialNo.Contains(request.SerialNo)
+                                     || x.Products.Any(product => product.SerialNo.Contains(request.SerialNo)));
         }
 
         if (request.StationIds is { Count: > 0 } stationIds)

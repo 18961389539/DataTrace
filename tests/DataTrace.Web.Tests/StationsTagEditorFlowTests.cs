@@ -98,10 +98,9 @@ public class StationsTagEditorFlowTests : WebTestBase
             PositionIndex = 1
         });
         var cut = Render(station);
-        var pointsTab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位"));
-        pointsTab.Click();
+        ClickStationTab(cut, "点位");
         cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("新增点位")));
-        ClickButton(cut, "新增点位");
+        ClickStationButton(cut, "新增点位");
 
         cut.WaitForAssertion(() =>
         {
@@ -155,9 +154,9 @@ public class StationsTagEditorFlowTests : WebTestBase
             PositionIndex = 1
         });
         var cut = Render(station);
-        cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
+        ClickStationTab(cut, "点位");
         cut.WaitForAssertion(() => Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains("新增点位")));
-        ClickButton(cut, "新增点位");
+        ClickStationButton(cut, "新增点位");
 
         cut.WaitForAssertion(() =>
         {

@@ -817,7 +817,7 @@ public class ConfigRepositoryTests
     }
 
     [Fact]
-    public async Task Save_station_collapses_positions_to_single_product()
+    public async Task Save_station_keeps_configured_position_count()
     {
         var (workspace, db, plc) = await SeedAsync();
         using var ws = workspace;
@@ -842,11 +842,10 @@ public class ConfigRepositoryTests
 
         await repo.SaveStationAsync(station);
 
-        Assert.Equal(1, station.PositionCount);
-        var kept = Assert.Single(station.Positions);
-        Assert.Equal(1, kept.Index);
-        Assert.Equal("产品", kept.Name);
-        Assert.Null(kept.OccupiedAddress);
+        Assert.Equal(4, station.PositionCount);
+        Assert.Equal(4, station.Positions.Count);
+        Assert.Equal(new[] { 1, 2, 3, 4 }, station.Positions.OrderBy(p => p.Index).Select(p => p.Index));
+        Assert.Equal("D1500", station.Positions.Single(p => p.Index == 2).OccupiedAddress);
 
         // 保存动作本身也要推版本，采集侧才能热加载。
         Assert.Equal(8, await repo.GetVersionAsync());
@@ -854,7 +853,8 @@ public class ConfigRepositoryTests
         var stored = await repo.GetStationAsync(station.Id);
         Assert.NotNull(stored);
         Assert.Equal("ST020", stored!.Code);
-        Assert.Single(stored.Positions);
+        Assert.Equal(4, stored.Positions.Count);
+        Assert.Equal(4, stored.PositionCount);
     }
 
     [Fact]
@@ -1187,7 +1187,7 @@ public class ConfigRepositoryTests
     }
 
     [Fact]
-    public async Task Save_tag_forces_product_position()
+    public async Task Save_tag_keeps_valid_position_and_clamps_overflow()
     {
         var (workspace, db, plc) = await SeedAsync();
         using var ws = workspace;
@@ -1199,6 +1199,10 @@ public class ConfigRepositoryTests
         await repo.SaveTagAsync(high);
         Assert.Equal(1, high.PositionIndex);
 
+        var keep = new TagDefinition { StationId = stationId, Name = "穴位保留", Address = "D1820", DataType = PlcDataType.Float, PositionIndex = 1 };
+        await repo.SaveTagAsync(keep);
+        Assert.Equal(1, keep.PositionIndex);
+
         var low = new TagDefinition { StationId = stationId, Name = "越界低位", Address = "D1810", DataType = PlcDataType.Float, PositionIndex = -4 };
         await repo.SaveTagAsync(low);
         Assert.Equal(1, low.PositionIndex);
@@ -1209,7 +1213,7 @@ public class ConfigRepositoryTests
     }
 
     [Fact]
-    public async Task Save_curve_forces_product_position()
+    public async Task Save_curve_clamps_overflow_position()
     {
         var (workspace, db, plc) = await SeedAsync();
         using var ws = workspace;

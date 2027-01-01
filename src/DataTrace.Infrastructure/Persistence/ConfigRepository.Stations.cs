@@ -1,6 +1,7 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Evaluation;
+using DataTrace.Domain;
 using DataTrace.Domain.Acquisition;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -264,8 +265,12 @@ partial class ConfigRepository
             throw new InvalidOperationException("点位名称不能为空");
         }
 
-        // 点位一律属于这一件产品。工站级（0）已取消：空位不读，超限记在这一件上。
-        tag.PositionIndex = 1;
+        var positionCount = await _db.Stations.AsNoTracking()
+            .Where(x => x.Id == tag.StationId)
+            .Select(x => x.PositionCount)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        tag.PositionIndex = CavityLayout.NormalizeIndex(tag.PositionIndex, positionCount);
         tag.Address = (tag.Address ?? "").Trim();
         tag.Expression = string.IsNullOrWhiteSpace(tag.Expression) ? null : tag.Expression.Trim();
         tag.ConditionExpression = string.IsNullOrWhiteSpace(tag.ConditionExpression) ? null : tag.ConditionExpression.Trim();
@@ -333,7 +338,7 @@ partial class ConfigRepository
         // 只校验非空，不校验存在性：文件由设备写，配置时它完全可以还没出现。
         var stationContext = await _db.Stations.AsNoTracking()
             .Where(x => x.Id == tag.StationId)
-            .Select(x => new { x.Code, x.DataFilePath, x.PlcConnection })
+            .Select(x => new { x.Code, x.DataFilePath, x.PlcConnection, x.PositionCount })
             .FirstOrDefaultAsync(cancellationToken)
             .ConfigureAwait(false);
         if (tag.Source == TagDataSource.Computed)
@@ -361,7 +366,8 @@ partial class ConfigRepository
         else if (stationContext?.PlcConnection is { } plcConnection)
         {
             var capability = PlcConnectionCapabilityTable.For(plcConnection);
-            if (!capability.TryValidateAddress(
+            if (!PlaceholderAddress.IsPlaceholder(tag.Address)
+                && !capability.TryValidateAddress(
                     tag.Address, tag.DataType, tag.Length, tag.Scale, tag.Offset,
                     out _, out var addressError))
             {

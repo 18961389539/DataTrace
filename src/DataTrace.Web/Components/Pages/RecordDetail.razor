@@ -6,6 +6,7 @@
 @using DataTrace.Application.Configuration
 @using DataTrace.Application.Runtime
 @using DataTrace.Application.Storage
+@using DataTrace.Domain
 @using DataTrace.Domain.Constants
 @using DataTrace.Domain.Entities
 @using DataTrace.Domain.Evaluation
@@ -372,13 +373,15 @@ else
         </MudStack>
         <MudTable Items="_productRows" Dense="true" Hover="true" Breakpoint="Breakpoint.Sm">
             <HeaderContent>
-                <MudTh>位置</MudTh>
+                <MudTh>流水号</MudTh>
+                <MudTh>穴位</MudTh>
                 <MudTh>有料</MudTh>
                 <MudTh>判定</MudTh>
                 <MudTh>NG 原因</MudTh>
             </HeaderContent>
             <RowTemplate>
-                <MudTd DataLabel="位置" Class="dt-nowrap">@context.PositionIndex</MudTd>
+                <MudTd DataLabel="流水号" Class="dt-nowrap">@(string.IsNullOrWhiteSpace(context.SerialNo) ? "—" : context.SerialNo)</MudTd>
+                <MudTd DataLabel="穴位" Class="dt-nowrap">@CavityLayout.Label(context.PositionIndex, Math.Max(_productRows.Count, context.PositionIndex))</MudTd>
                 <MudTd DataLabel="有料">@(context.Occupied ? "有料" : "空位")</MudTd>
                 <MudTd DataLabel="判定">
                     <MudChip T="string" Size="Size.Small" Variant="Variant.Text"

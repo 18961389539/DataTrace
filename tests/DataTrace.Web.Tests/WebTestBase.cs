@@ -279,6 +279,34 @@ public abstract class WebTestBase : IAsyncLifetime
         _popoverHostRendered = true;
     }
 
+    /// <summary>工站编辑区字段会在首屏后再校验一次，等页签和删除按钮都出来再点。</summary>
+    protected static void WaitForStationEditor(IRenderedFragment cut)
+        => cut.WaitForAssertion(() =>
+        {
+            Assert.Contains("删除工站", cut.Markup);
+            Assert.NotEmpty(cut.FindAll(".mud-tab"));
+        });
+
+    /// <summary>等工站页稳定后重新查找页签再点，避免点到重绘前的过期节点。</summary>
+    protected static void ClickStationTab(IRenderedFragment cut, string text)
+    {
+        WaitForStationEditor(cut);
+        cut.InvokeAsync(() => cut.FindAll(".mud-tab").First(tab => tab.TextContent.Contains(text)).Click())
+            .GetAwaiter().GetResult();
+    }
+
+    /// <summary>等工站页稳定后重新查找按钮再点，避免点到重绘前的过期节点。</summary>
+    protected static void ClickStationButton(IRenderedFragment cut, string text)
+    {
+        WaitForStationEditor(cut);
+        cut.InvokeAsync(() =>
+        {
+            var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
+            Assert.NotNull(button);
+            button.Click();
+        }).GetAwaiter().GetResult();
+    }
+
     /// <summary>按可见文字点击按钮，避开 Material 类名随版本漂移的问题。</summary>
     protected void ClickButton(IRenderedFragment cut, string text)
     {

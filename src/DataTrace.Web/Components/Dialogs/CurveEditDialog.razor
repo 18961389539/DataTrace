@@ -28,6 +28,10 @@
             <MudItem xs="6" sm="3" Class="d-flex align-center">
                 <MudSwitch @bind-Value="Curve.Enabled" Label="启用" Color="Color.Primary" aria-label="启用曲线" />
             </MudItem>
+            <MudItem xs="6" sm="3">
+                <MudNumericField @bind-Value="Curve.PositionIndex" Label="穴位序号" Min="1" Max="16"
+                                 HelperText="曲线所属穴位" aria-label="曲线穴位序号" />
+            </MudItem>
         </MudGrid>
 
         <MudText Typo="Typo.subtitle2" Class="mt-2 mb-1">序列</MudText>

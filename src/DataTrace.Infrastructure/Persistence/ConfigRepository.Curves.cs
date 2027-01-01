@@ -1,6 +1,7 @@
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Application.Evaluation;
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -25,9 +26,14 @@ partial class ConfigRepository
             throw new InvalidOperationException($"曲线 {curve.Code} 的{pointError}");
         }
 
-        curve.PositionIndex = 1;
+        var curvePositionCount = await _db.Stations.AsNoTracking()
+            .Where(x => x.Id == curve.StationId)
+            .Select(x => x.PositionCount)
+            .FirstOrDefaultAsync(cancellationToken)
+            .ConfigureAwait(false);
+        curve.PositionIndex = CavityLayout.NormalizeIndex(curve.PositionIndex, curvePositionCount);
 
-        // (StationId, Code) 上事实上唯一：PositionIndex 恒为 1，按主键之外的重复编码先给出中文提示。
+        // (StationId, Code) 上事实上唯一：按主键之外的重复编码先给出中文提示。
         if (await _db.Curves.AnyAsync(
                 x => x.StationId == curve.StationId && x.Id != curve.Id && x.Code.ToLower() == curve.Code.ToLower(),
                 cancellationToken).ConfigureAwait(false))

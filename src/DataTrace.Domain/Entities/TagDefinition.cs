@@ -62,7 +62,7 @@ public class TagDefinition
 
     public bool IsRequired { get; set; } = true;
 
-    /// <summary>固定为 1：点位属于托盘上的这一件。保存时由仓储写成 1。</summary>
+    /// <summary>穴位序号。保存时保留，须落在工站产品位数范围内。</summary>
     public int PositionIndex { get; set; }
     public bool Enabled { get; set; } = true;
 

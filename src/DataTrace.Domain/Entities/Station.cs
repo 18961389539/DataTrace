@@ -47,7 +47,7 @@ public class Station
     public int PalletCodeLength { get; set; } = 16;
     public PlcDataType PalletCodeDataType { get; set; } = PlcDataType.String;
 
-    /// <summary>托盘固定承载 1 件产品。保留字段以兼容已有配置库。</summary>
+    /// <summary>托盘产品位数。1 为单件线；本线 8 表示 L1–L4 / R1–R4 八个穴位。</summary>
     public int PositionCount { get; set; } = 1;
     public bool Enabled { get; set; } = true;
 

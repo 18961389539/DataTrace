@@ -3,6 +3,7 @@ using System.Text;
 using DataTrace.Application.Configuration;
 using DataTrace.Application.Realtime;
 using DataTrace.Collector;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -364,7 +365,7 @@ public partial class TagEditDialog
         StopContinuousCore();
         _tag.Address = _tag.Address.Trim();
         _tag.Name = _tag.Name.Trim();
-        _tag.PositionIndex = 1;
+        _tag.PositionIndex = CavityLayout.NormalizeIndex(_tag.PositionIndex, Station?.PositionCount ?? 1);
         _tag.Unit = string.IsNullOrWhiteSpace(_tag.Unit) ? null : _tag.Unit.Trim();
         _tag.Expression = string.IsNullOrWhiteSpace(_tag.Expression) ? null : _tag.Expression.Trim();
         _tag.ConditionExpression = string.IsNullOrWhiteSpace(_tag.ConditionExpression) ? null : _tag.ConditionExpression.Trim();

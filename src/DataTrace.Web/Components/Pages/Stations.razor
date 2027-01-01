@@ -479,6 +479,12 @@
                                               HelperText="留空 = 恒为有料"
                                               data-dt-validation="occupied" Error="@(_occupiedError is not null)" ErrorText="@_occupiedError" />
                             </MudItem>
+                            <MudItem xs="12" md="3">
+                                <MudNumericField @bind-Value="_current.PositionCount" @bind-Value:after="ValidateStation"
+                                                 Label="产品位数" Immediate="true" Min="1" Max="16"
+                                                 HelperText="本线 8 穴；其他线可继续用 1"
+                                                 aria-label="产品位数" />
+                            </MudItem>
                         </MudGrid>
                         <MudText Typo="Typo.caption" Class="dt-muted">
                             有料地址读到 0 时，该工位本轮按空位记录（不判定、不告警）。
@@ -1962,7 +1968,8 @@
 
     private PlcConnection? CurrentPlc => _plcs.FirstOrDefault(p => p.Id == _current?.PlcConnectionId);
 
-    private static string PositionLabel(int positionIndex) => positionIndex == 0 ? "工站级" : "产品位";
+    private string PositionLabel(int positionIndex)
+        => CavityLayout.Label(positionIndex, _current?.PositionCount ?? 1);
 
     /// <summary>类型列的显示：文件源没有字宽这回事，只显示「数值 / 文本」。</summary>
     private static string DataTypeLabel(TagDataSource source, PlcDataType dataType)
@@ -2368,6 +2375,11 @@
         if (string.IsNullOrWhiteSpace(text))
         {
             return emptyMessage;
+        }
+
+        if (PlaceholderAddress.IsPlaceholder(text))
+        {
+            return null;
         }
 
         // 与保存工站、试读共用同一张连接能力表：区域、类型、单次长度与位地址限制都在这里一次判清。

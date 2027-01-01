@@ -209,7 +209,7 @@ public class StationsHealthUiTests : WebTestBase
         var cut = Render(ConflictStation(Plc()));
         cut.WaitForAssertion(() => Assert.Contains("定位冲突点位", cut.Markup));
 
-        cut.FindAll("button").First(button => button.TextContent.Contains("定位冲突点位")).Click();
+        ClickStationButton(cut, "定位冲突点位");
 
         cut.WaitForAssertion(() =>
         {
