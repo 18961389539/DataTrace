@@ -82,7 +82,7 @@ public sealed class IoTClientDriverContractTests : PlcDriverContractTestsBase, I
     protected override PlcAddress WordAddress => Parse("40001");
     protected override PlcAddress NextWordAddress => Parse("40002");
     protected override PlcAddress? BitAddress => null;
-    protected override string InvalidAddressText => "D100";
+    protected override string InvalidAddressText => "DB1.DBW0";
     protected override int TimeoutMs => 800;
 
     protected override bool CanSimulate(string scenario) => scenario != "bit-address";
