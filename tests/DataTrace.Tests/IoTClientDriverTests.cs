@@ -86,7 +86,11 @@ public class IoTClientDriverTests
     public void TryParseAddress_rejectsOtherBrandsSyntax()
     {
         var modbus = new IoTClientPlcDriver(Connection(PlcBrand.ModbusTcp, FakeModbusTcpServer.GetClosedPort()));
-        Assert.False(modbus.TryParseAddress("D100", out _));
+        // 汇川 Easy 系列的 D 与中型 PLC 的 MW 都走 Modbus 保持寄存器；西门子 DB 写法仍应拒绝。
+        Assert.True(modbus.TryParseAddress("D100", out var inovanceD));
+        Assert.Equal("D", inovanceD.Area);
+        Assert.Equal(100, inovanceD.Offset);
+        Assert.False(modbus.TryParseAddress("DB1.DBW0", out _));
 
         var mitsubishi = new IoTClientPlcDriver(Connection(PlcBrand.MitsubishiMc3E, FakeModbusTcpServer.GetClosedPort()));
         Assert.False(mitsubishi.TryParseAddress("40001", out _));

@@ -63,7 +63,7 @@ public static class PlcAddressRanges
         PlcBrand.MitsubishiMc3E => ["D", "W", "R", "ZR", "SD", "SW", "CN", "TN"],
         PlcBrand.Simulator => ["D", "W", "R", "ZR", "SD", "SW", "CN", "TN", "MD", "MW"],
         PlcBrand.SiemensS7 => ["DB", "M", "I", "Q", "V"],
-        PlcBrand.ModbusTcp => ["HOLDING", "INPUT", "COIL", "DISCRETE"],
+        PlcBrand.ModbusTcp => ["HOLDING", "INPUT", "COIL", "DISCRETE", "MW", "D"],
         PlcBrand.OmronFins => ["DM", "WR", "HR", "AR", "CIO"],
         PlcBrand.KeyenceKv => ["DM", "EM", "FM", "SM", "SD", "W", "Z"],
         PlcBrand.InovanceH5U => ["D", "R"],
@@ -88,6 +88,8 @@ public static class PlcAddressRanges
                 "INPUT" => "输入寄存器",
                 "COIL" => "线圈",
                 "DISCRETE" => "离散输入",
+                "MW" => "汇川 MW 保持寄存器",
+                "D" => "汇川 D 保持寄存器",
                 _ => key
             },
             PlcBrand.SiemensS7 => key switch
@@ -274,6 +276,16 @@ public static class PlcAddressRanges
                 return SiemensByte;
 
             case PlcBrand.ModbusTcp:
+                if (area.Equals("D", StringComparison.OrdinalIgnoreCase))
+                {
+                    return InovanceDWord;
+                }
+
+                if (area.Equals("MW", StringComparison.OrdinalIgnoreCase))
+                {
+                    return ModbusWord;
+                }
+
                 return area is "COIL" or "DISCRETE" ? ModbusBit : ModbusWord;
 
             case PlcBrand.OmronFins:

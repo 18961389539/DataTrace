@@ -31,6 +31,7 @@ public static class PlcConnectionSignature
             .Append(plc.MergeGapWords).Append(';')
             .Append(plc.Enabled).Append(';')
             .Append(plc.Extra).Append(';')
+            .Append(plc.HandshakeAckMode).Append(';')
             .Append(heartbeat)
             .ToString();
     }

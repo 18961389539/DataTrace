@@ -141,7 +141,8 @@ public sealed record PlcConnectionSnapshot(
     int MergeGapWords,
     bool Enabled,
     string? Extra,
-    HeartbeatSnapshot? Heartbeat);
+    HeartbeatSnapshot? Heartbeat,
+    HandshakeAckMode HandshakeAckMode = HandshakeAckMode.ResultCode);
 
 public sealed record HeartbeatSnapshot(
     string Address,
@@ -464,7 +465,8 @@ public static class ConfigurationSnapshotComponents
             p.Extra,
             p.Heartbeat is { } h
                 ? new HeartbeatSnapshot(h.Address, h.IntervalMs, h.Mode, h.Enabled)
-                : null);
+                : null,
+            p.HandshakeAckMode);
 
     private static StationSnapshot ToStation(Station s)
         => new(

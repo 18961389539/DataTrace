@@ -221,7 +221,12 @@
     };
 
     private static string HeartbeatModeText(HeartbeatMode mode)
-        => mode == HeartbeatMode.Toggle ? "翻转" : "递增";
+        => mode switch
+        {
+            HeartbeatMode.Toggle => "翻转",
+            HeartbeatMode.PlcPulseMesClear => "PLC写1 / MES清0",
+            _ => "递增"
+        };
 
     private async Task TestConnection()
     {

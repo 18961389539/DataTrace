@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Text.Json;
+using DataTrace.Domain;
 using DataTrace.Domain.Constants;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
@@ -24,6 +25,8 @@ public static class PlcWriteResultCodes
         ResultCodes.ArchiveFailed,
         ResultCodes.QualityRejected
     };
+
+    public static IReadOnlySet<short> ClearToZero { get; } = new HashSet<short> { 0 };
 
     public static bool IsAllowed(short code) => All.Contains(code);
 }
@@ -82,11 +85,14 @@ public static class PlcWritePolicyFactory
                 break;
         }
 
+        var ackCodes = HandshakeAck.ClearsToZero(connection)
+            ? PlcWriteResultCodes.ClearToZero
+            : PlcWriteResultCodes.All;
         var constraints = new Dictionary<PlcWritePurpose, PlcWritePurposeConstraint>
         {
             [PlcWritePurpose.ResultConfirmation] = new(
                 AllowedWordCounts: new HashSet<int> { 1 },
-                AllowedResultCodes: PlcWriteResultCodes.All),
+                AllowedResultCodes: ackCodes),
             [PlcWritePurpose.ConditionalConfirmation] = new(
                 AllowedWordCounts: new HashSet<int> { 5 },
                 AllowedResultCodes: PlcWriteResultCodes.All,
@@ -96,7 +102,7 @@ public static class PlcWritePolicyFactory
                 AllowedWordCounts: new HashSet<int> { 1 }),
             [PlcWritePurpose.ManualRecovery] = new(
                 AllowedWordCounts: new HashSet<int> { 1, 5 },
-                AllowedResultCodes: PlcWriteResultCodes.All,
+                AllowedResultCodes: ackCodes,
                 VerifyEventIdWords: true)
         };
 

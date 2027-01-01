@@ -125,19 +125,19 @@ public class StationUsabilityTests : WebTestBase
         SetupStationServices();
 
         var cut = Context.Render<Stations>();
-
-        var tagsTab = cut.FindAll(".mud-tab").Single(t => t.TextContent.Contains("点位"));
-        tagsTab.Click();
-
+        // 页面初始化会重绘页签。每次点击前重新查找，避免点到已经离开渲染树的旧节点。
+        cut.WaitForAssertion(() => Assert.Contains("保存 OP10", cut.Markup));
         cut.WaitForAssertion(() =>
         {
-            Assert.Contains("压力", cut.Markup);
-            Assert.Contains("计算功率", cut.Markup);
+            var tab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位"));
+            tab.Click();
             Assert.Contains("复制点位 压力", cut.Markup);
+            Assert.Contains("计算功率", cut.Markup);
         });
 
-        var tagSearch = cut.FindAll("input").Single(i => i.GetAttribute("aria-label") == "搜索点位");
-        tagSearch.Input("D130");
+        cut.WaitForAssertion(() =>
+            Assert.Single(cut.FindAll("input"), i => i.GetAttribute("aria-label") == "搜索点位"));
+        cut.FindAll("input").Single(i => i.GetAttribute("aria-label") == "搜索点位").Input("D130");
 
         cut.WaitForAssertion(() =>
         {
@@ -145,10 +145,12 @@ public class StationUsabilityTests : WebTestBase
             Assert.DoesNotContain("复制点位 计算功率", cut.Markup);
         });
 
-        var curvesTab = cut.FindAll(".mud-tab").Single(t => t.TextContent.Contains("曲线"));
-        curvesTab.Click();
-
-        cut.WaitForAssertion(() => Assert.Contains("复制曲线 C1", cut.Markup));
+        cut.WaitForAssertion(() =>
+        {
+            var tab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("曲线"));
+            tab.Click();
+            Assert.Contains("复制曲线 C1", cut.Markup);
+        });
     }
 
     [Fact]

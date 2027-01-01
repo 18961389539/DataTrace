@@ -245,10 +245,18 @@ public partial class TagEditDialogTests : WebTestBase
         var recipe = PreviewRecipe(7, "R-001", "Model-A", true, PreviewLimit(1, 7, upper: 5.5));
         var (provider, _) = await OpenAsync(PlcPressureTag(), recipes: [recipe], activeRecipe: recipe);
 
+        // OnInitializedAsync 完成前预览型号可能还是空的，按钮会处于禁用；点击处理也是异步的。
+        provider.WaitForAssertion(() =>
+        {
+            var ready = provider.Find("button[aria-label='跳转型号配置']");
+            Assert.False(ready.HasAttribute("disabled"));
+        });
         provider.Find("button[aria-label='跳转型号配置']").Click();
-
-        var uri = Context.Services.GetRequiredService<NavigationManager>().Uri;
-        Assert.Contains("/config/recipes?recipe=R-001&tagId=31", uri);
+        provider.WaitForAssertion(() =>
+        {
+            var uri = Context.Services.GetRequiredService<NavigationManager>().Uri;
+            Assert.Contains("/config/recipes?recipe=R-001&tagId=31", uri);
+        });
     }
 
     [Fact]

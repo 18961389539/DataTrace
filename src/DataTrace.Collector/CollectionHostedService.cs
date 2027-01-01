@@ -1747,7 +1747,13 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
             try
             {
                 short value;
-                if (plc.Heartbeat.Mode == HeartbeatMode.Toggle)
+                if (plc.Heartbeat.Mode == HeartbeatMode.PlcPulseMesClear)
+                {
+                    // Excel 协议：PLC 周期写 1，MES 清 0。这里只写 0，不自增、不翻转。
+                    value = 0;
+                    state.Value = 0;
+                }
+                else if (plc.Heartbeat.Mode == HeartbeatMode.Toggle)
                 {
                     state.Value = state.Value == 0 ? (short)1 : (short)0;
                     value = state.Value;

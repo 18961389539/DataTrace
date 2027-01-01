@@ -88,12 +88,35 @@ public class JsonSourcePageTests : WebTestBase
             Stations = [target]
         };
         Context.Render<MudPopoverProvider>();
-        return Context.Render<Stations>();
+        var cut = Context.Render<Stations>();
+        // OnInitializedAsync 选中工站之前，保存、选文件和开对话框都会直接返回。
+        cut.WaitForAssertion(() =>
+        {
+            Assert.Contains($"保存 {target.Code}", cut.Markup);
+            Assert.Contains("点位", string.Join("|", cut.FindAll(".mud-tab").Select(tab => tab.TextContent)));
+        });
+        return cut;
     }
 
     /// <summary>点位清单在「点位」页签里：MudTabs 默认只渲染当前页签的内容。</summary>
     private static void OpenTagTab(IRenderedFragment cut)
-        => cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位")).Click();
+    {
+        // 页面初始化会重绘页签。每次点击前重新查找，避免点到已经离开渲染树的旧节点。
+        cut.WaitForAssertion(() =>
+        {
+            var tab = cut.FindAll(".mud-tab").First(t => t.TextContent.Contains("点位"));
+            tab.Click();
+            Assert.Contains("新增点位", cut.Markup);
+        });
+    }
+
+    /// <summary>按可见文字点击当前渲染树里的按钮，点击前重新查找。</summary>
+    private static void ClickFreshButton(IRenderedFragment cut, string text)
+    {
+        cut.WaitForAssertion(() =>
+            Assert.Contains(cut.FindAll("button"), b => b.TextContent.Contains(text)));
+        cut.FindAll("button").Single(b => b.TextContent.Contains(text)).Click();
+    }
 
     /// <summary>
     /// 点某一行的按钮。
@@ -104,10 +127,27 @@ public class JsonSourcePageTests : WebTestBase
     /// </remarks>
     private static void ClickByAriaLabel(IRenderedFragment cut, string ariaLabel)
     {
-        var buttons = cut.FindAll("button").Where(b => b.GetAttribute("aria-label") == ariaLabel).ToList();
-        Assert.Single(buttons);
-        buttons[0].Click();
+        cut.WaitForAssertion(() =>
+            Assert.Single(cut.FindAll("button"), b => b.GetAttribute("aria-label") == ariaLabel));
+        Assert.Single(cut.FindAll("button"), b => b.GetAttribute("aria-label") == ariaLabel).Click();
     }
+
+    /// <summary>拨动列表里的启用开关。等待节点出现后立刻重新查找再改值。</summary>
+    private static void DisablePressure(IRenderedFragment cut)
+    {
+        cut.WaitForAssertion(() =>
+            Assert.Contains(cut.FindAll("input[type=checkbox]"), i => i.GetAttribute("aria-label")?.Contains("压力") == true));
+        cut.FindAll("input[type=checkbox]").First(i => i.GetAttribute("aria-label")?.Contains("压力") == true).Change(false);
+    }
+
+    private void WaitForDialog(IRenderedFragment cut)
+        => cut.WaitForAssertion(() => Assert.Single(Dialogs.Shown));
+
+    private void WaitForSavedTag(IRenderedFragment cut)
+        => cut.WaitForAssertion(() => Assert.Single(Config.SavedTags));
+
+    private void WaitForStationSave(IRenderedFragment cut)
+        => cut.WaitForAssertion(() => Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls));
 
     [Fact]
     public void Tag_list_shows_only_a_summary_and_marks_each_row_source()
@@ -140,7 +180,8 @@ public class JsonSourcePageTests : WebTestBase
         var cut = RenderStations();
         OpenTagTab(cut);
 
-        ClickButton(cut, "新增点位");
+        ClickFreshButton(cut, "新增点位");
+        WaitForDialog(cut);
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("新增点位", title);
@@ -181,6 +222,7 @@ public class JsonSourcePageTests : WebTestBase
         });
 
         ClickByAriaLabel(cut, "编辑点位 压力");
+        WaitForSavedTag(cut);
 
         var saved = Assert.Single(Config.SavedTags);
         Assert.Equal("压力 副本", saved.Name);
@@ -197,6 +239,7 @@ public class JsonSourcePageTests : WebTestBase
         OpenTagTab(cut);
 
         ClickByAriaLabel(cut, "编辑点位 压力");
+        WaitForDialog(cut);
 
         var (title, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("编辑点位 · 压力", title);
@@ -231,6 +274,7 @@ public class JsonSourcePageTests : WebTestBase
         });
 
         ClickByAriaLabel(cut, "编辑点位 压力");
+        WaitForSavedTag(cut);
 
         var saved = Assert.Single(Config.SavedTags);
         Assert.Equal("force.peak", saved.Address);
@@ -248,8 +292,8 @@ public class JsonSourcePageTests : WebTestBase
         OpenTagTab(cut);
 
         // 列表里第一列开关就是该点位的启用状态（最常改的一个字段，不值得为它开对话框）。
-        var toggle = cut.FindAll("input[type=checkbox]").First(i => i.GetAttribute("aria-label")?.Contains("压力") == true);
-        toggle.Change(false);
+        DisablePressure(cut);
+        WaitForSavedTag(cut);
 
         var saved = Assert.Single(Config.SavedTags);
         Assert.False(saved.Enabled);
@@ -278,8 +322,8 @@ public class JsonSourcePageTests : WebTestBase
         };
         Assert.Contains("ST011", cut.Find("h6").TextContent);
 
-        var toggle = cut.FindAll("input[type=checkbox]").First(i => i.GetAttribute("aria-label")?.Contains("压力") == true);
-        toggle.Change(false);
+        DisablePressure(cut);
+        WaitForSavedTag(cut);
 
         Assert.Contains("ST011", cut.Find("h6").TextContent);
         Assert.Contains("有未保存的改动", cut.Markup);
@@ -304,7 +348,7 @@ public class JsonSourcePageTests : WebTestBase
 
         // 有文件源点位却没有路径 = 采集每周期都失败（结果码 9），保存前就拦住。
         Assert.Contains("数据文件路径不能为空", cut.Markup);
-        ClickButton(cut, "保存");
+        ClickFreshButton(cut, "保存");
         Assert.DoesNotContain(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -324,7 +368,8 @@ public class JsonSourcePageTests : WebTestBase
         // 整站都从 PLC 读的工站不该被一条用不上的配置拦住。
         Assert.DoesNotContain("数据文件路径不能为空", cut.Markup);
         Assert.Contains("全部从 PLC 寄存器读", cut.Markup);
-        ClickButton(cut, "保存");
+        ClickFreshButton(cut, "保存");
+        WaitForStationSave(cut);
         Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -336,6 +381,7 @@ public class JsonSourcePageTests : WebTestBase
         FileDialog.Result = @"D:\device\result.json";
 
         ClickByAriaLabel(cut, "选择数据文件");
+        cut.WaitForAssertion(() => Assert.Equal("", FileDialog.LastRequest));
 
         Assert.Equal("", FileDialog.LastRequest);
         Assert.Contains(@"D:\device\result.json", cut.Markup);
@@ -349,7 +395,8 @@ public class JsonSourcePageTests : WebTestBase
     {
         var cut = RenderStations();
 
-        ClickButton(cut, "保存");
+        ClickFreshButton(cut, "保存");
+        WaitForStationSave(cut);
 
         var saved = Assert.Single(Config.SavedStations);
         Assert.Equal("D:/data/result.json", saved.DataFilePath);
@@ -364,8 +411,9 @@ public class JsonSourcePageTests : WebTestBase
         var cut = RenderStations(FileStation(filePath: "D:/data/never-written-yet.json"));
         OpenTagTab(cut);
 
-        Assert.Contains("现在没有文件", cut.Markup);
-        ClickButton(cut, "保存");
+        cut.WaitForAssertion(() => Assert.Contains("现在没有文件", cut.Markup));
+        ClickFreshButton(cut, "保存");
+        WaitForStationSave(cut);
         Assert.Contains(nameof(IConfigRepository.SaveStationAsync), Config.Calls);
     }
 
@@ -386,7 +434,8 @@ public class JsonSourcePageTests : WebTestBase
         // 回归：PLC 源点位照旧按 PLC 地址解释，也不受"没配数据文件"影响。
         Assert.Contains("PLC 寄存器", cut.Markup);
         Assert.Contains("单精度浮点", cut.Markup);
-        ClickButton(cut, "新增点位");
+        ClickFreshButton(cut, "新增点位");
+        WaitForDialog(cut);
         var (_, parameters) = Assert.Single(Dialogs.Shown);
         Assert.Equal("", parameters.Get<string>("DataFilePath"));
     }
@@ -401,12 +450,14 @@ public class JsonSourcePageTests : WebTestBase
         FileDialog.Result = @"D:\device\result.csv";
 
         ClickByAriaLabel(cut, "选择数据文件");
+        cut.WaitForAssertion(() => Assert.Contains(@"D:\device\result.csv", cut.Markup));
 
         Assert.Equal(DataFileFormat.Csv, FileDialog.LastFormat);
         Assert.Contains(@"D:\device\result.csv", cut.Markup);
         Assert.Contains("取自 CSV 文件", cut.Markup);
 
-        ClickButton(cut, "保存");
+        ClickFreshButton(cut, "保存");
+        WaitForStationSave(cut);
         var saved = Assert.Single(Config.SavedStations);
         Assert.Equal(DataFileFormat.Csv, saved.DataFileFormat);
         Assert.Equal(@"D:\device\result.csv", saved.DataFilePath);

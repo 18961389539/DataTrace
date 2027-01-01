@@ -74,9 +74,18 @@
             <MudItem xs="12" md="6">
                 <MudSelect T="HeartbeatMode" @bind-Value="_heartbeatMode" Label="心跳模式"
                            aria-label="心跳模式"
-                           HelperText="递增：周期+1；翻转：0/1 交替写入">
+                           HelperText="递增：周期+1；翻转：0/1 交替写入；PLC写1/MES清0：按间隔把心跳寄存器写成 0">
                     <MudSelectItem T="HeartbeatMode" Value="HeartbeatMode.Increment">递增</MudSelectItem>
                     <MudSelectItem T="HeartbeatMode" Value="HeartbeatMode.Toggle">翻转</MudSelectItem>
+                    <MudSelectItem T="HeartbeatMode" Value="HeartbeatMode.PlcPulseMesClear">PLC写1 / MES清0</MudSelectItem>
+                </MudSelect>
+            </MudItem>
+            <MudItem xs="12" md="6">
+                <MudSelect T="HandshakeAckMode" @bind-Value="_draft.HandshakeAckMode" Label="握手写回"
+                           aria-label="握手写回"
+                           HelperText="结果码：写回 2/11 等；清0：采集完成后把触发寄存器写成 0">
+                    <MudSelectItem T="HandshakeAckMode" Value="HandshakeAckMode.ResultCode">写回结果码</MudSelectItem>
+                    <MudSelectItem T="HandshakeAckMode" Value="HandshakeAckMode.ClearToZero">写回 0</MudSelectItem>
                 </MudSelect>
             </MudItem>
             <MudItem xs="12" md="6">
@@ -179,7 +188,7 @@
         _draft.Name, _draft.Brand, _draft.Host, _draft.Port, _draft.TimeoutMs, _draft.FloatWordOrder,
         _draft.StringHighByteFirst, _draft.MergeGapWords, _draft.Enabled, _draft.Extra,
         HeartbeatAddress, HeartbeatIntervalMs, _heartbeatMode,
-        _draft.SwitchPortRemark, _draft.ClockAddress, _draft.ClockFormat));
+        _draft.SwitchPortRemark, _draft.ClockAddress, _draft.ClockFormat, _draft.HandshakeAckMode));
 
     private async Task SaveDraft()
     {
@@ -216,6 +225,7 @@
             _draft.SwitchPortRemark = payload.SwitchPortRemark;
             _draft.ClockAddress = payload.ClockAddress;
             _draft.ClockFormat = payload.ClockFormat;
+            _draft.HandshakeAckMode = payload.HandshakeAckMode;
             HeartbeatAddress = payload.HeartbeatAddress;
             HeartbeatIntervalMs = payload.HeartbeatIntervalMs;
             _heartbeatMode = payload.HeartbeatMode;
@@ -252,6 +262,7 @@
         SwitchPortRemark = source.SwitchPortRemark,
         ClockAddress = source.ClockAddress,
         ClockFormat = source.ClockFormat,
+        HandshakeAckMode = source.HandshakeAckMode,
         Stations = source.Stations,
         Heartbeat = source.Heartbeat is null
             ? null
@@ -428,5 +439,6 @@
         HeartbeatMode HeartbeatMode,
         string? SwitchPortRemark = null,
         string? ClockAddress = null,
-        string? ClockFormat = null);
+        string? ClockFormat = null,
+        HandshakeAckMode HandshakeAckMode = HandshakeAckMode.ResultCode);
 }

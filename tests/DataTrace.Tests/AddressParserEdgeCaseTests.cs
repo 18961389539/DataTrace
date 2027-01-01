@@ -219,6 +219,28 @@ public class AddressParserEdgeCaseTests
         Assert.Equal(offset, addr.Offset);
     }
 
+    [Theory]
+    [InlineData("MW5000", "MW", 5000)]
+    [InlineData("mw5272", "MW", 5272)]
+    [InlineData("D3000", "D", 3000)]
+    [InlineData("d3037", "D", 3037)]
+    public void Modbus_parses_inovance_MW_and_D_as_holding_offsets(string text, string area, int offset)
+    {
+        Assert.True(Modbus.TryParse(text, out var addr));
+        Assert.Equal(area, addr.Area);
+        Assert.Equal(offset, addr.Offset);
+        Assert.Equal(AddressKind.Word, addr.Kind);
+        Assert.True(PlcAddressValidator.TryValidate(PlcBrand.ModbusTcp, text, out _, out var error), error);
+    }
+
+    [Fact]
+    public void Modbus_rejects_easy_D_beyond_7999()
+    {
+        Assert.True(Modbus.TryParse("D8000", out _));
+        Assert.False(PlcAddressValidator.TryValidate(PlcBrand.ModbusTcp, "D8000", out _, out var error));
+        Assert.Contains("超出", error);
+    }
+
     [Fact]
     public void Modbus_ignores_embedded_spaces()
     {
@@ -330,8 +352,11 @@ public class AddressParserEdgeCaseTests
         Assert.Equal("D", mc.Area);
         Assert.Equal("DM", fins.Area);
 
-        // Modbus 不认 "D100"，三菱不认纯数字寄存器。
-        Assert.False(Modbus.TryParse("D100", out _));
+        // Modbus 认汇川 D/MW，但不认三菱纯数字以外的西门子写法；三菱不认纯数字寄存器。
+        Assert.True(Modbus.TryParse("D100", out var modbusD));
+        Assert.Equal("D", modbusD.Area);
+        Assert.Equal(100, modbusD.Offset);
+        Assert.False(Modbus.TryParse("DB1.DBW0", out _));
         Assert.False(Mitsubishi.TryParse("40001", out _));
     }
 
