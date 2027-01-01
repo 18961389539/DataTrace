@@ -441,6 +441,34 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
             : Judgement.Ok;
     }
 
+    /// <summary>按件汇总：某件 NG 只标记该件；仍有良品在位时会话保持 OK，全部 NG 才记会话 NG。</summary>
+    private static Judgement CombinePieceJudgements(
+        IReadOnlyList<ProductRecord> products,
+        IReadOnlyCollection<Judgement> recordJudgements)
+    {
+        if (products.Count == 0)
+        {
+            return CombineSessionJudgements(recordJudgements);
+        }
+
+        var latest = products
+            .Where(product => product.Occupied && product.Judgement != Judgement.None)
+            .GroupBy(product => product.PositionIndex)
+            .Select(group => group.Last().Judgement)
+            .ToList();
+        if (latest.Count == 0)
+        {
+            return CombineSessionJudgements(recordJudgements);
+        }
+
+        if (latest.Any(judgement => judgement == Judgement.Ok))
+        {
+            return Judgement.Ok;
+        }
+
+        return latest.Any(judgement => judgement == Judgement.Ng) ? Judgement.Ng : Judgement.None;
+    }
+
     /// <summary>
     /// 首因说明：先记采集/流程错误（跳站、校验失败都在这里），再接各不良品位的判定原因，
     /// 去重后拼成一句。不去重的话，一件上多个同样的不良原因会原样重复好几遍。

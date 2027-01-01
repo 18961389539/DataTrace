@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using DataTrace.Application.Configuration;
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -1069,6 +1070,11 @@ partial class ConfigRepository
 
     private static void ValidateAddress(PlcBrand brand, string? address, string subject, long revisionId)
     {
+        if (PlaceholderAddress.IsPlaceholder(address))
+        {
+            return;
+        }
+
         if (!PlcAddressValidator.TryValidate(brand, address, out var error))
             throw new InvalidDataException($"配置修订 {revisionId} 的{subject}无效：{error}");
     }

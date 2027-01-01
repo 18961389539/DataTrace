@@ -1,3 +1,4 @@
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Plc.Abstractions;
@@ -90,7 +91,8 @@ public static class StationAcquisitionContract
         // 否则重新启用时才会在停线窗口发现地址/类型问题。
         foreach (var tag in station.Tags.Where(t => !t.Enabled && t.Source == TagDataSource.Plc))
         {
-            if (!capability.TryValidateAddress(
+            if (!PlaceholderAddress.IsPlaceholder(tag.Address)
+                && !capability.TryValidateAddress(
                     tag.Address, tag.DataType, tag.Length, tag.Scale, tag.Offset,
                     out _, out var tagError, parser))
             {
@@ -134,7 +136,11 @@ public static class StationAcquisitionContract
     {
         var requests = new List<AddressReadRequest>();
 
-        if (!capability.TryValidateAddress(
+        if (PlaceholderAddress.IsPlaceholder(station.PalletCodeAddress))
+        {
+            // 占位地址保留给客户补齐，保存与读计划都不把它当成非法地址。
+        }
+        else if (!capability.TryValidateAddress(
                 station.PalletCodeAddress,
                 station.PalletCodeDataType,
                 station.PalletCodeLength,
@@ -177,6 +183,11 @@ public static class StationAcquisitionContract
 
         foreach (var pos in station.Positions.Where(p => !string.IsNullOrWhiteSpace(p.OccupiedAddress)))
         {
+            if (PlaceholderAddress.IsPlaceholder(pos.OccupiedAddress))
+            {
+                continue;
+            }
+
             if (!capability.TryValidateAddress(
                     pos.OccupiedAddress, PlcDataType.Int16, 0, 1, 0,
                     out var occupiedAddress, out var occupiedError, parser))
@@ -190,6 +201,11 @@ public static class StationAcquisitionContract
 
         foreach (var tag in station.Tags.Where(t => t.Enabled && t.Source == TagDataSource.Plc))
         {
+            if (PlaceholderAddress.IsPlaceholder(tag.Address))
+            {
+                continue;
+            }
+
             if (!capability.TryValidateAddress(
                     tag.Address, tag.DataType, tag.Length, tag.Scale, tag.Offset,
                     out var tagAddress, out var tagError, parser))

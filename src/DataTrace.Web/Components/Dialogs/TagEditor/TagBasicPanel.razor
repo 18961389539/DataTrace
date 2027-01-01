@@ -6,6 +6,10 @@
 <section class="dt-tag-editor-card" aria-label="基本信息">
     <h3 class="dt-tag-editor-card-title">基本信息</h3>
     <div class="dt-tag-editor-fields">
+        <MudNumericField @bind-Value="Owner._tag.PositionIndex" Label="穴位序号"
+                         Min="1" Max="@(Owner.Station?.PositionCount ?? 1)"
+                         HelperText="1=L1 … 8=R4；单件线保持 1"
+                         Margin="Margin.Dense" Variant="Variant.Outlined" aria-label="穴位序号" />
         <MudTextField @bind-Value="Owner._tag.Name" @bind-Value:after="OnNameChangedAsync" Label="点位名称"
                       Immediate="true" Margin="Margin.Dense" Variant="Variant.Outlined"
                       Error="@(Owner._nameError is not null)" ErrorText="@Owner._nameError"

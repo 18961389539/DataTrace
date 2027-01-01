@@ -12,7 +12,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </remarks>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 23;
+    public const int CurrentVersion = 24;
 
     public static void Upgrade(RuntimeDbContext ctx)
     {
@@ -361,6 +361,14 @@ public static class RuntimeSchema
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_ProcessingStatus_UpdatedAtUtc" ON "CollectionEventReceipts" ("ProcessingStatus", "UpdatedAtUtc");""");
             ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_StationId_TriggerTimeUtc" ON "CollectionEventReceipts" ("StationId", "TriggerTimeUtc");""");
             WriteVersion(ctx, 23);
+        }
+
+        if (version < 24)
+        {
+            SqliteSchema.AddColumnIfMissing(ctx, "ProductRecords", "SerialNo",
+                "ALTER TABLE \"ProductRecords\" ADD COLUMN \"SerialNo\" TEXT NOT NULL DEFAULT ''");
+            ctx.Database.ExecuteSqlRaw("""CREATE INDEX IF NOT EXISTS "IX_ProductRecords_SerialNo" ON "ProductRecords" ("SerialNo");""");
+            WriteVersion(ctx, 24);
         }
     }
 

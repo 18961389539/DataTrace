@@ -184,7 +184,9 @@ partial class RuntimeStore
             async (db, month, ct) =>
             {
                 var records = await db.CollectRecords.AsNoTracking()
-                    .Where(x => sessionId != null ? x.PalletSessionId == sessionId : x.SerialNo == serialNo)
+                    .Where(x => sessionId != null
+                        ? x.PalletSessionId == sessionId
+                        : x.SerialNo == serialNo || x.Products.Any(product => product.SerialNo == serialNo))
                     .Include(x => x.PalletSession)
                     .Include(x => x.Products)
                     .Include(x => x.TagValues)

@@ -1,4 +1,5 @@
 using DataTrace.Application.Configuration;
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -164,7 +165,8 @@ partial class ConfigRepository
             else if (tag.Source == TagDataSource.Plc && station.PlcConnection is { } plcConnection)
             {
                 var capability = PlcConnectionCapabilityTable.For(plcConnection);
-                if (!capability.TryValidateAddress(
+                if (!PlaceholderAddress.IsPlaceholder(tag.Address)
+                    && !capability.TryValidateAddress(
                         tag.Address, tag.DataType, tag.Length, tag.Scale, tag.Offset,
                         out _, out var addressError))
                 {
@@ -214,7 +216,15 @@ partial class ConfigRepository
         {
             var tag = change.Tag!;
             tag.Name = tag.Name.Trim();
-            tag.PositionIndex = 1;
+            if (stationById.TryGetValue(tag.StationId, out var ownerStation))
+            {
+                tag.PositionIndex = CavityLayout.NormalizeIndex(tag.PositionIndex, ownerStation.PositionCount);
+            }
+            else
+            {
+                tag.PositionIndex = CavityLayout.NormalizeIndex(tag.PositionIndex, 1);
+            }
+
             if (tag.Id == 0)
             {
                 tag.ConfigVersion = Math.Max(1, tag.ConfigVersion);
@@ -253,7 +263,6 @@ partial class ConfigRepository
             throw new InvalidOperationException("点位名称不能为空");
         }
 
-        tag.PositionIndex = 1;
         tag.Address = (tag.Address ?? "").Trim();
         tag.Expression = string.IsNullOrWhiteSpace(tag.Expression) ? null : tag.Expression.Trim();
         tag.ConditionExpression = string.IsNullOrWhiteSpace(tag.ConditionExpression) ? null : tag.ConditionExpression.Trim();

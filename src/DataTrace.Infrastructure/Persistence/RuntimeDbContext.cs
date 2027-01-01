@@ -104,7 +104,11 @@ public sealed class RuntimeDbContext : DbContext
                 .HasForeignKey(x => x.CurveRecordId)
                 .OnDelete(DeleteBehavior.Cascade);
         });
-        builder.Entity<ProductRecord>(e => e.HasIndex(x => x.CollectRecordId));
+        builder.Entity<ProductRecord>(e =>
+        {
+            e.HasIndex(x => x.CollectRecordId);
+            e.HasIndex(x => x.SerialNo);
+        });
         builder.Entity<MesOutboxIntent>(e =>
         {
             e.HasIndex(x => x.EventId).IsUnique();

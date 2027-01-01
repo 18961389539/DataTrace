@@ -610,9 +610,15 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                     b.Property<int>("PositionIndex")
                         .HasColumnType("INTEGER");
 
+                    b.Property<string>("SerialNo")
+                        .IsRequired()
+                        .HasColumnType("TEXT");
+
                     b.HasKey("Id");
 
                     b.HasIndex("CollectRecordId");
+
+                    b.HasIndex("SerialNo");
 
                     b.ToTable("ProductRecords");
                 });

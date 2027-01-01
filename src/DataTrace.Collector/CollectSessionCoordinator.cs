@@ -514,7 +514,8 @@ public sealed class CollectSessionCoordinator
             removeActive = true;
         }
 
-        var recordJudgement = LimitEvaluator.Combine(assessment.Products.Where(p => p.Occupied).Select(p => p.Judgement));
+        var occupiedProducts = assessment.Products.Where(p => p.Occupied).ToList();
+        var recordJudgement = LimitEvaluator.Combine(occupiedProducts.Select(p => p.Judgement));
         short result = ResultCodes.Success;
         if (assessment.ValidationError)
         {
@@ -528,8 +529,16 @@ public sealed class CollectSessionCoordinator
         }
         else if (assessment.QualityRejected || recordJudgement == Judgement.Ng)
         {
-            result = ResultCodes.QualityRejected;
+            // 多穴位线部分 NG 仍放行托盘；只有在位件全部 NG 才回写质量不合格。
+            var anyOk = occupiedProducts.Any(p => p.Judgement == Judgement.Ok);
+            result = station.PositionCount > 1 && anyOk
+                ? ResultCodes.Success
+                : ResultCodes.QualityRejected;
         }
+
+        await AssignPieceSerialsAsync(
+            query, assessment.Products, station, palletCode, serialNo, businessTriggerTime,
+            existingSessionId, monthKey, cancellationToken).ConfigureAwait(false);
 
         var record = new CollectRecord
         {
@@ -1421,7 +1430,8 @@ public sealed class CollectSessionCoordinator
             diffs.Add($"配方={existing.RecipeCode}->{currentRecipe}");
         }
 
-        var newJudgement = LimitEvaluator.Combine(assessment.Products.Where(p => p.Occupied).Select(p => p.Judgement));
+        var occupiedNow = assessment.Products.Where(p => p.Occupied).ToList();
+        var newJudgement = LimitEvaluator.Combine(occupiedNow.Select(p => p.Judgement));
         short newResult = ResultCodes.Success;
         if (assessment.ValidationError)
         {
@@ -1430,7 +1440,10 @@ public sealed class CollectSessionCoordinator
         }
         else if (assessment.QualityRejected || newJudgement == Judgement.Ng)
         {
-            newResult = ResultCodes.QualityRejected;
+            var anyOk = occupiedNow.Any(p => p.Judgement == Judgement.Ok);
+            newResult = station.PositionCount > 1 && anyOk
+                ? ResultCodes.Success
+                : ResultCodes.QualityRejected;
         }
 
         if (newResult != existing.ResultCode || newJudgement != existing.Judgement)
@@ -1571,6 +1584,52 @@ public sealed class CollectSessionCoordinator
         return value.NumericValue is { } number
             ? number.ToString(System.Globalization.CultureInfo.InvariantCulture)
             : value.TextValue ?? "";
+    }
+
+    private static async Task AssignPieceSerialsAsync(
+        ICollectQuery query,
+        IReadOnlyList<ProductRecord> products,
+        Station station,
+        string palletCode,
+        string traySerial,
+        DateTime businessTriggerTime,
+        long existingSessionId,
+        string monthKey,
+        CancellationToken cancellationToken)
+    {
+        var previous = new Dictionary<int, string>();
+        if (existingSessionId > 0 && !string.IsNullOrWhiteSpace(monthKey))
+        {
+            var history = await query.GetSessionRecordsAsync(monthKey, existingSessionId, cancellationToken)
+                .ConfigureAwait(false);
+            foreach (var record in history)
+            {
+                foreach (var product in record.Products)
+                {
+                    if (!string.IsNullOrWhiteSpace(product.SerialNo))
+                    {
+                        previous.TryAdd(product.PositionIndex, product.SerialNo);
+                    }
+                }
+            }
+        }
+
+        foreach (var product in products)
+        {
+            if (previous.TryGetValue(product.PositionIndex, out var existingSerial))
+            {
+                product.SerialNo = existingSerial;
+            }
+            else if (station.PositionCount > 1)
+            {
+                product.SerialNo = CavityLayout.PieceSerial(
+                    businessTriggerTime, palletCode, product.PositionIndex, station.PositionCount);
+            }
+            else
+            {
+                product.SerialNo = traySerial;
+            }
+        }
     }
 
     private static string BuildRouteSnapshot(AppConfigurationSnapshot config)

@@ -296,7 +296,14 @@ public sealed partial class RuntimeStore : IRuntimeStore, ICollectStagedWriter
                         })
                         .ToListAsync(cancellationToken)
                         .ConfigureAwait(false);
-                    session.Judgement = CombineSessionJudgements(records.Select(record => record.Judgement).ToList());
+                    var recordIds = records.Select(record => record.Id).ToList();
+                    var products = await db.ProductRecords.AsNoTracking()
+                        .Where(product => recordIds.Contains(product.CollectRecordId))
+                        .OrderBy(product => product.CollectRecordId)
+                        .ThenBy(product => product.PositionIndex)
+                        .ToListAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    session.Judgement = CombinePieceJudgements(products, records.Select(record => record.Judgement).ToList());
 
                     // 判定是"任一站 NG 即 NG"，光有这个判定，事后只知道废了、不知道从哪一站开始废。
                     // 首因钉在最前面那条 NG 记录上：先按触发时刻，再按 Id 定先后。

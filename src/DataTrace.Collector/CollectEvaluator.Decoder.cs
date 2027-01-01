@@ -36,9 +36,10 @@ public static class StationFieldDecoder
 
         var tags = new Dictionary<int, DecodedTagSample>();
         var curves = new Dictionary<(int CurveId, int SeriesId), DecodedCurveSeries>();
+        var decodeAllPositions = station.PositionCount > 1;
         for (var pos = 0; pos <= station.PositionCount; pos++)
         {
-            if (pos > 0 && !occupied[pos])
+            if (pos > 0 && !occupied[pos] && !decodeAllPositions)
             {
                 continue;
             }
@@ -174,11 +175,13 @@ public static class StationFieldDecoder
             }
         }
 
-        return new DecodedStationSample
+        var decoded = new DecodedStationSample
         {
             Occupied = occupied,
             Tags = tags,
             Curves = curves
         };
+        CavityPresence.Apply(station, decoded);
+        return decoded;
     }
 }

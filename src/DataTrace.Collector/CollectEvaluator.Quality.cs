@@ -1,5 +1,6 @@
 using DataTrace.Application.Evaluation;
 using DataTrace.Application.Runtime;
+using DataTrace.Domain;
 using DataTrace.Domain.Entities;
 using DataTrace.Domain.Enums;
 using DataTrace.Domain.Evaluation;
@@ -85,7 +86,8 @@ public static class QualityEvaluator
 
                 if (tag.IsRequired
                     && tag.DataType != PlcDataType.String
-                    && (fromFile ? sample.Numeric is null : !sample.HasWords))
+                    && (fromFile ? sample.Numeric is null : !sample.HasWords)
+                    && !PlaceholderAddress.IsPlaceholder(tag.Address))
                 {
                     state.ValidationError = true;
                 }
@@ -250,6 +252,30 @@ public static class QualityEvaluator
         QualityEvaluationState state,
         QualityEvaluationState.PositionSlot slot)
     {
+        if (PlaceholderAddress.IsPlaceholder(tag.Address))
+        {
+            state.TagValues.Add(new TagValue
+            {
+                TagId = tag.Id,
+                TagName = tag.Name,
+                UnitSnapshot = tag.Unit,
+                PurposeSnapshot = tag.Purpose,
+                PositionIndex = pos,
+                DataType = tag.DataType,
+                NumericValue = sample.Numeric,
+                TextValue = sample.Text,
+                RawValue = sample.RawNumeric,
+                Scale = tag.Scale,
+                Offset = tag.Offset,
+                ConvertedValue = sample.Numeric,
+                LimitSource = LimitSources.NotApplicable,
+                MatchedRule = "Placeholder",
+                Quality = DataQuality.Normal,
+                QualityReason = PlaceholderAddress.Remark
+            });
+            return;
+        }
+
         var discrete = DiscreteEvaluator.Evaluate(tag, sample.Numeric, sample.Text);
         if (discrete.ValidationError)
         {

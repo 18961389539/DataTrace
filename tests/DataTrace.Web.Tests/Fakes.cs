@@ -262,7 +262,6 @@ public sealed class FakeConfigRepository : IConfigRepository
     public Task<int> SaveTagAsync(SaveTagCommand tag, CancellationToken cancellationToken = default)
     {
         var entity = tag.ToEntity();
-        entity.PositionIndex = 1;
         entity.Name = (entity.Name ?? "").Trim();
         SavedTags.Add(entity);
         Calls.Add(nameof(SaveTagAsync));
@@ -303,7 +302,7 @@ public sealed class FakeConfigRepository : IConfigRepository
             {
                 var copy = incoming.Clone();
                 copy.Name = (copy.Name ?? "").Trim();
-                copy.PositionIndex = 1;
+                copy.PositionIndex = copy.PositionIndex > 0 ? copy.PositionIndex : 1;
                 if (copy.Id <= 0)
                 {
                     copy.Id = nextId++;
@@ -326,7 +325,6 @@ public sealed class FakeConfigRepository : IConfigRepository
     public Task<int> SaveCurveAsync(SaveCurveCommand curve, CancellationToken cancellationToken = default)
     {
         var entity = curve.ToEntity();
-        entity.PositionIndex = 1;
         entity.Code = entity.Code.Trim();
         SavedCurves.Add(entity);
         Calls.Add(nameof(SaveCurveAsync));
