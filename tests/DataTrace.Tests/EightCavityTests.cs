@@ -175,6 +175,8 @@ public class EightCavityTests
         Assert.False(removed.Occupied);
         Assert.Equal("已剔除", removed.NgReason);
         Assert.Equal(Judgement.Ok, laterDetail.Products.Single(p => p.PositionIndex == 1).Judgement);
+        Assert.Equal(Judgement.Ng, firstDetail.Judgement);
+        Assert.Equal(Judgement.Ok, laterDetail.Judgement);
 
         var traces = await harness.RuntimeStore.FindSessionTracesBySerialNoAsync(
             firstDetail.Products.Single(p => p.PositionIndex == 1).SerialNo);
