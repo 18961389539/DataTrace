@@ -692,7 +692,7 @@ else
                         FormatHistorical(tag.Scale),
                         FormatHistorical(tag.Offset),
                         tag.NumericValue is { } converted ? FormatNumber(converted) : "—",
-                        string.IsNullOrWhiteSpace(tag.UnitSnapshot) ? "历史未记录" : tag.UnitSnapshot,
+                        RecordMeasurementDisplay.UnitLabel(tag.UnitSnapshot),
                         FormatLimits(tag),
                         LimitSources.Display(tag.LimitSource),
                         string.IsNullOrWhiteSpace(tag.MatchedRule) ? "历史未记录" : tag.MatchedRule,
@@ -709,7 +709,7 @@ else
         => value is { } number ? FormatNumber(number) : "历史未记录";
 
     private static string FormatNumber(double value)
-        => value.ToString("0.###", System.Globalization.CultureInfo.InvariantCulture);
+        => RecordMeasurementDisplay.FormatNumber(value);
 
     private static string FormatLimits(TagValue tag)
     {
@@ -719,7 +719,7 @@ else
         }
 
         static string Format(double? value) => value is { } number ? FormatNumber(number) : "—";
-        return $"[{Format(tag.LowerLimit)}, {Format(tag.UpperLimit)}]";
+        return $"[{Format(tag.LowerLimit)}, {Format(tag.UpperLimit)}] {RecordMeasurementDisplay.UnitLabel(tag.UnitSnapshot)}";
     }
 
     private static string PositionStatus(TagValue tag)
@@ -1378,32 +1378,51 @@ else
     }
 
     private static string Display(TagValue value)
-        => value.TextValue ?? value.NumericValue?.ToString("0.####", CultureInfo.InvariantCulture) ?? "-";
-
-    private static string UnitLabel(string? unit)
-        => string.IsNullOrWhiteSpace(unit) ? Units.Unknown : unit;
+        => RecordMeasurementDisplay.FormatValue(value.TextValue, value.NumericValue);
 
     private static string DisplayWithUnit(TagValue value)
-        => $"{Display(value)} {UnitLabel(value.UnitSnapshot)}";
+        => RecordMeasurementDisplay.FormatValueWithUnit(value.TextValue, value.NumericValue, value.UnitSnapshot);
 
     private static string DisplayLimitRange(TagValue value, bool warning = false)
     {
         var lower = warning ? value.WarningLowerLimit : value.LowerLimit;
         var upper = warning ? value.WarningUpperLimit : value.UpperLimit;
-        var range = DisplayLabels.LimitRange(lower, upper);
-        return lower is null && upper is null ? range : $"{range} {UnitLabel(value.UnitSnapshot)}";
+        return RecordMeasurementDisplay.FormatLimitRange(lower, upper, value.UnitSnapshot);
     }
 
+    /// <summary>
+    /// 点位判定列文案。超差/预警由调用方单独渲染；其余必须写出正常、未配置判定或无数据，不能留空。
+    /// </summary>
     private static string TagJudgementText(TagValue value)
     {
+        if (value.VerdictSnapshot is not null)
+        {
+            return VerdictText(value.VerdictSnapshot);
+        }
+
+        if (value.IsOutOfLimit)
+        {
+            return "超差";
+        }
+
+        if (value.IsWarning)
+        {
+            return "预警";
+        }
+
         if (value.MatchedRule == "RecordOnly")
         {
             return "仅记录";
         }
 
+        if (value.NumericValue is null && value.TextValue is null)
+        {
+            return "无数据";
+        }
+
         if (value.LowerLimit is not null || value.UpperLimit is not null)
         {
-            return value.NumericValue is null ? "缺数据" : "正常";
+            return "正常";
         }
 
         return "未配置判定";
@@ -1436,7 +1455,7 @@ else
 
     /// <summary>导出里留空而不是写 0：下游表格把 0 当成真实限值就会算出错误的合格率。</summary>
     private static string CsvNum(double? value)
-        => value?.ToString("0.###", CultureInfo.InvariantCulture) ?? "";
+        => value is { } number ? RecordMeasurementDisplay.FormatNumber(number) : "";
 
     /// <summary>
     /// 判废时说清"差多少"。只知道超限而不知道离限值多远，现场就没法判断是传感器飘了还是工艺真偏了。
@@ -1451,12 +1470,12 @@ else
 
         if (value.UpperLimit is { } upper && numeric > upper)
         {
-            return $"超上限 +{(numeric - upper).ToString("0.###", CultureInfo.InvariantCulture)}";
+            return $"超上限 +{RecordMeasurementDisplay.FormatDeltaWithUnit(numeric - upper, value.UnitSnapshot)}";
         }
 
         if (value.LowerLimit is { } lower && numeric < lower)
         {
-            return $"超下限 -{(lower - numeric).ToString("0.###", CultureInfo.InvariantCulture)}";
+            return $"超下限 -{RecordMeasurementDisplay.FormatDeltaWithUnit(lower - numeric, value.UnitSnapshot)}";
         }
 
         return null;
@@ -1662,8 +1681,8 @@ else
             // 末列留空：整份 CSV 固定 9 列，少一列时 Excel 会把后面的曲线段拼错位。
             rows.Add(new[]
             {
-                value.TagName, Display(value), UnitLabel(value.UnitSnapshot),
-                value.IsOutOfLimit ? "超限" : value.IsWarning ? "预警" : "",
+                value.TagName, Display(value), RecordMeasurementDisplay.UnitLabel(value.UnitSnapshot),
+                TagJudgementText(value),
                 CsvNum(value.LowerLimit), CsvNum(value.UpperLimit),
                 CsvNum(value.WarningLowerLimit), CsvNum(value.WarningUpperLimit),
                 ""
