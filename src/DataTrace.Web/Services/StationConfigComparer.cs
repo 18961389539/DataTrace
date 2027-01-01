@@ -43,6 +43,7 @@ public static class StationConfigComparer
         Scalar("触发 / 回写地址", left.TriggerAddress, right.TriggerAddress);
         Scalar("触发值", left.TriggerValue, right.TriggerValue);
         Scalar("设备状态地址", left.DeviceStateAddress, right.DeviceStateAddress);
+        Scalar("设备状态映射", StationDeviceStateMap.Describe(left.DeviceStateMapJson), StationDeviceStateMap.Describe(right.DeviceStateMapJson));
         Scalar("事件号地址", left.EventIdAddress, right.EventIdAddress);
         Scalar("确认请求地址", left.ConfirmationRequestAddress, right.ConfirmationRequestAddress);
         Scalar("确认回执地址", left.ConfirmationAckAddress, right.ConfirmationAckAddress);

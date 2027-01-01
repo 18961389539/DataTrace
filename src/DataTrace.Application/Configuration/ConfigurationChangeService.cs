@@ -72,6 +72,7 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
                         previous.PlcConnectionId,
                         previous.TriggerAddress,
                         previous.DeviceStateAddress,
+                        previous.DeviceStateMapJson,
                         previous.PalletCodeAddress,
                         previous.EventIdAddress
                     });
@@ -80,6 +81,7 @@ public sealed class ConfigurationChangeService : IAtomicWorkOrderActivation, ICo
                         station.PlcConnectionId,
                         station.TriggerAddress,
                         station.DeviceStateAddress,
+                        station.DeviceStateMapJson,
                         station.PalletCodeAddress,
                         station.EventIdAddress
                     });

@@ -218,15 +218,16 @@
                         {
                             <MudStack Row="true" Spacing="1" AlignItems="AlignItems.Center" Class="flex-wrap mb-2">
                                 <MudText Typo="Typo.caption" Class="dt-muted">设备状态（@capturedStation.DeviceStateAddress）：</MudText>
-                                @foreach (StationDeviceState ds in Enum.GetValues<StationDeviceState>())
+                                @foreach (var entry in StationDeviceStateMap.EffectiveEntries(capturedStation.DeviceStateMapJson))
                                 {
-                                    var code = (short)ds;
+                                    var code = entry.Raw;
+                                    var mapped = entry.State;
                                     var active = ReadSimDeviceState(capturedStation) == code;
                                     <MudButton Size="Size.Small"
                                                Variant="@(active ? Variant.Filled : Variant.Outlined)"
-                                               Color="@(ds is StationDeviceState.Fault or StationDeviceState.EmergencyStop ? Color.Error : ds == StationDeviceState.Running ? Color.Success : Color.Default)"
+                                               Color="@(mapped is StationDeviceState.Fault or StationDeviceState.EmergencyStop ? Color.Error : mapped == StationDeviceState.Running ? Color.Success : Color.Default)"
                                                OnClick="@(() => SetSimDeviceStateAsync(capturedStation, code))">
-                                        @($"{code}:{DisplayLabels.StationDeviceStateText(code)}")
+                                        @($"{code}:{DisplayLabels.StationDeviceStateText(mapped)}")
                                     </MudButton>
                                 }
                             </MudStack>
@@ -760,8 +761,8 @@
 
         driver.SetInt16(station.DeviceStateAddress.Trim(), code);
         await AuditSafe("SimSetDeviceState", $"{station.Code}/{station.DeviceStateAddress}", null,
-            $"{code}:{DisplayLabels.StationDeviceStateText(code)}");
-        Toast.Add($"{station.Code} 设备状态已设为 {StationDeviceStateRules.FormatCode(code)}", Severity.Info);
+            $"{code}:{DisplayLabels.StationDeviceStateText(code, station.DeviceStateMapJson)}");
+        Toast.Add($"{station.Code} 设备状态已设为 {StationDeviceStateRules.FormatCode(code, station.DeviceStateMapJson)}", Severity.Info);
     }
 
     private bool ReadSimAlarmBit(Station station, StationAlarmDefinition alarm)

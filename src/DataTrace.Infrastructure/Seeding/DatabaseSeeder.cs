@@ -76,6 +76,10 @@ public sealed partial class DatabaseSeeder
             "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
         await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "AcquisitionStrategyJson",
             "ALTER TABLE Stations ADD COLUMN AcquisitionStrategyJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DeviceStateAddress",
+            "ALTER TABLE Stations ADD COLUMN DeviceStateAddress TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
+        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DeviceStateMapJson",
+            "ALTER TABLE Stations ADD COLUMN DeviceStateMapJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
         // 点位工程配置扩展列：新建库由迁移链建出，老库/异常中断场景在这里兜底补齐。
         foreach (var (column, sql) in new[]
                  {

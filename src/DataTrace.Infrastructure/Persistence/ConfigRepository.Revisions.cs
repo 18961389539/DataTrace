@@ -1004,6 +1004,11 @@ partial class ConfigRepository
             {
                 ValidateAddress(plc.Brand, station.DeviceStateAddress, $"工站 {station.Code} 设备状态地址", revisionId);
             }
+
+            if (StationDeviceStateMap.Validate(station.DeviceStateMapJson) is { } mapError)
+            {
+                throw new InvalidDataException($"修订 {revisionId} 的工站 {station.Code}：{mapError}");
+            }
             EnsureUnique(station.Tags.Select(x => x.Id), $"工站 {station.Code} 点位", revisionId);
             EnsureUnique(station.Alarms.Select(x => x.Id), $"工站 {station.Code} 报警", revisionId);
             EnsureUnique(station.Curves.Select(x => x.Id), $"工站 {station.Code} 曲线", revisionId);

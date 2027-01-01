@@ -147,6 +147,11 @@ partial class ConfigRepository
             throw new InvalidOperationException($"工站 {station.Code} 的采集策略 JSON 格式无效，请重新选择采集策略并保存");
         }
 
+        if (StationDeviceStateMap.Validate(station.DeviceStateMapJson) is { } mapError)
+        {
+            throw new InvalidOperationException($"工站 {station.Code} 的{mapError}");
+        }
+
         if (AcquisitionStrategyConfig.TryParse(station.AcquisitionStrategyJson, out var strategy))
         {
             var strategyErrors = strategy.Validate(station);

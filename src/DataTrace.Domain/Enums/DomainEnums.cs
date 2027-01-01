@@ -292,16 +292,13 @@ public static class StationDeviceStateRules
     };
 
     public static string FormatCode(short? raw)
-    {
-        if (raw is not { } code)
-        {
-            return "未观测";
-        }
+        => StationDeviceStateMap.FormatCode(raw, json: null);
 
-        return TryDecode(code, out var state)
-            ? $"{code} · {DisplayText(state)}"
-            : $"{code} · 未知状态";
-    }
+    public static bool TryDecode(short raw, string? mapJson, out StationDeviceState state)
+        => StationDeviceStateMap.TryDecode(raw, mapJson, out state);
+
+    public static string FormatCode(short? raw, string? mapJson)
+        => StationDeviceStateMap.FormatCode(raw, mapJson);
 }
 
 /// <summary>
