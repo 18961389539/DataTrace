@@ -103,6 +103,24 @@ function Write-DtOk([string]$Message)    { Write-Host "[PASS] $Message" -Foregro
 function Write-DtWarn([string]$Message)  { Write-Host "[WARN] $Message" -ForegroundColor Yellow }
 function Write-DtFail([string]$Message)  { Write-Host "[FAIL] $Message" -ForegroundColor Red }
 
+function ConvertFrom-DtJson {
+    <#
+      PowerShell 7 默认会把 ISO-8601 时间转成 DateTime，再用当前区域格式回写成字符串。
+      发布清单和备份清单的摘要依赖原始时间文本，必须按字符串读回。
+    #>
+    param(
+        [Parameter(Mandatory, ValueFromPipeline = $true)]
+        [AllowEmptyString()]
+        [string]$Json
+    )
+    process {
+        if ((Get-Command ConvertFrom-Json).Parameters.ContainsKey('DateKind')) {
+            return ($Json | ConvertFrom-Json -DateKind String)
+        }
+        return ($Json | ConvertFrom-Json)
+    }
+}
+
 function Test-DtElevated {
     $id = [Security.Principal.WindowsIdentity]::GetCurrent()
     $p = New-Object Security.Principal.WindowsPrincipal($id)

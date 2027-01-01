@@ -7,7 +7,7 @@ function Get-FullBackupManifest([string]$BackupSet) {
     }
 
     try {
-        $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -Encoding UTF8 | ConvertFrom-DtJson
     } catch {
         throw "manifest.json is invalid: $($_.Exception.Message)"
     }

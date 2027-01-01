@@ -130,7 +130,7 @@ $PublishDir = (Resolve-Path -LiteralPath $PublishDir).Path
 $releaseManifestPath = Join-Path $PublishDir 'release-manifest.json'
 if (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf) {
     Write-DtInfo "Verifying release package manifest & signature..."
-    $rm = Get-Content -LiteralPath $releaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-Json
+    $rm = Get-Content -LiteralPath $releaseManifestPath -Raw -Encoding UTF8 | ConvertFrom-DtJson
     $pubPrefix = $PublishDir.TrimEnd('\', '/') + [IO.Path]::DirectorySeparatorChar
     $lines = @()
     foreach ($rf in @($rm.files)) {
@@ -153,6 +153,7 @@ if (Test-Path -LiteralPath $releaseManifestPath -PathType Leaf) {
     try { $actualSha = ([BitConverter]::ToString($sha.ComputeHash($canonicalBytes))).Replace('-', '').ToLowerInvariant() } finally { $sha.Dispose() }
     if ($actualSha -cne ([string]$rm.signature.canonicalSha256).ToLowerInvariant()) {
         Write-DtFail "Release manifest canonical digest mismatch (tampered)"
+        Write-DtFail "Expected canonicalSha256=$($rm.signature.canonicalSha256); actual=$actualSha; publishedAt=$($rm.publishedAt)"
         exit 1
     }
     if ([string]$rm.signature.algorithm -eq 'hmac-sha256') {
