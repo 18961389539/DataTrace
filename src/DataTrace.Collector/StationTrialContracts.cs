@@ -145,6 +145,7 @@ public sealed record StationTrialResult(
     public string? DeviceStateRawText { get; init; }
     public string? DeviceStateText { get; init; }
     public string? DeviceStateError { get; init; }
+    public StationDeviceState? DeviceState { get; init; }
 
     /// <summary>可选直接 PLC 设备报警（如 M10 = True）的试读结果。</summary>
     public IReadOnlyList<StationTrialDeviceAlarm> DeviceAlarms { get; init; } = [];

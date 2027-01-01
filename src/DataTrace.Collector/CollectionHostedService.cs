@@ -1618,14 +1618,17 @@ public sealed class CollectionHostedService : BackgroundService, IPlcQueueAccess
         foreach (var station in snapshot.Stations.Where(s =>
                      s.Enabled && s.PlcConnectionId == plcId && !string.IsNullOrWhiteSpace(s.DeviceStateAddress)))
         {
-            ObserveStationDeviceState(station, (short)StationDeviceState.Offline);
+            ObserveStationDeviceState(station, (short)StationDeviceState.Offline, StationDeviceState.Offline);
         }
     }
 
-    private void ObserveStationDeviceState(Station station, short rawCode)
+    private void ObserveStationDeviceState(Station station, short rawCode, StationDeviceState? forcedState = null)
     {
         var previous = _status.Stations.FirstOrDefault(x => x.StationId == station.Id);
-        var decoded = StationDeviceStateRules.TryDecode(rawCode, out var state) ? state : (StationDeviceState?)null;
+        var decoded = forcedState
+            ?? (StationDeviceStateRules.TryDecode(rawCode, station.DeviceStateMapJson, out var state)
+                ? state
+                : (StationDeviceState?)null);
         if (previous is not null && previous.DeviceStateCode == rawCode && previous.DeviceState == decoded)
         {
             return;

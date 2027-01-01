@@ -90,6 +90,7 @@ public sealed class ConfigDbContext : IdentityDbContext<ApplicationUser>
         {
             e.HasIndex(x => x.Code).IsUnique();
             e.Property(x => x.LineName).HasMaxLength(64);
+            e.Property(x => x.DeviceStateMapJson).IsRequired();
             e.HasOne(x => x.PlcConnection)
                 .WithMany(x => x.Stations)
                 .HasForeignKey(x => x.PlcConnectionId)

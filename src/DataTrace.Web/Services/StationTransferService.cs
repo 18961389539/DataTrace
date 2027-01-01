@@ -62,7 +62,8 @@ public sealed record StationTransferItem(
     IReadOnlyList<StationTransferPosition> Positions,
     IReadOnlyList<StationTransferTag> Tags,
     IReadOnlyList<StationTransferCurve> Curves,
-    IReadOnlyList<StationTransferAlarm> Alarms);
+    IReadOnlyList<StationTransferAlarm> Alarms,
+    string DeviceStateMapJson = "");
 
 public sealed record StationTransferPosition(
     int Index,
@@ -301,7 +302,8 @@ public static class StationTransferService
                             a.Limit,
                             a.SampleIntervalMs,
                             a.Remark))
-                        .ToList());
+                        .ToList(),
+                    DeviceStateMapJson: s.DeviceStateMapJson ?? "");
             })
             .ToList();
 
@@ -816,6 +818,7 @@ public static class StationTransferService
             TriggerAddress = item.TriggerAddress ?? "",
             TriggerValue = item.TriggerValue,
             DeviceStateAddress = item.DeviceStateAddress ?? "",
+            DeviceStateMapJson = item.DeviceStateMapJson ?? "",
             EventIdAddress = item.EventIdAddress ?? "",
             ConfirmationRequestAddress = item.ConfirmationRequestAddress ?? "",
             ConfirmationAckAddress = item.ConfirmationAckAddress ?? "",

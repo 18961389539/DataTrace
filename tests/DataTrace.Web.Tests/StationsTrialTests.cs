@@ -298,6 +298,7 @@ public class StationsTrialTests : WebTestBase
         {
             DeviceStateAddress = "D100",
             DeviceStateCode = (short)StationDeviceState.Running,
+            DeviceState = StationDeviceState.Running,
             DeviceStateRawText = "0x0001",
             DeviceStateText = "1 · 自动运行"
         };
@@ -305,6 +306,7 @@ public class StationsTrialTests : WebTestBase
         var cut = Render([station]);
         Assert.Contains("0=离线/未就绪", cut.Markup);
         Assert.Contains("6=急停", cut.Markup);
+        Assert.Contains("自定义 PLC 码到软件七态的映射", cut.Markup);
 
         await ClickButtonAsync(cut, "试读一次");
         var panel = cut.Find(".dt-trial-panel");

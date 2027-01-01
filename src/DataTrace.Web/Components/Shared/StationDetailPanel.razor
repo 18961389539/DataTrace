@@ -221,7 +221,7 @@
                         <tr>
                             <td>设备物理状态</td>
                             <td>
-                                @DisplayLabels.StationDeviceStateText(deviceCode)（状态码 @deviceCode）
+                                @DisplayLabels.StationDeviceStateText(View.DeviceState, deviceCode)（状态码 @deviceCode）
                                 @if (View.DeviceStateUpdatedAt is { } dsAt)
                                 {
                                     <span class="dt-muted"> · 更新于 @dsAt.ToString("HH:mm:ss")</span>

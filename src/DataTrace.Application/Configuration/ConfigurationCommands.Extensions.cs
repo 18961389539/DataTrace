@@ -75,6 +75,7 @@ public static class StationWriteNormalizer
         station.DataFileMaxAgeMs = Math.Clamp(station.DataFileMaxAgeMs, 0, 86_400_000);
         station.AcquisitionStrategyJson = (station.AcquisitionStrategyJson ?? "").Trim();
         station.DeviceStateAddress = (station.DeviceStateAddress ?? "").Trim();
+        station.DeviceStateMapJson = StationDeviceStateMap.Normalize(station.DeviceStateMapJson);
         station.EventIdAddress = (station.EventIdAddress ?? "").Trim();
         station.ConfirmationRequestAddress = (station.ConfirmationRequestAddress ?? "").Trim();
         station.ConfirmationAckAddress = (station.ConfirmationAckAddress ?? "").Trim();

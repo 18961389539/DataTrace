@@ -94,9 +94,9 @@
                                             <td>—</td>
                                             <td>—</td>
                                             <td>@(string.IsNullOrEmpty(Trial.ByteOrder) ? "—" : Trial.ByteOrder)</td>
-                                            <td>0–6 七态</td>
-                                            <td class="@TrialCellClass(Trial.DeviceStateError is not null, Trial.DeviceStateCode is { } dsCode && !DataTrace.Domain.Enums.StationDeviceStateRules.TryDecode(dsCode, out _))">
-                                                @(Trial.DeviceStateError ?? (Trial.DeviceStateCode is { } c && DataTrace.Domain.Enums.StationDeviceStateRules.TryDecode(c, out _) ? "已读到" : "未定义码"))
+                                            <td>按工站映射</td>
+                                            <td class="@TrialCellClass(Trial.DeviceStateError is not null, Trial.DeviceStateCode is not null && Trial.DeviceState is null)">
+                                                @(Trial.DeviceStateError ?? (Trial.DeviceState is not null ? "已读到" : "未定义码"))
                                             </td>
                                         </tr>
                                     }

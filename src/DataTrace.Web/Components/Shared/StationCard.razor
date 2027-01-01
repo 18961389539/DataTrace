@@ -92,8 +92,8 @@
             @if (Station.DeviceStateCode is { } deviceCode)
             {
                 <MudTooltip Text="@DeviceStateTooltip(deviceCode)" Arrow="true" Placement="Placement.Top">
-                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@DeviceStateColor(deviceCode)"
-                             Class="dt-station-device-state">设备：@DisplayLabels.StationDeviceStateText(deviceCode)</MudChip>
+                    <MudChip T="string" Size="Size.Small" Variant="Variant.Outlined" Color="@DeviceStateColor()"
+                             Class="dt-station-device-state">设备：@DisplayLabels.StationDeviceStateText(Station.DeviceState, deviceCode)</MudChip>
                 </MudTooltip>
             }
             @if (HasLastOutcome)
@@ -769,9 +769,9 @@
 
     private string DeviceStateTooltip(short rawCode)
     {
-        var label = DisplayLabels.StationDeviceStateText(rawCode);
+        var label = DisplayLabels.StationDeviceStateText(Station.DeviceState, rawCode);
         var time = Station.DeviceStateUpdatedAt?.ToString("HH:mm:ss") ?? "刚刚";
-        var oeeHint = StationDeviceStateRules.TryDecode(rawCode, out var state)
+        var oeeHint = Station.DeviceState is { } state
             ? state switch
             {
                 StationDeviceState.Running => "正常运行（计入 OEE 有效运行时间）",
@@ -782,13 +782,13 @@
                 StationDeviceState.EmergencyStop => "急停触发（计入 OEE 严重停机损失）",
                 _ => "离线或未就绪"
             }
-            : "未定义状态码（约定 0–6）";
+            : "未映射的状态码";
         return $"状态码 {rawCode} · {label} · {oeeHint} · 更新于 {time}";
     }
 
-    private static Color DeviceStateColor(short rawCode)
+    private Color DeviceStateColor()
     {
-        if (!StationDeviceStateRules.TryDecode(rawCode, out var state))
+        if (Station.DeviceState is not { } state)
         {
             return Color.Warning;
         }

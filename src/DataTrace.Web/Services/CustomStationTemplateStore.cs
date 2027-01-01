@@ -342,6 +342,7 @@ public static class CustomStationTemplateMapper
             TriggerAddress = item.TriggerAddress,
             TriggerValue = item.TriggerValue,
             DeviceStateAddress = item.DeviceStateAddress,
+            DeviceStateMapJson = item.DeviceStateMapJson ?? "",
             EventIdAddress = item.EventIdAddress,
             ConfirmationRequestAddress = item.ConfirmationRequestAddress,
             ConfirmationAckAddress = item.ConfirmationAckAddress,

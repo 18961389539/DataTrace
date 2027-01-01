@@ -222,6 +222,10 @@ public sealed class StationTrialReader : IStationTrialReader
             DeviceStateRawText = deviceStateRaw,
             DeviceStateText = deviceStateText,
             DeviceStateError = deviceStateError,
+            DeviceState = deviceStateCode is { } observed
+                && StationDeviceStateRules.TryDecode(observed, station.DeviceStateMapJson, out var mappedState)
+                ? mappedState
+                : null,
             DeviceAlarms = deviceAlarms
         };
     }
@@ -359,7 +363,7 @@ public sealed class StationTrialReader : IStationTrialReader
 
         var raw = words[0];
         var code = (short)raw;
-        return (code, $"0x{raw:X4}", StationDeviceStateRules.FormatCode(code), null);
+        return (code, $"0x{raw:X4}", StationDeviceStateRules.FormatCode(code, station.DeviceStateMapJson), null);
     }
 
     private static async Task<IReadOnlyList<StationTrialDeviceAlarm>> ReadDirectAlarmsAsync(

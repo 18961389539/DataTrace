@@ -348,11 +348,21 @@ public static class DisplayLabels
         => StationDeviceStateRules.DisplayText(state);
 
     public static string StationDeviceStateText(short? rawCode)
+        => StationDeviceStateText(rawCode, mapJson: null);
+
+    public static string StationDeviceStateText(short? rawCode, string? mapJson)
         => rawCode is { } code
-            ? (StationDeviceStateRules.TryDecode(code, out var state)
+            ? (StationDeviceStateRules.TryDecode(code, mapJson, out var state)
                 ? StationDeviceStateRules.DisplayText(state)
                 : $"未知状态({code})")
             : "未观测";
+
+    public static string StationDeviceStateText(StationDeviceState? state, short? rawCode)
+        => state is { } mapped
+            ? StationDeviceStateRules.DisplayText(mapped)
+            : rawCode is { } code
+                ? $"未知状态({code})"
+                : "未观测";
 
     public static string ProductReworkKindText(ProductReworkKind kind) => kind switch
     {
