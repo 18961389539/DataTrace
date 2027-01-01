@@ -12,11 +12,11 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Config
     {
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_ActiveSessions_StartTime" ON "ActiveSessions" ("StartTime");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_AuditLogs_Action_Time" ON "AuditLogs" ("Action", "Time");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_AuditLogs_UserName_Time" ON "AuditLogs" ("UserName", "Time");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_AuditLogs_EntityType_Time" ON "AuditLogs" ("EntityType", "Time");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_AuditLogs_CorrelationId" ON "AuditLogs" ("CorrelationId");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_ActiveSessions_StartTime" ON "ActiveSessions" ("StartTime");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_AuditLogs_Action_Time" ON "AuditLogs" ("Action", "Time");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_AuditLogs_UserName_Time" ON "AuditLogs" ("UserName", "Time");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_AuditLogs_EntityType_Time" ON "AuditLogs" ("EntityType", "Time");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_AuditLogs_CorrelationId" ON "AuditLogs" ("CorrelationId");""");
         }
 
         protected override void Down(MigrationBuilder migrationBuilder)

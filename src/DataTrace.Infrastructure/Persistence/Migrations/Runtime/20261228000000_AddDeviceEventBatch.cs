@@ -23,9 +23,9 @@ public sealed class AddDeviceEventBatch : Migration
             name: "DeviceBatch", table: "CollectRecords", type: "TEXT", nullable: true);
 
         migrationBuilder.Sql("""DROP INDEX IF EXISTS "IX_CollectRecords_StationId_DeviceEventId";""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL;""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectRecords" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL;""");
-        migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_SiteId_DeviceId_StationId_DeviceBatch" ON "CollectRecords" ("SiteId", "DeviceId", "StationId", "DeviceBatch");""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectRecords" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_SiteId_DeviceId_StationId_DeviceBatch" ON "CollectRecords" ("SiteId", "DeviceId", "StationId", "DeviceBatch");""");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)
@@ -33,7 +33,7 @@ public sealed class AddDeviceEventBatch : Migration
         migrationBuilder.Sql("""DROP INDEX IF EXISTS "IX_CollectRecords_SiteId_DeviceId_StationId_DeviceBatch";""");
         migrationBuilder.Sql("""DROP INDEX IF EXISTS "IX_CollectRecords_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId";""");
         migrationBuilder.Sql("""DROP INDEX IF EXISTS "IX_CollectRecords_StationId_DeviceEventId";""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL;""");
 
         migrationBuilder.DropColumn(name: "DeviceBatch", table: "CollectRecords");
         migrationBuilder.DropColumn(name: "DeviceId", table: "CollectRecords");

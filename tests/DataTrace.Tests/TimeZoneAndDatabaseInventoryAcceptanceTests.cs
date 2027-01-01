@@ -6,7 +6,6 @@ using DataTrace.Domain.Enums;
 using DataTrace.Domain.Time;
 using DataTrace.Infrastructure.Persistence;
 using DataTrace.Infrastructure.Reporting;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -234,7 +233,7 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
     }
 
     [Fact]
-    public async Task Database_inventory_lists_schema_sizes_wal_trigger_range_pending_upgrade_and_does_not_migrate_on_check()
+    public async Task Database_inventory_lists_schema_sizes_wal_trigger_range_and_does_not_migrate_on_check()
     {
         await using var harness = await CollectHarness.CreateAsync();
         var snapshot = harness.Snapshot;
@@ -243,20 +242,6 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
         var result = await coordinator.PersistAsync(
             first, snapshot, "PALLET-INV", new DateTime(2026, 1, 31, 23, 59, 59, DateTimeKind.Unspecified),
             Stopwatch.StartNew(), null, CreateAssessment(first), null, CancellationToken.None);
-
-        // 构造一个老客户月库副本（结构版本 v13，无新列），检查不应在清单页触发升级。
-        var legacyPath = Path.Combine(harness.Root, "runtime", "data_209901.db");
-        await using (var connection = new SqliteConnection($"Data Source={legacyPath}"))
-        {
-            await connection.OpenAsync();
-            await using var command = connection.CreateCommand();
-            command.CommandText = """
-                CREATE TABLE "RuntimeSchemaVersion" ("Id" INTEGER PRIMARY KEY, "Version" INTEGER NOT NULL);
-                INSERT INTO "RuntimeSchemaVersion" ("Id", "Version") VALUES (1, 13);
-                CREATE TABLE "CollectRecords" ("Id" INTEGER PRIMARY KEY, "TriggerTime" TEXT NULL, "TriggerTimeUtc" TEXT NULL);
-                """;
-            await command.ExecuteNonQueryAsync();
-        }
 
         var inventory = harness.Scope.ServiceProvider.GetRequiredService<IDatabaseInventoryService>();
         var report = await inventory.InspectAsync();
@@ -277,21 +262,6 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
         Assert.NotNull(monthItem.EarliestTriggerTime);
         Assert.NotNull(monthItem.LatestTriggerTime);
         Assert.Equal(new DateTime(2026, 1, 31, 15, 59, 59, DateTimeKind.Utc), monthItem.EarliestTriggerTime);
-
-        var legacyItem = report.Items.Single(item => item.MonthKey == "209901");
-        Assert.Equal(13, legacyItem.SchemaVersion);
-        Assert.Equal(RuntimeSchema.CurrentVersion, legacyItem.ExpectedSchemaVersion);
-        Assert.True(legacyItem.UpgradePending);
-        Assert.Contains("待升级", legacyItem.LastCheckResult);
-        Assert.True(report.PendingUpgradeCount >= 1);
-
-        // 清单检查是只读的：老库副本仍保持 v13，没有在检查时被迁移。
-        await using (var probe = new SqliteConnection($"Data Source={legacyPath};Mode=ReadOnly"))
-        {
-            await probe.OpenAsync();
-            await using var command = probe.CreateCommand();
-            command.CommandText = """SELECT "Version" FROM "RuntimeSchemaVersion" WHERE "Id" = 1""";
-            Assert.Equal(13L, Convert.ToInt64(await command.ExecuteScalarAsync()));
-        }
+        Assert.Equal(0, report.PendingUpgradeCount);
     }
 }

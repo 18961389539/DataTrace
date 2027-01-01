@@ -12,7 +12,7 @@ using Microsoft.Extensions.Logging;
 
 namespace DataTrace.Infrastructure.Seeding;
 
-// 按职责拆成 partial 多文件：账号与主流程本文件，补表补列见 .Schema.cs，
+// 按职责拆成 partial 多文件：账号与主流程本文件，
 // 脏数据清理见 .Maintenance.cs，演示产线见 .DemoLine.cs。
 public sealed partial class DatabaseSeeder
 {
@@ -40,7 +40,7 @@ public sealed partial class DatabaseSeeder
     }
 
     /// <summary>
-    /// 初始化配置库（迁移、旧库接管、角色与账号、演示产线）。
+    /// 初始化配置库（迁移、角色与账号、演示产线）。
     /// </summary>
     /// <param name="users">
     /// 种子账号策略。默认种入口令写在源码里的演示账号，仅供开发/演示/测试；
@@ -67,34 +67,6 @@ public sealed partial class DatabaseSeeder
         }
 
         await _db.Database.MigrateAsync(cancellationToken).ConfigureAwait(false);
-        // 新建库走迁移链时同样补齐文件源归属校验列，避免模型字段比迁移快时查询报 no such column。
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileEventField",
-            "ALTER TABLE Stations ADD COLUMN DataFileEventField TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileStabilityWindowMs",
-            "ALTER TABLE Stations ADD COLUMN DataFileStabilityWindowMs INTEGER NOT NULL DEFAULT 200", cancellationToken).ConfigureAwait(false);
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DataFileMaxAgeMs",
-            "ALTER TABLE Stations ADD COLUMN DataFileMaxAgeMs INTEGER NOT NULL DEFAULT 300000", cancellationToken).ConfigureAwait(false);
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "AcquisitionStrategyJson",
-            "ALTER TABLE Stations ADD COLUMN AcquisitionStrategyJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DeviceStateAddress",
-            "ALTER TABLE Stations ADD COLUMN DeviceStateAddress TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
-        await SqliteSchema.AddColumnIfMissingAsync(_db, "Stations", "DeviceStateMapJson",
-            "ALTER TABLE Stations ADD COLUMN DeviceStateMapJson TEXT NOT NULL DEFAULT ''", cancellationToken).ConfigureAwait(false);
-        // 点位工程配置扩展列：新建库由迁移链建出，老库/异常中断场景在这里兜底补齐。
-        foreach (var (column, sql) in new[]
-                 {
-                     ("Expression", "ALTER TABLE Tags ADD COLUMN Expression TEXT NULL"),
-                     ("ConditionExpression", "ALTER TABLE Tags ADD COLUMN ConditionExpression TEXT NULL"),
-                     ("CalibrationJson", "ALTER TABLE Tags ADD COLUMN CalibrationJson TEXT NULL"),
-                     ("InvalidValues", "ALTER TABLE Tags ADD COLUMN InvalidValues TEXT NULL"),
-                     ("RawPrecision", "ALTER TABLE Tags ADD COLUMN RawPrecision INTEGER NULL"),
-                     ("StoragePrecision", "ALTER TABLE Tags ADD COLUMN StoragePrecision INTEGER NULL"),
-                     ("DisplayPrecision", "ALTER TABLE Tags ADD COLUMN DisplayPrecision INTEGER NULL"),
-                     ("ConfigVersion", "ALTER TABLE Tags ADD COLUMN ConfigVersion INTEGER NOT NULL DEFAULT 1")
-                 })
-        {
-            await SqliteSchema.AddColumnIfMissingAsync(_db, "Tags", column, sql, cancellationToken).ConfigureAwait(false);
-        }
         PersistenceSchemaGuard.EnsureCurrent(_db, "配置库");
         await _db.Database.ExecuteSqlRawAsync("PRAGMA journal_mode=WAL;", cancellationToken).ConfigureAwait(false);
         var clearedForcedChangeFlags = await _db.Database.ExecuteSqlRawAsync(

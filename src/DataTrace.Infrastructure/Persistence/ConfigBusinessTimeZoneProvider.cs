@@ -113,7 +113,7 @@ public sealed class ConfigBusinessTimeZoneProvider : IBusinessTimeZoneProvider
             }
             catch
             {
-                // 旧库没有时区列或文件暂不可读时继续找更早月份，最终回落宿主本地时区。
+                // 文件暂不可读时继续找更早月份，最终回落宿主本地时区。
             }
         }
 

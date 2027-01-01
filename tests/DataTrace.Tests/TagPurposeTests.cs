@@ -7,10 +7,7 @@ using DataTrace.Domain.Enums;
 using DataTrace.Infrastructure.Persistence;
 using DataTrace.Infrastructure.Realtime;
 using DataTrace.Plc.Planning;
-using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace DataTrace.Tests;
 
@@ -55,101 +52,6 @@ public sealed class TagPurposeTests
         {
             Assert.Equal(purpose, persisted[purpose.ToString()]);
         }
-    }
-
-    [Fact]
-    public async Task Config_migration_classifies_existing_rows_with_the_compatible_default()
-    {
-        await using var connection = new SqliteConnection("Data Source=:memory:");
-        await connection.OpenAsync();
-        var options = new DbContextOptionsBuilder<ConfigDbContext>()
-            .UseSqlite(connection)
-            .Options;
-        await using var db = new ConfigDbContext(options);
-        const string priorMigration = "20261012023326_AddConditionalEventConfirmation";
-        await db.GetService<IMigrator>().MigrateAsync(priorMigration);
-
-        await db.Database.ExecuteSqlRawAsync(
-            """
-            INSERT INTO "PlcConnections"
-                ("Name", "Brand", "Host", "Port", "TimeoutMs", "FloatWordOrder",
-                 "StringHighByteFirst", "MergeGapWords", "Enabled", "Extra")
-            VALUES ('legacy-plc', 0, '127.0.0.1', 502, 1000, 0, 1, 0, 1, NULL)
-            """);
-        var plcId = await db.Database
-            .SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "PlcConnections" WHERE "Name" = 'legacy-plc'""")
-            .SingleAsync();
-        await db.Database.ExecuteSqlRawAsync(
-            """
-            INSERT INTO "Stations"
-                ("PlcConnectionId", "Code", "Name", "Sequence", "IsFirstStation", "IsLastStation",
-                 "TriggerAddress", "TriggerValue", "EventIdAddress", "ConfirmationRequestAddress",
-                 "ConfirmationAckAddress", "PalletCodeAddress", "PalletCodeLength",
-                 "PalletCodeDataType", "PositionCount", "Enabled", "DataFilePath", "DataFileFormat")
-            VALUES ({0}, 'LEGACY', 'Legacy station', 10, 1, 1,
-                    'D10', 1, '', '', '',
-                    'D20', 16, 0, 1, 1, '', 0)
-            """,
-            plcId);
-        var stationId = await db.Database
-            .SqlQueryRaw<int>("""SELECT "Id" AS "Value" FROM "Stations" WHERE "Code" = 'LEGACY'""")
-            .SingleAsync();
-        await db.Database.ExecuteSqlRawAsync(
-            """
-            INSERT INTO "Tags"
-                ("StationId", "Name", "Address", "DataType", "Length", "Scale", "Offset",
-                 "IsRequired", "PositionIndex", "Enabled", "Source")
-            VALUES ({0}, 'LegacyTag', 'D100', 3, 1, 1, 0, 1, 1, 1, 0)
-            """,
-            stationId);
-
-        await db.Database.MigrateAsync();
-
-        var migrated = await db.Tags.AsNoTracking().SingleAsync(tag => tag.Name == "LegacyTag");
-        Assert.Equal(TagPurpose.QualityMeasurement, migrated.Purpose);
-    }
-
-    [Fact]
-    public async Task Runtime_migration_keeps_legacy_purpose_snapshots_unknown()
-    {
-        using var workspace = new TempWorkspace();
-        var root = workspace.Path("runtime");
-        Directory.CreateDirectory(root);
-        var path = Path.Combine(root, "data_202609.db");
-        var options = new DbContextOptionsBuilder<RuntimeDbContext>()
-            .UseSqlite($"Data Source={path}")
-            .Options;
-        const string priorMigration = "20261012113312_AddTagValueUnitSnapshot";
-        await using (var legacy = new RuntimeDbContext(options))
-        {
-            await legacy.GetService<IMigrator>().MigrateAsync(priorMigration);
-            await legacy.Database.ExecuteSqlRawAsync(
-                """
-                INSERT INTO "PalletSessions" ("SerialNo", "PalletCode", "StartTime", "Status", "Judgement")
-                VALUES ('SN-LEGACY', 'P-LEGACY', '2026-09-01 08:00:00', 0, 0)
-                """);
-            await legacy.Database.ExecuteSqlRawAsync(
-                """
-                INSERT INTO "CollectRecords"
-                    ("PalletSessionId", "SerialNo", "PalletCode", "StationId", "StationCode",
-                     "TriggerTime", "CompleteTime", "DurationMs", "ResultCode", "Judgement",
-                     "RecipeCode", "ArchivePath", "ArchiveFileSize", "ArchiveCrc32")
-                VALUES (1, 'SN-LEGACY', 'P-LEGACY', 1, 'ST01',
-                        '2026-09-01 08:00:00', '2026-09-01 08:00:01', 1, 1, 0, '', '', 0, 0)
-                """);
-            await legacy.Database.ExecuteSqlRawAsync(
-                """
-                INSERT INTO "TagValues"
-                    ("CollectRecordId", "TagId", "TagName", "UnitSnapshot", "PositionIndex",
-                     "DataType", "NumericValue", "IsOutOfLimit", "IsWarning")
-                VALUES (1, 1, 'LegacyTag', NULL, 1, 3, 10, 0, 0)
-                """);
-        }
-
-        await using var upgraded = new RuntimeDbFactory(root).Open("202609");
-        var legacyValue = await upgraded.TagValues.AsNoTracking().SingleAsync();
-
-        Assert.Null(legacyValue.PurposeSnapshot);
     }
 
     [Fact]

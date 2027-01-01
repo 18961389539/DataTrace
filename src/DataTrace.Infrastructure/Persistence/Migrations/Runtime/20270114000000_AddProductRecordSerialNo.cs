@@ -17,7 +17,7 @@ public sealed class AddProductRecordSerialNo : Migration
             ALTER TABLE "ProductRecords" ADD COLUMN "SerialNo" TEXT NOT NULL DEFAULT '';
             """);
         migrationBuilder.Sql("""
-            CREATE INDEX IF NOT EXISTS "IX_ProductRecords_SerialNo" ON "ProductRecords" ("SerialNo");
+            CREATE INDEX "IX_ProductRecords_SerialNo" ON "ProductRecords" ("SerialNo");
             """);
     }
 

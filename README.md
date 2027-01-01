@@ -23,7 +23,7 @@ dotnet ef migrations add AddConfigChange --project src\DataTrace.Infrastructure 
 dotnet ef migrations add AddRuntimeChange --project src\DataTrace.Infrastructure --startup-project src\DataTrace.Infrastructure --context RuntimeDbContext --output-dir Persistence\Migrations\Runtime
 ```
 
-只为实际变更的上下文生成 migration，并检查生成的 `Up`/`Down` 与模型快照。新配置库和新月库启动时由 EF 执行 migration；旧库没有 EF 基线时，应用会先运行现有幂等升级逻辑，再记录初始基线，后续升级转由 migration 管理。月库的 `RuntimeSchemaVersion` 仍负责兼容更早版本的数据补丁。
+只为实际变更的上下文生成 migration，并检查生成的 `Up`/`Down` 与模型快照。新配置库和新月库启动时由 EF 执行 migration，空库从初始迁移建到当前结构。月库打开后写入当前 `RuntimeSchemaVersion`。
 
 ## 运行
 

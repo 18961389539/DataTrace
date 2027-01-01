@@ -12,7 +12,7 @@ using Microsoft.EntityFrameworkCore;
 
 namespace DataTrace.Tests;
 
-/// <summary>任务 08：旧产品位显式迁移、点位明细快照、限值来源、历史样本重算与旧快照兼容。</summary>
+/// <summary>任务 08：点位明细快照、限值来源与历史样本重算。</summary>
 public class MeasurementTraceabilityAcceptanceTests
 {
     private static Station BuildStation()
@@ -215,7 +215,7 @@ public class MeasurementTraceabilityAcceptanceTests
     }
 
     [Fact]
-    public void Old_snapshot_missing_new_fields_is_marked_unrecorded_and_corrupted_snapshot_is_rejected()
+    public void Corrupted_snapshot_is_rejected()
     {
         var point = new JudgmentPointSnapshot
         {
@@ -237,17 +237,6 @@ public class MeasurementTraceabilityAcceptanceTests
         var snapshot = JudgmentSnapshot.Create(
             "R1", "型号", null, "recipe:v1", 1, null, [point],
             EvaluationParameterDefaults.Create(), DateTimeOffset.UtcNow);
-        Assert.Empty(snapshot.GetUnrecordedFields());
-
-        // 模拟旧版 JSON：缺少后来新增的限值来源与规则版本字段。
-        var json = System.Text.Json.JsonSerializer.Serialize(snapshot);
-        json = System.Text.RegularExpressions.Regex.Replace(json, "\"limitSource\"\\s*:\\s*\"[^\"]*\"\\s*,?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        json = System.Text.RegularExpressions.Regex.Replace(json, "\"ruleVersion\"\\s*:\\s*\"[^\"]*\"\\s*,?", "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-        var old = JudgmentSnapshot.FromJson(json);
-        Assert.NotNull(old);
-        Assert.Contains("限值来源", old!.GetUnrecordedFields());
-        Assert.Contains("规则版本", old.GetUnrecordedFields());
-        Assert.True(old.TryValidate(verifyHash: false, out _));
 
         Assert.Null(JudgmentSnapshot.FromJson("{not-json"));
         var corrupted = snapshot with { ContentHash = "bad" };

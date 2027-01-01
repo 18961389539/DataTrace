@@ -25,7 +25,7 @@ public static class PersistenceSchemaGuard
         if (version != RuntimeSchema.CurrentVersion)
         {
             throw new InvalidOperationException(
-                $"运行库 {monthKey} 结构版本为 {version}，期望 {RuntimeSchema.CurrentVersion}；请检查迁移与兼容补丁");
+                $"运行库 {monthKey} 结构版本为 {version}，期望 {RuntimeSchema.CurrentVersion}；请检查迁移链");
         }
     }
 

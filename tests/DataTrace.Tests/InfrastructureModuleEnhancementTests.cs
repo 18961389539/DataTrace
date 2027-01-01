@@ -172,7 +172,7 @@ public class DatabaseUpgradeAndRepairEnhancementTests
     }
 
     [Fact]
-    public void Multiple_month_databases_upgrade_independently_and_keep_existing_data()
+    public void Multiple_month_databases_keep_existing_data_independently()
     {
         using var workspace = new TempWorkspace();
         var factory = new RuntimeDbFactory(workspace.Root);
@@ -193,20 +193,14 @@ public class DatabaseUpgradeAndRepairEnhancementTests
             november.SaveChanges();
         }
 
-        // 模拟旧版本月库：把结构版本降到 1 并移除后续补丁列，重新打开应自动升级且保留旧数据。
-        using (var old = factory.Open("202610"))
-        {
-            old.Database.ExecuteSqlRaw("""UPDATE "RuntimeSchemaVersion" SET "Version" = 1 WHERE "Id" = 1""");
-        }
-
         var reopenedFactory = new RuntimeDbFactory(workspace.Root);
-        using (var upgraded = reopenedFactory.Open("202610"))
+        using (var october = reopenedFactory.Open("202610"))
         {
-            Assert.Equal(RuntimeSchema.CurrentVersion, RuntimeSchema.GetVersion(upgraded));
-            Assert.Equal("OCT-1", upgraded.CollectRecords.Single().SerialNo);
-            upgraded.CollectRecords.Add(SampleRecord("OCT-2", "P-OCT"));
-            upgraded.SaveChanges();
-            Assert.Equal(2, upgraded.CollectRecords.Count());
+            Assert.Equal(RuntimeSchema.CurrentVersion, RuntimeSchema.GetVersion(october));
+            Assert.Equal("OCT-1", october.CollectRecords.Single().SerialNo);
+            october.CollectRecords.Add(SampleRecord("OCT-2", "P-OCT"));
+            october.SaveChanges();
+            Assert.Equal(2, october.CollectRecords.Count());
         }
 
         using var nov = reopenedFactory.Open("202611");
@@ -216,7 +210,7 @@ public class DatabaseUpgradeAndRepairEnhancementTests
     }
 
     [Fact]
-    public void Interrupted_upgrade_and_corrupt_database_are_recoverable()
+    public void Corrupt_database_is_quarantined_and_recreated()
     {
         using var workspace = new TempWorkspace();
         var factory = new RuntimeDbFactory(workspace.Root);
@@ -228,19 +222,12 @@ public class DatabaseUpgradeAndRepairEnhancementTests
             db.SaveChanges();
         }
 
-        // 模拟中断：版本表停在 7；重新打开应从断点继续升级到最新并保留数据。
-        using (var db = factory.Open("202612"))
-        {
-            db.Database.ExecuteSqlRaw("""UPDATE "RuntimeSchemaVersion" SET "Version" = 7 WHERE "Id" = 1""");
-        }
-
         using (var recovered = new RuntimeDbFactory(workspace.Root).Open("202612"))
         {
             Assert.Equal(RuntimeSchema.CurrentVersion, RuntimeSchema.GetVersion(recovered));
             Assert.Equal("SN-RECOVER", recovered.CollectRecords.Single().SerialNo);
         }
 
-        // 损坏月库被隔离并抛出，随后重新打开自动重建可用月库。
         var corruptMonthPath = factory.GetPath("202613");
         File.WriteAllText(corruptMonthPath, "not a sqlite database");
         var corruptFactory = new RuntimeDbFactory(workspace.Root);
@@ -252,7 +239,7 @@ public class DatabaseUpgradeAndRepairEnhancementTests
     }
 
     [Fact]
-    public void Backup_copy_restore_and_re_migration_preserve_data()
+    public void Backup_copy_restore_preserves_data()
     {
         using var workspace = new TempWorkspace();
         var factory = new RuntimeDbFactory(workspace.Root);
@@ -273,26 +260,18 @@ public class DatabaseUpgradeAndRepairEnhancementTests
         SqliteConnection.ClearAllPools();
         File.Copy(factory.GetPath("202612"), backupFile, overwrite: true);
 
-        // 模拟故障：当前月库删除后从备份文件恢复，回退到旧版本后再次迁移
         SqliteConnection.ClearAllPools();
         File.Delete(factory.GetPath("202612"));
         File.Copy(backupFile, factory.GetPath("202612"), overwrite: true);
 
-        var restoredFactory = new RuntimeDbFactory(workspace.Root);
-        using (var restored = restoredFactory.Open("202612"))
-        {
-            Assert.Equal(serial, restored.CollectRecords.Single().SerialNo);
-            restored.Database.ExecuteSqlRaw("""UPDATE "RuntimeSchemaVersion" SET "Version" = 5 WHERE "Id" = 1""");
-        }
-
-        using var remigrated = new RuntimeDbFactory(workspace.Root).Open("202612");
-        Assert.Equal(RuntimeSchema.CurrentVersion, RuntimeSchema.GetVersion(remigrated));
-        Assert.Equal(serial, remigrated.CollectRecords.Single().SerialNo);
-        remigrated.PalletSessions.Add(SampleSession(2, "P2", "SN-2"));
-        remigrated.SaveChanges();
-        remigrated.CollectRecords.Add(SampleRecord("SN-NEW", "P2", sessionId: 2));
-        remigrated.SaveChanges();
-        Assert.Equal(2, remigrated.CollectRecords.Count());
+        using var restored = new RuntimeDbFactory(workspace.Root).Open("202612");
+        Assert.Equal(RuntimeSchema.CurrentVersion, RuntimeSchema.GetVersion(restored));
+        Assert.Equal(serial, restored.CollectRecords.Single().SerialNo);
+        restored.PalletSessions.Add(SampleSession(2, "P2", "SN-2"));
+        restored.SaveChanges();
+        restored.CollectRecords.Add(SampleRecord("SN-NEW", "P2", sessionId: 2));
+        restored.SaveChanges();
+        Assert.Equal(2, restored.CollectRecords.Count());
     }
 
     [Fact]

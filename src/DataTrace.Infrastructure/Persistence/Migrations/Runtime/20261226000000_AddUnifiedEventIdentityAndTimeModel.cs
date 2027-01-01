@@ -55,11 +55,11 @@ public sealed class AddUnifiedEventIdentityAndTimeModel : Migration
         migrationBuilder.AddColumn<string>(
             name: "ExplanationJson", table: "TagValues", type: "TEXT", nullable: true);
 
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL;""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_PalletCode_TriggerTime" ON "CollectRecords" ("StationId", "PalletCode", "TriggerTime") WHERE "EventIdentity" IS NOT NULL;""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectRecords_PalletCode_StationId_SerialNo" ON "CollectRecords" ("PalletCode", "StationId", "SerialNo") WHERE "EventIdentity" IS NOT NULL;""");
-        migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_EventIdentity" ON "CollectRecords" ("EventIdentity");""");
-        migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_ShiftCode" ON "CollectRecords" ("ShiftCode");""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_StationId_DeviceEventId" ON "CollectRecords" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_StationId_PalletCode_TriggerTime" ON "CollectRecords" ("StationId", "PalletCode", "TriggerTime") WHERE "EventIdentity" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectRecords_PalletCode_StationId_SerialNo" ON "CollectRecords" ("PalletCode", "StationId", "SerialNo") WHERE "EventIdentity" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_EventIdentity" ON "CollectRecords" ("EventIdentity");""");
+        migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_ShiftCode" ON "CollectRecords" ("ShiftCode");""");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

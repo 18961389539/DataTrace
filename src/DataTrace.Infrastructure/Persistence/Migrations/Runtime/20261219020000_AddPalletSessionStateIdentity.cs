@@ -5,8 +5,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 
 namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 {
-    // 手写迁移：显式标注 [DbContext]/[Migration]，并同步 RuntimeSchema v14 与模型快照。
-    // 全部走 IF NOT EXISTS/逐列补列，兼容 EnsureCreated 新库与 legacy bootstrap 老库。
+    // 手写迁移：显式标注 [DbContext]/[Migration]，并同步模型快照。
     [DbContext(typeof(RuntimeDbContext))]
     [Migration("20261219020000_AddPalletSessionStateIdentity")]
     public partial class AddPalletSessionStateIdentity : Migration
