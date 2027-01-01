@@ -336,7 +336,7 @@ else
                     </MudItem>
                 }
             </MudGrid>
-            @if (visibleStations.Count > DefaultStationPageSize)
+            @if (!EffectiveShopFloor && visibleStations.Count > DefaultStationPageSize)
             {
                 <div class="d-flex align-center justify-space-between flex-wrap gap-2 mt-3 dt-station-pagination" aria-label="工站分页">
                     <MudText Typo="Typo.caption" Class="dt-muted">
@@ -489,7 +489,7 @@ else
 
     private IReadOnlyList<StationRuntimeStatus> PagedStations(IReadOnlyList<StationRuntimeStatus> all)
     {
-        if (_showAllStations || all.Count <= DefaultStationPageSize)
+        if (EffectiveShopFloor || _showAllStations || all.Count <= DefaultStationPageSize)
         {
             return all;
         }

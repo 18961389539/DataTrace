@@ -203,8 +203,18 @@ public class DeviceEventProtocolTests
             => store.MarkSessionAbnormalAsync(monthKey, sessionId, endTime, cancellationToken);
     }
 
-    private sealed class ProtocolDriver(InMemoryPlcDriver memory, Station station) : IPlcDriver
+    private sealed class ProtocolDriver : IPlcDriver
     {
+        private readonly InMemoryPlcDriver memory;
+        private readonly Station station;
+
+        public ProtocolDriver(InMemoryPlcDriver memory, Station station)
+        {
+            this.memory = memory;
+            this.station = station;
+            memory.AutomaticConfirmation = false;
+        }
+
         public InMemoryPlcDriver Memory => memory;
         public bool AcceptRequests { get; set; } = true;
         public long? ChangeBeforeWrite { get; set; }

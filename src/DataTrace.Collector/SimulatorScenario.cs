@@ -120,7 +120,11 @@ public static class SimulatorScenario
                     cr.Enabled
                     && (string.Equals(cr.SeriesName?.Trim(), series.Name?.Trim(), StringComparison.OrdinalIgnoreCase)
                         || (string.IsNullOrWhiteSpace(cr.SeriesName) && primary?.Id == series.Id)));
-                var (baseOffset, amp) = ResolveCurveWaveParams(criterion, injectCurveNg, random);
+                // 正常循环保持压装过程量级（基线约 7.5）。判据只用于注入 NG，
+                // 不能把 PeakMin=999 这类阈值反写成波形，否则采集判定会被仿真“配合”过去。
+                var (baseOffset, amp) = injectCurveNg
+                    ? ResolveCurveWaveParams(criterion, injectNg: true, random)
+                    : (7.5, 3.5 + random.NextDouble() * 2.5);
 
                 for (var i = 0; i < curve.PointCount; i++)
                 {

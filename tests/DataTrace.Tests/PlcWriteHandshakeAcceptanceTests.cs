@@ -504,9 +504,18 @@ public sealed class PlcWriteHandshakeAcceptanceTests
         return address;
     }
 
-    private sealed class TestProtocolDriver(InMemoryPlcDriver memory, Station station) : IPlcDriver
+    private sealed class TestProtocolDriver : IPlcDriver
     {
+        private readonly InMemoryPlcDriver memory;
+        private readonly Station station;
         private int _identityReads;
+
+        public TestProtocolDriver(InMemoryPlcDriver memory, Station station)
+        {
+            this.memory = memory;
+            this.station = station;
+            memory.AutomaticConfirmation = false;
+        }
 
         public bool AcceptRequests { get; set; } = true;
         public bool HideNextAckRead { get; set; }

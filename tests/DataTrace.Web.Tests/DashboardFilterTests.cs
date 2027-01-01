@@ -414,14 +414,10 @@ public class DashboardFilterTests : WebTestBase
         var summary = cut.Find(".dt-line-summary");
         Assert.Contains("整线汇总", summary.TextContent);
         Assert.Contains("总产量", summary.TextContent);
-        Assert.Contains("合格数", summary.TextContent);
-        Assert.Contains("不良数", summary.TextContent);
-        Assert.Contains("直通率", summary.TextContent);
         Assert.Contains("当前运行工站数", summary.TextContent);
         Assert.Contains("报警工站数", summary.TextContent);
         Assert.Contains("停线工站数", summary.TextContent);
         Assert.Contains("12", summary.TextContent);
-        Assert.Contains("83.3%", summary.TextContent);
         Assert.Contains("数据最后更新于", cut.Find(".dt-line-updated").TextContent);
 
         var cards = cut.FindAll(".dt-kpi-card");
@@ -433,6 +429,10 @@ public class DashboardFilterTests : WebTestBase
         });
         Assert.Contains("样本数量：本班完成总数 12 件", cards[0].TextContent);
         Assert.Contains("统计口径", cards[0].TextContent);
+        Assert.Contains("直通率", cards[1].TextContent);
+        Assert.Contains("83.3%", cards[1].TextContent);
+        Assert.Contains("OK 10", cards[1].TextContent);
+        Assert.Contains("NG 2", cards[1].TextContent);
     }
 
     private static StationLiveTag Tag(string name, bool warning = false, bool outOfLimit = false, bool noData = false)

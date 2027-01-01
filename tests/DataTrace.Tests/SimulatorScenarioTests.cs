@@ -507,6 +507,26 @@ public class SimulatorScenarioTests
     }
 
     [Fact]
+    public async Task Normal_cycle_keeps_process_curve_scale_even_when_peak_min_is_unreachable()
+    {
+        await using var driver = await DriverAsync();
+        var station = Station();
+        station.Curves.Single(c => c.Enabled).Criteria.Add(new CurveCriterion { PeakMin = 999 });
+
+        Load(driver, station, "P0003B");
+
+        var pressure = station.Curves.Single(c => c.Enabled).Series.Single(s => s.Role == SeriesRole.Y);
+        var yValues = new float[CurvePoints];
+        for (var i = 0; i < CurvePoints; i++)
+        {
+            yValues[i] = ReadFloat(driver, $"D{2000 + i * pressure.StrideWords}", FloatWordOrder.CDAB);
+        }
+
+        Assert.True(yValues.Max() < 20f, $"正常仿真曲线峰值应保持过程量级，实际 {yValues.Max()}");
+        Assert.InRange(yValues[0] + yValues[^1], 14.5f, 15.5f);
+    }
+
+    [Fact]
     public async Task Disabled_tags_and_curves_are_left_untouched()
     {
         await using var driver = await DriverAsync();
