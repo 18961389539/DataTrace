@@ -980,43 +980,16 @@ public class CollectionIdempotencyTests
         Assert.True(updated.NextAttemptAt > DateTime.Now);
     }
 
-    /// <summary>
-    /// F06 门禁：运行库模型与迁移链同步（手工 snapshot 漏列/多列在这里红）；
-    /// 且"RuntimeSchema v3 已建表 + 迁移历史落后"的库再跑迁移必须幂等，不撞 duplicate table。
-    /// </summary>
+    /// <summary>F06 门禁：运行库模型与迁移链同步（手工 snapshot 漏列/多列在这里红）。</summary>
     [Fact]
-    public async Task Runtime_model_matches_migrations_and_table_upgrade_is_idempotent()
+    public async Task Runtime_model_matches_migrations()
     {
         using var workspace = new TempWorkspace();
         var factory = new RuntimeDbFactory(Path.Combine(workspace.Root, "runtime"));
-        await using (var db = factory.Open("202610"))
-        {
-            Assert.False(db.Database.HasPendingModelChanges());
-        }
-
-        var legacyFactory = new RuntimeDbFactory(Path.Combine(workspace.Root, "legacy"));
-        await using (var db = legacyFactory.Open("202608"))
-        {
-            // 模拟 RuntimeSchema v3 先行的老库：新表由补丁建、迁移历史回退到新迁移之前。
-            await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"PendingWriteBacks\"");
-            await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"SessionIndexIntents\"");
-            await db.Database.ExecuteSqlRawAsync(
-                "DELETE FROM \"__EFMigrationsHistory\" WHERE MigrationId = '20261011153000_AddSessionIndexIntentsAndPendingWriteBacks'");
-            // RuntimeSchema 是版本化的：把版本退回 2 才会重放 v3 补丁（真实老库从未跑过 v3）。
-            await db.Database.ExecuteSqlRawAsync("UPDATE \"RuntimeSchemaVersion\" SET \"Version\" = 2");
-            RuntimeSchema.Upgrade(db);
-            var intentColumns = await db.Database.SqlQueryRaw<string>(
-                "SELECT name AS Value FROM pragma_table_info('SessionIndexIntents')").ToListAsync();
-            Assert.Contains("Id", intentColumns);
-        }
-
-        // 再开一个新 factory：正常迁移链上重放新迁移（IF NOT EXISTS）必须安静通过，两表可用。
-        var freshFactory = new RuntimeDbFactory(Path.Combine(workspace.Root, "legacy"));
-        await using (var db = freshFactory.Open("202608"))
-        {
-            Assert.False(db.Database.HasPendingModelChanges());
-            Assert.Equal(0, await db.SessionIndexIntents.CountAsync());
-            Assert.Equal(0, await db.PendingWriteBacks.CountAsync());
-        }
+        await using var db = factory.Open("202610");
+        Assert.False(db.Database.HasPendingModelChanges());
+        Assert.Empty(await db.Database.GetPendingMigrationsAsync());
+        Assert.Equal(0, await db.SessionIndexIntents.CountAsync());
+        Assert.Equal(0, await db.PendingWriteBacks.CountAsync());
     }
 }

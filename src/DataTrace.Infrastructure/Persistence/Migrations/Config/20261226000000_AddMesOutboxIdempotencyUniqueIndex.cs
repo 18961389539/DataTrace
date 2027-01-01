@@ -13,7 +13,7 @@ public sealed class AddMesOutboxIdempotencyUniqueIndex : Migration
 {
     protected override void Up(MigrationBuilder migrationBuilder)
     {
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_MesOutbox_IdempotencyKey" ON "MesOutbox" ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_MesOutbox_IdempotencyKey" ON "MesOutbox" ("IdempotencyKey") WHERE "IdempotencyKey" IS NOT NULL;""");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

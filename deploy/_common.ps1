@@ -499,7 +499,7 @@ function Write-VersionMeta {
         [Parameter(Mandatory)][string]$InstallDir,
         [Parameter(Mandatory)][string]$AppVersion,
         [string]$PreviousVersion = $null,
-        [string]$Note = 'Schema applied on app startup (EnsureCreated + AddColumnIfMissing)',
+        [string]$Note = 'Schema applied on app startup (EF Migrate)',
         [string]$BuildStamp = $null
     )
     $path = Get-VersionMetaPath -InstallDir $InstallDir

@@ -82,56 +82,6 @@ internal static class TestDatabase
     }
 }
 
-internal static class ConfigMigrationTestSupport
-{
-    public static async Task RewindMesOutboxDeliveryStateAsync(ConfigDbContext db)
-    {
-        // 语义：把用当前模型 EnsureCreated 出来的库退回「baseline 之后、后续迁移之前」的老结构。
-        // 之后每加一个配置库迁移，这里都要把对应的列/索引退回去，否则迁移重放会撞 duplicate column。
-        await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS \"IX_MesOutbox_EventId\"");
-        await db.Database.ExecuteSqlRawAsync("DROP INDEX IF EXISTS \"IX_MesOutbox_Status_NextAttemptAt_CreatedAt\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"MesOutbox\" DROP COLUMN \"EventId\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"MesOutbox\" DROP COLUMN \"NextAttemptAt\"");
-        await db.Database.ExecuteSqlRawAsync(
-            "CREATE INDEX \"IX_MesOutbox_Status_CreatedAt\" ON \"MesOutbox\" (\"Status\", \"CreatedAt\")");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"ActiveSessions\" DROP COLUMN \"RecipeSnapshot\"");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ProductGenealogyBindings\"");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ProductReworkRecords\"");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"TestEquipments\"");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"ConfigurationRevisions\"");
-        await db.Database.ExecuteSqlRawAsync("DROP TABLE IF EXISTS \"WorkOrders\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"Recipes\" DROP COLUMN \"Model\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN EventIdAddress");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN ConfirmationRequestAddress");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE Stations DROP COLUMN ConfirmationAckAddress");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"IsDisabled\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"DisabledAt\"");
-        await db.Database.ExecuteSqlRawAsync("ALTER TABLE \"AspNetUsers\" DROP COLUMN \"RequirePasswordChange\"");
-        // 任务 14：MES 回执模式与投递跟踪列。
-        foreach (var column in new[]
-                 {
-                     "TargetConfigVersion", "MessageSchemaVersion", "InterfaceVersion", "TargetEndpoint",
-                     "InterfaceConfigSnapshotJson",
-                     "CustomerReceiptNo", "BusinessCode", "AcceptedAt", "FinalizedAt"
-                 })
-        {
-            var sql = string.Concat("ALTER TABLE \"MesOutbox\" DROP COLUMN \"", column, "\"");
-            await db.Database.ExecuteSqlRawAsync(sql);
-        }
-
-        foreach (var column in new[]
-                 {
-                     "MesReceiptMode", "MesSuccessField", "MesBusinessCodeField", "MesReceiptNoField",
-                     "MesErrorMessageField", "MesRetryableField", "MesSuccessValues", "MesAcceptedValues",
-                     "MesQueryEndpoint", "MesAcceptedTimeoutMinutes"
-                 })
-        {
-            var sql = string.Concat("ALTER TABLE \"SystemSettings\" DROP COLUMN \"", column, "\"");
-            await db.Database.ExecuteSqlRawAsync(sql);
-        }
-    }
-}
-
 /// <summary>测试用的上下文工厂：直接按给定 options 造 context，不走 DI 池化。</summary>
 internal sealed class TestConfigDbContextFactory(DbContextOptions<ConfigDbContext> options)
     : IDbContextFactory<ConfigDbContext>

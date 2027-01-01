@@ -4,7 +4,7 @@ namespace DataTrace.Infrastructure.Persistence;
 
 /// <summary>
 /// 配置库与运行库的结构版本守卫：两者都必须把所属迁移链跑到最新，
-/// 运行库还必须达到 <see cref="RuntimeSchema.CurrentVersion"/>，避免"配置库新、月库旧"的半升级状态放行。
+/// 运行库还必须达到 <see cref="RuntimeSchema.CurrentVersion"/>。
 /// </summary>
 public static class PersistenceSchemaGuard
 {
@@ -25,7 +25,7 @@ public static class PersistenceSchemaGuard
         if (version != RuntimeSchema.CurrentVersion)
         {
             throw new InvalidOperationException(
-                $"运行库 {monthKey} 结构版本为 {version}，期望 {RuntimeSchema.CurrentVersion}；请检查迁移与兼容补丁");
+                $"运行库 {monthKey} 结构版本为 {version}，期望 {RuntimeSchema.CurrentVersion}；请检查迁移链");
         }
     }
 

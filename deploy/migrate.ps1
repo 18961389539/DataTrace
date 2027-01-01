@@ -4,8 +4,8 @@
   Trigger / verify idempotent DB schema migration for an install.
 .DESCRIPTION
   Schema is applied by normal app startup and is idempotent on repeated execution:
-    Config DB  : DatabaseSeeder -> EF MigrateAsync / bootstrap + SqliteSchema.AddColumnIfMissing
-    Runtime DB : RuntimeDbFactory -> EnsureCreated + additive column/table patches
+    Config DB  : DatabaseSeeder -> EF MigrateAsync
+    Runtime DB : RuntimeDbFactory -> EF Migrate + RuntimeSchema.StampCurrent
   Repeated runs never re-run destructive SQL. A successful run writes schema-state.json;
   if the marker already matches the current AppVersion and the instance is running, this script
   skips the restart and only verifies health. Use -Force to force stop+start anyway.
@@ -34,7 +34,7 @@ if (-not (Test-Path -LiteralPath $InstallDir)) {
 
 Write-Host "======== DataTrace migrate (idempotent startup schema) ========"
 Write-DtInfo "InstallDir: $InstallDir"
-Write-DtInfo "Mode: EF MigrateAsync/bootstrap + RuntimeSchema (idempotent; no manual SQL)"
+Write-DtInfo "Mode: EF MigrateAsync + RuntimeSchema stamp (idempotent; no manual SQL)"
 
 $exe = Get-ExePath -InstallDir $InstallDir
 $currentVersion = Get-DtAppVersion -ExePath $exe

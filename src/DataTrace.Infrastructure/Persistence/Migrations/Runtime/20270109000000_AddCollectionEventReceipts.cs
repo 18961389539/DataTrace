@@ -55,11 +55,11 @@ public sealed class AddCollectionEventReceipts : Migration
                 table.PrimaryKey("PK_CollectionEventReceipts", x => x.Id);
             });
 
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_EventIdentity" ON "CollectionEventReceipts" ("EventIdentity");""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_StationId_DeviceEventId" ON "CollectionEventReceipts" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL;""");
-        migrationBuilder.Sql("""CREATE UNIQUE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectionEventReceipts" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL;""");
-        migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_ProcessingStatus_UpdatedAtUtc" ON "CollectionEventReceipts" ("ProcessingStatus", "UpdatedAtUtc");""");
-        migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectionEventReceipts_StationId_TriggerTimeUtc" ON "CollectionEventReceipts" ("StationId", "TriggerTimeUtc");""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectionEventReceipts_EventIdentity" ON "CollectionEventReceipts" ("EventIdentity");""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectionEventReceipts_StationId_DeviceEventId" ON "CollectionEventReceipts" ("StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NULL;""");
+        migrationBuilder.Sql("""CREATE UNIQUE INDEX "IX_CollectionEventReceipts_SiteId_DeviceId_DeviceBatch_StationId_DeviceEventId" ON "CollectionEventReceipts" ("SiteId", "DeviceId", "DeviceBatch", "StationId", "DeviceEventId") WHERE "DeviceEventId" IS NOT NULL AND "DeviceBatch" IS NOT NULL;""");
+        migrationBuilder.Sql("""CREATE INDEX "IX_CollectionEventReceipts_ProcessingStatus_UpdatedAtUtc" ON "CollectionEventReceipts" ("ProcessingStatus", "UpdatedAtUtc");""");
+        migrationBuilder.Sql("""CREATE INDEX "IX_CollectionEventReceipts_StationId_TriggerTimeUtc" ON "CollectionEventReceipts" ("StationId", "TriggerTimeUtc");""");
     }
 
     protected override void Down(MigrationBuilder migrationBuilder)

@@ -503,10 +503,9 @@ public sealed class RuntimeDbFactory
             }
 
             ctx.Database.Migrate();
-            RuntimeSchema.Upgrade(ctx);
+            RuntimeSchema.StampCurrent(ctx);
             ctx.Database.ExecuteSqlRaw("PRAGMA journal_mode=WAL;");
             ctx.Database.ExecuteSqlRaw("PRAGMA synchronous=NORMAL;");
-            RuntimeSchema.Upgrade(ctx);
             PersistenceSchemaGuard.EnsureRuntimeCurrent(ctx, monthKey);
             lock (_ensured)
             {

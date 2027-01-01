@@ -23,7 +23,7 @@ dotnet ef migrations add AddConfigChange --project src\DataTrace.Infrastructure 
 dotnet ef migrations add AddRuntimeChange --project src\DataTrace.Infrastructure --startup-project src\DataTrace.Infrastructure --context RuntimeDbContext --output-dir Persistence\Migrations\Runtime
 ```
 
-只为实际变更的上下文生成 migration，并检查生成的 `Up`/`Down` 与模型快照。新配置库和新月库启动时由 EF 执行 migration；旧库没有 EF 基线时，应用会先运行现有幂等升级逻辑，再记录初始基线，后续升级转由 migration 管理。月库的 `RuntimeSchemaVersion` 仍负责兼容更早版本的数据补丁。
+只为实际变更的上下文生成 migration，并检查生成的 `Up`/`Down` 与模型快照。新配置库和新月库启动时由 EF 执行 migration，空库从初始迁移建到当前结构。月库打开后写入当前 `RuntimeSchemaVersion`。
 
 ## 运行
 
@@ -53,7 +53,7 @@ dotnet run
 
 - 口令随机生成，只在首启动日志里打印一次（`data\logs\datatrace-*.log`，搜"引导管理员"）；
 - 首次登录不会强制改密；请通过安全渠道交付口令，并建议管理员登录后自行修改；
-- 升级上来的旧库不会强制更改口令，请人工确认管理员账号未使用公开演示口令。
+- 请人工确认管理员账号未使用公开演示口令。
 
 要指定初始口令（例如批量部署脚本要可控）用配置项 `Seed:AdminPassword`：
 

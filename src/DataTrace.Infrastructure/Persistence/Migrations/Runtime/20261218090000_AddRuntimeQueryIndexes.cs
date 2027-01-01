@@ -12,25 +12,23 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
     {
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // 全部使用 IF NOT EXISTS：新建库经 EnsureCreated 已按模型建出索引，
-            // legacy bootstrap 库由 RuntimeSchema v13 先建，两条路径都不能因重复索引失败。
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_PalletSessions_StartTime_Id" ON "PalletSessions" ("StartTime", "Id");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_PalletSessions_Status_EndTime" ON "PalletSessions" ("Status", "EndTime");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_PalletSessions_StartTime_Id" ON "PalletSessions" ("StartTime", "Id");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_PalletSessions_Status_EndTime" ON "PalletSessions" ("Status", "EndTime");""");
 
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_CompleteTime" ON "CollectRecords" ("CompleteTime");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_TriggerTime_Id" ON "CollectRecords" ("TriggerTime", "Id");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_RecipeCode_TriggerTime" ON "CollectRecords" ("RecipeCode", "TriggerTime");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CollectRecords_StationId_CompleteTime" ON "CollectRecords" ("StationId", "CompleteTime");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_CompleteTime" ON "CollectRecords" ("CompleteTime");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_TriggerTime_Id" ON "CollectRecords" ("TriggerTime", "Id");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_RecipeCode_TriggerTime" ON "CollectRecords" ("RecipeCode", "TriggerTime");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CollectRecords_StationId_CompleteTime" ON "CollectRecords" ("StationId", "CompleteTime");""");
 
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_TagValues_CollectRecordId_TagName_IsOutOfLimit_IsWarning" ON "TagValues" ("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_TagValues_IsOutOfLimit_CollectRecordId" ON "TagValues" ("IsOutOfLimit", "CollectRecordId");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_TagValues_IsWarning_CollectRecordId" ON "TagValues" ("IsWarning", "CollectRecordId");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_TagValues_CollectRecordId_TagName_IsOutOfLimit_IsWarning" ON "TagValues" ("CollectRecordId", "TagName", "IsOutOfLimit", "IsWarning");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_TagValues_IsOutOfLimit_CollectRecordId" ON "TagValues" ("IsOutOfLimit", "CollectRecordId");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_TagValues_IsWarning_CollectRecordId" ON "TagValues" ("IsWarning", "CollectRecordId");""");
 
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CurveRecords_CurveDefinitionId" ON "CurveRecords" ("CurveDefinitionId");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_CurveFeatures_SeriesName_CurveRecordId" ON "CurveFeatures" ("SeriesName", "CurveRecordId");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CurveRecords_CurveDefinitionId" ON "CurveRecords" ("CurveDefinitionId");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_CurveFeatures_SeriesName_CurveRecordId" ON "CurveFeatures" ("SeriesName", "CurveRecordId");""");
 
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_PendingWriteBacks_ConfirmedAt_CreatedAt" ON "PendingWriteBacks" ("ConfirmedAt", "CreatedAt");""");
-            migrationBuilder.Sql("""CREATE INDEX IF NOT EXISTS "IX_PendingWriteBacks_ManualReviewRequired_ConfirmedAt" ON "PendingWriteBacks" ("ManualReviewRequired", "ConfirmedAt");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_PendingWriteBacks_ConfirmedAt_CreatedAt" ON "PendingWriteBacks" ("ConfirmedAt", "CreatedAt");""");
+            migrationBuilder.Sql("""CREATE INDEX "IX_PendingWriteBacks_ManualReviewRequired_ConfirmedAt" ON "PendingWriteBacks" ("ManualReviewRequired", "ConfirmedAt");""");
         }
 
         protected override void Down(MigrationBuilder migrationBuilder)

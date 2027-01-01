@@ -14,11 +14,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
         /// <inheritdoc />
         protected override void Up(MigrationBuilder migrationBuilder)
         {
-            // 与 RuntimeSchema v3 的补表保持幂等：走 legacy bootstrap 的老库在迁移运行前
-            // 就被补丁建过表，这里用 IF NOT EXISTS 保证两种来源都不会撞 duplicate table。
-            // 列形状与 RuntimeSchema.ApplyVersion3 逐列一致。
             migrationBuilder.Sql("""
-                CREATE TABLE IF NOT EXISTS "SessionIndexIntents" (
+                CREATE TABLE "SessionIndexIntents" (
                     "Id"          INTEGER NOT NULL CONSTRAINT "PK_SessionIndexIntents" PRIMARY KEY AUTOINCREMENT,
                     "PalletCode"  TEXT    NOT NULL,
                     "SerialNo"    TEXT    NOT NULL,
@@ -31,10 +28,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                 """);
 
             migrationBuilder.Sql(
-                """CREATE INDEX IF NOT EXISTS "IX_SessionIndexIntents_AppliedAt_CreatedAt" ON "SessionIndexIntents" ("AppliedAt", "CreatedAt");""");
+                """CREATE INDEX "IX_SessionIndexIntents_AppliedAt_CreatedAt" ON "SessionIndexIntents" ("AppliedAt", "CreatedAt");""");
 
             migrationBuilder.Sql("""
-                CREATE TABLE IF NOT EXISTS "PendingWriteBacks" (
+                CREATE TABLE "PendingWriteBacks" (
                     "Id"              INTEGER NOT NULL CONSTRAINT "PK_PendingWriteBacks" PRIMARY KEY AUTOINCREMENT,
                     "PalletCode"      TEXT    NOT NULL,
                     "SerialNo"        TEXT    NOT NULL,
@@ -51,10 +48,10 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
                 """);
 
             migrationBuilder.Sql(
-                """CREATE INDEX IF NOT EXISTS "IX_PendingWriteBacks_StationId_ConfirmedAt" ON "PendingWriteBacks" ("StationId", "ConfirmedAt");""");
+                """CREATE INDEX "IX_PendingWriteBacks_StationId_ConfirmedAt" ON "PendingWriteBacks" ("StationId", "ConfirmedAt");""");
 
             migrationBuilder.Sql(
-                """CREATE UNIQUE INDEX IF NOT EXISTS "IX_PendingWriteBacks_SerialNo_StationId" ON "PendingWriteBacks" ("SerialNo", "StationId");""");
+                """CREATE UNIQUE INDEX "IX_PendingWriteBacks_SerialNo_StationId" ON "PendingWriteBacks" ("SerialNo", "StationId");""");
         }
 
         /// <inheritdoc />

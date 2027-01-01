@@ -53,7 +53,7 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => x.CompleteTime);
             e.HasIndex(x => new { x.WorkOrderId, x.TriggerTime });
             // 统一事件唯一性模型：防止 PLC 重复触发、重启重复落库、补传/并发送重复记录。
-            // 旧库/未带设备批次的记录沿用原唯一索引；带可追溯设备批次的新记录走批次索引，
+            // 未带设备批次的记录沿用原唯一索引；带可追溯设备批次的新记录走批次索引，
             // 这样设备更换或事件号归零换批次后，同一事件号不会与旧批次互相撞唯一约束。
             e.HasIndex(x => new { x.StationId, x.DeviceEventId })
                 .IsUnique()
@@ -115,7 +115,7 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => new { x.PublishedAt, x.CreatedAt });
         });
         // 在制索引意图：对账器只扫未决（AppliedAt 为空）的行，按产生顺序重放。
-        // 月库新表由 RuntimeSchema v3 幂等建出（见 RuntimeSchema.ApplyVersion3），模型这里保持同一形状。
+        // 在制索引意图表由运行库迁移链建出，模型这里保持同一形状。
         builder.Entity<SessionIndexIntent>(e =>
         {
             e.HasIndex(x => new { x.AppliedAt, x.CreatedAt });

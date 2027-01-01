@@ -15,7 +15,7 @@ namespace DataTrace.Web.Tests;
 public class DashboardConfigTests : WebTestBase
 {
     [Fact]
-    public void FileDashboardLayoutStore_NormalizesLegacyAndInvalidValues_AndPersistsPerUser()
+    public void FileDashboardLayoutStore_NormalizesInvalidValues_AndPersistsPerUser()
     {
         var tempDir = Path.Combine(Path.GetTempPath(), "dt-layout-tests-" + Guid.NewGuid().ToString("N"));
         try
@@ -25,7 +25,7 @@ public class DashboardConfigTests : WebTestBase
             var saved = store.Save("operator.1", new DashboardLayoutConfig
             {
                 CardOrder = ["spool", "unknown-card", "stations", "spool"],
-                Columns = 12,
+                Columns = 4,
                 StationIds = [2, 0, -1, 2, 1],
                 TimeRange = "invalid-range",
                 AlarmFilter = "unknown",
@@ -39,7 +39,7 @@ public class DashboardConfigTests : WebTestBase
             });
 
             Assert.Equal(["spool", "stations"], saved.CardOrder);
-            Assert.Equal(3, saved.Columns);
+            Assert.Equal(4, saved.Columns);
             Assert.Equal([2, 1], saved.StationIds);
             Assert.Equal("shift", saved.TimeRange);
             Assert.Equal("all", saved.AlarmFilter);
@@ -49,7 +49,7 @@ public class DashboardConfigTests : WebTestBase
 
             var loaded = store.Load("operator.1");
             Assert.Equal(saved.CardOrder, loaded.CardOrder);
-            Assert.Equal(3, loaded.Columns);
+            Assert.Equal(4, loaded.Columns);
             Assert.Equal("#16a34a", loaded.ColorRules["normal"]);
 
             store.Reset("operator.1");

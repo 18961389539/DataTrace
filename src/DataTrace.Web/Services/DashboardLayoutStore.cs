@@ -64,7 +64,6 @@ public sealed class DashboardLayoutConfig
         var timeRange = TimeRange is "today" or "shift" or "8h" or "24h" or "7d" ? TimeRange : "shift";
         var alarmFilter = AlarmFilter is "all" or "active" or "critical" or "unacknowledged" ? AlarmFilter : "all";
         var refresh = Math.Clamp(RefreshSeconds <= 0 ? 15 : RefreshSeconds, 5, 300);
-        // 兼容旧配置中的 12（原默认占位值，实际按 3 列渲染）
         var columns = Columns switch { 1 or 2 or 3 or 4 or 6 => Columns, _ => 3 };
         var colors = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         foreach (var pair in ColorRules ?? [])
