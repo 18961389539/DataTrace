@@ -2207,105 +2207,105 @@ public sealed class AiToolExecutor : IAiToolExecutor
         switch (kind)
         {
             case "piece_yield":
-            {
-                var report = await _reports.GetPieceYieldAsync(from, to, stationId, recipeCode, ct).ConfigureAwait(false);
-                var total = report.ByShift.Sum(s => s.Total);
-                var ok = report.ByShift.Sum(s => s.Ok);
-                var ng = report.ByShift.Sum(s => s.Ng);
-                var qualityNg = report.ByShift.Sum(s => s.QualityNg);
-                var collectNg = report.ByShift.Sum(s => s.CollectNg);
-                var none = report.ByShift.Sum(s => s.None);
-                var json = JsonSerializer.Serialize(new
                 {
-                    source = "tool:get_report",
-                    kind,
-                    unit = "件（整件产品）",
-                    total,
-                    ok,
-                    ng,
-                    qualityNg,
-                    collectNg,
-                    none,
-                    fpy = ok + ng == 0 ? 0.0 : Math.Round((double)ok / (ok + ng), 4),
-                    byShift = report.ByShift,
-                    byRecipe = report.ByRecipe,
-                    drag = report.Drag?.Text,
-                    firstNg = report.FirstNg?.Text
-                });
-                return (json, new AiToolTrace(
-                    "get_report",
-                    $"动态报表(piece_yield)：整件 {total} 件（OK {ok} / 质量NG {qualityNg} / 采集失败 {collectNg} / 未判定 {none}）",
-                    "/reports",
-                    HasData: total > 0));
-            }
+                    var report = await _reports.GetPieceYieldAsync(from, to, stationId, recipeCode, ct).ConfigureAwait(false);
+                    var total = report.ByShift.Sum(s => s.Total);
+                    var ok = report.ByShift.Sum(s => s.Ok);
+                    var ng = report.ByShift.Sum(s => s.Ng);
+                    var qualityNg = report.ByShift.Sum(s => s.QualityNg);
+                    var collectNg = report.ByShift.Sum(s => s.CollectNg);
+                    var none = report.ByShift.Sum(s => s.None);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        source = "tool:get_report",
+                        kind,
+                        unit = "件（整件产品）",
+                        total,
+                        ok,
+                        ng,
+                        qualityNg,
+                        collectNg,
+                        none,
+                        fpy = ok + ng == 0 ? 0.0 : Math.Round((double)ok / (ok + ng), 4),
+                        byShift = report.ByShift,
+                        byRecipe = report.ByRecipe,
+                        drag = report.Drag?.Text,
+                        firstNg = report.FirstNg?.Text
+                    });
+                    return (json, new AiToolTrace(
+                        "get_report",
+                        $"动态报表(piece_yield)：整件 {total} 件（OK {ok} / 质量NG {qualityNg} / 采集失败 {collectNg} / 未判定 {none}）",
+                        "/reports",
+                        HasData: total > 0));
+                }
             case "throughput":
-            {
-                var report = await _reports.GetThroughputAsync(from, to, stationId, recipeCode, ct).ConfigureAwait(false);
-                var total = report.ByDay.Sum(s => s.Total);
-                var json = JsonSerializer.Serialize(new
                 {
-                    source = "tool:get_report",
-                    kind,
-                    unit = "次（工站采集记录）",
-                    total,
-                    byShift = report.ByDay,
-                    byRecipe = report.ByRecipe
-                });
-                return (json, new AiToolTrace(
-                    "get_report",
-                    $"动态报表(throughput)：采集记录 {total} 次",
-                    "/reports",
-                    HasData: total > 0));
-            }
+                    var report = await _reports.GetThroughputAsync(from, to, stationId, recipeCode, ct).ConfigureAwait(false);
+                    var total = report.ByDay.Sum(s => s.Total);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        source = "tool:get_report",
+                        kind,
+                        unit = "次（工站采集记录）",
+                        total,
+                        byShift = report.ByDay,
+                        byRecipe = report.ByRecipe
+                    });
+                    return (json, new AiToolTrace(
+                        "get_report",
+                        $"动态报表(throughput)：采集记录 {total} 次",
+                        "/reports",
+                        HasData: total > 0));
+                }
             case "shift_stops":
-            {
-                var stops = await _reports.GetShiftStopsAsync(from, to, ct).ConfigureAwait(false);
-                var json = JsonSerializer.Serialize(new
                 {
-                    source = "tool:get_report",
-                    kind,
-                    byShift = stops.ByShift
-                });
-                return (json, new AiToolTrace(
-                    "get_report",
-                    $"动态报表(shift_stops)：停线记录 {stops.ByShift.Count} 条",
-                    "/reports",
-                    HasData: stops.ByShift.Count > 0));
-            }
+                    var stops = await _reports.GetShiftStopsAsync(from, to, ct).ConfigureAwait(false);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        source = "tool:get_report",
+                        kind,
+                        byShift = stops.ByShift
+                    });
+                    return (json, new AiToolTrace(
+                        "get_report",
+                        $"动态报表(shift_stops)：停线记录 {stops.ByShift.Count} 条",
+                        "/reports",
+                        HasData: stops.ByShift.Count > 0));
+                }
             case "defect_top":
-            {
-                var top = await _reports.GetDefectTopAsync(from, to, stationId, take, recipeCode, ct).ConfigureAwait(false);
-                var json = JsonSerializer.Serialize(new
                 {
-                    source = "tool:get_report",
-                    kind,
-                    total = top.Total,
-                    items = top.Items,
-                    missingTotal = top.MissingTotal,
-                    missingItems = top.MissingItems
-                });
-                return (json, new AiToolTrace(
-                    "get_report",
-                    $"动态报表(defect_top)：不良共 {top.Total} 次（Top {top.Items.Count} 项）",
-                    "/reports",
-                    HasData: top.Total > 0 || top.MissingTotal > 0));
-            }
+                    var top = await _reports.GetDefectTopAsync(from, to, stationId, take, recipeCode, ct).ConfigureAwait(false);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        source = "tool:get_report",
+                        kind,
+                        total = top.Total,
+                        items = top.Items,
+                        missingTotal = top.MissingTotal,
+                        missingItems = top.MissingItems
+                    });
+                    return (json, new AiToolTrace(
+                        "get_report",
+                        $"动态报表(defect_top)：不良共 {top.Total} 次（Top {top.Items.Count} 项）",
+                        "/reports",
+                        HasData: top.Total > 0 || top.MissingTotal > 0));
+                }
             case "warning_top":
-            {
-                var top = await _reports.GetWarningTopAsync(from, to, stationId, take, recipeCode, ct).ConfigureAwait(false);
-                var json = JsonSerializer.Serialize(new
                 {
-                    source = "tool:get_report",
-                    kind,
-                    total = top.Total,
-                    items = top.Items
-                });
-                return (json, new AiToolTrace(
-                    "get_report",
-                    $"动态报表(warning_top)：预警共 {top.Total} 次（Top {top.Items.Count} 项）",
-                    "/reports",
-                    HasData: top.Total > 0));
-            }
+                    var top = await _reports.GetWarningTopAsync(from, to, stationId, take, recipeCode, ct).ConfigureAwait(false);
+                    var json = JsonSerializer.Serialize(new
+                    {
+                        source = "tool:get_report",
+                        kind,
+                        total = top.Total,
+                        items = top.Items
+                    });
+                    return (json, new AiToolTrace(
+                        "get_report",
+                        $"动态报表(warning_top)：预警共 {top.Total} 次（Top {top.Items.Count} 项）",
+                        "/reports",
+                        HasData: top.Total > 0));
+                }
             default:
                 return (JsonSerializer.Serialize(new { error = $"不支持的报表类型 {kind}" }),
                     new AiToolTrace("get_report", $"不支持的报表类型 {kind}", Succeeded: false, HasData: false));
@@ -2340,7 +2340,7 @@ public sealed class AiToolExecutor : IAiToolExecutor
             });
             return (json, new AiToolTrace(
                 "get_line_status",
-                $"实时产线状态：{ _statusHub.Stations.Count } 个工站，采集就绪={readiness.Ready}",
+                $"实时产线状态：{_statusHub.Stations.Count} 个工站，采集就绪={readiness.Ready}",
                 "/dashboard",
                 HasData: _statusHub.Stations.Count > 0));
         }

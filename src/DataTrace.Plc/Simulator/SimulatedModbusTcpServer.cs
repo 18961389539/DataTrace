@@ -112,54 +112,54 @@ public sealed class SimulatedModbusTcpServer : IAsyncDisposable
         switch (fc)
         {
             case 0x03 when pdu.Length >= 5:
-            {
-                var startAddr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
-                var qty = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
-                if (qty is < 1 or > 125)
                 {
-                    return [0x83, 0x03];
-                }
+                    var startAddr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
+                    var qty = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
+                    if (qty is < 1 or > 125)
+                    {
+                        return [0x83, 0x03];
+                    }
 
-                var res = new byte[2 + qty * 2];
-                res[0] = 0x03;
-                res[1] = (byte)(qty * 2);
-                for (var i = 0; i < qty; i++)
-                {
-                    var word = _driver.GetWord($"{_wordArea}{startAddr + i}");
-                    BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(2 + i * 2, 2), word);
-                }
+                    var res = new byte[2 + qty * 2];
+                    res[0] = 0x03;
+                    res[1] = (byte)(qty * 2);
+                    for (var i = 0; i < qty; i++)
+                    {
+                        var word = _driver.GetWord($"{_wordArea}{startAddr + i}");
+                        BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(2 + i * 2, 2), word);
+                    }
 
-                return res;
-            }
+                    return res;
+                }
             case 0x06 when pdu.Length >= 5:
-            {
-                var addr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
-                var val = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
-                _driver.SetWord($"{_wordArea}{addr}", val);
-                return pdu[..5].ToArray();
-            }
+                {
+                    var addr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
+                    var val = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
+                    _driver.SetWord($"{_wordArea}{addr}", val);
+                    return pdu[..5].ToArray();
+                }
             case 0x10 when pdu.Length >= 6:
-            {
-                var startAddr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
-                var qty = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
-                var byteCount = pdu[5];
-                if (qty < 1 || byteCount != qty * 2 || pdu.Length < 6 + byteCount)
                 {
-                    return [0x90, 0x03];
-                }
+                    var startAddr = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(1, 2));
+                    var qty = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(3, 2));
+                    var byteCount = pdu[5];
+                    if (qty < 1 || byteCount != qty * 2 || pdu.Length < 6 + byteCount)
+                    {
+                        return [0x90, 0x03];
+                    }
 
-                for (var i = 0; i < qty; i++)
-                {
-                    var val = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(6 + i * 2, 2));
-                    _driver.SetWord($"{_wordArea}{startAddr + i}", val);
-                }
+                    for (var i = 0; i < qty; i++)
+                    {
+                        var val = BinaryPrimitives.ReadUInt16BigEndian(pdu.Slice(6 + i * 2, 2));
+                        _driver.SetWord($"{_wordArea}{startAddr + i}", val);
+                    }
 
-                var res = new byte[5];
-                res[0] = 0x10;
-                BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(1, 2), startAddr);
-                BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(3, 2), qty);
-                return res;
-            }
+                    var res = new byte[5];
+                    res[0] = 0x10;
+                    BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(1, 2), startAddr);
+                    BinaryPrimitives.WriteUInt16BigEndian(res.AsSpan(3, 2), qty);
+                    return res;
+                }
             default:
                 return [(byte)(fc | 0x80), 0x01];
         }

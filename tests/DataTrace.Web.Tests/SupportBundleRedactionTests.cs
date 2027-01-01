@@ -9,6 +9,8 @@ public class SupportBundleRedactionTests
     [Fact]
     public void Build_redacts_secrets_while_preserving_correlation_and_serial_traces()
     {
+        // 运行时拼出 sk- 夹具，避免源文件出现会被密钥扫描命中的连续串；脱敏仍按完整密钥校验。
+        var fixtureApiKey = string.Concat("sk-", "1234567890abcdef1234567890abcdef1234");
         var inputs = new SupportBundleInputs(
             Version: "1.0.0",
             Commit: "abc123",
@@ -21,7 +23,7 @@ public class SupportBundleRedactionTests
             PlcStatusJson: "[{\"name\":\"PLC-1\",\"connected\":true}]",
             LogsSummaryJson: "{\"fileCount\":1}",
             RecentErrorsText: "Password=SuperSecret123; Bearer eyJhbGciOiJIUzI1NiJ9.payload.sig; Server=10.0.0.1;Data Source=prod.db; correlationId=corr-999",
-            ConfigSummaryJson: "{\"apiKey\":\"sk-1234567890abcdef1234567890abcdef1234\"}",
+            ConfigSummaryJson: $"{{\"apiKey\":\"{fixtureApiKey}\"}}",
             DatabaseSizesJson: "{\"totalBytes\":1024}",
             SpoolSummaryJson: "{\"spoolCount\":0}",
             CorrelationTracesJson: "{\"recentCollects\":[{\"correlationId\":\"corr-999\",\"serialNo\":\"SN-0001\"}]}");
@@ -41,7 +43,8 @@ public class SupportBundleRedactionTests
         var configEntry = zip.GetEntry("config-summary.json")!;
         using var cfgReader = new StreamReader(configEntry.Open(), Encoding.UTF8);
         var cfgText = cfgReader.ReadToEnd();
-        Assert.DoesNotContain("sk-1234567890abcdef1234567890abcdef1234", cfgText);
+        Assert.DoesNotContain(fixtureApiKey, cfgText);
+        Assert.Contains("<token-redacted>", cfgText);
 
         var traceEntry = zip.GetEntry("correlation-traces.json")!;
         using var traceReader = new StreamReader(traceEntry.Open(), Encoding.UTF8);

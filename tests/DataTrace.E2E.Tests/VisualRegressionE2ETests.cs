@@ -107,11 +107,19 @@ public class VisualRegressionE2ETests : E2ETestBase
                 // 而块级容器之间贴边重叠几像素是 MudGrid 栏距负外边距的设计，不算问题。
                 const controls = [...card.querySelectorAll('button, input')]
                     .filter(el => { const b = box(el); return b.width > 4 && b.height > 4; });
+                const sameNumericField = (a, b) => {
+                    const spin = el => el.closest('.mud-input-numeric-spin');
+                    const field = el => el.closest('.mud-input-number-control, .mud-input');
+                    return (spin(a) && field(a) && field(a) === field(b))
+                        || (spin(b) && field(b) && field(b) === field(a));
+                };
                 const collisions = [];
                 for (let i = 0; i < controls.length; i++) {
                     for (let j = i + 1; j < controls.length; j++) {
                         const a = controls[i], b = controls[j];
                         if (a.contains(b) || b.contains(a)) continue;
+                        // MudNumericField 的步进按钮叠在自己的输入框右侧，是组件内部结构。
+                        if (sameNumericField(a, b)) continue;
                         const hit = collide(box(a), box(b));
                         if (hit) collisions.push(`${label(a)} × ${label(b)} 重叠 ${hit}`);
                     }
