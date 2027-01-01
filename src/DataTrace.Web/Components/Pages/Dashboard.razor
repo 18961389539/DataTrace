@@ -172,6 +172,7 @@
                               DataUpdatedText="@DataUpdatedText"
                               ScopeLabel="@TimeRangeScopeLabel"
                               ShiftAvailable="@_shiftAvailable"
+                              ShiftStale="@_shiftError"
                               ShiftTotal="@_shiftTotal"
                               RunningStationCount="@RunningStationCount"
                               TotalStationCount="@_orderedStations.Count"
@@ -204,9 +205,13 @@
                  ShiftUpdatedText="@ShiftUpdatedText"
                  ShiftBusy="@_shiftBusy"
                  ShiftError="@_shiftError"
+                 ShiftFailedAtText="@ShiftFailedAtText"
+                 StationNgError="@_stationNgError"
+                 StationNgUpdatedText="@StationNgUpdatedText"
                  OnRetryShift="RetryShiftAsync"
                  CurrentWorkOrder="@_currentWorkOrder"
                  WorkOrderLoadFailed="@_workOrderLoadFailed"
+                 WorkOrderAvailable="@_workOrderAvailable"
                  CurrentProduced="@_currentProduced"
                  WorkOrderModelText="@(_currentWorkOrder is not null ? WorkOrderModel(_currentWorkOrder) : "—")"
                  WorkOrderModelMismatchText="@WorkOrderModelMismatchText"
@@ -302,7 +307,7 @@ else
             </div>
             @if (!EffectiveShopFloor)
             {
-                <p class="dt-station-filter-note">工站卡片默认固定按工艺顺序排列，不随运行状态移动。切到「异常优先」只改变当前视图的排列，不改变默认顺序。「需关注」与顶部报警使用同一套判断：工站故障、最近 NG、点位超限/预警/无数据、最近错误、回写失败或存在未解除报警都会计入。过程报警数量在页面顶部报警栏单独显示。</p>
+                <p class="dt-station-filter-note">工站卡片默认固定按工艺顺序排列，不随运行状态移动。切到「异常优先」只改变当前视图的排列，不改变默认顺序。「需关注」与报警使用同一套口径：运行故障（工站故障、设备报警、最近错误、回写失败）、质量风险（上一件 NG、点位超限/预警、过程漂移、未配置判定；采集中仍保留上一件 NG）、待接手事项（含已恢复仍待接手）。已恢复待接手与当前运行故障分开计数，不混成同一种故障。每条报警对应到相关工站，或标为全线事项。</p>
             }
         </div>
         @if (visibleStations.Count == 0)
@@ -457,10 +462,12 @@ else
     private int _shiftNone;
     private string _shiftYieldText = "—";
     private DateTime _shiftFetchedAt = DateTime.MinValue;
-    /// <summary>本班统计最近一次读取是否成功；失败时 KPI 只显示「数据暂不可用」，不沿用旧值。</summary>
+    /// <summary>本班统计是否已有至少一次成功结果。刷新失败时继续显示上次成功数字，并标明过期时刻。</summary>
     private bool _shiftAvailable;
     private bool _shiftBusy;
     private bool _shiftError;
+    private bool _stationNgError;
+    private DateTime _stationNgFetchedAt = DateTime.MinValue;
     private bool _fullDetailMode;
     /// <summary>异常优先视图：只在用户主动选择时改变排列，默认始终按工艺顺序。</summary>
     private bool _abnormalFirst;
@@ -503,13 +510,17 @@ else
     private int RecoveredUnownedAlarmCount => _recoveredUnownedCount;
 
     private int CurrentFaultAlarmCount
-        => AlarmBoard.Current.Alarms.Count(a => a.Kind is not (LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift))
+        => AlarmBoard.Current.Alarms.Count(a =>
+               !DashboardStationAttention.IsRecoveredAlarm(a)
+               && !DashboardStationAttention.IsQualityRiskKind(a.Kind))
            + _plcs.Count(p => !p.Connected)
-           + _orderedStations.Count(s => s.State == StationRuntimeState.Fault);
+           + _orderedStations.Count(DashboardStationAttention.IsRuntimeFault);
 
     private int QualityRiskAlarmCount
-        => AlarmBoard.Current.Alarms.Count(a => a.Kind is LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift)
-           + _orderedStations.Count(s => s.LastJudgement == Judgement.Ng || s.LastTags.Any(t => t.OutOfLimit || t.Warning));
+        => AlarmBoard.Current.Alarms.Count(a =>
+               DashboardStationAttention.IsQualityRiskKind(a.Kind)
+               && !DashboardStationAttention.IsRecoveredAlarm(a))
+           + _orderedStations.Count(station => DashboardStationAttention.HasQualityRisk(station));
 
     private int StationColumnMd => _fullDetailMode ? 12 : (_layout.Columns is 1 ? 12 : 6);
     private int StationColumnLg => _fullDetailMode ? 12 : _layout.Columns switch
@@ -592,7 +603,7 @@ else
     private int _ngTotal;
     private int _stationRecordTotal;
     private int _stationJudgedTotal;
-    private string _ngSummary = "统计暂不可用";
+    private string _ngSummary = "统计不可用";
     private bool _stationNgUnavailable = true;
 
     /// <summary>工单档案：不推进配置版本，按固定间隔自行轮询。</summary>
@@ -600,6 +611,7 @@ else
     private WorkOrder? _currentWorkOrder;
     private DateTime _workOrderFetchedAt = DateTime.MinValue;
     private bool _workOrderLoadFailed;
+    private bool _workOrderAvailable;
     private bool _workOrderProgressFailed;
     private int? _currentProduced;
     private int? _currentOk;
@@ -648,38 +660,58 @@ else
     private int StoppedStationCount
         => _orderedStations.Count(station => station.State is StationRuntimeState.Fault or StationRuntimeState.Disabled);
 
+    private string ShiftFailedAtText => _shiftFetchedAt == DateTime.MinValue
+        ? ""
+        : _shiftFetchedAt.ToString("HH:mm");
+
     private string DataUpdatedText => _shiftAvailable
-        ? $"数据最后更新于 {_shiftFetchedAt:HH:mm:ss}"
-        : _shiftFetchedAt == DateTime.MinValue
-            ? "数据最后更新：数据暂不可用（暂无成功记录）"
-            : $"数据最后更新：数据暂不可用（上次成功 {_shiftFetchedAt:HH:mm:ss}）";
+        ? _shiftError
+            ? $"统计更新失败，以下为 {ShiftFailedAtText} 的结果"
+            : $"数据最后更新于 {_shiftFetchedAt:HH:mm:ss}"
+        : "数据最后更新：不可用（暂无成功记录）";
 
     private string ShiftUpdatedText
     {
         get
         {
-            if (_shiftAvailable)
+            if (_shiftAvailable && !_shiftError)
             {
                 return $"统计更新于 {_shiftFetchedAt:HH:mm:ss}";
             }
 
-            if (_shiftFetchedAt == DateTime.MinValue)
+            if (!_shiftAvailable)
             {
-                return "暂无成功记录";
+                return "不可用";
             }
 
-            var age = DateTime.Now - _shiftFetchedAt;
-            var ageText = age.TotalMinutes >= 1
-                ? $"{Math.Floor(age.TotalMinutes):0} 分钟"
-                : $"{Math.Max(1, (int)Math.Ceiling(age.TotalSeconds))} 秒";
-            return $"数据已过期 · 上次成功 {_shiftFetchedAt:HH:mm:ss}（已过期 {ageText}）";
+            return $"统计更新失败，以下为 {ShiftFailedAtText} 的结果";
+        }
+    }
+
+    private string StationNgUpdatedText
+    {
+        get
+        {
+            if (!_stationNgUnavailable && !_stationNgError)
+            {
+                return _stationNgFetchedAt == DateTime.MinValue
+                    ? "统计更新于 —"
+                    : $"统计更新于 {_stationNgFetchedAt:HH:mm:ss}";
+            }
+
+            if (_stationNgUnavailable)
+            {
+                return "不可用";
+            }
+
+            return $"统计更新失败，以下为 {_stationNgFetchedAt:HH:mm} 的结果";
         }
     }
 
     private string WorkOrderUpdatedText => _workOrderLoadFailed
-        ? _workOrderFetchedAt == DateTime.MinValue
-            ? "暂无成功记录"
-            : $"数据暂不可用 · 上次成功 {_workOrderFetchedAt:HH:mm:ss}"
+        ? !_workOrderAvailable
+            ? "不可用"
+            : $"统计更新失败，以下为 {_workOrderFetchedAt:HH:mm} 的结果"
         : _workOrderFetchedAt == DateTime.MinValue
             ? "暂无工单数据"
             : $"工单更新于 {_workOrderFetchedAt:HH:mm:ss}";
@@ -872,7 +904,7 @@ else
 
     /// <summary>
     /// 工单档案不随配置版本变化，也不推 hub；按 30 秒缓存自行轮询。
-    /// 读取失败时清空旧工单，卡片显示「数据暂不可用」，避免把上一轮工单当成当前状态。
+    /// 读取失败时：已有成功结果则保留上次工单并标明时刻；从未成功则显示不可用。
     /// </summary>
     private async Task RefreshWorkOrdersAsync(bool force)
     {
@@ -908,25 +940,26 @@ else
                 }
                 catch
                 {
-                    // 统计失败时清空进度数字，下一轮再试；不影响工单档案本身。
-                    _currentProduced = null;
-                    _currentOk = null;
-                    _currentNg = null;
+                    // 进度统计失败时保留上次进度（若有），并标明失败；不影响工单档案本身。
                     _workOrderProgressFailed = true;
                 }
             }
 
             _workOrderLoadFailed = false;
+            _workOrderAvailable = true;
             _workOrderFetchedAt = DateTime.Now;
         }
         catch
         {
             _workOrderLoadFailed = true;
-            _currentWorkOrder = null;
-            _currentProduced = null;
-            _currentOk = null;
-            _currentNg = null;
-            _workOrderProgressFailed = false;
+            if (!_workOrderAvailable)
+            {
+                _currentWorkOrder = null;
+                _currentProduced = null;
+                _currentOk = null;
+                _currentNg = null;
+                _workOrderProgressFailed = false;
+            }
         }
         finally
         {
@@ -1149,29 +1182,6 @@ else
             _shiftStopText = stops.ByShift.FirstOrDefault(row => row.ShiftStart == rangeStart)?.Detail
                 ?? $"{TimeRangeScopeLabel}各站没有明显停顿";
 
-            // 工站 NG 图单独取数：它挂了不该把整班 KPI 一起判成失败。
-            try
-            {
-                _stationJudgements = await Reports.GetStationJudgementsAsync(rangeStart, rangeEnd, ct);
-                _stationCountsById.Clear();
-                foreach (var counts in _stationJudgements)
-                {
-                    _stationCountsById[counts.StationId] = counts;
-                }
-
-                _stationRecordTotal = _stationJudgements.Sum(item => item.Ok + item.Ng + item.None);
-                _stationJudgedTotal = _stationJudgements.Sum(item => item.Ok + item.Ng);
-                _stationNgUnavailable = false;
-            }
-            catch (OperationCanceledException)
-            {
-                return;
-            }
-            catch
-            {
-                ClearStationJudgements();
-            }
-
             BuildStationNgChart(_cachedStations);
             _shiftWindowText = rangeLabel;
             _shiftWindowStart = rangeStart;
@@ -1185,13 +1195,56 @@ else
         }
         catch
         {
-            // 读取失败时整组清空，UI 只显示「数据暂不可用」，不沿用上一轮数字。
-            ClearShiftStats();
+            // 刷新失败：已有成功结果则保留旧数字并标明时刻；从未成功则显示不可用，不能落成 0。
             _shiftError = true;
+            if (!_shiftAvailable)
+            {
+                ClearShiftStats();
+            }
         }
         finally
         {
             _shiftBusy = false;
+        }
+
+        await RefreshStationJudgementsAsync(rangeStart, rangeEnd);
+    }
+
+    private async Task RefreshStationJudgementsAsync(DateTime rangeStart, DateTime rangeEnd)
+    {
+        if (_disposed)
+        {
+            return;
+        }
+
+        try
+        {
+            var judgements = await Reports.GetStationJudgementsAsync(rangeStart, rangeEnd, _disposeCts.Token);
+            _stationJudgements = judgements;
+            _stationCountsById.Clear();
+            foreach (var counts in _stationJudgements)
+            {
+                _stationCountsById[counts.StationId] = counts;
+            }
+
+            _stationRecordTotal = _stationJudgements.Sum(item => item.Ok + item.Ng + item.None);
+            _stationJudgedTotal = _stationJudgements.Sum(item => item.Ok + item.Ng);
+            _stationNgUnavailable = false;
+            _stationNgError = false;
+            _stationNgFetchedAt = DateTime.Now;
+            BuildStationNgChart(_cachedStations);
+        }
+        catch (OperationCanceledException)
+        {
+            // 页面销毁时取消
+        }
+        catch
+        {
+            _stationNgError = true;
+            if (_stationNgUnavailable || _stationNgFetchedAt == DateTime.MinValue)
+            {
+                ClearStationJudgements();
+            }
         }
     }
 
@@ -1211,7 +1264,6 @@ else
         _shiftClearanceText = "";
         _shiftNgSourceText = "";
         _shiftStopText = "";
-        ClearStationJudgements();
     }
 
     private void ClearStationJudgements()
@@ -1223,8 +1275,9 @@ else
         _ngBars = [];
         _ngMax = 0;
         _ngTotal = 0;
-        _ngSummary = "统计暂不可用";
+        _ngSummary = "统计不可用";
         _stationNgUnavailable = true;
+        _stationNgError = true;
     }
 
     private void Refresh()
@@ -1453,14 +1506,10 @@ else
 
     /// <summary>「需关注」与顶部报警共用同一套判断，避免报警已响而工站不计入需关注。</summary>
     private bool IsAttention(StationRuntimeStatus station)
-        => station.State == StationRuntimeState.Fault
-           || station.DeviceState is StationDeviceState.Fault or StationDeviceState.EmergencyStop
-           || station.LiveDeviceAlarms.Any(a => a.Active)
-           || station.LastJudgement == Judgement.Ng
-           || station.LastTags.Any(tag => tag.OutOfLimit || tag.Warning || IsNoData(tag))
-           || !string.IsNullOrEmpty(station.LastError)
-           || (station.LastWriteBackAttempts > 0 && !station.LastWriteBackOk)
-           || OpenAlarmCount(station.StationId) > 0;
+        => DashboardStationAttention.NeedsAttention(
+            station,
+            OpenAlarmCount(station.StationId),
+            StationAlarms(station));
 
     private int OpenAlarmCount(int stationId)
         => _stationAlarmHints.TryGetValue(stationId, out var summary) ? summary.Count : 0;
@@ -1479,21 +1528,55 @@ else
             "unacknowledged" => alarms.Where(a => !_ackedAlarmKeys.Contains(a.Key)),
             _ => alarms
         };
-        _stationAlarmHints = LineAlarmStation.Summarize(alarms);
+        var mapped = new Dictionary<int, StationOpenAlarmSummary>();
+        foreach (var alarm in alarms)
+        {
+            var stationId = ResolveAlarmStationId(alarm);
+            if (stationId <= 0)
+            {
+                continue;
+            }
+
+            if (mapped.TryGetValue(stationId, out var existing))
+            {
+                mapped[stationId] = existing with { Count = existing.Count + 1 };
+                continue;
+            }
+
+            mapped[stationId] = new StationOpenAlarmSummary(stationId, 1, LineAlarmStation.ShortHint(alarm.Message));
+        }
+
+        _stationAlarmHints = mapped;
+    }
+
+    private IEnumerable<LineAlarm> StationAlarms(StationRuntimeStatus station)
+        => AlarmBoard.Current.Alarms.Where(alarm => ResolveAlarmStationId(alarm) == station.StationId);
+
+    private int ResolveAlarmStationId(LineAlarm alarm)
+    {
+        var stationId = LineAlarmStation.IdOf(alarm);
+        if (stationId > 0)
+        {
+            return stationId;
+        }
+
+        var code = LineAlarmStation.StationCodeOf(alarm);
+        if (string.IsNullOrWhiteSpace(code))
+        {
+            return 0;
+        }
+
+        return _orderedStations.FirstOrDefault(station =>
+            string.Equals(station.StationCode, code, StringComparison.OrdinalIgnoreCase))?.StationId ?? 0;
     }
 
     private async Task RefreshAckedAlarmsAsync()
     {
-        if (!string.Equals(_layout.AlarmFilter, "unacknowledged", StringComparison.Ordinal))
-        {
-            _ackedAlarmKeys.Clear();
-            return;
-        }
-
         var incidents = Services.GetService<IAlarmIncidents>();
         if (incidents is null)
         {
             _ackedAlarmKeys.Clear();
+            _recoveredUnownedCount = AlarmBoard.Current.Alarms.Count(DashboardStationAttention.IsRecoveredAlarm);
             return;
         }
 
@@ -1501,6 +1584,12 @@ else
         {
             var list = await incidents.ListAttentionAsync(_disposeCts.Token);
             _recoveredUnownedCount = list.Count(item => !item.StillActive && item.NeedsOwner);
+            if (!string.Equals(_layout.AlarmFilter, "unacknowledged", StringComparison.Ordinal))
+            {
+                _ackedAlarmKeys.Clear();
+                return;
+            }
+
             _ackedAlarmKeys = list
                 .Where(item => item.AcknowledgedAt is not null)
                 .Select(item => item.Key)
@@ -1513,6 +1602,10 @@ else
         catch
         {
             // 查询接手状态失败时保留上一轮结果，避免误隐藏未接手报警
+            if (_recoveredUnownedCount == 0)
+            {
+                _recoveredUnownedCount = AlarmBoard.Current.Alarms.Count(DashboardStationAttention.IsRecoveredAlarm);
+            }
         }
     }
 
@@ -1535,7 +1628,7 @@ else
         });
 
     private static bool IsNoData(StationLiveTag tag)
-        => tag.NumericValue is null && string.IsNullOrWhiteSpace(tag.TextValue);
+        => DashboardStationAttention.IsNoData(tag);
 
     private Task RetryShiftAsync() => RefreshShiftAsync(force: true);
 

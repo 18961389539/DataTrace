@@ -15,6 +15,10 @@ public class LineAlarmStationTests
         Assert.Equal(7, LineAlarmStation.IdOf("drift:7:9", LineAlarmKind.ProcessDrift));
         Assert.Equal(0, LineAlarmStation.IdOf("heartbeat", LineAlarmKind.HeartbeatStale));
         Assert.Equal(0, LineAlarmStation.IdOf("collection-age:OP10", LineAlarmKind.CollectionOverdue));
+        Assert.Equal("OP10", LineAlarmStation.StationCodeOf(new LineAlarm("collection-age:OP10", LineAlarmKind.CollectionOverdue, "超时")));
+        Assert.Equal("全线事项", LineAlarmStation.ScopeLabel(new LineAlarm("heartbeat", LineAlarmKind.HeartbeatStale, "心跳停止")));
+        Assert.Equal("OP10", LineAlarmStation.ScopeLabel(new LineAlarm("collection-age:OP10", LineAlarmKind.CollectionOverdue, "超时")));
+        Assert.Equal("工站 #7", LineAlarmStation.ScopeLabel(new LineAlarm("drift:7:9", LineAlarmKind.ProcessDrift, "漂移")));
     }
 
     [Fact]

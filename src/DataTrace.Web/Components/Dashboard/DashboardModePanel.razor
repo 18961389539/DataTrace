@@ -32,28 +32,28 @@
         </div>
     </div>
 
-    @* 三类异常明确分开显示：已恢复未接手 / 当前故障 / 质量风险 *@
+    @* 三类事项分开计数：待接手（含已恢复） / 运行故障 / 质量风险。已恢复待接手不计入当前故障。 *@
     <MudGrid Spacing="2" Class="mb-2">
         <MudItem xs="12" sm="4">
             <MudPaper Class="pa-2" Outlined="true" Elevation="0" data-bucket="recovered-unowned">
                 <div class="d-flex align-center justify-space-between">
-                    <MudText Typo="Typo.caption" Class="dt-muted">已恢复未接手</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">待接手事项</MudText>
                     <MudChip T="string" Size="Size.Small" Color="@(RecoveredUnownedCount > 0 ? Color.Warning : Color.Default)" Variant="Variant.Outlined">
                         @RecoveredUnownedCount 项
                     </MudChip>
                 </div>
-                <MudText Typo="Typo.caption">条件已恢复但仍待现场确认接手的报警</MudText>
+                <MudText Typo="Typo.caption">已恢复仍待接手，不计入当前运行故障</MudText>
             </MudPaper>
         </MudItem>
         <MudItem xs="12" sm="4">
             <MudPaper Class="pa-2" Outlined="true" Elevation="0" data-bucket="current-fault">
                 <div class="d-flex align-center justify-space-between">
-                    <MudText Typo="Typo.caption" Class="dt-muted">当前故障</MudText>
+                    <MudText Typo="Typo.caption" Class="dt-muted">运行故障</MudText>
                     <MudChip T="string" Size="Size.Small" Color="@(CurrentFaultCount > 0 ? Color.Error : Color.Success)" Variant="Variant.Outlined">
                         @CurrentFaultCount 项
                     </MudChip>
                 </div>
-                <MudText Typo="Typo.caption">PLC 断线、工站故障或未解除的过程/设备报警</MudText>
+                <MudText Typo="Typo.caption">当前仍在发生的 PLC 断线、工站故障或过程/设备报警</MudText>
             </MudPaper>
         </MudItem>
         <MudItem xs="12" sm="4">
@@ -64,7 +64,7 @@
                         @QualityRiskCount 项
                     </MudChip>
                 </div>
-                <MudText Typo="Typo.caption">连续 NG、点位超限/预警或待复核质量事件</MudText>
+                <MudText Typo="Typo.caption">上一件 NG、点位超限/预警、过程漂移或未配置判定；采集中仍保留</MudText>
             </MudPaper>
         </MudItem>
     </MudGrid>

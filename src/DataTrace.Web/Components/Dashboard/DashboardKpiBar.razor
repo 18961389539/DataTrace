@@ -2,11 +2,11 @@
 @using DataTrace.Domain
 @using DataTrace.Globalization
 
-@* KPI 独立成条：每个 KPI 都同时给出统计口径与样本数量；读取失败时显示「数据暂不可用」，不保留旧数字。 *@
+@* KPI 纵向层次：名称、数值、统计依据；首因和趋势放在辅助行。刷新失败保留上次成功数字并标明时刻。 *@
 <div class="dt-kpi-bar">
     @if (ShowOutput)
     {
-        <div class="dt-kpi-card">
+        <div class="dt-kpi-card" data-stats-group="shift" data-stats-state="@ShiftStatsState">
             <div class="dt-kpi-main">
                 <span class="dt-kpi-label">@(ScopeLabel)OK<InfoHint Topic="HelpTexts.TodayScope" /></span>
                 @if (ShiftAvailable)
@@ -15,20 +15,27 @@
                 }
                 else
                 {
-                    <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
+                    <span class="dt-kpi-value dt-kpi-value-unavailable">不可用</span>
                 }
             </div>
-            <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-                @(ShiftAvailable ? $"样本数量：{ScopeLabel}完成总数 {ShiftTotal} 件（已判定 {ShiftOk + ShiftNg} 件）" : "样本数量：数据暂不可用")
-            </span>
-            @if (!ShopFloor)
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：@(ScopeLabel)完成并判定为 OK 的件数</span>
-            }
+            <div class="dt-kpi-basis">
+                <span class="dt-kpi-hint dt-kpi-sample">
+                    @(ShiftAvailable ? $"样本数量：{ScopeLabel}完成总数 {ShiftTotal} 件（已判定 {ShiftOk + ShiftNg} 件）" : "样本数量：不可用")
+                </span>
+                @if (!ShopFloor)
+                {
+                    <span class="dt-kpi-hint dt-kpi-caliber">统计口径：@(ScopeLabel)完成并判定为 OK 的件数</span>
+                }
+                @if (ShiftAvailable)
+                {
+                    <span class="dt-kpi-hint">班次口径：@ShiftWindowText · 未判定 @ShiftNone</span>
+                }
+            </div>
             @if (ShiftAvailable)
             {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftWindowText · 未判定 @ShiftNone</span>
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftStopText <InfoHint Topic="HelpTexts.ShiftShortfall" /></span>
+                <div class="dt-kpi-aux">
+                    <span class="dt-kpi-hint">@ShiftStopText <InfoHint Topic="HelpTexts.ShiftShortfall" /></span>
+                </div>
             }
             <span class="dt-kpi-updated">@ShiftUpdatedText</span>
         </div>
@@ -36,7 +43,7 @@
 
     @if (ShowYield)
     {
-        <div class="dt-kpi-card">
+        <div class="dt-kpi-card" data-stats-group="shift" data-stats-state="@ShiftStatsState">
             <div class="dt-kpi-main">
                 <span class="dt-kpi-label">直通率<InfoHint Topic="HelpTexts.YieldRate" /></span>
                 @if (ShiftAvailable)
@@ -46,32 +53,36 @@
                 }
                 else
                 {
-                    <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
+                    <span class="dt-kpi-value dt-kpi-value-unavailable">不可用</span>
                 }
             </div>
-            <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-                @(ShiftAvailable ? $"样本数量：已判定 {ShiftOk + ShiftNg} 件" : "样本数量：数据暂不可用")
-            </span>
-            @if (!ShopFloor)
-            {
-                <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：OK ÷ (OK + NG)，未判定不计入分母</span>
-            }
+            <div class="dt-kpi-basis">
+                <span class="dt-kpi-hint dt-kpi-sample">
+                    @(ShiftAvailable ? $"样本数量：已判定 {ShiftOk + ShiftNg} 件" : "样本数量：不可用")
+                </span>
+                @if (!ShopFloor)
+                {
+                    <span class="dt-kpi-hint dt-kpi-caliber">统计口径：OK ÷ (OK + NG)，未判定不计入分母</span>
+                }
+            </div>
             @if (ShiftAvailable)
             {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftDragText</span>
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftNgSourceText <InfoHint Topic="HelpTexts.NgSource" /></span>
-                @if (!string.IsNullOrEmpty(ShiftSideText))
-                {
-                    <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftSideText</span>
-                }
-                @if (!string.IsNullOrEmpty(ShiftFirstNgText))
-                {
-                    <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftFirstNgText <InfoHint Topic="HelpTexts.FirstNgStation" /></span>
-                }
-                @if (!string.IsNullOrEmpty(ShiftClearanceText))
-                {
-                    <span class="dt-kpi-hint dt-kpi-hint-wide">@ShiftClearanceText <InfoHint Topic="HelpTexts.SpecClearance" /></span>
-                }
+                <div class="dt-kpi-aux">
+                    <span class="dt-kpi-hint">首因：@ShiftDragText</span>
+                    <span class="dt-kpi-hint">@ShiftNgSourceText <InfoHint Topic="HelpTexts.NgSource" /></span>
+                    @if (!string.IsNullOrEmpty(ShiftSideText))
+                    {
+                        <span class="dt-kpi-hint">趋势：@ShiftSideText</span>
+                    }
+                    @if (!string.IsNullOrEmpty(ShiftFirstNgText))
+                    {
+                        <span class="dt-kpi-hint">@ShiftFirstNgText <InfoHint Topic="HelpTexts.FirstNgStation" /></span>
+                    }
+                    @if (!string.IsNullOrEmpty(ShiftClearanceText))
+                    {
+                        <span class="dt-kpi-hint">@ShiftClearanceText <InfoHint Topic="HelpTexts.SpecClearance" /></span>
+                    }
+                </div>
             }
             <span class="dt-kpi-updated">@ShiftUpdatedText</span>
         </div>
@@ -79,12 +90,12 @@
 
     @if (ShowWorkOrder)
     {
-        <div class="dt-kpi-card">
+        <div class="dt-kpi-card" data-stats-group="workorder" data-stats-state="@WorkOrderStatsState">
             <div class="dt-kpi-main">
                 <span class="dt-kpi-label">当前工单<InfoHint Topic="HelpTexts.WorkOrderScope" /></span>
-            @if (WorkOrderLoadFailed)
+            @if (!WorkOrderAvailable)
             {
-                <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
+                <span class="dt-kpi-value dt-kpi-value-unavailable">不可用</span>
             }
             else if (CurrentWorkOrder is { } current)
             {
@@ -95,10 +106,11 @@
                 <span class="dt-kpi-value">无</span>
             }
         </div>
-        <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
-            @if (WorkOrderLoadFailed)
+        <div class="dt-kpi-basis">
+        <span class="dt-kpi-hint dt-kpi-sample">
+            @if (!WorkOrderAvailable)
             {
-                <span>样本数量：数据暂不可用</span>
+                <span>样本数量：不可用</span>
             }
             else if (CurrentWorkOrder is null)
             {
@@ -115,32 +127,39 @@
         </span>
         @if (!ShopFloor)
         {
-            <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：当前工单；进度自设为当前起按工单型号统计</span>
+            <span class="dt-kpi-hint dt-kpi-caliber">统计口径：当前工单；进度自设为当前起按工单型号统计</span>
         }
-        @if (WorkOrderLoadFailed)
+        </div>
+        <div class="dt-kpi-aux">
+        @if (!WorkOrderAvailable)
         {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">工单档案读取失败，稍后自动重试</span>
+            <span class="dt-kpi-hint">工单档案读取失败，请重试</span>
+        }
+        else if (WorkOrderLoadFailed)
+        {
+            <span class="dt-kpi-hint">工单档案刷新失败，以下为上次成功结果</span>
         }
         else if (CurrentWorkOrder is { } currentWorkOrder)
         {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">
+            <span class="dt-kpi-hint">
                 @WorkOrderModelText
                 · @(currentWorkOrder.Recipe?.Name ?? "未指定型号")
                 · 计划 @(currentWorkOrder.PlannedQuantity?.ToString() ?? "—") 件
             </span>
             @if (WorkOrderModelMismatchText is { } mismatchText)
             {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">注意：@mismatchText</span>
+                <span class="dt-kpi-hint">注意：@mismatchText</span>
             }
             @if (WorkOrderProgressText is { } progressText)
             {
-                <span class="dt-kpi-hint dt-kpi-hint-wide">@progressText <InfoHint Topic="HelpTexts.WorkOrderProgress" /></span>
+                <span class="dt-kpi-hint">@progressText <InfoHint Topic="HelpTexts.WorkOrderProgress" /></span>
             }
         }
         else
         {
-            <span class="dt-kpi-hint dt-kpi-hint-wide">未指定当前工单（在工单管理里点「设为当前」）</span>
+            <span class="dt-kpi-hint">未指定当前工单（在工单管理里点「设为当前」）</span>
         }
+        </div>
         @if (!ShopFloor)
         {
             <MudButton Size="Size.Small" Variant="Variant.Text" Color="Color.Primary"
@@ -154,27 +173,29 @@
 
     @if (ShowStationNg)
     {
-        <div class="dt-kpi-card dt-kpi-card-chart">
+        <div class="dt-kpi-card dt-kpi-card-chart" data-stats-group="station-ng" data-stats-state="@StationNgStatsState">
             <div class="dt-kpi-main">
                 <span class="dt-kpi-label">@(ScopeLabel) NG<InfoHint Topic="HelpTexts.StationNg" /></span>
                 @if (StationNgUnavailable)
                 {
-                    <span class="dt-kpi-value dt-kpi-value-unavailable">数据暂不可用</span>
+                    <span class="dt-kpi-value dt-kpi-value-unavailable">不可用</span>
                 }
                 else
                 {
                     <span class="dt-kpi-value dt-kpi-value-alert">@NgTotal</span>
                 }
             </div>
-            <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-sample">
+            <div class="dt-kpi-basis">
+            <span class="dt-kpi-hint dt-kpi-sample">
                 @(StationNgUnavailable
-                    ? "样本数量：数据暂不可用"
+                    ? "样本数量：不可用"
                     : $"样本数量：{ScopeLabel}工站记录 {StationRecordTotal} 条（已判定 {StationJudgedTotal} 条）")
             </span>
             @if (!ShopFloor)
             {
-                <span class="dt-kpi-hint dt-kpi-hint-wide dt-kpi-caliber">统计口径：@(ScopeLabel)各工站判定为 NG 的记录数；同一件在多个工站 NG 分别计数</span>
+                <span class="dt-kpi-hint dt-kpi-caliber">统计口径：@(ScopeLabel)各工站判定为 NG 的记录数；同一件在多个工站 NG 分别计数</span>
             }
+            </div>
             @if (!StationNgUnavailable && NgBars.Count > 0)
             {
                 <div class="dt-kpi-chart dt-ng-chart" role="img" aria-label="@($"按工站 NG 数量：{NgSummary}")">
@@ -194,7 +215,9 @@
                     }
                 </div>
             }
-            <span class="dt-kpi-hint dt-kpi-hint-wide">@(StationNgUnavailable ? "统计暂不可用" : NgSummary)</span>
+            <div class="dt-kpi-aux">
+                <span class="dt-kpi-hint">@(StationNgUnavailable ? "统计不可用" : NgSummary)</span>
+            </div>
             @if (!ShopFloor)
             {
                 <MudStack Row="true" Spacing="2" Class="w-100">
@@ -208,17 +231,17 @@
                     </MudButton>
                 </MudStack>
             }
-            <span class="dt-kpi-updated">@ShiftUpdatedText</span>
+            <span class="dt-kpi-updated">@StationNgUpdatedText</span>
         </div>
     }
 </div>
 
-@if (ShiftError)
+@if (ShiftError || StationNgError)
 {
     <MudAlert Severity="Severity.Error" Dense="true" Variant="Variant.Outlined" Class="dt-kpi-error mb-3"
               role="status" aria-live="polite">
         <MudStack Row="true" AlignItems="AlignItems.Center" Spacing="2" Class="flex-wrap">
-            <span>统计更新失败，数据暂不可用。</span>
+            <span>@ShiftFailureMessage</span>
             <MudButton Size="Size.Small" Variant="Variant.Outlined" Color="Color.Error"
                        Disabled="@ShiftBusy" OnClick="OnRetryShift">
                 @(ShiftBusy ? "正在重试" : "重试统计")
@@ -259,10 +282,12 @@ else
     [Parameter] public string ShiftUpdatedText { get; set; } = "";
     [Parameter] public bool ShiftBusy { get; set; }
     [Parameter] public bool ShiftError { get; set; }
+    [Parameter] public string ShiftFailedAtText { get; set; } = "";
     [Parameter] public EventCallback OnRetryShift { get; set; }
 
     [Parameter] public WorkOrder? CurrentWorkOrder { get; set; }
     [Parameter] public bool WorkOrderLoadFailed { get; set; }
+    [Parameter] public bool WorkOrderAvailable { get; set; }
     [Parameter] public int? CurrentProduced { get; set; }
     [Parameter] public string WorkOrderModelText { get; set; } = "—";
     [Parameter] public string? WorkOrderModelMismatchText { get; set; }
@@ -270,6 +295,8 @@ else
     [Parameter] public string WorkOrderUpdatedText { get; set; } = "";
 
     [Parameter] public bool StationNgUnavailable { get; set; }
+    [Parameter] public bool StationNgError { get; set; }
+    [Parameter] public string StationNgUpdatedText { get; set; } = "";
     [Parameter] public int NgTotal { get; set; }
     [Parameter] public int NgMax { get; set; }
     [Parameter] public int StationRecordTotal { get; set; }
@@ -278,6 +305,33 @@ else
     [Parameter] public IReadOnlyList<StationJudgementCount> NgBars { get; set; } = [];
     [Parameter] public string StationSearch { get; set; } = "";
     [Parameter] public EventCallback<string> OnToggleNgBar { get; set; }
+
+    private string ShiftStatsState => !ShiftAvailable ? "unavailable" : ShiftError ? "stale" : "fresh";
+    private string WorkOrderStatsState => !WorkOrderAvailable ? "unavailable" : WorkOrderLoadFailed ? "stale" : "fresh";
+    private string StationNgStatsState => StationNgUnavailable ? "unavailable" : StationNgError ? "stale" : "fresh";
+
+    private string ShiftFailureMessage
+    {
+        get
+        {
+            if (ShiftAvailable && !string.IsNullOrEmpty(ShiftFailedAtText))
+            {
+                return $"统计更新失败，以下为 {ShiftFailedAtText} 的结果";
+            }
+
+            if (!ShiftAvailable && ShiftError)
+            {
+                return "统计更新失败，统计不可用";
+            }
+
+            if (!StationNgUnavailable && StationNgError)
+            {
+                return StationNgUpdatedText;
+            }
+
+            return "统计更新失败，统计不可用";
+        }
+    }
 
     private int NgBarHeight(int count)
         => NgMax <= 0 ? 4 : Math.Max(4, (int)Math.Round(count * 56.0 / NgMax));

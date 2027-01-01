@@ -48,7 +48,7 @@
                     <ul>
                         @foreach (var alarm in TopActiveAlarms)
                         {
-                            <li>@alarm.Message</li>
+                            <li>@alarm.Message <span class="dt-alarm-scope">@AlarmScopeText(alarm)</span></li>
                         }
                         @if (RemainingActiveCount > 0)
                         {
@@ -70,7 +70,7 @@
                     <ul>
                         @foreach (var alarm in TopRecoveredAlarms)
                         {
-                            <li>@DisplayMessage(alarm)</li>
+                            <li>@DisplayMessage(alarm) <span class="dt-alarm-scope">@AlarmScopeText(alarm)</span></li>
                         }
                         @if (RemainingRecoveredCount > 0)
                         {
@@ -210,6 +210,12 @@
         => IsRecovered(alarm)
             ? alarm.Message[..^RecoveredSuffix.Length].TrimEnd()
             : alarm.Message;
+
+    private static string AlarmScopeText(LineAlarm alarm)
+    {
+        var scope = LineAlarmStation.ScopeLabel(alarm);
+        return scope == "全线事项" ? "全线事项" : $"工站 {scope}";
+    }
 
     public void Dispose()
     {

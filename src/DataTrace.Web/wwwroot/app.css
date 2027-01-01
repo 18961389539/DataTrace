@@ -1534,9 +1534,10 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
    两个类同名过，后定义会整段盖掉前者，把报表页的 caption 统计行也套成灰底胶囊。 */
 .dt-kpi-card {
     display: flex;
-    flex-wrap: wrap;
-    align-items: flex-start;
-    gap: 8px;
+    flex-direction: column;
+    flex-wrap: nowrap;
+    align-items: stretch;
+    gap: 6px;
     min-width: 0;
     background: var(--mud-palette-action-default-hover);
     border-radius: var(--dt-radius);
@@ -1629,9 +1630,10 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
 
 .dt-ng-bar-label {
     max-width: 100%;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    white-space: nowrap;
+    overflow: visible;
+    text-overflow: clip;
+    white-space: normal;
+    overflow-wrap: anywhere;
     font-size: 0.6875rem;
     line-height: 1.2;
     color: var(--mud-palette-text-secondary);
@@ -1662,7 +1664,8 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     font-size: 0.8125rem;
     color: var(--mud-palette-text-secondary);
     margin-bottom: 0;
-    white-space: nowrap;
+    white-space: normal;
+    overflow-wrap: anywhere;
 }
 
 .dt-kpi-value {
@@ -1697,9 +1700,18 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
     white-space: normal;
 }
 
-/* KPI 解释属于数值的一部分，单独换行，不能缩成无意义的省略字头。 */
+/* KPI 解释属于数值的一部分，纵向铺开，不能缩成无意义的省略字头。 */
+.dt-kpi-basis,
+.dt-kpi-aux {
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    min-width: 0;
+}
+
 .dt-kpi-hint {
-    flex: 1 0 100%;
+    flex: 0 0 auto;
+    width: 100%;
     min-width: 0;
     overflow: visible;
     text-overflow: clip;
@@ -1711,10 +1723,18 @@ html.dt-theme-dark .mud-navmenu .mud-nav-link.active:hover {
 }
 
 .dt-kpi-updated {
-    flex: 1 0 100%;
+    width: 100%;
     color: var(--mud-palette-text-secondary);
     font-size: 0.6875rem;
     font-variant-numeric: tabular-nums;
+    white-space: normal;
+    overflow-wrap: anywhere;
+}
+
+.dt-alarm-scope {
+    margin-left: 6px;
+    color: var(--mud-palette-text-secondary);
+    font-size: 0.75rem;
 }
 
 .dt-kpi-refresh {

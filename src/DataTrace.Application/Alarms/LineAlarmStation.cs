@@ -3,7 +3,15 @@ namespace DataTrace.Application.Alarms;
 /// <summary>从报警 Key / Kind 解析工站 Id，看板与设备报警页共用。</summary>
 public static class LineAlarmStation
 {
-    public static int IdOf(LineAlarm alarm) => IdOf(alarm.Key, alarm.Kind);
+    public static int IdOf(LineAlarm alarm)
+    {
+        if (alarm.StationId is int stationId && stationId > 0)
+        {
+            return stationId;
+        }
+
+        return IdOf(alarm.Key, alarm.Kind);
+    }
 
     public static int IdOf(string key, LineAlarmKind kind)
     {
@@ -12,12 +20,64 @@ public static class LineAlarmStation
             return StationCustomAlarmRules.StationIdOf(key);
         }
 
+        if (kind is LineAlarmKind.DualStorageFailure)
+        {
+            return ParsePositiveId(key);
+        }
+
         if (kind is not (LineAlarmKind.ConsecutiveNg or LineAlarmKind.ConsecutiveWarning or LineAlarmKind.ProcessDrift
             or LineAlarmKind.StationFault or LineAlarmKind.ConsecutiveProcess or LineAlarmKind.MemoryHold))
         {
             return 0;
         }
 
+        return ParsePositiveId(key);
+    }
+
+    /// <summary>采集超时等按工站编码落键的报警，解析出工站编号。</summary>
+    public static string? StationCodeOf(LineAlarm alarm)
+    {
+        if (alarm.Kind == LineAlarmKind.CollectionOverdue)
+        {
+            var parts = alarm.Key.Split(':');
+            return parts.Length >= 2 && !string.IsNullOrWhiteSpace(parts[1]) ? parts[1] : null;
+        }
+
+        return null;
+    }
+
+    /// <summary>报警归属：能对应工站就返回工站标识，否则明确标为全线事项。</summary>
+    public static string ScopeLabel(LineAlarm alarm, Func<int, string?>? stationCodeById = null, Func<string, int>? stationIdByCode = null)
+    {
+        var stationId = IdOf(alarm);
+        if (stationId <= 0)
+        {
+            var code = StationCodeOf(alarm);
+            if (!string.IsNullOrWhiteSpace(code) && stationIdByCode is not null)
+            {
+                stationId = stationIdByCode(code);
+            }
+
+            if (stationId <= 0 && !string.IsNullOrWhiteSpace(code))
+            {
+                return code;
+            }
+        }
+
+        if (stationId > 0)
+        {
+            var code = stationCodeById?.Invoke(stationId);
+            return string.IsNullOrWhiteSpace(code) ? $"工站 #{stationId}" : code;
+        }
+
+        return "全线事项";
+    }
+
+    public static bool IsLineWide(LineAlarm alarm, Func<string, int>? stationIdByCode = null)
+        => ScopeLabel(alarm, stationIdByCode: stationIdByCode) == "全线事项";
+
+    private static int ParsePositiveId(string key)
+    {
         var parts = key.Split(':');
         return parts.Length >= 2 && int.TryParse(parts[1], out var id) && id > 0 ? id : 0;
     }

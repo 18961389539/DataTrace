@@ -1,5 +1,5 @@
 @* 整线汇总：先回答整条线现在怎么样，再往下看 KPI 与逐站卡片。
-   报告类指标读取失败时统一显示「数据暂不可用」，绝不沿用上一轮数字。 *@
+   统计刷新失败时保留上次成功数字并标明时刻；从未成功则显示不可用。 *@
 <section class="dt-line-summary" aria-label="整线汇总">
     <div class="dt-line-summary-head">
         <div class="dt-line-summary-title">
@@ -7,7 +7,7 @@
             <span class="dt-line-data-state dt-line-data-state--@LineDataStateClass"
                   aria-label="@($"整线数据状态：{LineDataStateLabel}")">数据状态：@LineDataStateLabel</span>
         </div>
-        <span class="dt-line-updated" role="status" aria-live="polite">@DataUpdatedText</span>
+        <span class="dt-line-updated @(ShiftStale ? "dt-line-updated-stale" : null)" role="status" aria-live="polite">@DataUpdatedText</span>
     </div>
     <div class="dt-line-metrics">
         <div class="dt-line-metric">
@@ -18,7 +18,7 @@
             }
             else
             {
-                <span class="dt-line-metric-value dt-line-metric-unavailable">数据暂不可用</span>
+                <span class="dt-line-metric-value dt-line-metric-unavailable">不可用</span>
             }
             <span class="dt-line-metric-hint">@(ScopeLabel)完成件数（含未判定）</span>
         </div>
@@ -70,6 +70,7 @@
     [Parameter] public string DataUpdatedText { get; set; } = "";
     [Parameter] public string ScopeLabel { get; set; } = "本班";
     [Parameter] public bool ShiftAvailable { get; set; }
+    [Parameter] public bool ShiftStale { get; set; }
     [Parameter] public int ShiftTotal { get; set; }
     [Parameter] public int RunningStationCount { get; set; }
     [Parameter] public int TotalStationCount { get; set; }

@@ -54,12 +54,13 @@ public class DashboardWorkspaceModeTests : BunitContext
                 .Add(x => x.TotalStationCount, 9));
 
             var markup = cut.Markup;
-            Assert.Contains("已恢复未接手", markup);
+            Assert.Contains("待接手事项", markup);
             Assert.Contains("2 项", markup);
-            Assert.Contains("当前故障", markup);
+            Assert.Contains("运行故障", markup);
             Assert.Contains("3 项", markup);
             Assert.Contains("质量风险", markup);
             Assert.Contains("4 项", markup);
+            Assert.Contains("已恢复仍待接手，不计入当前运行故障", markup);
         }
     }
 }

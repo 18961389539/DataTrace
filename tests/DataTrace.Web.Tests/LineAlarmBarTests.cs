@@ -42,7 +42,29 @@ public class LineAlarmBarTests : WebTestBase
         Assert.Contains("当前仍在发生（1）", cut.Find("#dt-alarm-details").TextContent);
         Assert.Contains("已恢复，待接手（1）", cut.Find("#dt-alarm-details").TextContent);
         Assert.Contains("工站 OP30 采集故障：PLC 无响应。", cut.Find("#dt-alarm-details").TextContent);
+        Assert.Contains("工站 #1", cut.Find("#dt-alarm-details").TextContent);
+        Assert.Contains("工站 #2", cut.Find("#dt-alarm-details").TextContent);
         Assert.DoesNotContain("已恢复，仍待接手", cut.Find("#dt-alarm-details").TextContent);
+    }
+
+    [Fact]
+    public void Expanded_details_mark_line_wide_alarms_and_station_scope()
+    {
+        var board = new LineAlarmBoard();
+        board.Replace(new LineAlarmSnapshot(
+        [
+            new LineAlarm("heartbeat", LineAlarmKind.HeartbeatStale, "采集心跳已停止。"),
+            new LineAlarm("drift:8:1", LineAlarmKind.ProcessDrift, "工站 ST008 点位温度过程漂移"),
+            new LineAlarm("collection-age:ST009", LineAlarmKind.CollectionOverdue, "工站 ST009 采集任务超时")
+        ]));
+        Context.Services.AddSingleton<ILineAlarmBoard>(board);
+
+        var cut = Context.Render<LineAlarmBar>();
+        ClickButton(cut, "展开详情");
+        var details = cut.Find("#dt-alarm-details").TextContent;
+        Assert.Contains("全线事项", details);
+        Assert.Contains("工站 #8", details);
+        Assert.Contains("工站 ST009", details);
     }
 
     [Fact]
