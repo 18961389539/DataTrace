@@ -355,16 +355,18 @@ public partial class TagEditDialogTests : WebTestBase
         await modeSelect.InvokeAsync(
             () => modeSelect.Instance.ValueChanged.InvokeAsync(TagEvaluationMode.StatusCodeMap));
         ClickDialogButton(provider, "填入示例");
+        provider.WaitForAssertion(() => Assert.Equal(6, provider.FindAll("input[aria-label=状态码值]").Count));
 
-        // 把第二行（1）的码值改成与第一行（0）重复。
-        var codeInputs = provider.FindAll("input[aria-label=状态码值]");
-        codeInputs[1].Change("0");
+        // 把第二行（1）的码值改成与第一行（0）重复。每次改值前重新查找，避免点到重绘前的旧输入框。
+        provider.FindAll("input[aria-label=状态码值]")[1].Change("0");
+        provider.WaitForAssertion(() =>
+            Assert.Equal("0", provider.FindAll("input[aria-label=状态码值]")[1].GetAttribute("value")));
 
         provider.Find(".dt-tag-editor-ignored-confirm input[type=checkbox]").Change(true);
         ClickDialogButton(provider, "保存并下发");
 
         AssertStillOpen(reference);
-        Assert.Contains("重复", provider.Markup);
+        provider.WaitForAssertion(() => Assert.Contains("重复", provider.Markup));
     }
 
     [Fact]
