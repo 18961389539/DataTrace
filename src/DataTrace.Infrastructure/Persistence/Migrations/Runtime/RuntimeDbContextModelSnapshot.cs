@@ -172,6 +172,8 @@ namespace DataTrace.Infrastructure.Persistence.Migrations.Runtime
 
                     b.HasIndex("TriggerTime", "Id");
 
+                    b.HasIndex("DurationMs", "Id");
+
                     b.HasIndex("WorkOrderId", "TriggerTime");
 
                     b.HasIndex("PalletCode", "StationId", "SerialNo")

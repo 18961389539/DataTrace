@@ -61,8 +61,17 @@ public class QueryPlanAndScaleEnhancementTests
             var factory = new RuntimeDbFactory(runtimeDir, archiveRoot: archiveDir);
             await using (var hot = factory.Open("202612"))
             {
+                var hotSession = new PalletSession
+                {
+                    SerialNo = "SN-HOT-1",
+                    PalletCode = "P001",
+                    StartTime = new DateTime(2026, 12, 1, 10, 0, 0, DateTimeKind.Utc)
+                };
+                hot.PalletSessions.Add(hotSession);
+                await hot.SaveChangesAsync();
                 hot.CollectRecords.Add(new CollectRecord
                 {
+                    PalletSessionId = hotSession.Id,
                     StationId = 1,
                     StationCode = "ST01",
                     PalletCode = "P001",
@@ -78,8 +87,17 @@ public class QueryPlanAndScaleEnhancementTests
 
             await using (var coldSeed = factory.Open("202401"))
             {
+                var coldSession = new PalletSession
+                {
+                    SerialNo = "SN-COLD-1",
+                    PalletCode = "P002",
+                    StartTime = new DateTime(2024, 1, 1, 10, 0, 0, DateTimeKind.Utc)
+                };
+                coldSeed.PalletSessions.Add(coldSession);
+                await coldSeed.SaveChangesAsync();
                 coldSeed.CollectRecords.Add(new CollectRecord
                 {
+                    PalletSessionId = coldSession.Id,
                     StationId = 1,
                     StationCode = "ST01",
                     PalletCode = "P002",

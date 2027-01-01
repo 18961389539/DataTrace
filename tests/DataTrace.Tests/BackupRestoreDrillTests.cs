@@ -325,9 +325,12 @@ public class RestoreDrillTests
         using var workspace = new TempWorkspace();
         var paths = new DataRootPaths(workspace.Path("data"));
         Directory.CreateDirectory(paths.RuntimeDirectory);
+        Directory.CreateDirectory(paths.SpoolDirectory);
         await SeedConfigDatabaseAsync(paths.ConfigDbPath);
         await SeedRuntimeAndFilesAsync(paths);
-        await File.WriteAllTextAsync(Path.Combine(paths.SpoolDirectory, "pending.spool.json"), "{}");
+        await File.WriteAllTextAsync(
+            Path.Combine(paths.SpoolDirectory, "pending.spool.json"),
+            """{"MonthKey":"202609","Record":{"SerialNo":"S-SPOOL","PalletCode":"P-SPOOL","StationId":7,"StationCode":"ST007"},"Curves":[]}""");
 
         // 生成独立 HMAC 密钥环（位于 DataRoot 之外）
         var keyFile = workspace.Path("secrets", "backup-signing-keys.json");

@@ -1,3 +1,4 @@
+using System.Linq;
 using DataTrace.Application.Alarms;
 using DataTrace.Application.Diagnostics;
 using DataTrace.Application.Reporting;
@@ -1062,6 +1063,10 @@ public interface ISpoolStore
     Task<IReadOnlyList<(string FileName, CollectSaveRequest Request)>> ListAsync(CancellationToken cancellationToken = default);
     /// <summary>只反序列化有限页的最早缓存，避免大积压一次性载入所有曲线载荷。</summary>
     Task<IReadOnlyList<(string FileName, CollectSaveRequest Request)>> ListPageAsync(int skip, int take, CancellationToken cancellationToken = default);
+
+    /// <summary>只列缓存文件名，不反序列化请求和曲线。补传按文件名再逐条读取。</summary>
+    async Task<IReadOnlyList<string>> ListFileNamesAsync(CancellationToken cancellationToken = default)
+        => (await ListAsync(cancellationToken).ConfigureAwait(false)).Select(item => item.FileName).ToList();
     Task<bool> HasMonthEntriesAsync(string monthKey, CancellationToken cancellationToken = default);
     Task<bool> HasPendingForStationAsync(int stationId, CancellationToken cancellationToken = default);
     Task DeleteAsync(string fileName, CancellationToken cancellationToken = default);

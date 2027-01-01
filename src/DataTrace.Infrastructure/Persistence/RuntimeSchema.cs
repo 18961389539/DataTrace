@@ -8,7 +8,7 @@ namespace DataTrace.Infrastructure.Persistence;
 /// </summary>
 public static class RuntimeSchema
 {
-    public const int CurrentVersion = 24;
+    public const int CurrentVersion = 25;
 
     /// <summary>确保版本表存在，并把当前库标成 <see cref="CurrentVersion"/>。</summary>
     public static void StampCurrent(RuntimeDbContext ctx)

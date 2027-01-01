@@ -130,10 +130,11 @@ public sealed class DatabaseInventoryService : IDatabaseInventoryService
                     cancellationToken).ConfigureAwait(false);
                 if (values is { Length: >= 4 })
                 {
-                    earliestLocal = ParseDateTime(values[0], DateTimeKind.Unspecified);
-                    latestLocal = ParseDateTime(values[1], DateTimeKind.Unspecified);
-                    earliestUtc = ParseDateTime(values[2], DateTimeKind.Utc);
-                    latestUtc = ParseDateTime(values[3], DateTimeKind.Utc);
+                    // 统一时间模型下落库值已是 UTC；清单同时给出 UTC 时刻，避免宿主时区把 Kind 读歪。
+                    earliestUtc = ParseDateTime(values[2], DateTimeKind.Utc) ?? ParseDateTime(values[0], DateTimeKind.Utc);
+                    latestUtc = ParseDateTime(values[3], DateTimeKind.Utc) ?? ParseDateTime(values[1], DateTimeKind.Utc);
+                    earliestLocal = earliestUtc;
+                    latestLocal = latestUtc;
                 }
             }
 

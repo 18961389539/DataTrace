@@ -207,9 +207,11 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
             return [];
         }
 
+        // 逐文件读取：调用方若仍要完整清单，峰值也只叠加已读条目，不再额外复制整队曲线。
         var result = new List<(string, CollectSaveRequest)>();
         foreach (var file in PayloadFiles())
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var request = await ReadPayloadAsync(file, cancellationToken).ConfigureAwait(false);
             if (request is not null)
             {
@@ -218,6 +220,18 @@ public sealed class FileSpoolStore : ISpoolStore, IStorageUsageStore
         }
 
         return result;
+    }
+
+    public Task<IReadOnlyList<string>> ListFileNamesAsync(CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (!Directory.Exists(_root))
+        {
+            return Task.FromResult<IReadOnlyList<string>>([]);
+        }
+
+        IReadOnlyList<string> names = PayloadFiles().Select(Path.GetFileName).Where(name => name is not null).Cast<string>().ToList();
+        return Task.FromResult(names);
     }
 
     public async Task<IReadOnlyList<(string FileName, CollectSaveRequest Request)>> ListPageAsync(

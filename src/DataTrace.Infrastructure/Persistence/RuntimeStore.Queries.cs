@@ -17,6 +17,7 @@ partial class RuntimeStore
     private const int QueryCountCacheCapacity = 512;
     private sealed record QueryCursor(int Version, CollectSortField SortBy, bool Descending, string SortValue, bool IsNull,
         long Id, string MonthKey, string FilterKey, string ScopeId);
+    private sealed record QueryMonthStats(string Month, int Count, DateTime TimeBoundary, int? DurationBoundary);
 
     /// <summary>Matches SQLite's default BINARY text collation, which compares UTF-8 bytes.</summary>
     private sealed class SqliteBinaryStringComparer : IComparer<string?>
@@ -144,7 +145,7 @@ partial class RuntimeStore
             var cachedTotal = _factory.TryGetQueryTotal(cacheKey, generation, QueryCountCacheTtl, out var totalCount);
             if (!cachedTotal) totalCount = 0;
 
-            var statsAggregation = await _queries.AggregateAsync<(string Month, int Count, DateTime Boundary)>(
+            var statsAggregation = await _queries.AggregateAsync<QueryMonthStats>(
                 "collect.query.stats",
                 async (db, month, ct) =>
                 {
@@ -155,10 +156,23 @@ partial class RuntimeStore
                         return [];
                     }
 
-                    var boundary = desc
+                    var timeBoundary = desc
                         ? await filtered.MaxAsync(x => (DateTime?)x.TriggerTime, ct).ConfigureAwait(false)
                         : await filtered.MinAsync(x => (DateTime?)x.TriggerTime, ct).ConfigureAwait(false);
-                    return boundary is null ? [] : [(month, count, boundary.Value)];
+                    if (timeBoundary is null)
+                    {
+                        return [];
+                    }
+
+                    int? durationBoundary = null;
+                    if (request.SortBy == CollectSortField.DurationMs)
+                    {
+                        durationBoundary = desc
+                            ? await filtered.MaxAsync(x => (int?)x.DurationMs, ct).ConfigureAwait(false)
+                            : await filtered.MinAsync(x => (int?)x.DurationMs, ct).ConfigureAwait(false);
+                    }
+
+                    return [new QueryMonthStats(month, count, timeBoundary.Value, durationBoundary)];
                 },
                 token).ConfigureAwait(false);
             issues.AddRange(statsAggregation.Report.Issues);
@@ -217,8 +231,8 @@ partial class RuntimeStore
                 // 剪枝只在"下一个库的边界严格晚于窗口末端"时生效，边界相等继续取：宁可多读，
                 // 绝不裁掉可能进窗口的数据 —— 深分页错行比慢更不可接受。
                 var ordered = desc
-                    ? stats.OrderByDescending(s => s.Boundary).ToList()
-                    : stats.OrderBy(s => s.Boundary).ToList();
+                    ? stats.OrderByDescending(s => s.TimeBoundary).ToList()
+                    : stats.OrderBy(s => s.TimeBoundary).ToList();
                 for (var i = 0; i < ordered.Count; i++)
                 {
                     candidates.AddRange(await FetchSafeAsync(ordered[i].Month, cursorMode ? cursor : null).ConfigureAwait(false));
@@ -230,7 +244,37 @@ partial class RuntimeStore
                     var windowEnd = ApplySort(candidates, request)
                         .ElementAt(perMonthTake - 1)
                         .Record.TriggerTime;
-                    var nextBoundary = ordered[i + 1].Boundary;
+                    var nextBoundary = ordered[i + 1].TimeBoundary;
+                    if (desc ? nextBoundary < windowEnd : nextBoundary > windowEnd)
+                    {
+                        break;
+                    }
+                }
+            }
+            else if (request.SortBy == CollectSortField.DurationMs)
+            {
+                // 耗时排序与时间排序同一套剪枝：各库耗时区间不重叠时，深分页只需读窗口所在的少数月库。
+                // 边界相等时继续取，避免并列耗时被裁掉。没有耗时边界的库仍全部读取。
+                var ordered = desc
+                    ? stats.OrderByDescending(s => s.DurationBoundary ?? int.MinValue).ToList()
+                    : stats.OrderBy(s => s.DurationBoundary ?? int.MaxValue).ToList();
+                for (var i = 0; i < ordered.Count; i++)
+                {
+                    candidates.AddRange(await FetchSafeAsync(ordered[i].Month, cursorMode ? cursor : null).ConfigureAwait(false));
+                    if (candidates.Count < perMonthTake || i + 1 >= ordered.Count)
+                    {
+                        continue;
+                    }
+
+                    var windowEnd = ApplySort(candidates, request)
+                        .ElementAt(perMonthTake - 1)
+                        .Record.DurationMs;
+                    var nextBoundary = ordered[i + 1].DurationBoundary;
+                    if (nextBoundary is null)
+                    {
+                        continue;
+                    }
+
                     if (desc ? nextBoundary < windowEnd : nextBoundary > windowEnd)
                     {
                         break;
@@ -239,11 +283,11 @@ partial class RuntimeStore
             }
             else
             {
-                // 非时间排序（流水号/耗时等）：每库按同一全序各取前 N 再归并；有游标时先在库侧
+                // 非时间排序（流水号等）：每库按同一全序各取前 N 再归并；有游标时先在库侧
                 // 应用复合边界后取局部前 N，因此深翻页工作量不随页码线性增加。
-                foreach (var (month, _, _) in stats)
+                foreach (var monthStats in stats)
                 {
-                    candidates.AddRange(await FetchSafeAsync(month, cursorMode ? cursor : null).ConfigureAwait(false));
+                    candidates.AddRange(await FetchSafeAsync(monthStats.Month, cursorMode ? cursor : null).ConfigureAwait(false));
                 }
             }
 

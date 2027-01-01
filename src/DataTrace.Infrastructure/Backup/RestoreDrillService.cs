@@ -511,12 +511,12 @@ public sealed class RestoreDrillService : IRestoreDrillService
                     return (false, $"配置库 ActiveSessions 引用了缺失的月库：{string.Join(", ", missingActiveMonths)}");
                 }
 
-                if (await TableExistsAsync(config, "MesOutboxItems", cancellationToken).ConfigureAwait(false))
+                if (await TableExistsAsync(config, "MesOutbox", cancellationToken).ConfigureAwait(false))
                 {
                     mesOutboxIncluded = true;
-                    mesOutboxTotalCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems";""", cancellationToken).ConfigureAwait(false);
-                    mesOutboxPendingCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
-                    mesOutboxDeadLetterCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
+                    mesOutboxTotalCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutbox";""", cancellationToken).ConfigureAwait(false);
+                    mesOutboxPendingCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutbox" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
+                    mesOutboxDeadLetterCount = await QueryScalarLongAsync(config, """SELECT COUNT(*) FROM "MesOutbox" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
                 }
 
                 var spoolDir = Path.Combine(isolatedDirectory, "spool");
@@ -553,7 +553,7 @@ public sealed class RestoreDrillService : IRestoreDrillService
                     var sampleCollects = await QueryRowsAsync(
                         connection,
                         """
-                        SELECT c."Id", c."SessionId", c."ArchivePath", c."HasCurve"
+                        SELECT c."Id", c."PalletSessionId", c."ArchivePath"
                         FROM "CollectRecords" c
                         ORDER BY c."Id" DESC
                         LIMIT 10;

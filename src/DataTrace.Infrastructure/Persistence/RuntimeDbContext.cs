@@ -48,6 +48,8 @@ public sealed class RuntimeDbContext : DbContext
             e.HasIndex(x => x.ConfigurationRevisionId);
             // 查询页默认按 (TriggerTime, Id) 全序分页，复合索引可直接满足过滤 + 排序 + 游标。
             e.HasIndex(x => new { x.TriggerTime, x.Id });
+            // 查询页按耗时排序/深分页：复合索引覆盖 ORDER BY DurationMs, Id 与库侧游标。
+            e.HasIndex(x => new { x.DurationMs, x.Id });
             e.HasIndex(x => new { x.RecipeCode, x.TriggerTime });
             e.HasIndex(x => new { x.StationId, x.CompleteTime });
             e.HasIndex(x => x.CompleteTime);
