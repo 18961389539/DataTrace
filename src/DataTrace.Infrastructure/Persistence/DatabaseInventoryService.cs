@@ -9,7 +9,7 @@ namespace DataTrace.Infrastructure.Persistence;
 
 /// <summary>
 /// 数据库清单：以只读方式打开 SQLite 文件检查结构版本、大小、WAL、实际触发时间范围与待升级状态，
-/// 不在检查过程中触发 EF 迁移或兼容补丁。
+/// 不在检查过程中触发 EF 迁移。
 /// </summary>
 public sealed class DatabaseInventoryService : IDatabaseInventoryService
 {

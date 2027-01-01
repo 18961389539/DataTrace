@@ -3,7 +3,7 @@
 .SYNOPSIS
   Rollback after upgrade: restore binaries (and optionally data) from backups\upgrade-* folder.
 .NOTES
-  Schema patches are forward-only (AddColumnIfMissing). Prefer restoring binaries + data together
+  Schema changes are applied by the current EF migration chain. Prefer restoring binaries + data together
   from the same backup if a destructive migration ever exists. Today migrations are additive;
   rolling back binaries alone is usually enough if data was not corrupted.
 .PARAMETER InstallDir
