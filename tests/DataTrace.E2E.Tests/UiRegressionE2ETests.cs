@@ -110,25 +110,76 @@ public class UiRegressionE2ETests : E2ETestBase
         await page.Locator(".mud-dialog").WaitForAsync();
         await page.WaitForTimeoutAsync(400);
         var namedInput = page.Locator(".mud-dialog input[aria-label$='规格下限']").First;
+        await namedInput.ScrollIntoViewIfNeededAsync();
         var accessibleName = await namedInput.GetAttributeAsync("aria-label");
         Assert.NotNull(accessibleName);
         Assert.EndsWith("规格下限", accessibleName);
+        Assert.Contains(" ", accessibleName);
         Assert.Equal(1, await page.GetByLabel(accessibleName, new() { Exact = true }).CountAsync());
 
+        var unnamedLimitInputs = await page.EvaluateAsync<string[]>("""
+            () => [...document.querySelectorAll('.mud-dialog .dt-recipe-limit-input input')]
+                .map(input => input.getAttribute('aria-label') || '')
+                .filter(name => !name || name.split(' ').length < 3)
+            """);
+        Assert.True(unnamedLimitInputs.Length == 0, string.Join("; ", unnamedLimitInputs));
+
         var undersized = await page.EvaluateAsync<string[]>("""
-            () => [...document.querySelectorAll('.mud-dialog .mud-button-root, .mud-dialog .mud-icon-button')]
-                .filter(element => {
+            () => {
+                const dialog = document.querySelector('.mud-dialog');
+                const describe = (element, kind) => {
                     const rect = element.getBoundingClientRect();
-                    return rect.width > 0 && rect.height > 0
-                        && (rect.width < 43.9 || rect.height < 43.9);
-                })
-                .map(element => {
+                    return `${kind}:${element.getAttribute('aria-label') || element.textContent.trim()} ${rect.width}x${rect.height}`;
+                };
+                const tooSmall = (element) => {
                     const rect = element.getBoundingClientRect();
+                    return rect.width < 43.9 || rect.height < 43.9;
+                };
+                const visible = (element) => {
                     const style = getComputedStyle(element);
-                    const parent = element.closest('.mud-dialog');
-                    const transform = parent ? getComputedStyle(parent).transform : 'none';
-                    return `${element.getAttribute('aria-label') || element.textContent.trim()} ${rect.width}x${rect.height} min=${style.minWidth}/${style.minHeight} transform=${transform}`;
-                })
+                    const rect = element.getBoundingClientRect();
+                    return style.display !== 'none' && style.visibility !== 'hidden'
+                        && rect.width > 0 && rect.height > 0;
+                };
+
+                const problems = [];
+                const requiredButtons = [...dialog.querySelectorAll('.mud-button-root, .mud-icon-button')]
+                    .filter(visible);
+                if (requiredButtons.length === 0) problems.push('弹窗里没有可见按钮');
+                for (const button of requiredButtons) {
+                    if (tooSmall(button)) problems.push(describe(button, '按钮'));
+                }
+
+                const editors = [...dialog.querySelectorAll('.dt-recipe-limit-input input, .dt-recipe-limit-search input')]
+                    .filter(visible);
+                if (editors.length === 0) problems.push('弹窗里没有可见编辑框');
+                for (const input of editors) {
+                    const wrap = input.closest('.mud-input') || input;
+                    if (tooSmall(wrap) && tooSmall(input)) problems.push(describe(wrap, '编辑'));
+                }
+
+                const help = [...dialog.querySelectorAll('.dt-info-hint')].filter(visible);
+                if (help.length === 0) problems.push('弹窗里没有可见帮助按钮');
+                for (const button of help) {
+                    if (tooSmall(button)) problems.push(describe(button, '帮助'));
+                }
+
+                const confirm = [...dialog.querySelectorAll('button')]
+                    .filter(button => ['保存', '取消', '存为草稿'].includes(button.textContent.trim()))
+                    .filter(visible);
+                if (confirm.length < 3) problems.push('弹窗确认按钮不齐');
+                for (const button of confirm) {
+                    if (tooSmall(button)) problems.push(describe(button, '确认'));
+                }
+
+                const spins = [...dialog.querySelectorAll('.mud-input-numeric-spin button')];
+                const visibleSpins = spins.filter(visible);
+                if (visibleSpins.length === 0) problems.push('步进按钮不可见');
+                for (const button of visibleSpins) {
+                    if (tooSmall(button)) problems.push(describe(button, '步进'));
+                }
+                return problems;
+            }
             """);
 
         Assert.True(undersized.Length == 0, string.Join("; ", undersized));

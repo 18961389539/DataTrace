@@ -135,27 +135,27 @@
                                         <td>
                                             <MudNumericField T="double?" @bind-Value="row.LowerLimit" Margin="Margin.Dense"
                                                              Immediate="true" HideSpinButtons="true"
-                                                             aria-label="@($"{row.Tag.Name} 规格下限")" />
+                                                             aria-label="@FieldName(row, "规格下限")" />
                                         </td>
                                         <td>
                                             <MudNumericField T="double?" @bind-Value="row.UpperLimit" Margin="Margin.Dense"
                                                              Immediate="true" HideSpinButtons="true"
-                                                             aria-label="@($"{row.Tag.Name} 规格上限")" />
+                                                             aria-label="@FieldName(row, "规格上限")" />
                                         </td>
                                         <td>
                                             <MudNumericField T="double?" @bind-Value="row.WarningLowerLimit" Margin="Margin.Dense"
                                                              Immediate="true" HideSpinButtons="true"
-                                                             aria-label="@($"{row.Tag.Name} 预警下限")" />
+                                                             aria-label="@FieldName(row, "预警下限")" />
                                         </td>
                                         <td>
                                             <MudNumericField T="double?" @bind-Value="row.WarningUpperLimit" Margin="Margin.Dense"
                                                              Immediate="true" HideSpinButtons="true"
-                                                             aria-label="@($"{row.Tag.Name} 预警上限")" />
+                                                             aria-label="@FieldName(row, "预警上限")" />
                                         </td>
                                         <td>
                                             <MudNumericField T="double?" @bind-Value="row.TargetValue" Margin="Margin.Dense"
                                                              Immediate="true" HideSpinButtons="true"
-                                                             aria-label="@($"{row.Tag.Name} 目标值")" />
+                                                             aria-label="@FieldName(row, "目标值")" />
                                         </td>
                                         <td>
                                             @if (err is not null)
@@ -225,6 +225,14 @@
     private List<StationRecipeLimitRow> _editableRows = [];
 
     private bool HasValidationError => _editableRows.Any(r => r.ValidationError is not null);
+
+    private string FieldName(StationRecipeLimitRow row, string field)
+    {
+        var stationCode = _station?.Code ?? Station?.Code ?? "";
+        return string.IsNullOrWhiteSpace(stationCode)
+            ? $"{row.Tag.Name} {field}"
+            : $"{stationCode} {row.Tag.Name} {field}";
+    }
 
     protected override async Task OnInitializedAsync()
     {

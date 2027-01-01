@@ -176,8 +176,9 @@
 }
 
 .dt-recipe-limit-matrix .mud-input-control.mud-input-number-control .mud-input-numeric-spin {
-    /* 密集矩阵里 20px 步进按钮既难点又挡住输入框中部：输入框本身可键入，直接去掉。
-       选择器要比 MudBlazor 的 .mud-input-control.mud-input-number-control 更高，否则 display:inline-flex 会赢。 */
+    /* 桌面密集矩阵里默认步进按钮只有约 20px，且会挡住输入框中部：输入框本身可键入，先去掉。
+       选择器要比 MudBlazor 的 .mud-input-control.mud-input-number-control 更高，否则 display:inline-flex 会赢。
+       手机/触屏在下方媒体查询里改回显示，并放大到 44px。 */
     display: none;
 }
 
@@ -3593,6 +3594,42 @@ body.dt-shopfloor .dt-recent-panels .mud-expand-panel-content {
         min-height: 48px;
         flex: 0 0 48px;
     }
+
+    /* 弹窗不在 .dt-main 内：编辑框、搜索框在手机宽度下也要达到 44px 触控高度。 */
+    .mud-dialog .mud-input,
+    .mud-dialog .mud-input-slot,
+    .mud-dialog input.mud-input-root {
+        min-height: var(--dt-touch-min);
+    }
+
+    .mud-dialog .dt-recipe-limit-filter {
+        min-height: var(--dt-touch-min);
+        padding-block: 8px;
+    }
+
+    /* 限值矩阵在窄屏改为显示步进按钮，并给输入+加减留出足够宽度，避免再被挤成不可点的细条。 */
+    .dt-recipe-limit-matrix .dt-limit-field {
+        min-width: 148px;
+        max-width: none;
+    }
+
+    .dt-recipe-limit-matrix .mud-input-control.mud-input-number-control .mud-input-numeric-spin {
+        display: flex;
+        align-items: center;
+        flex-direction: row !important;
+        position: static;
+        width: 96px;
+        min-width: 96px;
+        height: 48px;
+    }
+
+    .dt-recipe-limit-matrix .mud-input-numeric-spin button {
+        width: 48px;
+        min-width: 48px;
+        height: 48px;
+        min-height: 48px;
+        flex: 0 0 48px;
+    }
 }
 
 /* MudBlazor 的 tooltip 默认 nowrap，三段会拉成一条长线；这里允许换行并限宽。
@@ -5731,6 +5768,7 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
 
     .mud-popover .mud-input-numeric-spin button,
     .mud-picker .mud-input-numeric-spin button,
+    .mud-dialog .mud-input-numeric-spin button,
     .dt-main .mud-input-numeric-spin button {
         min-width: var(--dt-touch-min);
         min-height: var(--dt-touch-min);

@@ -194,12 +194,16 @@ public static class DisplayLabels
         => string.IsNullOrWhiteSpace(role) ? UnassignedRole : RoleText(role);
 
     /// <summary>角色的权限范围说明：创建与编辑用户时都要给同一句解释。</summary>
+    /// <remarks>
+    /// 文案按真实授权写，覆盖查看、导出、接手、建单、处置、复核、配置和用户管理。
+    /// 查看范围以页面 [Authorize] 为准：访客/操作员可进业务只读页，不能进波形基线、诊断和配置页。
+    /// </remarks>
     public static string RoleHint(string? role) => role switch
     {
-        AppRoles.Administrator => "可查看全部页面并导出；可接手报警、创建/处置/复核质量异常；可配置并管理用户。",
-        AppRoles.Engineer => "可查看业务与诊断页面并导出；可接手报警、创建/处置/复核质量异常；可配置，不可管理用户。",
-        AppRoles.Operator => "可查看看板、报警、查询、报表和质量异常；可接手报警、创建/处置质量异常；不可导出、复核或配置。",
-        AppRoles.Viewer => "只读查看看板、报警、查询、报表、质量异常和波形；不可导出、接手报警、创建/处置/复核异常或配置。",
+        AppRoles.Administrator => "可查看全部页面；可导出；可接手报警；可建单、处置并复核质量异常；可配置；可管理用户。",
+        AppRoles.Engineer => "可查看业务与诊断页面；可导出；可接手报警；可建单、处置并复核质量异常；可配置；不可管理用户。",
+        AppRoles.Operator => "可查看看板、报警、查询、追溯、报表和质量异常等业务页面；不可导出；可接手报警；可建单并处置质量异常；不可复核；不可配置；不可管理用户。",
+        AppRoles.Viewer => "可只读查看看板、报警、查询、追溯、报表和质量异常等业务页面；不可导出；不可接手报警；不可建单、处置或复核质量异常；不可配置；不可管理用户。",
         _ => ""
     };
 

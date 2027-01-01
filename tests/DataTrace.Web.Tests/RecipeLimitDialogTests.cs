@@ -166,6 +166,25 @@ public class RecipeLimitDialogTests : WebTestBase
         Assert.All(expectedNames, name => Assert.Contains(inputs, input => input.GetAttribute("aria-label") == name));
         Assert.Equal(5, provider.FindAll("tr").Single(row => row.TextContent.Contains("ST010_TEMP"))
             .QuerySelectorAll("input[aria-label]").Length);
+
+        var pressureNames = provider.FindAll("input[aria-label]")
+            .Select(input => input.GetAttribute("aria-label"))
+            .Where(name => name is not null && name.Contains("ST010_P1", StringComparison.Ordinal))
+            .ToArray();
+        Assert.Contains(pressureNames, name => name!.Contains("ST010") && name.Contains("规格上限"));
+        Assert.All(
+            provider.FindAll(".dt-recipe-limit-input input"),
+            input =>
+            {
+                var name = input.GetAttribute("aria-label");
+                Assert.False(string.IsNullOrWhiteSpace(name));
+                Assert.Contains("ST0", name);
+                Assert.True(
+                    name!.Contains("规格下限") || name.Contains("规格上限")
+                    || name.Contains("预警下限") || name.Contains("预警上限")
+                    || name.Contains("目标值"),
+                    name);
+            });
     }
 
     [Fact]
