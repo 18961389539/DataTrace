@@ -492,6 +492,11 @@
 
                         <MudDivider Class="my-3" />
 
+                        <MudTextField @bind-Value="_current.HeartbeatAddress" Label="工站心跳地址（可选）"
+                                      Immediate="true" aria-label="工站心跳地址"
+                                      HelperText="同一台 PLC 上多个工站共用连接时，填写本站自己的心跳字地址；留空则只用 PLC 连接上的心跳"
+                                      Class="mb-3" />
+
                         <MudText Typo="Typo.subtitle2">设备状态（可选 · Int16）</MudText>
                         <MudText Typo="Typo.caption" Class="dt-muted mb-2">
                             配置工站物理设备状态寄存器（Int16 字地址，如 D100），采集循环将随触发扫描周期读取并展示到看板；留空表示不读取。

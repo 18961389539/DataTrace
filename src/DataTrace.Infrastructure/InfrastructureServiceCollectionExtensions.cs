@@ -326,6 +326,7 @@ public static class InfrastructureServiceCollectionExtensions
         services.AddSingleton(dualReviewPolicy);
         services.AddSingleton<IConfigurationRuntimeReloadState, ConfigurationRuntimeReloadState>();
         services.AddScoped<IConfigRepository, ConfigRepository>();
+        services.AddSingleton<DataTrace.Application.Runtime.ILineRecordStore, LineRecordStore>();
         services.AddScoped<ICurrentWorkOrderReader, CurrentWorkOrderReader>();
         services.AddScoped<IWorkOrderProgressService, WorkOrderProgressService>();
         services.AddScoped<IWorkOrderAssociationService, WorkOrderAssociationService>();

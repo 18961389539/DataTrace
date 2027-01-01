@@ -36,6 +36,13 @@ public class Station
     /// </summary>
     public string DeviceStateMapJson { get; set; } = "";
 
+    /// <summary>
+    /// 可选：本逻辑工站自己的心跳字地址。同一台 PLC 上多个工站共用连接时，
+    /// 各站心跳地址不同（如 MW5000 / MW5500），由采集按工站分别清 0。
+    /// 留空则只使用所属 PLC 连接上的心跳配置。
+    /// </summary>
+    public string HeartbeatAddress { get; set; } = "";
+
     /// <summary>可选条件确认协议：PLC 持久、不可复用的 UInt64 事件号（低字在前，4 字）。</summary>
     public string EventIdAddress { get; set; } = "";
     /// <summary>5 字原子请求块：[事件号的4字, 结果码]，PLC 仅接受匹配当前事件的请求。</summary>
