@@ -47,6 +47,16 @@ public sealed class QualityIncidentWorkflowE2ETests : E2ETestBase
         await Page.GetByRole(AriaRole.Button, new() { Name = "记录措施", Exact = true }).ClickAsync();
         await WaitBodyContainsAsync("隔离测试批次并复核工艺参数。");
 
+        // 记录临时措施后进入根因分析，再进入纠正措施，最后才到效果验证。
+        await Page.GetByLabel("原因分类", new() { Exact = true }).ClickAsync();
+        await Page.GetByText("设备故障", new() { Exact = true }).Last.ClickAsync();
+        await Page.GetByLabel("根因分析", new() { Exact = true }).FillAsync("压装行程传感器漂移导致连续不合格。");
+        await Page.GetByRole(AriaRole.Button, new() { Name = "保存根因分析", Exact = true }).ClickAsync();
+        await Page.GetByLabel("纠正措施", new() { Exact = true }).FillAsync("更换行程传感器并重新标定。");
+        await Page.GetByLabel("计划完成日期", new() { Exact = true }).ClickAsync();
+        await Page.Locator(".mud-picker-calendar-container button.mud-day:not(.mud-hidden)").Filter(new() { HasText = DateTime.Today.Day.ToString() }).First.ClickAsync();
+        await Page.GetByRole(AriaRole.Button, new() { Name = "保存纠正措施", Exact = true }).ClickAsync();
+
         await Page.GetByRole(AriaRole.Button, new() { Name = "搜索验证记录", Exact = true }).ClickAsync();
         var verificationRows = Page.Locator("table tbody tr").Filter(new()
         {
@@ -77,16 +87,12 @@ public sealed class QualityIncidentWorkflowE2ETests : E2ETestBase
         Assert.True(verificationRow is not null, "60 秒内没有生成独立的验证记录。");
         await verificationRow!.GetByRole(AriaRole.Button, new() { Name = "选择", Exact = true }).ClickAsync();
 
-        var causeCategory = Page.GetByLabel("原因分类", new() { Exact = true });
-        await causeCategory.ScrollIntoViewIfNeededAsync();
-        await causeCategory.ClickAsync(new() { Force = true });
-        await Page.GetByText("设备故障", new() { Exact = true }).Last.ClickAsync();
-        await Page.GetByLabel("最终处置措施", new() { Exact = true }).FillAsync("更换易损件并恢复标准工艺参数。");
         await Page.GetByLabel("验证结论", new() { Exact = true }).FillAsync("独立复测记录确认结果稳定。");
-        await Page.GetByRole(AriaRole.Button, new() { Name = "提交复核", Exact = true }).ClickAsync();
+        await Page.GetByRole(AriaRole.Button, new() { Name = "完成效果验证并提交复核", Exact = true }).ClickAsync();
         await WaitBodyContainsAsync("待复核");
 
         await Page.GetByLabel("复核意见或退回原因", new() { Exact = true }).FillAsync("复核通过，验证证据与处置记录完整。");
+        await Page.GetByLabel("关闭验证结论（必填）", new() { Exact = true }).FillAsync("独立复测记录确认结果稳定。");
         await Page.GetByRole(AriaRole.Button, new() { Name = "通过并关闭", Exact = true }).ClickAsync();
         await WaitBodyContainsAsync("已关闭");
         await WaitBodyContainsAsync("独立复测记录确认结果稳定。");

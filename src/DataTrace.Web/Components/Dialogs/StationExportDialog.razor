@@ -163,7 +163,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"导出失败：{ex.Message}";
+            _error = $"导出失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

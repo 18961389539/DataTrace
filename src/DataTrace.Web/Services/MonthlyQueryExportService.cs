@@ -8,6 +8,7 @@ using DataTrace.Domain.Constants;
 using DataTrace.Export;
 using DataTrace.Globalization;
 using DataTrace.Infrastructure.Backup;
+using DataTrace.Infrastructure.Persistence;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 
@@ -424,52 +425,74 @@ public sealed class MonthlyQueryExportService : IMonthlyQueryExportService
                 var sliceLabel = SafeToken(slice.Label);
                 var sliceAuditKey = $"{slice.From:yyyy-MM-dd HH:mm:ss.fffffff}~{slice.To:yyyy-MM-dd HH:mm:ss.fffffff}";
 
-                while (true)
+                var monthExhausted = false;
+                while (!monthExhausted)
                 {
-                    await WaitIfPausedAsync(state, token).ConfigureAwait(false);
-                    token.ThrowIfCancellationRequested();
-                    var pageRequest = CloneRequest(
-                        request.BaseRequest,
-                        slice.From,
-                        slice.To,
-                        request.PartRowLimit,
-                        afterCursor,
-                        includeTagValues: request.Wide,
-                        takeOverride: null);
-                    var page = await store.QueryAsync(pageRequest, token).ConfigureAwait(false);
-                    AbsorbAvailability(state, page.UnavailableMonths, page.Issues);
-                    foreach (var month in page.UnavailableMonths)
+                    var uniqueItems = new List<CollectRecordListItem>();
+                    while (uniqueItems.Count < request.PartRowLimit)
                     {
-                        if (!sliceUnavailable.Contains(month, StringComparer.Ordinal))
-                        {
-                            sliceUnavailable.Add(month);
-                        }
-                    }
-
-                    if (afterCursor is null)
-                    {
-                        sliceExpected = page.Total;
-                    }
-
-                    if (page.Items.Count == 0)
-                    {
-                        break;
-                    }
-
-                    var uniqueItems = new List<CollectRecordListItem>(page.Items.Count);
-                    foreach (var item in page.Items)
-                    {
+                        await WaitIfPausedAsync(state, token).ConfigureAwait(false);
                         token.ThrowIfCancellationRequested();
-                        var key = new RecordKey(item.MonthKey, item.Record.Id);
-                        if (seenKeys.Add(key))
+                        var take = Math.Min(
+                            RuntimeQueryService.MaxSafePageSize,
+                            request.PartRowLimit - uniqueItems.Count);
+                        var pageRequest = CloneRequest(
+                            request.BaseRequest,
+                            slice.From,
+                            slice.To,
+                            take,
+                            afterCursor,
+                            includeTagValues: request.Wide,
+                            takeOverride: null);
+                        var page = await store.QueryAsync(pageRequest, token).ConfigureAwait(false);
+                        AbsorbAvailability(state, page.UnavailableMonths, page.Issues);
+                        foreach (var month in page.UnavailableMonths)
                         {
-                            uniqueItems.Add(item);
+                            if (!sliceUnavailable.Contains(month, StringComparer.Ordinal))
+                            {
+                                sliceUnavailable.Add(month);
+                            }
                         }
-                        else
+
+                        if (afterCursor is null)
                         {
-                            duplicateSkipped++;
-                            sliceDuplicates++;
+                            sliceExpected = page.Total;
                         }
+
+                        if (page.Items.Count == 0)
+                        {
+                            monthExhausted = true;
+                            break;
+                        }
+
+                        foreach (var item in page.Items)
+                        {
+                            token.ThrowIfCancellationRequested();
+                            var key = new RecordKey(item.MonthKey, item.Record.Id);
+                            if (seenKeys.Add(key))
+                            {
+                                uniqueItems.Add(item);
+                            }
+                            else
+                            {
+                                duplicateSkipped++;
+                                sliceDuplicates++;
+                            }
+                        }
+
+                        if (page.NextCursor is null)
+                        {
+                            monthExhausted = true;
+                            break;
+                        }
+
+                        if (string.Equals(page.NextCursor, afterCursor, StringComparison.Ordinal))
+                        {
+                            throw new InvalidOperationException($"月份 {slice.Label} 的查询游标未推进，已终止导出以避免死循环。");
+                        }
+
+                        afterCursor = page.NextCursor;
+                        await Task.Yield();
                     }
 
                     if (uniqueItems.Count > 0)
@@ -520,19 +543,10 @@ public sealed class MonthlyQueryExportService : IMonthlyQueryExportService
                             state.BytesWritten += bytes.Length;
                         }
                     }
-
-                    if (page.NextCursor is null)
+                    else
                     {
                         break;
                     }
-
-                    if (string.Equals(page.NextCursor, afterCursor, StringComparison.Ordinal))
-                    {
-                        throw new InvalidOperationException($"月份 {slice.Label} 的查询游标未推进，已终止导出以避免死循环。");
-                    }
-
-                    afterCursor = page.NextCursor;
-                    await Task.Yield();
                 }
 
                 var sliceComplete = sliceUnavailable.Count == 0 && sliceDuplicates == 0 && sliceExported == sliceExpected;

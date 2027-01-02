@@ -304,7 +304,7 @@
         catch (Exception ex)
         {
             _allStations = [];
-            _stationsLoadError = ex.Message;
+            _stationsLoadError = ErrorMessages.ToUserMessage(ex);
         }
         finally
         {

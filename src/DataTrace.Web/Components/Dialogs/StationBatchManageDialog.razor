@@ -311,7 +311,7 @@
         }
         catch (Exception ex)
         {
-            _error = ex.Message;
+            _error = ErrorMessages.ToUserMessage(ex);
         }
         finally
         {

@@ -448,7 +448,7 @@
             }
             catch (Exception ex)
             {
-                Toast.Error(ex.Message);
+                Toast.Error(ErrorMessages.ToUserMessage(ex));
             }
         }
     }
@@ -474,7 +474,7 @@
             }
             catch (Exception ex)
             {
-                Toast.Error(ex.Message);
+                Toast.Error(ErrorMessages.ToUserMessage(ex));
             }
         }
     }

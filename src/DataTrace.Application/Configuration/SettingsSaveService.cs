@@ -66,6 +66,24 @@ public sealed class SettingsSaveService : ISettingsSave
             await _changes.SaveSettingsAsync(target, audit, cancellationToken).ConfigureAwait(false);
             return new SettingsSaveResult { Saved = SystemSettingsSnapshot.From(target) };
         }
+        catch (ConfigurationReviewRequiredException)
+        {
+            // 扫描间隔这类设置会改变采集行为，启用双人审核后不能直接写入在线配置。
+            var current = await _repository.GetSnapshotAsync(cancellationToken).ConfigureAwait(false);
+            var candidate = ConfigurationCandidateFactory.WithSettings(current, target);
+            var review = await _changes.SubmitForReviewAsync(
+                candidate,
+                new ConfigAudit(
+                    userName,
+                    "Save",
+                    "SystemSettings",
+                    "settings",
+                    SettingsEditRules.Summarize(latest),
+                    SettingsEditRules.Summarize(target),
+                    ExpectedVersion: expectedVersion),
+                cancellationToken).ConfigureAwait(false);
+            return new SettingsSaveResult { ReviewId = review.Id };
+        }
         catch (Exception ex)
         {
             return new SettingsSaveResult { Failure = ex.Message };

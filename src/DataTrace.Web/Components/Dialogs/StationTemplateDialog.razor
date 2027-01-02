@@ -415,7 +415,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"导出模板失败：{ex.Message}";
+            _error = $"导出模板失败：{ErrorMessages.ToUserMessage(ex)}";
         }
     }
 
@@ -456,7 +456,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"导入模板失败：{ex.Message}";
+            _error = $"导入模板失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {
@@ -478,7 +478,7 @@
         }
         catch (Exception ex)
         {
-            _error = $"删除模板失败：{ex.Message}";
+            _error = $"删除模板失败：{ErrorMessages.ToUserMessage(ex)}";
         }
         finally
         {

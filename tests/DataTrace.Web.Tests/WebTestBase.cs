@@ -301,8 +301,7 @@ public abstract class WebTestBase : IAsyncLifetime
         WaitForStationEditor(cut);
         cut.InvokeAsync(() =>
         {
-            var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
-            Assert.NotNull(button);
+            var button = FindButtonByVisibleText(cut, text);
             button.Click();
         }).GetAwaiter().GetResult();
     }
@@ -310,18 +309,37 @@ public abstract class WebTestBase : IAsyncLifetime
     /// <summary>按可见文字点击按钮，避开 Material 类名随版本漂移的问题。</summary>
     protected void ClickButton(IRenderedFragment cut, string text)
     {
-        var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
-        Assert.NotNull(button);
+        var button = FindButtonByVisibleText(cut, text);
         // 不用 ClickAsync：打开模态对话框的处理器会一直等到对话框关闭。
         button.Click();
     }
 
     /// <summary>按可见文字点击按钮并等待异步事件处理完成。</summary>
     protected Task ClickButtonAsync(IRenderedFragment cut, string text)
+        => FindButtonByVisibleText(cut, text).ClickAsync();
+
+    /// <summary>
+    /// 优先精确匹配可见文字。页面上同时存在「保存」和「保存 AI 配置」、
+    /// 「编辑」和「批量编辑」、「暂停」和「已暂停」时，Contains 会点到错误按钮。
+    /// </summary>
+    protected static AngleSharp.Dom.IElement FindButtonByVisibleText(IRenderedFragment cut, string text)
     {
-        var button = cut.FindAll("button").SingleOrDefault(b => b.TextContent.Contains(text));
+        var buttons = cut.FindAll("button");
+        var exact = buttons.Where(b => string.Equals(b.TextContent.Trim(), text, StringComparison.Ordinal)).ToList();
+        if (exact.Count == 1)
+        {
+            return exact[0];
+        }
+
+        if (exact.Count > 1)
+        {
+            Assert.Fail($"找到多个可见文字为「{text}」的按钮。");
+        }
+
+        var partial = buttons.Where(b => b.TextContent.Contains(text)).ToList();
+        var button = partial.SingleOrDefault();
         Assert.NotNull(button);
-        return button.ClickAsync();
+        return button!;
     }
 
     /// <summary>向带 Label 的输入框打字。Immediate 的 MudInput 绑 oninput、其余绑 onchange，两种都照顾到。</summary>
