@@ -26,16 +26,41 @@ if (-not $Worker) {
     $workerExitCode = 1
     try {
         New-Item -ItemType Directory -Path $root -Force | Out-Null
-        $startInfo = [Diagnostics.ProcessStartInfo]::new((Join-Path $PSHOME 'pwsh.exe'))
+        $pwshName = if ($IsWindows) { 'pwsh.exe' } else { 'pwsh' }
+        $pwshPath = Join-Path $PSHOME $pwshName
+        if (-not (Test-Path -LiteralPath $pwshPath)) {
+            $pwshCommand = Get-Command pwsh -ErrorAction SilentlyContinue
+            if (-not $pwshCommand) { throw "PowerShell host pwsh was not found under $PSHOME." }
+            $pwshPath = $pwshCommand.Source
+        }
+        $startInfo = [Diagnostics.ProcessStartInfo]::new($pwshPath)
         $startInfo.UseShellExecute = $false
         $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
         foreach ($argument in @('-NoProfile', '-File', $PSCommandPath, '-PublishDir', $PublishDir,
                 '-Worker', '-AcceptanceRoot', $root)) {
             $startInfo.ArgumentList.Add($argument)
         }
         $workerProcess = [Diagnostics.Process]::Start($startInfo)
+        if (-not $workerProcess) { throw "Failed to start isolated acceptance worker: $pwshPath" }
+        $stdoutTask = $workerProcess.StandardOutput.ReadToEndAsync()
+        $stderrTask = $workerProcess.StandardError.ReadToEndAsync()
         $workerProcess.WaitForExit()
+        $stdout = $stdoutTask.GetAwaiter().GetResult()
+        $stderr = $stderrTask.GetAwaiter().GetResult()
+        if ($stdout) { Write-Host $stdout.TrimEnd() }
+        if ($stderr) { Write-Host $stderr.TrimEnd() }
         $workerExitCode = $workerProcess.ExitCode
+        if ($workerExitCode -ne 0) {
+            Write-DtFail "Isolated acceptance worker failed with exit code $workerExitCode."
+            if (-not $stdout -and -not $stderr) {
+                Write-DtFail 'Isolated acceptance worker produced no stdout or stderr.'
+            }
+        }
+    } catch {
+        Write-DtFail "Isolated acceptance launcher failed: $($_.Exception.Message)"
+        throw
     } finally {
         if (Test-Path -LiteralPath $root) {
             $absoluteRoot = [IO.Path]::GetFullPath($root)
@@ -86,7 +111,8 @@ try {
     }
     if (-not $port) { throw 'Could not find an unused local test port.' }
 
-    & (Join-Path $PSScriptRoot 'install.ps1') -CustomerId $customer -InstallRoot $installRoot -Port $port -SiteName 'CI Isolated' -PublishDir $PublishDir -SkipPublish
+    # Isolated CI has no production certificate; HTTP is allowed only inside this temp install.
+    & (Join-Path $PSScriptRoot 'install.ps1') -CustomerId $customer -InstallRoot $installRoot -Port $port -SiteName 'CI Isolated' -PublishDir $PublishDir -SkipPublish -AllowInsecureHttp
     if ($LASTEXITCODE -ne 0) { throw "install.ps1 failed: $LASTEXITCODE" }
     & (Join-Path $PSScriptRoot 'start.ps1') -InstallDir $installDir
     if ($LASTEXITCODE -ne 0 -and $LASTEXITCODE -ne 4) { throw "start.ps1 failed: $LASTEXITCODE" }
@@ -104,7 +130,7 @@ try {
     [IO.File]::WriteAllBytes($marker, $payload)
     $originalMarkerHash = (Get-FileHash -LiteralPath $marker -Algorithm SHA256).Hash
 
-    & (Join-Path $PSScriptRoot 'upgrade.ps1') -InstallDir $installDir -PublishDir $PublishDir -SkipPublish
+    & (Join-Path $PSScriptRoot 'upgrade.ps1') -InstallDir $installDir -PublishDir $PublishDir -SkipPublish -AllowInsecureHttp
     if ($LASTEXITCODE -ne 0) { throw "upgrade.ps1 failed: $LASTEXITCODE" }
     if (-not (Test-Path -LiteralPath $marker)) { throw 'Upgrade removed the isolated DataRoot marker.' }
     $upgradeBackup = Get-ChildItem -LiteralPath (Join-Path $installDir 'backups') -Directory -Filter 'upgrade-*' |

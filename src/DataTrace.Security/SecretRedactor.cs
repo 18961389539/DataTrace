@@ -13,8 +13,9 @@ public static class SecretRedactor
         @"-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----",
         RegexOptions.Compiled | RegexOptions.IgnoreCase);
 
+    // 只吞连接串自己的键值，避免把后面的 correlationId 等追踪字段一并抹掉。
     private static readonly Regex ConnectionString = new(
-        @"(?i)\b(?:Server|Data Source|Host|Endpoint|Address|Network Address)\s*=\s*[^;'""\r\n]+(?:\s*;\s*[^;'""\r\n]+)*",
+        @"(?i)\b(?:Server|Data Source|Host|Endpoint|Address|Network Address)\s*=\s*[^;'""\r\n]+(?:\s*;\s*(?:Server|Data Source|Host|Endpoint|Address|Addr|Network Address|Initial Catalog|Database|User ID|UID|User Id|User|Username|Password|PWD|Integrated Security|Trusted_Connection|Encrypt|TrustServerCertificate|Trust Server Certificate|MultipleActiveResultSets|Multiple Active Result Sets|Connect Timeout|Connection Timeout|Timeout|Application Name|App|Workstation ID|WSID|Pooling|Port|Ssl Mode|SslMode)\s*=\s*[^;'""\r\n]+)*",
         RegexOptions.Compiled);
 
     private static readonly Regex SensitiveAssignment = new(

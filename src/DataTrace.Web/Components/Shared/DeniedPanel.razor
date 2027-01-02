@@ -5,25 +5,29 @@
    于是这段界面在角色越权时永远不可达 —— 用户只看到"无声地被扔回看板"，
    不知道自己去的是哪一页、为什么不让看。 *@
 <MudPaper Class="pa-6 dt-state dt-state--denied">
-    <h1 class="dt-page-title dt-denied-title mb-2">没有权限访问该页面</h1>
-    <MudText Typo="Typo.body2" Class="dt-muted mb-4">
+    <div class="dt-state-body">
+        <h1 class="dt-page-title dt-denied-title mb-2">没有权限访问该页面</h1>
+        <MudText Typo="Typo.body2" Class="dt-muted mb-4">
+            @if (!string.IsNullOrWhiteSpace(UserName))
+            {
+                <text>当前账号 @UserName 的角色不足。</text>
+            }
+            @if (DisplayLabels.PageTitle(RequestedPath) is { } title)
+            {
+                <text>你想打开的「@title」需要更高的角色权限。</text>
+            }
+            所需角色：@RequiredRoleText。
+        </MudText>
+    </div>
+    <div class="dt-state-actions">
+        <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/">回到实时看板</MudButton>
         @if (!string.IsNullOrWhiteSpace(UserName))
         {
-            <text>当前账号 @UserName 的角色不足。</text>
+            <form method="post" action="/account/logout" data-enhance="false" data-enhance-nav="false">
+                <button type="submit" class="login-btn login-btn-plain">退出并切换账号</button>
+            </form>
         }
-        @if (DisplayLabels.PageTitle(RequestedPath) is { } title)
-        {
-            <text>你想打开的「@title」需要更高的角色权限。</text>
-        }
-        所需角色：@RequiredRoleText。
-    </MudText>
-    <MudButton Variant="Variant.Filled" Color="Color.Primary" Href="/">回到实时看板</MudButton>
-    @if (!string.IsNullOrWhiteSpace(UserName))
-    {
-        <form method="post" action="/account/logout" data-enhance="false" data-enhance-nav="false" class="mt-2">
-            <button type="submit" class="login-btn login-btn-plain">退出并切换账号</button>
-        </form>
-    }
+    </div>
 </MudPaper>
 
 @code {

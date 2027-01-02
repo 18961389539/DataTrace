@@ -5636,6 +5636,17 @@ body:has(.dt-alarm-bar) .dt-diag-toolbar {
     color: var(--mud-palette-error);
 }
 
+/* 越权说明是整页状态，标题、说明和操作要上下排列，不能跟通用状态条一样左右挤在一行。 */
+.dt-state--denied {
+    flex-direction: column;
+    align-items: stretch;
+}
+
+.dt-state--denied .dt-state-actions {
+    flex-direction: column;
+    align-items: stretch;
+}
+
 .dt-state--stale .dt-state-icon {
     color: var(--mud-palette-warning);
 }

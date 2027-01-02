@@ -23,6 +23,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            **/packages.lock.json
+            **/*.csproj
+            global.json
+            Directory.Packages.props
       - name: Restore and build
         run: dotnet build DataTrace.sln -c Release --nologo
       - name: Quality gates (secret scan, format, SAST, migrations, dependency scan + SBOM)
@@ -60,6 +66,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            **/packages.lock.json
+            **/*.csproj
+            global.json
+            Directory.Packages.props
       - name: Build for CodeQL
         run: dotnet build DataTrace.sln -c Release --nologo
       - uses: github/codeql-action/analyze@v3
@@ -73,6 +85,12 @@ jobs:
       - uses: actions/setup-dotnet@v4
         with:
           global-json-file: global.json
+          cache: true
+          cache-dependency-path: |
+            **/packages.lock.json
+            **/*.csproj
+            global.json
+            Directory.Packages.props
       - name: Restore and build
         run: dotnet build DataTrace.sln -c Release --nologo
       - name: Collect coverage
