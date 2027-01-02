@@ -7,13 +7,17 @@ using MudBlazor.Services;
 namespace DataTrace.Web.Tests;
 
 /// <summary>P2-1 验收测试：三种工作台模式、三类告警分区显示。</summary>
-public class DashboardWorkspaceModeTests : BunitContext
+public class DashboardWorkspaceModeTests : BunitContext, IAsyncLifetime
 {
     public DashboardWorkspaceModeTests()
     {
         Services.AddMudServices();
         JSInterop.Mode = JSRuntimeMode.Loose;
     }
+
+    public Task InitializeAsync() => Task.CompletedTask;
+
+    async Task IAsyncLifetime.DisposeAsync() => await base.DisposeAsync();
 
     [Fact]
     public void RoleWorkspaceService_resolves_default_mode_and_builds_all_three_modes()

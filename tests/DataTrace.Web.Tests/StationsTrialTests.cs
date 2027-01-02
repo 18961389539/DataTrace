@@ -102,8 +102,10 @@ public class StationsTrialTests : WebTestBase
 
         TypeInto(cut, "搜索工站", "not-a-station");
         var picker = cut.Find("select[aria-label='选择工站']");
-        Assert.Single(picker.QuerySelectorAll("option"));
+        // 无匹配时下拉为空：筛选按编码/名称，不再保留占位 option。
+        Assert.Empty(picker.QuerySelectorAll("option"));
         Assert.DoesNotContain("ST020", picker.TextContent);
+        Assert.DoesNotContain("ST010", picker.TextContent);
 
         TypeInto(cut, "搜索工站", "ST020");
         Assert.Contains("ST020", picker.TextContent);

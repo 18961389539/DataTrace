@@ -22,6 +22,7 @@ public sealed class InMemoryPlcDriver : IPlcDriver
     private PlcAddress? _eventIdAddress;
     private readonly ConcurrentDictionary<(string Area, int Offset), bool> _eventIdAddresses = new();
     private readonly ConcurrentDictionary<(string Area, int Offset), (PlcAddress EventIdAddr, PlcAddress AckAddr)> _confirmationChannels = new();
+    private bool _automaticConfirmation = true;
 
     public InMemoryPlcDriver(
         TimeSpan? simulatedLatency = null,
@@ -50,6 +51,16 @@ public sealed class InMemoryPlcDriver : IPlcDriver
 
     /// <summary>当前设备事件号。</summary>
     public long CurrentEventId => Interlocked.Read(ref _eventId);
+
+    /// <summary>
+    /// 写入确认请求块且事件号匹配时，是否由模拟器自动写回执。
+    /// 产线仿真默认开启；协议验收替身可关闭，改由测试驱动决定是否接受请求。
+    /// </summary>
+    public bool AutomaticConfirmation
+    {
+        get => _automaticConfirmation;
+        set => _automaticConfirmation = value;
+    }
 
     /// <summary>上一个设备事件号，用于模拟"设备没跟上"。</summary>
     public long PreviousEventId => Interlocked.Read(ref _previousEventId);
@@ -128,6 +139,7 @@ public sealed class InMemoryPlcDriver : IPlcDriver
         }
 
         _words[(parsed.Area, parsed.Offset)] = value;
+        SyncEventIdFromRegisters(parsed, 1);
     }
 
     public ushort GetWord(string address)
@@ -204,6 +216,8 @@ public sealed class InMemoryPlcDriver : IPlcDriver
         {
             _words[(start.Area, start.Offset + i)] = words[i];
         }
+
+        SyncEventIdFromRegisters(start, words.Length);
     }
 
     public void SetFloat(string address, float value, FloatWordOrder order)
@@ -420,6 +434,42 @@ public sealed class InMemoryPlcDriver : IPlcDriver
             && _eventIdAddress.Offset == start.Offset)
            || _eventIdAddresses.ContainsKey((start.Area.ToUpperInvariant(), start.Offset));
 
+    /// <summary>寄存器写入事件号块时同步内部事件号，避免读回仍返回旧的 CurrentEventId。</summary>
+    private void SyncEventIdFromRegisters(PlcAddress start, int wordCount)
+    {
+        foreach (var ((area, offset), _) in _eventIdAddresses)
+        {
+            if (!start.Area.Equals(area, StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (start.Offset > offset || offset + 3 >= start.Offset + wordCount)
+            {
+                continue;
+            }
+
+            var raw = (ulong)(_words.TryGetValue((area, offset), out var w0) ? w0 : (ushort)0)
+                      | ((ulong)(_words.TryGetValue((area, offset + 1), out var w1) ? w1 : (ushort)0) << 16)
+                      | ((ulong)(_words.TryGetValue((area, offset + 2), out var w2) ? w2 : (ushort)0) << 32)
+                      | ((ulong)(_words.TryGetValue((area, offset + 3), out var w3) ? w3 : (ushort)0) << 48);
+            SetEventId(unchecked((long)raw));
+            return;
+        }
+
+        if (_eventIdAddress is { } registered
+            && start.Area.Equals(registered.Area, StringComparison.OrdinalIgnoreCase)
+            && start.Offset <= registered.Offset
+            && registered.Offset + 3 < start.Offset + wordCount)
+        {
+            var raw = (ulong)(_words.TryGetValue((registered.Area, registered.Offset), out var w0) ? w0 : (ushort)0)
+                      | ((ulong)(_words.TryGetValue((registered.Area, registered.Offset + 1), out var w1) ? w1 : (ushort)0) << 16)
+                      | ((ulong)(_words.TryGetValue((registered.Area, registered.Offset + 2), out var w2) ? w2 : (ushort)0) << 32)
+                      | ((ulong)(_words.TryGetValue((registered.Area, registered.Offset + 3), out var w3) ? w3 : (ushort)0) << 48);
+            SetEventId(unchecked((long)raw));
+        }
+    }
+
     /// <summary>按事件号行为改写读回的四字：正常、停在旧值、或一直重复。</summary>
     private void ApplyEventId(ushort[] data)
     {
@@ -497,7 +547,10 @@ public sealed class InMemoryPlcDriver : IPlcDriver
                     _words[(start.Area, start.Offset + i)] = words[i];
                 }
 
-                if (words.Length >= 5
+                SyncEventIdFromRegisters(start, words.Length);
+
+                if (_automaticConfirmation
+                    && words.Length >= 5
                     && _confirmationChannels.TryGetValue((start.Area.ToUpperInvariant(), start.Offset), out var channel))
                 {
                     var expectedEventId = Faults.EventIdBehavior == SimulatorEventIdBehavior.Stale
