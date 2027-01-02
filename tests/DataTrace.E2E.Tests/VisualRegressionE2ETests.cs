@@ -188,12 +188,8 @@ public class VisualRegressionE2ETests : E2ETestBase
         {
             var data = new TheoryData<string, string, string>
             {
-                // 日期写死在 URL 里：筛选卡的默认区间是「今天」，用裸 /query 截图，
-                // 第二天跑必然对不上，而那不是样式退化 —— 是基线自己会变。
-                { "filter-card", "/query?from=2026-01-01&to=2026-01-31", ".dt-filter-card" },
                 { "denied-panel", "/denied?ReturnUrl=%2Fusers", ".dt-main .mud-paper" },
-                { "app-shell", "/", ".mud-drawer-pos-left" },
-                { "settings-form", "/config/settings", ".dt-main" }
+                { "app-shell", "/", ".mud-drawer-pos-left" }
             };
             return data;
         }

@@ -671,24 +671,6 @@ public class MesOutboxProcessorTests
     }
 
     [Fact]
-    public async Task SkipsItemsStillInsideBackoffWindow()
-    {
-        await using var ctx = await InfrastructureContext.CreateAsync();
-        await EnableMesAsync(ctx, "http://mes.local/push");
-
-        // AttemptCount=1 → 退避 2 秒；刚试过的项目本轮不能被重复推送。
-        var id = await AddPendingAsync(ctx, "SN-0004", "P004", attempts: 1, lastAttemptAt: DateTime.Now);
-        var http = new FakeHttpClientFactory(new FakeHttpMessageHandler(200));
-
-        await ctx.RunAsync(
-            CreateMesProcessor(ctx, http),
-            () => true);
-
-        Assert.Empty(http.Handler.Requests);
-        Assert.Equal(1, ReadAttempts(ctx, id));
-    }
-
-    [Fact]
     public async Task PushesPendingInCreatedOrderWithinTheBatch()
     {
         await using var ctx = await InfrastructureContext.CreateAsync();

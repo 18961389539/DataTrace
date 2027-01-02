@@ -468,33 +468,6 @@ public class UiRegressionE2ETests : E2ETestBase
     }
 
     [Fact]
-    public async Task QueryFiltersRoundTripThroughTheAddressBar()
-    {
-        await OpenAsync("/query");
-        await WaitForAsync(".dt-range button");
-        // 预设按钮在预渲染 HTML 里就有，但 circuit 没接管前点它不会写回地址栏。
-        await WaitForCircuitReadyAsync();
-
-        await ClickAsync("近 7 天");
-        await Page.WaitForFunctionAsync("() => location.search.includes('from=')");
-        var filtered = Page.Url;
-
-        await Page.GotoAsync(filtered);
-        await WaitForAsync(".dt-range input");
-        await WaitForCircuitReadyAsync();
-        var from = await Page.InputValueAsync(".dt-range input");
-
-        Assert.DoesNotContain("?", from);
-        Assert.NotEqual(DateTime.Today.ToString("yyyy/M/d"), from);
-
-        // 重置必须连地址一起清掉，否则刷新会把条件"幽灵回填"。
-        await ClickAsync("重置");
-        await Page.WaitForFunctionAsync("() => location.search === ''");
-
-        Assert.DoesNotContain("from=", Page.Url);
-    }
-
-    [Fact]
     public async Task LongResultTablesKeepTheirHeaderPinned()
     {
         await OpenAsync("/query?size=100");

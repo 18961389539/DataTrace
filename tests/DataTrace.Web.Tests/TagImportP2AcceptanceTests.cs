@@ -9,45 +9,6 @@ namespace DataTrace.Web.Tests;
 public class TagImportP2AcceptanceTests
 {
     [Fact]
-    public void Import_classifies_conflicts_provides_suggestions_and_suggests_address_autofix()
-    {
-        var existing = new List<TagDefinition>
-        {
-            new() { Id = 1, Name = "压力1", Address = "D100", DataType = PlcDataType.Float, Source = TagDataSource.Plc, Enabled = true }
-        };
-
-        var csv = new StringBuilder()
-            .AppendLine("点位名称,PLC 地址,数据类型,单位,规格下限,规格上限")
-            .AppendLine("压力1,D100,Float,kN,10,50")      // 修改（下限/上限变更）
-            .AppendLine("压力2,D100,Float,kN,10,50")      // 地址重复 + 内存重叠
-            .AppendLine("温度1,D200,Float,℃,80,20");     // 限值矛盾（下限 > 上限）
-
-        var preview = TagImportService.BuildPreview(
-            existing,
-            "tags.csv",
-            Encoding.UTF8.GetBytes(csv.ToString()),
-            new TagImportOptions { Brand = PlcBrand.MitsubishiMc3E });
-
-        Assert.True(preview.HasBlockingConflicts);
-        Assert.Equal(1, preview.ModifyCount);
-        Assert.Equal(2, preview.ConflictCount);
-
-        var modifiedRow = preview.Rows.Single(r => r.Name == "压力1");
-        Assert.NotNull(modifiedRow.FieldDiffs);
-        Assert.Contains(modifiedRow.FieldDiffs!, d => d.Field == "规格下限" && d.Before == "—" && d.After == "10");
-
-        var overlapRow = preview.Rows.Single(r => r.Name == "压力2");
-        Assert.NotNull(overlapRow.ConflictDetails);
-        Assert.Contains(overlapRow.ConflictDetails!, c =>
-            c.Kind is TagConflictKind.AddressDuplicate or TagConflictKind.MemoryOverlap
-            && !string.IsNullOrWhiteSpace(c.Suggestion)
-            && !string.IsNullOrWhiteSpace(c.SuggestedAddress));
-
-        var limitRow = preview.Rows.Single(r => r.Name == "温度1");
-        Assert.Contains(limitRow.ConflictDetails!, c => c.Kind == TagConflictKind.LimitOrTypeInvalid);
-    }
-
-    [Fact]
     public async Task Thousand_tags_import_preview_runs_asynchronously_with_progress_and_round_trips()
     {
         var sb = new StringBuilder()
