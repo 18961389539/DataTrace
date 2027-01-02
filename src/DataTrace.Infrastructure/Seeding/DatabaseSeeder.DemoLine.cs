@@ -127,7 +127,7 @@ partial class DatabaseSeeder
             .ToListAsync(cancellationToken)
             .ConfigureAwait(false))
             .ToHashSet(StringComparer.Ordinal);
-        var changed = false;
+        var changed = UpgradeLegacyDemoStations(demoPlc, existingCodes);
         foreach (var template in CreateAdditionalDemoStations())
         {
             var existing = demoPlc.Stations.FirstOrDefault(s => s.Code == template.Code);
@@ -276,6 +276,45 @@ partial class DatabaseSeeder
                 version.Version++;
             }
         }
+    }
+
+    /// <summary>
+    /// 旧演示库用工站码 ST010–ST060。升级时改回当前 OP 模板，避免只补新站、旧码永远留着。
+    /// 只动模拟 PLC 上的演示站；现场 PLC 的客户工站编码不改。
+    /// </summary>
+    private static bool UpgradeLegacyDemoStations(PlcConnection demoPlc, HashSet<string> existingCodes)
+    {
+        var changed = false;
+        changed |= TryUpgradeLegacyStation(demoPlc, existingCodes, "ST010", "OP130", ConfigureOp130Station);
+        changed |= TryUpgradeLegacyStation(demoPlc, existingCodes, "ST020", "OP140", ConfigureOp140Station);
+        changed |= TryUpgradeLegacyStation(demoPlc, existingCodes, "ST030", "OP150", ConfigureOp150Station);
+        changed |= TryUpgradeLegacyStation(demoPlc, existingCodes, "ST050", "OP20", ConfigureOp20Station);
+        changed |= TryUpgradeLegacyStation(demoPlc, existingCodes, "ST060", "OP30", ConfigureOp30Station);
+        return changed;
+    }
+
+    private static bool TryUpgradeLegacyStation(
+        PlcConnection demoPlc,
+        HashSet<string> existingCodes,
+        string legacyCode,
+        string currentCode,
+        Action<Station> configure)
+    {
+        if (existingCodes.Contains(currentCode))
+        {
+            return false;
+        }
+
+        var station = demoPlc.Stations.FirstOrDefault(s => s.Code == legacyCode);
+        if (station is null)
+        {
+            return false;
+        }
+
+        configure(station);
+        existingCodes.Remove(legacyCode);
+        existingCodes.Add(currentCode);
+        return true;
     }
 
     private static Station[] CreateAdditionalDemoStations() =>

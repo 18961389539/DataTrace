@@ -263,12 +263,12 @@ partial class DatabaseBackupService
                 }
             }
 
-            if (await TableExistsAsync(conn, "MesOutboxItems", cancellationToken).ConfigureAwait(false))
+            if (await TableExistsAsync(conn, "MesOutbox", cancellationToken).ConfigureAwait(false))
             {
                 mesOutboxIncluded = true;
-                mesOutboxTotal = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems";""", cancellationToken).ConfigureAwait(false);
-                mesOutboxPending = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
-                mesOutboxDeadLetter = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutboxItems" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
+                mesOutboxTotal = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutbox";""", cancellationToken).ConfigureAwait(false);
+                mesOutboxPending = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutbox" WHERE "Status" IN (0, 3, 4);""", cancellationToken).ConfigureAwait(false);
+                mesOutboxDeadLetter = await ScalarLongAsync(conn, """SELECT COUNT(*) FROM "MesOutbox" WHERE "Status" = 2;""", cancellationToken).ConfigureAwait(false);
             }
         }
         catch (Exception ex) when (ex is SqliteException or IOException or InvalidOperationException)

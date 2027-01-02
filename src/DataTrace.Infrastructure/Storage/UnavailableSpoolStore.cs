@@ -38,6 +38,9 @@ public sealed class UnavailableSpoolStore : ISpoolStore, IStorageUsageStore
     public Task<IReadOnlyList<(string FileName, CollectSaveRequest Request)>> ListPageAsync(int skip, int take, CancellationToken cancellationToken = default)
         => Task.FromResult<IReadOnlyList<(string, CollectSaveRequest)>>([]);
 
+    public Task<IReadOnlyList<string>> ListFileNamesAsync(CancellationToken cancellationToken = default)
+        => Task.FromResult<IReadOnlyList<string>>([]);
+
     public Task<bool> HasMonthEntriesAsync(string monthKey, CancellationToken cancellationToken = default) => Task.FromResult(false);
 
     public Task<bool> HasPendingForStationAsync(int stationId, CancellationToken cancellationToken = default) => Task.FromResult(false);

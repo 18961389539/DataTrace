@@ -236,6 +236,10 @@ public class TimeZoneAndDatabaseInventoryAcceptanceTests
     public async Task Database_inventory_lists_schema_sizes_wal_trigger_range_and_does_not_migrate_on_check()
     {
         await using var harness = await CollectHarness.CreateAsync();
+        var settings = harness.Snapshot.Settings.Clone();
+        settings.BusinessTimeZoneId = "Asia/Shanghai";
+        await harness.ConfigRepository.SaveSettingsAsync(settings);
+        await harness.RefreshSnapshotAsync();
         var snapshot = harness.Snapshot;
         var first = snapshot.Stations.Single(station => station.Code == "ST010");
         var coordinator = CreateCoordinator(harness);

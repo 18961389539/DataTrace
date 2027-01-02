@@ -71,14 +71,15 @@ public sealed class SpoolReplayRunner
                     }
                 }
 
-                // 分批取（性能审查 P2）：以前每补一条都重新枚举+排序整个目录，
-                // 积压 N 条就是 O(N²) 次目录扫描。现在一次枚举喂一批，批内用已读的
-                // 文件名+请求逐条做；批与批之间重新对账 —— 删除让剩余文件名天然前移。
-                var batch = await _spool.ListPageAsync(0, ReplayBatchSize, cancellationToken).ConfigureAwait(false);
-                if (batch.Count == 0 || cancellationToken.IsCancellationRequested) break;
+                // 先只列文件名，再逐条 ReadOne：积压时内存里最多只有当前这一件的请求和曲线。
+                // 文件名按既有字典序，补传顺序、查重、失败记录与隔离保持不变。
+                var names = await _spool.ListFileNamesAsync(cancellationToken).ConfigureAwait(false);
+                if (names.Count == 0 || cancellationToken.IsCancellationRequested) break;
 
-                foreach (var (file, request) in batch)
+                var handledInPass = 0;
+                foreach (var file in names)
                 {
+                    if (handledInPass >= ReplayBatchSize) break;
                     // 取消只在两条之间生效：单条必须整件做完 —— 记录写进去了却没删掉缓存，
                     // 下一轮补传会把它再写一遍，正是这把锁要防的那种重复。
                     if (cancellationToken.IsCancellationRequested) return done;
@@ -88,12 +89,22 @@ public sealed class SpoolReplayRunner
                         await Task.Delay(_options.DelayBetweenEntriesMs, cancellationToken).ConfigureAwait(false);
                     }
 
+                    var request = await _spool.ReadOneAsync(file, cancellationToken).ConfigureAwait(false);
+                    handledInPass++;
+                    if (request is null)
+                    {
+                        // 与旧 ListAsync 相同：坏文件跳过，不阻断后续件。
+                        continue;
+                    }
+
                     var result = await TryReplayAsync(file, request).ConfigureAwait(false);
                     if (!result.Ok) return done;
 
                     done++;
                     onProgress?.Invoke(done);
                 }
+
+                if (handledInPass == 0) break;
             }
 
             if (_emergency is not null && _emergency.IsConfigured)

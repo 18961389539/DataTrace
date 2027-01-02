@@ -214,6 +214,8 @@ public sealed class DataQualityCenterTests
 
         var runtimeFactory = new RuntimeDbFactory(paths.RuntimeDirectory);
         await using var runtimeDb = runtimeFactory.Open(monthKey);
+        // 现行月库对会话流水号有唯一索引；质量扫描仍要能识别历史脏数据里的重复流水号。
+        await runtimeDb.Database.ExecuteSqlRawAsync("""DROP INDEX IF EXISTS "IX_PalletSessions_SerialNo";""");
 
         // 会话 1：已闭环但缺 ST02（MissingCollection），且无 MES 出站（MesLocalStateMismatch）
         var ses1 = new PalletSession
@@ -243,8 +245,8 @@ public sealed class DataQualityCenterTests
         {
             SerialNo = "SN-003",
             PalletCode = "P-03",
-            StartTime = baseUtc.AddHours(-20),
-            StartTimeUtc = baseUtc.AddHours(-20),
+            StartTime = baseUtc.AddHours(-2),
+            StartTimeUtc = baseUtc.AddHours(-2),
             Status = SessionStatus.Open
         };
         runtimeDb.PalletSessions.AddRange(ses1, ses2, ses3);
