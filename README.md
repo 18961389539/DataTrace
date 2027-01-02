@@ -131,7 +131,7 @@ curl -H "Accept: application/json" -b cookies.txt http://localhost:5080/diagnost
 
 ## UI 回归测试
 
-`tests/DataTrace.E2E.Tests` 起一个隔离实例跑真浏览器用例，CI 使用 Playwright 锁定版本 Chromium：
+`tests/DataTrace.E2E.Tests` 起一个隔离实例跑真浏览器用例，使用 Playwright 锁定版本 Chromium：
 
 - **几何断言**（任何机器都稳定）：14 条路由不出现整页横向滚动、430px 宽下仍不溢出、
   筛选卡里的按钮与输入框不互相压盖、表格滚动容器有确定高度。
@@ -142,9 +142,9 @@ curl -H "Accept: application/json" -b cookies.txt http://localhost:5080/diagnost
 - **查询方案与错误定位**：`dotnet test tests/DataTrace.E2E.Tests --filter FullyQualifiedName~Usability` 验证手机、平板和桌面下的方案保存、重载、滚动日期、删除、CSV 上下文及工站错误字段真实焦点，截图位于 `artifacts/usability-*.png`。
 - **像素基线**（`golden/*.png`，随仓库提交）：`DATATRACE_E2E_GOLDEN` 控制——
   `update` 重录基线（改完样式跑一次，人眼确认再提交，同时会写下录制环境指纹
-  `golden/environment.json`）、`compare`（本地及 CI 默认，严格比）、`auto`（兼容别名，同样严格）、`off`（显式诊断时只截图）。
+  `golden/environment.json`）、`compare`（本地默认，严格比）、`auto`（兼容别名，同样严格）、`off`（显式诊断时只截图）。
   基线或环境指纹缺失、平台架构或浏览器版本不匹配时，门禁失败。
-  重录由独立工作流生成候选基线，人眼审核后提交；主测试工作流只比较，流程见 [基线说明](tests/DataTrace.E2E.Tests/golden/README.md)。
+  重录由独立工作流生成候选基线，人眼审核后提交；比较在本地执行，流程见 [基线说明](tests/DataTrace.E2E.Tests/golden/README.md)。
   基线只挑没有实时数据的外壳区域；看板每几秒刷新一次，那种页面做像素比对必然天天红。
 
 ## Windows 服务
