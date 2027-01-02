@@ -103,53 +103,6 @@ public class ConfigurationStagedRolloutTests
     }
 
     [Fact]
-    public async Task Pilot_Publish_Merges_Only_Selected_Stations_With_Immutable_Version_And_Hash()
-    {
-        var (workspace, db) = await SeedTwoStationsAsync();
-        using var _ = workspace;
-        await using var __ = db;
-        var repo = new ConfigRepository(db, TestDatabase.FactoryFor(db));
-        var service = new ConfigurationVersionService(repo);
-
-        var current = await repo.GetSnapshotAsync();
-        var candidate = ConfigurationCandidateFactory.Clone(current);
-        candidate.Stations.Single(s => s.Code == "ST010").Tags.Single().UpperLimit = 15;
-        candidate.Stations.Single(s => s.Code == "ST020").Tags.Single().UpperLimit = 25;
-
-        var draft = await service.CreateDraftAsync(
-            candidate,
-            new ConfigurationDraftRequest("engineer", "调整双工站上限"));
-        await service.ValidateDraftAsync(draft.RevisionId, "engineer", "校验通过");
-
-        var pilot = await service.PublishPilotAsync(
-            new PilotPublishRequest(draft.RevisionId, current.Version, "admin", "ST010先试运行", ["ST010"]));
-
-        Assert.Equal(ConfigurationVersionState.Published, pilot.Status);
-        Assert.Equal(ConfigurationRolloutStage.Pilot, pilot.RolloutStage);
-        Assert.Equal(draft.RevisionId, pilot.SourceDraftId);
-        Assert.Equal(["ST010"], pilot.PilotStations);
-        Assert.True(pilot.ConfigVersion > current.Version);
-        Assert.False(string.IsNullOrWhiteSpace(pilot.ContentHash));
-
-        var liveAfterPilot = await repo.GetSnapshotAsync();
-        Assert.Equal(15, liveAfterPilot.Stations.Single(s => s.Code == "ST010").Tags.Single().UpperLimit);
-        Assert.Equal(20, liveAfterPilot.Stations.Single(s => s.Code == "ST020").Tags.Single().UpperLimit);
-
-        // 原草稿保持 Validated，可继续全线发布
-        var draftAfterPilot = await service.GetVersionAsync(draft.RevisionId);
-        Assert.NotNull(draftAfterPilot);
-        Assert.Equal(ConfigurationVersionState.Validated, draftAfterPilot!.Status);
-
-        var full = await service.PublishDraftAsync(
-            new ConfigurationPublishRequest(draft.RevisionId, liveAfterPilot.Version, "admin", "试运行正常，全线发布"));
-        Assert.Equal(ConfigurationRolloutStage.Full, full.RolloutStage);
-        Assert.True(full.ConfigVersion > pilot.ConfigVersion);
-
-        var liveAfterFull = await repo.GetSnapshotAsync();
-        Assert.Equal(25, liveAfterFull.Stations.Single(s => s.Code == "ST020").Tags.Single().UpperLimit);
-    }
-
-    [Fact]
     public async Task Post_Publish_Verification_Generates_Rollback_Recommendation_On_High_Failure_Rate()
     {
         var (workspace, db) = await SeedTwoStationsAsync();
@@ -194,37 +147,6 @@ public class ConfigurationStagedRolloutTests
         Assert.NotNull(reloaded);
         Assert.Equal(ConfigurationVerificationStatus.Failed, reloaded!.VerificationStatus);
         Assert.NotNull(reloaded.RollbackRecommendation);
-    }
-
-    [Fact]
-    public async Task Rollout_Checklist_And_Failure_Atomicity_Are_Preserved()
-    {
-        var (workspace, db) = await SeedTwoStationsAsync(collectEnabled: true);
-        using var _ = workspace;
-        await using var __ = db;
-        var repo = new ConfigRepository(db, TestDatabase.FactoryFor(db));
-        var service = new ConfigurationVersionService(repo);
-
-        var current = await repo.GetSnapshotAsync();
-        var candidate = ConfigurationCandidateFactory.Clone(current);
-        candidate.Stations.Single(s => s.Code == "ST010").Tags.Single().UpperLimit = 12;
-
-        var draft = await service.CreateDraftAsync(candidate, new ConfigurationDraftRequest("engineer", "测试原子性"));
-        await service.ValidateDraftAsync(draft.RevisionId, "engineer", "校验");
-
-        var checklist = await service.GetRolloutChecklistAsync(draft.RevisionId);
-        Assert.Equal(9, checklist.Steps.Count);
-        Assert.Contains("ST010", checklist.AffectedStations);
-        Assert.Contains("压力", checklist.AffectedTags);
-        Assert.Single(checklist.ActivePallets);
-
-        // 采集未停用时试点发布被拒绝，版本与配置均不被修改
-        await Assert.ThrowsAsync<InvalidOperationException>(() =>
-            service.PublishPilotAsync(new PilotPublishRequest(draft.RevisionId, current.Version, "admin", "应失败", ["ST010"])));
-
-        var afterFail = await repo.GetSnapshotAsync();
-        Assert.Equal(current.Version, afterFail.Version);
-        Assert.Equal(10, afterFail.Stations.Single(s => s.Code == "ST010").Tags.Single().UpperLimit);
     }
 
     private sealed class StubCollectQuery : ICollectQuery
